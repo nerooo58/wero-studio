@@ -2,11 +2,13 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  ExternalLink,
   Loader2,
   RefreshCw,
   ShieldAlert,
   X,
 } from 'lucide-react';
+import { GITHUB_RELEASES_URL } from './config';
 import { InstalledVersionInfo, RemoteReleaseManifest } from './updaterService';
 
 export type UpdateModalState =
@@ -79,6 +81,8 @@ export function UpdateModal({
                 `v${state.current.version} (${state.current.versionCode}) → v${state.remote.version} (${state.remote.versionCode})`}
               {state.status === 'upToDate' &&
                 `Sürüm v${state.current.version} (${state.current.versionCode})`}
+              {(state.status === 'checking' || state.status === 'error') &&
+                `Mevcut sürüm: v${__APP_VERSION__} (${__APP_VERSION_CODE__})`}
               {(state.status === 'downloading' ||
                 state.status === 'needsPermission' ||
                 state.status === 'launched') &&
@@ -260,24 +264,35 @@ export function UpdateModal({
                 {state.message}
               </span>
             </div>
-            <div className="mt-6 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={onClose}
-                className="min-h-[42px] px-4 rounded-xl bg-[#171B24] border border-white/[0.1] text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors cursor-pointer"
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5">
+              <a
+                href={state.remote?.apkUrl || GITHUB_RELEASES_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 rounded-xl bg-[#171B24] border border-white/[0.1] text-xs font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors"
               >
-                Kapat
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  state.remote ? onStartUpdate(state.remote) : onRetryCheck()
-                }
-                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors cursor-pointer"
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span>Tekrar Dene</span>
-              </button>
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Sürümleri Aç</span>
+              </a>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#171B24] border border-white/[0.1] text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors cursor-pointer"
+                >
+                  Kapat
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    state.remote ? onStartUpdate(state.remote) : onRetryCheck()
+                  }
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Tekrar Dene</span>
+                </button>
+              </div>
             </div>
           </div>
         )}

@@ -123,24 +123,8 @@ jobs:
           name: wero-studio-apk
           path: ${{ steps.apk.outputs.path }}
 
-      - name: Create or update GitHub Release
+      - name: Generate latest.json manifest
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          APK_PATH="${{ steps.apk.outputs.path }}"
-          NOTES="Wero Studio v${{ steps.meta.outputs.version }} (${{ steps.meta.outputs.version_code }})\n\nSHA-256: \`${{ steps.apk.outputs.sha256 }}\`"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_PATH" --clobber
-          else
-            gh release create "$TAG" "$APK_PATH" \
-              --title "Wero Studio v${{ steps.meta.outputs.version }}" \
-              --notes "$(printf '%b' "$NOTES")"
-          fi
-
-      - name: Update latest.json and trigger GitHub Pages
-        env:
-          GH_TOKEN: ${{ github.token }}
           REL_VERSION: ${{ steps.meta.outputs.version }}
           REL_CODE: ${{ steps.meta.outputs.version_code }}
           REL_TAG: ${{ steps.meta.outputs.tag }}
@@ -162,6 +146,28 @@ jobs:
             };
             fs.writeFileSync("latest.json", JSON.stringify(data, null, 2) + "\n");
           '
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          APK_PATH="${{ steps.apk.outputs.path }}"
+          NOTES="Wero Studio v${{ steps.meta.outputs.version }} (${{ steps.meta.outputs.version_code }})\n\nSHA-256: \`${{ steps.apk.outputs.sha256 }}\`"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" "latest.json" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" "latest.json" \
+              --title "Wero Studio v${{ steps.meta.outputs.version }}" \
+              --notes "$(printf '%b' "$NOTES")"
+          fi
+
+      - name: Commit latest.json and trigger GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+          REL_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add latest.json

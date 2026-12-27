@@ -8,16 +8,16 @@ def readPackageInfo() {
     if (pkgFile.exists()) {
         return new JsonSlurper().parseText(pkgFile.getText('UTF-8'))
     }
-    return [version: '1.0.4', versionCode: 5]
+    return [version: '1.0.5', versionCode: 6]
 }
 
 def pkg = readPackageInfo()
 def resolvedVersionName = project.hasProperty('versionName')
         ? project.property('versionName').toString()
-        : (pkg.version ?: '1.0.4').toString()
+        : (pkg.version ?: '1.0.5').toString()
 def resolvedVersionCode = project.hasProperty('versionCode')
         ? project.property('versionCode').toInteger()
-        : ((pkg.versionCode ?: 5) as int)
+        : ((pkg.versionCode ?: 6) as int)
 
 def envKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: 'release.keystore'
 def resolvedKeystoreFile = file(envKeystorePath)

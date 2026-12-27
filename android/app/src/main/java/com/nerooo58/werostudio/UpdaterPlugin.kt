@@ -10,6 +10,7 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -22,6 +23,62 @@ import java.util.concurrent.Executors
 class UpdaterPlugin : Plugin() {
 
     private val executor = Executors.newSingleThreadExecutor()
+
+    @PluginMethod
+    fun fetchManifest(call: PluginCall) {
+        val urlsArray = call.getArray("urls")
+        val urls = mutableListOf<String>()
+        if (urlsArray != null) {
+            for (i in 0 until urlsArray.length()) {
+                val u = urlsArray.optString(i, "").trim()
+                if (u.startsWith("https://")) {
+                    urls.add(u)
+                }
+            }
+        }
+
+        if (urls.isEmpty()) {
+            call.reject("Geçerli güncelleme adresi bulunamadı.")
+            return
+        }
+
+        executor.execute {
+            var lastError = "Güncelleme sunucusuna ulaşılamadı."
+            for (url in urls) {
+                var connection: HttpURLConnection? = null
+                try {
+                    connection = openFollowingRedirects(url)
+                    val code = connection.responseCode
+                    if (code !in 200..299) {
+                        lastError = "Sunucu yanıtı geçersiz (HTTP $code)."
+                        continue
+                    }
+
+                    val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.trim()
+                    if (body.isEmpty()) {
+                        lastError = "Güncelleme dosyası boş."
+                        continue
+                    }
+
+                    // Validate JSON syntax cleanly before returning to WebView
+                    JSONObject(body)
+
+                    val ret = JSObject().apply {
+                        put("jsonText", body)
+                        put("sourceUrl", url)
+                    }
+                    call.resolve(ret)
+                    return@execute
+                } catch (e: Exception) {
+                    val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+                    lastError = "Bağlantı hatası: $detail"
+                } finally {
+                    connection?.disconnect()
+                }
+            }
+            call.reject(lastError)
+        }
+    }
 
     @PluginMethod
     fun canRequestPackageInstalls(call: PluginCall) {
@@ -44,7 +101,12 @@ class UpdaterPlugin : Plugin() {
             ).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+            val act = activity
+            if (act != null) {
+                act.runOnUiThread { act.startActivity(intent) }
+            } else {
+                context.startActivity(intent)
+            }
         }
         val ret = JSObject()
         ret.put("opened", true)
@@ -66,14 +128,18 @@ class UpdaterPlugin : Plugin() {
         executor.execute {
             var connection: HttpURLConnection? = null
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val tempFile = File(updatesDir, "$safeFileName.part")
             val targetFile = File(updatesDir, safeFileName)
 
             try {
-                // Clean old cached APKs to keep storage clean
+                // Clean old cached APKs to keep storage tidy
                 updatesDir.listFiles()?.forEach { existing ->
                     if (existing.isFile && existing.name != safeFileName) {
                         existing.delete()
                     }
+                }
+                if (tempFile.exists()) {
+                    tempFile.delete()
                 }
 
                 connection = openFollowingRedirects(apkUrl)
@@ -89,7 +155,7 @@ class UpdaterPlugin : Plugin() {
                 var lastEmitTime = 0L
 
                 BufferedInputStream(connection.inputStream, 32 * 1024).use { input ->
-                    FileOutputStream(targetFile).use { output ->
+                    FileOutputStream(tempFile, false).use { output ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
                             val read = input.read(buffer)
@@ -99,7 +165,7 @@ class UpdaterPlugin : Plugin() {
                             downloadedBytes += read
 
                             val now = System.currentTimeMillis()
-                            if (now - lastEmitTime >= 120L || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
+                            if (now - lastEmitTime >= 100L || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
                                 lastEmitTime = now
                                 val pct = if (totalBytes > 0) {
                                     ((downloadedBytes * 100.0) / totalBytes).toInt().coerceIn(0, 100)
@@ -120,9 +186,17 @@ class UpdaterPlugin : Plugin() {
 
                 val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
                 if (expectedSha256.isNotEmpty() && actualSha256 != expectedSha256) {
-                    targetFile.delete()
+                    tempFile.delete()
                     call.reject("SHA-256 doğrulaması başarısız. Güncelleme dosyası bozuk veya güvenilir değil.")
                     return@execute
+                }
+
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
                 }
 
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -149,8 +223,8 @@ class UpdaterPlugin : Plugin() {
                 }
                 call.resolve(ret)
             } catch (e: Exception) {
-                if (targetFile.exists()) {
-                    targetFile.delete()
+                if (tempFile.exists()) {
+                    tempFile.delete()
                 }
                 call.reject("Güncelleme indirilirken hata oluştu: ${e.localizedMessage ?: "Bilinmeyen hata"}")
             } finally {
@@ -199,13 +273,13 @@ class UpdaterPlugin : Plugin() {
 
     private fun openFollowingRedirects(startUrl: String): HttpURLConnection {
         var currentUrl = startUrl
-        repeat(6) {
+        repeat(8) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 20_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "WeroStudio-Updater/1.0")
-                setRequestProperty("Cache-Control", "no-store")
+                readTimeout = 35_000
+                useCaches = false
+                setRequestProperty("User-Agent", "WeroStudio-Updater/1.1")
             }
             conn.connect()
             val code = conn.responseCode
@@ -240,6 +314,11 @@ class UpdaterPlugin : Plugin() {
             setDataAndType(contentUri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(installIntent)
+        val act = activity
+        if (act != null) {
+            act.runOnUiThread { act.startActivity(installIntent) }
+        } else {
+            context.startActivity(installIntent)
+        }
     }
 }

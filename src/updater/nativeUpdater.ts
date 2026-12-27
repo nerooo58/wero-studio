@@ -13,6 +13,7 @@ export interface DownloadAndInstallResult {
 }
 
 export interface UpdaterPluginInterface {
+  fetchManifest(options: { urls: string[] }): Promise<{ jsonText: string; sourceUrl: string }>;
   canRequestPackageInstalls(): Promise<{ granted: boolean }>;
   openInstallPermissionSettings(): Promise<{ opened: boolean }>;
   downloadAndInstallApk(options: {

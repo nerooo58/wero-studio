@@ -1,6 +1,6 @@
 import { App } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
-import { APP_PACKAGE_NAME, FALLBACK_LATEST_JSON_URL, LATEST_JSON_URL } from './config';
+import { APP_PACKAGE_NAME, MANIFEST_CANDIDATE_URLS } from './config';
 import { DownloadProgressEvent, UpdaterPlugin } from './nativeUpdater';
 
 export interface InstalledVersionInfo {
@@ -24,6 +24,9 @@ export interface UpdateCheckResult {
   current: InstalledVersionInfo;
   remote: RemoteReleaseManifest;
 }
+
+const GITHUB_LATEST_RELEASE_API =
+  'https://api.github.com/repos/nerooo58/wero-studio/releases/latest';
 
 export async function getInstalledVersionInfo(): Promise<InstalledVersionInfo> {
   const isNativeAndroid =
@@ -88,22 +91,43 @@ function validateRemoteManifest(raw: unknown): RemoteReleaseManifest {
   };
 }
 
-export async function checkForUpdates(): Promise<UpdateCheckResult> {
-  const current = await getInstalledVersionInfo();
-  const candidates = [FALLBACK_LATEST_JSON_URL, LATEST_JSON_URL];
+export function formatUpdaterErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const normalized = raw.trim();
+  const lower = normalized.toLowerCase();
+
+  if (
+    !normalized ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('load failed') ||
+    lower.includes('network request failed') ||
+    lower.includes('unknownhostexception') ||
+    lower.includes('connectexception') ||
+    lower.includes('sockettimeoutexception') ||
+    lower.includes('sslhandshakeexception')
+  ) {
+    return 'Güncelleme sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.';
+  }
+
+  return normalized;
+}
+
+function withCacheBust(baseUrl: string): string {
+  const separator = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${separator}t=${Date.now()}`;
+}
+
+async function fetchManifestViaSimpleCorsGet(urls: string[]): Promise<RemoteReleaseManifest> {
   let lastError: Error | null = null;
 
-  for (const baseUrl of candidates) {
-    const separator = baseUrl.includes('?') ? '&' : '?';
-    const requestUrl = `${baseUrl}${separator}t=${Date.now()}`;
+  for (const requestUrl of urls) {
     try {
+      // Custom headers (e.g. Cache-Control / Pragma) force CORS OPTIONS preflight and trigger
+      // "Failed to fetch" in Android WebView & browsers. Keep this a simple CORS GET request.
       const response = await fetch(requestUrl, {
         method: 'GET',
         cache: 'no-store',
-        headers: {
-          'Cache-Control': 'no-store',
-          Pragma: 'no-cache',
-        },
       });
 
       if (!response.ok) {
@@ -112,21 +136,120 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
       }
 
       const json: unknown = await response.json();
-      const remote = validateRemoteManifest(json);
+      return validateRemoteManifest(json);
+    } catch (err) {
+      lastError = new Error(formatUpdaterErrorMessage(err));
+    }
+  }
+
+  throw (
+    lastError ??
+    new Error(
+      'Güncelleme sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.'
+    )
+  );
+}
+
+async function fetchManifestFromGitHubApiFallback(): Promise<RemoteReleaseManifest> {
+  const response = await fetch(GITHUB_LATEST_RELEASE_API, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    throw new Error(`Sürüm API yanıt vermedi (HTTP ${response.status}).`);
+  }
+
+  const release = (await response.json()) as {
+    tag_name?: string;
+    name?: string;
+    body?: string;
+    assets?: Array<{ name?: string; browser_download_url?: string }>;
+  };
+
+  const tag = (release.tag_name || '').trim();
+  const tagMatch = /^v?(\d+\.\d+\.\d+)(?:\+(\d+))?/i.exec(tag);
+  if (!tagMatch) {
+    throw new Error('GitHub sürüm etiketi okunamadı.');
+  }
+
+  const version = tagMatch[1];
+  const versionCode = tagMatch[2] ? Number.parseInt(tagMatch[2], 10) : 1;
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const apkAsset = assets.find(
+    (asset) =>
+      typeof asset.name === 'string' &&
+      asset.name.toLowerCase().endsWith('.apk') &&
+      typeof asset.browser_download_url === 'string' &&
+      asset.browser_download_url.startsWith('https://')
+  );
+
+  if (!apkAsset?.browser_download_url) {
+    throw new Error('Son sürümde APK dosyası bulunamadı.');
+  }
+
+  const bodyText = typeof release.body === 'string' ? release.body : '';
+  const shaMatch = /([a-f0-9]{64})/i.exec(bodyText);
+
+  return validateRemoteManifest({
+    packageName: APP_PACKAGE_NAME,
+    version,
+    versionCode,
+    apkUrl: apkAsset.browser_download_url,
+    sha256: shaMatch ? shaMatch[1].toLowerCase() : '',
+    releaseNotes: release.name?.trim() || `Wero Studio v${version}`,
+  });
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  const current = await getInstalledVersionInfo();
+  const bustedUrls = MANIFEST_CANDIDATE_URLS.map(withCacheBust);
+  let lastError: Error | null = null;
+
+  // On native Android, fetch manifests natively via HttpURLConnection to bypass WebView CORS
+  if (current.isNativeAndroid) {
+    try {
+      const nativeRes = await UpdaterPlugin.fetchManifest({ urls: bustedUrls });
+      const parsed: unknown = JSON.parse(nativeRes.jsonText);
+      const remote = validateRemoteManifest(parsed);
       return {
         hasUpdate: remote.versionCode > current.versionCode,
         current,
         remote,
       };
     } catch (err) {
-      lastError =
-        err instanceof Error
-          ? err
-          : new Error('Güncelleme bilgisi alınamadı.');
+      lastError = new Error(formatUpdaterErrorMessage(err));
     }
   }
 
-  throw lastError ?? new Error('Güncelleme sunucusuna ulaşılamadı.');
+  // Fallback / Web path: simple CORS GET without custom preflight headers
+  try {
+    const remote = await fetchManifestViaSimpleCorsGet(bustedUrls);
+    return {
+      hasUpdate: remote.versionCode > current.versionCode,
+      current,
+      remote,
+    };
+  } catch (err) {
+    lastError = new Error(formatUpdaterErrorMessage(err));
+  }
+
+  // Final resilient fallback: GitHub Releases API
+  try {
+    const remote = await fetchManifestFromGitHubApiFallback();
+    return {
+      hasUpdate: remote.versionCode > current.versionCode,
+      current,
+      remote,
+    };
+  } catch {
+    throw (
+      lastError ??
+      new Error(
+        'Güncelleme sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.'
+      )
+    );
+  }
 }
 
 export async function computeWebSha256(data: ArrayBuffer): Promise<string> {
@@ -156,6 +279,8 @@ export async function downloadAndInstallUpdate(
       status: result.status,
       filePath: result.filePath,
     };
+  } catch (err) {
+    throw new Error(formatUpdaterErrorMessage(err));
   } finally {
     if (listener) {
       await listener.remove().catch(() => {});

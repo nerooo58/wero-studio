@@ -1,6 +1,11 @@
 export const APP_PACKAGE_NAME = 'com.nerooo58.werostudio';
 
-// GitHub Pages ve GitHub raw main üzerindeki latest.json adresleri
-export const LATEST_JSON_URL = 'https://nerooo58.github.io/wero-studio/latest.json';
-export const FALLBACK_LATEST_JSON_URL =
-  'https://raw.githubusercontent.com/nerooo58/wero-studio/main/latest.json';
+export const GITHUB_RELEASES_URL = 'https://github.com/nerooo58/wero-studio/releases';
+
+// Çoklu güncelleme manifest adresleri (ilk başarılı olan kullanılır)
+export const MANIFEST_CANDIDATE_URLS: readonly string[] = [
+  'https://raw.githubusercontent.com/nerooo58/wero-studio/main/latest.json',
+  'https://cdn.jsdelivr.net/gh/nerooo58/wero-studio@main/latest.json',
+  'https://github.com/nerooo58/wero-studio/releases/latest/download/latest.json',
+  'https://nerooo58.github.io/wero-studio/latest.json',
+];
