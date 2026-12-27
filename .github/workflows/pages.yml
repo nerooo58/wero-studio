@@ -24,25 +24,40 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
+      - name: Check if GitHub Pages is enabled
+        id: check_pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "GitHub Pages is not enabled in repository Settings -> Pages yet. Skipping Pages deploy cleanly; in-app updates still work via raw.githubusercontent.com."
+          fi
+
       - name: Checkout repository
+        if: steps.check_pages.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
       - name: Prepare static Pages directory
+        if: steps.check_pages.outputs.enabled == 'true'
         run: |
           mkdir -p _pages_dist
           cp latest.json _pages_dist/latest.json
           touch _pages_dist/.nojekyll
 
       - name: Setup Pages
+        if: steps.check_pages.outputs.enabled == 'true'
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload Pages artifact
+        if: steps.check_pages.outputs.enabled == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: '_pages_dist'
 
       - name: Deploy to GitHub Pages
+        if: steps.check_pages.outputs.enabled == 'true'
         id: deployment
         uses: actions/deploy-pages@v4

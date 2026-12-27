@@ -90,7 +90,7 @@ function validateRemoteManifest(raw: unknown): RemoteReleaseManifest {
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   const current = await getInstalledVersionInfo();
-  const candidates = [LATEST_JSON_URL, FALLBACK_LATEST_JSON_URL];
+  const candidates = [FALLBACK_LATEST_JSON_URL, LATEST_JSON_URL];
   let lastError: Error | null = null;
 
   for (const baseUrl of candidates) {
