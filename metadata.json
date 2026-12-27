@@ -1,0 +1,6 @@
+{
+  "name": "Kodla Motion Graphics Video Stüdyosu",
+  "description": "Tamamen tarayıcıda çalışan, 16:9 ve 9:16 formatlarında hareketli grafik videolar üreten ve gerçek MP4/WebM olarak indiren Türkçe video stüdyosu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

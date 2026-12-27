@@ -1,0 +1,9 @@
+{
+	"appId": "com.nerooo58.werostudio",
+	"appName": "Wero Studio",
+	"webDir": "dist",
+	"android": {
+		"allowMixedContent": false,
+		"backgroundColor": "#0E1014"
+	}
+}

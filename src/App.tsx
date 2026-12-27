@@ -1,0 +1,932 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ExportState,
+  MediaItem,
+  MediaKind,
+  ProjectSettings,
+  Scene,
+  SceneType,
+} from './types';
+import { createId, createInitialScenes, createSceneByType, THEME_PALETTES } from './presets';
+import { buildSceneTimings, getTotalDuration, resolveSceneAtTime } from './engine/timeline';
+import { renderFrame } from './engine/renderer';
+import { audioEngine } from './engine/audioEngine';
+import { exportVideoRealTime } from './engine/exporter';
+import { reopenNativeVideoShare, saveAndShareExportedVideo } from './engine/nativeExport';
+import { MediaAssetEntry } from './scenes/common';
+import { Header, InspectorTab } from './components/Header';
+import { PreviewPlayer } from './components/PreviewPlayer';
+import { Timeline } from './components/Timeline';
+import { SceneEditor } from './components/SceneEditor';
+import { MediaLibrary } from './components/MediaLibrary';
+import { StylePanel } from './components/StylePanel';
+import { ExportModal } from './components/ExportModal';
+import { UpdateModal, UpdateModalState } from './updater/UpdateModal';
+import {
+  RemoteReleaseManifest,
+  checkForUpdates,
+  downloadAndInstallUpdate,
+  openInstallPermissionSettings,
+  retryInstallDownloadedApk,
+} from './updater/updaterService';
+
+function detectMediaKind(file: File): MediaKind | null {
+  const mime = (file.type || '').toLowerCase();
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (mime.startsWith('audio/') || ['mp3', 'wav', 'm4a', 'ogg'].includes(ext)) {
+    return 'audio';
+  }
+  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+    return 'image';
+  }
+  if (mime.startsWith('video/') || ['mp4', 'webm'].includes(ext)) {
+    return 'video';
+  }
+  return null;
+}
+
+const INITIAL_EXPORT_STATE: ExportState = {
+  status: 'idle',
+  progress: 0,
+  currentTime: 0,
+  totalDuration: 0,
+  mimeType: '',
+  fileExtension: '',
+  downloadUrl: null,
+  fileName: '',
+  nativeUri: null,
+  savedLocation: null,
+  errorMessage: null,
+};
+
+export default function App() {
+  const [scenes, setScenes] = useState<Scene[]>(() => createInitialScenes());
+  const [selectedSceneId, setSelectedSceneId] = useState<string>(() => '');
+  const [settings, setSettings] = useState<ProjectSettings>({
+    format: '16:9',
+    palette: THEME_PALETTES[0],
+    showWaveform: true,
+    backgroundMotion: 'floatingShapes',
+    masterAudioId: undefined,
+    masterAudioVolume: 1,
+    masterAudioMuted: false,
+  });
+  const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
+  const [activeTab, setActiveTab] = useState<InspectorTab>('scene');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0.8);
+  const [mediaVersion, setMediaVersion] = useState(0);
+  const [exportState, setExportState] = useState<ExportState>(INITIAL_EXPORT_STATE);
+  const [updateModalState, setUpdateModalState] = useState<UpdateModalState>({ status: 'closed' });
+  const [hasUpdateBadge, setHasUpdateBadge] = useState(false);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const masterAudioRef = useRef<HTMLAudioElement | null>(null);
+  const mediaMapRef = useRef<Map<string, MediaAssetEntry>>(new Map());
+  const playTimeRef = useRef<number>(0.8);
+  const isPlayingRef = useRef<boolean>(false);
+  const lastFramePerfRef = useRef<number>(0);
+  const exportAbortRef = useRef<AbortController | null>(null);
+
+  const timings = useMemo(() => buildSceneTimings(scenes), [scenes]);
+  const totalDuration = useMemo(() => getTotalDuration(scenes), [scenes]);
+
+  // Keep valid selected scene ID
+  const effectiveSelectedId = useMemo(() => {
+    if (selectedSceneId && scenes.some((s) => s.id === selectedSceneId)) {
+      return selectedSceneId;
+    }
+    return scenes[0]?.id ?? '';
+  }, [scenes, selectedSceneId]);
+
+  const selectedScene = useMemo(
+    () => scenes.find((s) => s.id === effectiveSelectedId) ?? scenes[0],
+    [scenes, effectiveSelectedId]
+  );
+
+  const activeInfo = useMemo(
+    () => resolveSceneAtTime(timings, currentTime),
+    [timings, currentTime]
+  );
+
+  const audioItems = useMemo(
+    () => mediaItems.filter((m) => m.kind === 'audio'),
+    [mediaItems]
+  );
+
+  const masterAudioItem = useMemo(
+    () => mediaItems.find((m) => m.id === settings.masterAudioId && m.kind === 'audio'),
+    [mediaItems, settings.masterAudioId]
+  );
+
+  const hasAnyAudio = useMemo(() => {
+    if (masterAudioItem) return true;
+    return scenes.some((s) => {
+      if (s.type !== 'media' || s.muteVideo || !s.mediaId) return false;
+      return mediaItems.some((m) => m.id === s.mediaId && m.kind === 'video');
+    });
+  }, [masterAudioItem, scenes, mediaItems]);
+
+  const latestRef = useRef({
+    timings,
+    settings,
+    totalDuration,
+    hasAnyAudio,
+  });
+  latestRef.current = { timings, settings, totalDuration, hasAnyAudio };
+
+  // Sync playTimeRef when state changes externally
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  // Clamp currentTime if scenes are shortened/deleted
+  useEffect(() => {
+    if (currentTime > totalDuration) {
+      playTimeRef.current = Math.max(0, totalDuration);
+      setCurrentTime(playTimeRef.current);
+    }
+  }, [totalDuration, currentTime]);
+
+  // Core frame drawer
+  const drawAtTime = useCallback((time: number, playing: boolean) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    const { timings: tList, settings: st, hasAnyAudio: audioFlag } = latestRef.current;
+    renderFrame({
+      ctx,
+      timings: tList,
+      settings: st,
+      time,
+      mediaMap: mediaMapRef.current,
+      frequencyData: audioEngine.getFrequencyData(),
+      hasAudioSource: audioFlag,
+      isPlaying: playing,
+    });
+  }, []);
+
+  // Sync video elements for preview
+  const syncVideosForTime = useCallback((time: number, playing: boolean) => {
+    const { timings: tList } = latestRef.current;
+    const active = resolveSceneAtTime(tList, time);
+    const activeVideoId =
+      active && active.current.scene.type === 'media' ? active.current.scene.mediaId : undefined;
+
+    mediaMapRef.current.forEach((entry, id) => {
+      if (entry.kind !== 'video' || !(entry.element instanceof HTMLVideoElement)) return;
+      const video = entry.element;
+
+      if (id === activeVideoId && active && active.current.scene.type === 'media') {
+        const offset = active.current.scene.mediaStartOffset || 0;
+        const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+        const rawTarget = Math.max(0, offset + active.localTime);
+        const target = maxDur ? Math.min(maxDur - 0.05, rawTarget) : rawTarget;
+
+        const driftThreshold = playing ? 0.28 : 0.06;
+        if (Math.abs(video.currentTime - target) > driftThreshold && (!maxDur || rawTarget < maxDur)) {
+          try {
+            video.currentTime = target;
+          } catch {
+            // ignore seek while loading
+          }
+        }
+
+        if (playing) {
+          audioEngine.attachVideoElement(video);
+          audioEngine.setVideoAudioGain(video, active.current.scene.muteVideo ? 0 : 1);
+          if (video.paused && (!maxDur || rawTarget < maxDur)) {
+            video.play().catch(() => {});
+          }
+        } else {
+          if (!video.paused) video.pause();
+          audioEngine.setVideoAudioGain(video, 0);
+        }
+      } else {
+        if (!video.paused) video.pause();
+        audioEngine.setVideoAudioGain(video, 0);
+      }
+    });
+  }, []);
+
+  // Redraw whenever visual state changes while paused (or on format/font update)
+  useEffect(() => {
+    if (!isPlaying) {
+      syncVideosForTime(playTimeRef.current, false);
+      drawAtTime(playTimeRef.current, false);
+    }
+  }, [scenes, settings, mediaVersion, isPlaying, drawAtTime, syncVideosForTime]);
+
+  // Redraw once Google Fonts finish loading so Turkish display type is crisp immediately
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        drawAtTime(playTimeRef.current, isPlayingRef.current);
+      });
+    }
+  }, [drawAtTime]);
+
+  // Sync master audio volume/mute
+  useEffect(() => {
+    audioEngine.setMasterVolume(settings.masterAudioVolume, settings.masterAudioMuted);
+  }, [settings.masterAudioVolume, settings.masterAudioMuted]);
+
+  // Attach master audio element URL
+  useEffect(() => {
+    const audioEl = masterAudioRef.current;
+    if (!audioEl) return;
+    if (masterAudioItem) {
+      if (audioEl.src !== masterAudioItem.url) {
+        audioEl.src = masterAudioItem.url;
+        audioEl.load();
+      }
+    } else {
+      audioEl.pause();
+      audioEl.removeAttribute('src');
+      audioEl.load();
+    }
+  }, [masterAudioItem]);
+
+  // Live playback rAF loop
+  useEffect(() => {
+    if (!isPlaying) {
+      if (masterAudioRef.current && !masterAudioRef.current.paused) {
+        masterAudioRef.current.pause();
+      }
+      syncVideosForTime(playTimeRef.current, false);
+      return;
+    }
+
+    let rafId = 0;
+    lastFramePerfRef.current = performance.now();
+
+    const startAudio = async () => {
+      await audioEngine.resume();
+      const audioEl = masterAudioRef.current;
+      if (audioEl && masterAudioItem) {
+        audioEngine.attachMasterAudio(audioEl);
+        audioEngine.setMasterVolume(settings.masterAudioVolume, settings.masterAudioMuted);
+        if (Math.abs(audioEl.currentTime - playTimeRef.current) > 0.2) {
+          audioEl.currentTime = Math.min(
+            Math.max(0, playTimeRef.current),
+            Number.isFinite(audioEl.duration) ? Math.max(0, audioEl.duration - 0.05) : playTimeRef.current
+          );
+        }
+        audioEl.play().catch(() => {});
+      }
+    };
+    startAudio();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastFramePerfRef.current) / 1000);
+      lastFramePerfRef.current = now;
+
+      const nextTime = playTimeRef.current + dt;
+      const total = latestRef.current.totalDuration;
+
+      if (nextTime >= total) {
+        playTimeRef.current = total;
+        setCurrentTime(total);
+        drawAtTime(total, false);
+        syncVideosForTime(total, false);
+        setIsPlaying(false);
+        return;
+      }
+
+      playTimeRef.current = nextTime;
+      setCurrentTime(nextTime);
+      syncVideosForTime(nextTime, true);
+      drawAtTime(nextTime, true);
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, masterAudioItem, settings.masterAudioVolume, settings.masterAudioMuted, drawAtTime, syncVideosForTime]);
+
+  // Spacebar shortcut for play/pause
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
+        return;
+      }
+      if (exportState.status === 'recording') return;
+      e.preventDefault();
+      if (!isPlayingRef.current && playTimeRef.current >= latestRef.current.totalDuration - 0.05) {
+        playTimeRef.current = 0;
+        setCurrentTime(0);
+      }
+      setIsPlaying((prev) => !prev);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [exportState.status]);
+
+  // Clean up object URLs on unmount
+  useEffect(() => {
+    return () => {
+      if (exportAbortRef.current) {
+        exportAbortRef.current.abort();
+      }
+      mediaMapRef.current.forEach((entry) => {
+        if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
+          entry.element.pause();
+        }
+      });
+    };
+  }, []);
+
+  const handleSeek = useCallback(
+    (time: number) => {
+      const clamped = Math.max(0, Math.min(totalDuration, time));
+      playTimeRef.current = clamped;
+      setCurrentTime(clamped);
+
+      const audioEl = masterAudioRef.current;
+      if (audioEl && masterAudioItem) {
+        const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : null;
+        audioEl.currentTime = dur ? Math.min(dur - 0.05, clamped) : clamped;
+      }
+
+      syncVideosForTime(clamped, isPlayingRef.current);
+      drawAtTime(clamped, isPlayingRef.current);
+    },
+    [totalDuration, masterAudioItem, syncVideosForTime, drawAtTime]
+  );
+
+  const handleTogglePlay = useCallback(() => {
+    if (!isPlayingRef.current && playTimeRef.current >= latestRef.current.totalDuration - 0.05) {
+      playTimeRef.current = 0;
+      setCurrentTime(0);
+      if (masterAudioRef.current && masterAudioItem) {
+        masterAudioRef.current.currentTime = 0;
+      }
+    }
+    setIsPlaying((prev) => !prev);
+  }, [masterAudioItem]);
+
+  const handleRestart = useCallback(() => {
+    handleSeek(0);
+    setIsPlaying(true);
+  }, [handleSeek]);
+
+  const handlePrevScene = useCallback(() => {
+    if (!activeInfo) return;
+    const prevIdx = Math.max(0, activeInfo.current.index - 1);
+    const target = timings[prevIdx];
+    if (target) {
+      setSelectedSceneId(target.scene.id);
+      handleSeek(target.start + 0.02);
+    }
+  }, [activeInfo, timings, handleSeek]);
+
+  const handleNextScene = useCallback(() => {
+    if (!activeInfo) return;
+    const nextIdx = Math.min(timings.length - 1, activeInfo.current.index + 1);
+    const target = timings[nextIdx];
+    if (target) {
+      setSelectedSceneId(target.scene.id);
+      handleSeek(target.start + 0.02);
+    }
+  }, [activeInfo, timings, handleSeek]);
+
+  const handleSelectSceneFromTimeline = useCallback(
+    (scene: Scene, startTime: number) => {
+      setSelectedSceneId(scene.id);
+      // Jump to a representative frame inside the scene so user sees settled motion immediately
+      const jumpOffset = Math.min(0.95, scene.duration * 0.35);
+      handleSeek(startTime + jumpOffset);
+      setActiveTab('scene');
+    },
+    [handleSeek]
+  );
+
+  const handleUpdateScene = useCallback((updated: Scene) => {
+    setScenes((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+  }, []);
+
+  const handleAddScene = useCallback(
+    (type: SceneType) => {
+      const next = createSceneByType(type);
+      setScenes((prev) => [...prev, next]);
+      setSelectedSceneId(next.id);
+      setActiveTab('scene');
+      const newStart = getTotalDuration(scenes);
+      setTimeout(() => {
+        playTimeRef.current = newStart + 0.6;
+        setCurrentTime(newStart + 0.6);
+        drawAtTime(newStart + 0.6, false);
+      }, 20);
+    },
+    [scenes, drawAtTime]
+  );
+
+  const handleDuplicateScene = useCallback((sceneId: string) => {
+    setScenes((prev) => {
+      const idx = prev.findIndex((s) => s.id === sceneId);
+      if (idx === -1) return prev;
+      const original = prev[idx];
+      const cloned: Scene = JSON.parse(JSON.stringify(original));
+      cloned.id = createId('scene');
+      if (cloned.type === 'cards') {
+        cloned.cards = cloned.cards.map((c) => ({ ...c, id: createId('card') }));
+      } else if (cloned.type === 'list') {
+        cloned.items = cloned.items.map((it) => ({ ...it, id: createId('item') }));
+      }
+      const next = [...prev.slice(0, idx + 1), cloned, ...prev.slice(idx + 1)];
+      setSelectedSceneId(cloned.id);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteScene = useCallback((sceneId: string) => {
+    setScenes((prev) => {
+      if (prev.length <= 1) return prev;
+      const idx = prev.findIndex((s) => s.id === sceneId);
+      const next = prev.filter((s) => s.id !== sceneId);
+      const fallback = next[Math.min(idx, next.length - 1)];
+      if (fallback) setSelectedSceneId(fallback.id);
+      return next;
+    });
+  }, []);
+
+  const handleMoveScene = useCallback((sceneId: string, direction: -1 | 1) => {
+    setScenes((prev) => {
+      const idx = prev.findIndex((s) => s.id === sceneId);
+      const target = idx + direction;
+      if (idx === -1 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  }, []);
+
+  // Real local media upload with ObjectURL (zero alteration)
+  const handleUploadFiles = useCallback(
+    (files: FileList | File[]) => {
+      const list = Array.from(files);
+      let firstAudioId: string | undefined;
+
+      list.forEach((file) => {
+        const kind = detectMediaKind(file);
+        if (!kind) return;
+
+        const id = createId('media');
+        const url = URL.createObjectURL(file);
+        const item: MediaItem = {
+          id,
+          name: file.name,
+          kind,
+          mimeType: file.type,
+          url,
+          size: file.size,
+        };
+
+        setMediaItems((prev) => [...prev, item]);
+
+        if (kind === 'image') {
+          const img = new Image();
+          img.onload = () => {
+            mediaMapRef.current.set(id, {
+              element: img,
+              kind: 'image',
+              width: img.naturalWidth,
+              height: img.naturalHeight,
+            });
+            setMediaItems((prev) =>
+              prev.map((m) =>
+                m.id === id
+                  ? { ...m, width: img.naturalWidth, height: img.naturalHeight }
+                  : m
+              )
+            );
+            setMediaVersion((v) => v + 1);
+          };
+          img.src = url;
+        } else if (kind === 'video') {
+          const video = document.createElement('video');
+          video.preload = 'auto';
+          video.playsInline = true;
+          video.muted = true;
+          video.onloadedmetadata = () => {
+            mediaMapRef.current.set(id, {
+              element: video,
+              kind: 'video',
+              width: video.videoWidth,
+              height: video.videoHeight,
+            });
+            setMediaItems((prev) =>
+              prev.map((m) =>
+                m.id === id
+                  ? {
+                      ...m,
+                      width: video.videoWidth,
+                      height: video.videoHeight,
+                      duration: Number.isFinite(video.duration) ? video.duration : undefined,
+                    }
+                  : m
+              )
+            );
+            setMediaVersion((v) => v + 1);
+          };
+          video.onseeked = () => {
+            if (!isPlayingRef.current) {
+              drawAtTime(playTimeRef.current, false);
+            }
+          };
+          video.src = url;
+        } else if (kind === 'audio') {
+          if (!firstAudioId) firstAudioId = id;
+          const probe = new Audio();
+          probe.preload = 'metadata';
+          probe.onloadedmetadata = () => {
+            setMediaItems((prev) =>
+              prev.map((m) =>
+                m.id === id && Number.isFinite(probe.duration)
+                  ? { ...m, duration: probe.duration }
+                  : m
+              )
+            );
+          };
+          probe.src = url;
+        }
+      });
+
+      if (firstAudioId) {
+        setSettings((prev) =>
+          prev.masterAudioId ? prev : { ...prev, masterAudioId: firstAudioId }
+        );
+      }
+    },
+    [drawAtTime]
+  );
+
+  const handleDeleteMedia = useCallback((mediaId: string) => {
+    setMediaItems((prev) => {
+      const target = prev.find((m) => m.id === mediaId);
+      if (target) {
+        URL.revokeObjectURL(target.url);
+      }
+      return prev.filter((m) => m.id !== mediaId);
+    });
+
+    const cached = mediaMapRef.current.get(mediaId);
+    if (cached?.kind === 'video' && cached.element instanceof HTMLVideoElement) {
+      cached.element.pause();
+    }
+    mediaMapRef.current.delete(mediaId);
+
+    setSettings((prev) =>
+      prev.masterAudioId === mediaId ? { ...prev, masterAudioId: undefined } : prev
+    );
+    setScenes((prev) =>
+      prev.map((s) => (s.mediaId === mediaId ? { ...s, mediaId: undefined } : s))
+    );
+    setMediaVersion((v) => v + 1);
+  }, []);
+
+  const handleAssignToActiveScene = useCallback(
+    (mediaId: string) => {
+      const item = mediaItems.find((m) => m.id === mediaId);
+      if (!item || item.kind === 'audio') return;
+
+      if (selectedScene && selectedScene.type === 'media') {
+        handleUpdateScene({ ...selectedScene, mediaId });
+        setActiveTab('scene');
+      } else {
+        const newScene = createSceneByType('media');
+        if (newScene.type === 'media') {
+          newScene.mediaId = mediaId;
+          newScene.title = item.name.replace(/\.[^.]+$/, '');
+          if (item.kind === 'video' && item.duration) {
+            newScene.duration = Math.max(2, Math.min(30, Math.round(item.duration)));
+          }
+        }
+        const newStart = getTotalDuration(scenes);
+        setScenes((prev) => [...prev, newScene]);
+        setSelectedSceneId(newScene.id);
+        setActiveTab('scene');
+        setTimeout(() => {
+          playTimeRef.current = newStart + 0.5;
+          setCurrentTime(newStart + 0.5);
+          syncVideosForTime(newStart + 0.5, false);
+          drawAtTime(newStart + 0.5, false);
+        }, 40);
+      }
+    },
+    [mediaItems, selectedScene, scenes, handleUpdateScene, syncVideosForTime, drawAtTime]
+  );
+
+  // Real-time MediaRecorder video export
+  const handleStartExport = useCallback(async () => {
+    if (exportState.status === 'recording') return;
+    setIsPlaying(false);
+
+    // Revoke previous export blob URL if any
+    if (exportState.downloadUrl) {
+      URL.revokeObjectURL(exportState.downloadUrl);
+    }
+
+    const abortController = new AbortController();
+    exportAbortRef.current = abortController;
+
+    setExportState({
+      status: 'recording',
+      progress: 0,
+      currentTime: 0,
+      totalDuration,
+      mimeType: '',
+      fileExtension: '',
+      downloadUrl: null,
+      fileName: '',
+      errorMessage: null,
+    });
+
+    try {
+      const result = await exportVideoRealTime({
+        timings,
+        settings,
+        totalDuration,
+        mediaMap: mediaMapRef.current,
+        masterAudioEl: masterAudioItem ? masterAudioRef.current : null,
+        hasAnyAudio,
+        signal: abortController.signal,
+        onProgress: (info) => {
+          setExportState((prev) => ({
+            ...prev,
+            progress: info.progress,
+            currentTime: info.currentTime,
+            mimeType: info.mimeType,
+            fileExtension: info.extension,
+          }));
+        },
+      });
+
+      const nativeResult = await saveAndShareExportedVideo(result.blob, result.fileName);
+
+      setExportState({
+        status: 'done',
+        progress: 100,
+        currentTime: totalDuration,
+        totalDuration,
+        mimeType: result.mimeType,
+        fileExtension: result.extension,
+        downloadUrl: result.url,
+        fileName: result.fileName,
+        nativeUri: nativeResult.nativeUri,
+        savedLocation: nativeResult.savedLocation,
+        errorMessage: null,
+      });
+
+      // Trigger automatic browser file download when running on web
+      if (!nativeResult.isNativeAndroid) {
+        const a = document.createElement('a');
+        a.href = result.url;
+        a.download = result.fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Bilinmeyen bir hata oluştu.';
+      setExportState((prev) => ({
+        ...prev,
+        status: 'error',
+        errorMessage: msg,
+      }));
+    } finally {
+      exportAbortRef.current = null;
+    }
+  }, [exportState.status, exportState.downloadUrl, timings, settings, totalDuration, masterAudioItem, hasAnyAudio]);
+
+  const handleCancelExport = useCallback(() => {
+    if (exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
+    }
+  }, []);
+
+  // Silent update check on startup
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      checkForUpdates()
+        .then((res) => {
+          if (!active) return;
+          if (res.hasUpdate) {
+            setHasUpdateBadge(true);
+            setUpdateModalState({
+              status: 'available',
+              current: res.current,
+              remote: res.remote,
+            });
+          }
+        })
+        .catch(() => {
+          // Silent failure on startup when offline
+        });
+    }, 1200);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const handleManualCheckUpdates = useCallback(async () => {
+    setUpdateModalState({ status: 'checking' });
+    try {
+      const res = await checkForUpdates();
+      setHasUpdateBadge(res.hasUpdate);
+      if (res.hasUpdate) {
+        setUpdateModalState({
+          status: 'available',
+          current: res.current,
+          remote: res.remote,
+        });
+      } else {
+        setUpdateModalState({
+          status: 'upToDate',
+          current: res.current,
+        });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Güncellemeler denetlenirken bir hata oluştu.';
+      setUpdateModalState({ status: 'error', message: msg });
+    }
+  }, []);
+
+  const handleStartUpdate = useCallback(async (remote: RemoteReleaseManifest) => {
+    setUpdateModalState({
+      status: 'downloading',
+      remote,
+      progress: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+    });
+    try {
+      const res = await downloadAndInstallUpdate(remote, (ev) => {
+        setUpdateModalState({
+          status: 'downloading',
+          remote,
+          progress: ev.progress,
+          downloadedBytes: ev.downloadedBytes,
+          totalBytes: ev.totalBytes,
+        });
+      });
+
+      if (res.status === 'needs_permission') {
+        setUpdateModalState({
+          status: 'needsPermission',
+          remote,
+          filePath: res.filePath,
+        });
+      } else {
+        setUpdateModalState({ status: 'launched', remote });
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Güncelleme indirilirken bir hata oluştu.';
+      setUpdateModalState({ status: 'error', message: msg, remote });
+    }
+  }, []);
+
+  const handleRetryInstallAfterPermission = useCallback(
+    async (remote: RemoteReleaseManifest, filePath: string) => {
+      try {
+        const status = await retryInstallDownloadedApk(filePath);
+        if (status === 'needs_permission') {
+          setUpdateModalState({ status: 'needsPermission', remote, filePath });
+        } else {
+          setUpdateModalState({ status: 'launched', remote });
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Kurulum başlatılamadı.';
+        setUpdateModalState({ status: 'error', message: msg, remote });
+      }
+    },
+    []
+  );
+
+  return (
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#0E1014] text-[#F1F3F7]">
+      {/* Hidden persistent audio element for master voiceover/music */}
+      <audio ref={masterAudioRef} preload="auto" className="hidden" />
+
+      <Header
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        onExport={handleStartExport}
+        isExporting={exportState.status === 'recording'}
+        canExport={scenes.length > 0 && totalDuration > 0}
+        onCheckUpdates={handleManualCheckUpdates}
+        hasUpdateBadge={hasUpdateBadge}
+      />
+
+      <main className="flex-1 min-h-0 flex flex-col lg:flex-row">
+        {/* Main Stage + Timeline */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+          <PreviewPlayer
+            canvasRef={canvasRef}
+            format={settings.format}
+            isPlaying={isPlaying}
+            currentTime={currentTime}
+            totalDuration={totalDuration}
+            hasMasterAudio={Boolean(masterAudioItem)}
+            masterAudioMuted={settings.masterAudioMuted}
+            onTogglePlay={handleTogglePlay}
+            onRestart={handleRestart}
+            onPrevScene={handlePrevScene}
+            onNextScene={handleNextScene}
+            onSeek={handleSeek}
+            onToggleMasterMute={() =>
+              setSettings((prev) => ({
+                ...prev,
+                masterAudioMuted: !prev.masterAudioMuted,
+              }))
+            }
+            onFormatChange={(format) => setSettings((prev) => ({ ...prev, format }))}
+          />
+
+          <Timeline
+            timings={timings}
+            selectedSceneId={effectiveSelectedId}
+            activeSceneId={activeInfo?.current.scene.id ?? null}
+            onSelectScene={handleSelectSceneFromTimeline}
+            onAddScene={handleAddScene}
+            onDuplicateScene={handleDuplicateScene}
+            onDeleteScene={handleDeleteScene}
+            onMoveScene={handleMoveScene}
+          />
+        </div>
+
+        {/* Right Inspector Sidebar (Stacks below timeline on phone/tablet) */}
+        <aside
+          aria-label="Düzenleme Paneli"
+          className="w-full lg:w-[360px] xl:w-[392px] shrink-0 border-t lg:border-t-0 lg:border-l border-[#252A34] bg-[#14171E] lg:overflow-y-auto"
+        >
+          {activeTab === 'scene' && selectedScene && (
+            <SceneEditor
+              scene={selectedScene}
+              mediaItems={mediaItems}
+              onChange={handleUpdateScene}
+              onOpenMediaTab={() => setActiveTab('media')}
+            />
+          )}
+
+          {activeTab === 'media' && (
+            <MediaLibrary
+              items={mediaItems}
+              masterAudioId={settings.masterAudioId}
+              activeSceneMediaId={selectedScene?.mediaId}
+              isActiveSceneMediaType={selectedScene?.type === 'media'}
+              onUploadFiles={handleUploadFiles}
+              onAssignMasterAudio={(mediaId) =>
+                setSettings((prev) => ({ ...prev, masterAudioId: mediaId }))
+              }
+              onAssignToActiveScene={handleAssignToActiveScene}
+              onDeleteMedia={handleDeleteMedia}
+            />
+          )}
+
+          {activeTab === 'style' && (
+            <StylePanel
+              settings={settings}
+              audioItems={audioItems}
+              onChange={setSettings}
+            />
+          )}
+        </aside>
+      </main>
+
+      <ExportModal
+        state={exportState}
+        format={settings.format}
+        onCancel={handleCancelExport}
+        onClose={() => setExportState(INITIAL_EXPORT_STATE)}
+        onShareNative={(uri, name) => {
+          reopenNativeVideoShare(uri, name).catch(() => {});
+        }}
+      />
+
+      <UpdateModal
+        state={updateModalState}
+        onClose={() => setUpdateModalState({ status: 'closed' })}
+        onStartUpdate={handleStartUpdate}
+        onOpenPermissionSettings={() => {
+          openInstallPermissionSettings().catch(() => {});
+        }}
+        onRetryInstallAfterPermission={handleRetryInstallAfterPermission}
+        onRetryCheck={handleManualCheckUpdates}
+      />
+    </div>
+  );
+}
