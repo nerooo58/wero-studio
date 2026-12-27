@@ -21,6 +21,7 @@ import { ExportedVideoMeta, SavedProjectRecord, loadExportedVideoRecord } from '
 interface MyVideosModalProps {
   open: boolean;
   onClose: () => void;
+  initialTab?: 'auto' | ModalTab;
   projects: SavedProjectRecord[];
   activeProjectId: string;
   exportedVideos: ExportedVideoMeta[];
@@ -51,6 +52,7 @@ function formatSavedDate(ts: number): string {
 export function MyVideosModal({
   open,
   onClose,
+  initialTab = 'auto',
   projects,
   activeProjectId,
   exportedVideos,
@@ -83,8 +85,12 @@ export function MyVideosModal({
       });
       return;
     }
-    setTab(exportedVideos.length > 0 ? 'exports' : 'projects');
-  }, [open, exportedVideos.length]);
+    if (initialTab === 'projects' || initialTab === 'exports') {
+      setTab(initialTab);
+    } else {
+      setTab(exportedVideos.length > 0 ? 'exports' : 'projects');
+    }
+  }, [open, initialTab, exportedVideos.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -453,10 +459,14 @@ export function MyVideosModal({
                             <span>Projeyi Aç</span>
                           </button>
                         ) : (
-                          <div className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#0D1016]/60 border border-white/[0.06] text-[#93C5FD] text-xs font-semibold inline-flex items-center justify-center gap-1.5">
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Şu An Düzenleniyor</span>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={onClose}
+                            className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#3B82F6]/20 hover:bg-[#3B82F6]/30 border border-[#3B82F6]/40 text-[#93C5FD] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                            <span>Projeye Dön / Aç</span>
+                          </button>
                         )}
 
                         <button

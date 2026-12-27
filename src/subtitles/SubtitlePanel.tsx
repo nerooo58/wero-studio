@@ -12,6 +12,7 @@ import {
   Trash2,
   Type,
   Upload,
+  Waves,
 } from 'lucide-react';
 import { MediaItem } from '../types';
 import { StudioSelect } from '../components/StudioSelect';
@@ -46,6 +47,8 @@ interface SubtitlePanelProps {
   onStyleChange: (next: SubtitleStyle) => void;
   onSeekTo: (timeSec: number) => void;
   onOpenMediaTab: () => void;
+  speechClipCount?: number;
+  onOpenLyricsEditor?: () => void;
 }
 
 type ImportMode = 'ai' | 'srt' | 'text';
@@ -149,6 +152,8 @@ export function SubtitlePanel({
   onStyleChange,
   onSeekTo,
   onOpenMediaTab,
+  speechClipCount = 0,
+  onOpenLyricsEditor,
 }: SubtitlePanelProps) {
   const [importMode, setImportMode] = useState<ImportMode>('text');
   const [openSection, setOpenSection] = useState<AccordionKey | null>(null);
@@ -326,8 +331,36 @@ export function SubtitlePanel({
   const positionLabel =
     style.positionY === 'top' ? 'Üst' : style.positionY === 'center' ? 'Orta' : 'Alt';
 
+  const totalWordsCount = useMemo(
+    () => segments.reduce((sum, seg) => sum + seg.words.length, 0),
+    [segments]
+  );
+
   return (
     <div className="p-4 space-y-3">
+      {/* Launch Full-Screen Lyrics & Subtitle Editor */}
+      {onOpenLyricsEditor && (
+        <button
+          type="button"
+          onClick={onOpenLyricsEditor}
+          className="w-full rounded-2xl border border-[#3B82F6]/45 bg-[#162238] hover:bg-[#1C2C49] p-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-10 h-10 rounded-xl bg-[#3B82F6] flex items-center justify-center shrink-0 shadow-[0_2px_10px_rgba(59,130,246,0.35)]">
+              <Waves className="w-5 h-5 text-white" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-[#F4F6FA] truncate">
+                Söz & Altyazı Editörünü Aç
+              </div>
+              <div className="text-[11px] text-[#93C5FD] truncate">
+                Dalga formu, Groq Whisper, Dokun-Senkron • {speechClipCount} parça, {totalWordsCount} kelime
+              </div>
+            </div>
+          </div>
+        </button>
+      )}
+
       {/* Primary Toggle + Global Sync Offset */}
       <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3.5">
         <div className="flex items-center justify-between gap-3">

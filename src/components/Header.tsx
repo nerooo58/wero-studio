@@ -1,5 +1,6 @@
 import { Download, Film, RefreshCw } from 'lucide-react';
 import { VideoFormat } from '../types';
+import weroLogo from '../assets/images/wero_studio_logo_1798405642834.jpg';
 
 export type InspectorTab = 'scene' | 'media' | 'subtitles' | 'style';
 
@@ -36,12 +37,12 @@ export function Header({
         onClick={onBrandClick}
         className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded-lg"
       >
-        <span
-          aria-hidden="true"
-          className="w-7 h-7 rounded-lg bg-[#3B82F6] inline-flex items-center justify-center text-white font-display font-extrabold text-sm shadow-[0_2px_10px_rgba(59,130,246,0.35)] shrink-0"
-        >
-          W
-        </span>
+        <img
+          src={weroLogo}
+          alt="Wero Studio"
+          referrerPolicy="no-referrer"
+          className="w-8 h-8 rounded-xl object-cover border border-white/[0.12] shadow-[0_2px_10px_rgba(59,130,246,0.28)] shrink-0"
+        />
         <span className="font-display text-base font-bold tracking-tight text-[#F4F6FA] hidden sm:inline">
           Wero Studio
         </span>

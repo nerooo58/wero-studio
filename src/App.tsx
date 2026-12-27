@@ -7,13 +7,19 @@ import {
   Scene,
   SceneType,
 } from './types';
-import { createId, createInitialScenes, createSceneByType, THEME_PALETTES } from './presets';
+import { createId, createSceneByType, THEME_PALETTES } from './presets';
 import { buildSceneTimings, getTotalDuration, resolveSceneAtTime } from './engine/timeline';
 import { renderFrame } from './engine/renderer';
 import { audioEngine } from './engine/audioEngine';
 import { exportVideoRealTime } from './engine/exporter';
 import { reopenNativeVideoShare, saveAndShareExportedVideo } from './engine/nativeExport';
 import { MediaAssetEntry } from './scenes/common';
+import {
+  clearDeletedMediaFromScene,
+  getActiveMediaPlaybackMap,
+  getResolvedMediaSlots,
+  updateMediaSlot,
+} from './scenes/mediaSlots';
 import { Header, InspectorTab } from './components/Header';
 import { PreviewPlayer } from './components/PreviewPlayer';
 import { Timeline } from './components/Timeline';
@@ -24,7 +30,19 @@ import { ExportModal } from './components/ExportModal';
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
 import { MyVideosModal } from './components/MyVideosModal';
 import { SubtitlePanel } from './subtitles/SubtitlePanel';
-import { DEFAULT_SUBTITLE_STYLE, SubtitleSegment, SubtitleStyle } from './subtitles/types';
+import { LyricsSubtitleEditorModal } from './subtitles/LyricsSubtitleEditorModal';
+import {
+  clearCachedAudioBuffer,
+  decodeMediaToAudioBuffer,
+  getAllCachedAudioBuffers,
+  getCachedAudioBuffer,
+} from './subtitles/audioAnalysis';
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  SpeechClip,
+  SubtitleSegment,
+  SubtitleStyle,
+} from './subtitles/types';
 import {
   ExportedVideoMeta,
   SavedProjectRecord,
@@ -90,6 +108,8 @@ function createDefaultSettings(): ProjectSettings {
     masterAudioId: undefined,
     masterAudioVolume: 1,
     masterAudioMuted: false,
+    exportResolution: '1080p',
+    exportFps: 30,
   };
 }
 
@@ -98,19 +118,23 @@ export default function App() {
   const [projectName, setProjectName] = useState<string>('Projem 1');
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
   const [exportedVideos, setExportedVideos] = useState<ExportedVideoMeta[]>([]);
-  const [myVideosOpen, setMyVideosOpen] = useState(false);
+  const [myVideosOpen, setMyVideosOpen] = useState(true);
+  const [myVideosInitialTab, setMyVideosInitialTab] = useState<'auto' | 'exports' | 'projects'>('projects');
 
-  const [scenes, setScenes] = useState<Scene[]>(() => createInitialScenes());
-  const [selectedSceneId, setSelectedSceneId] = useState<string>(() => '');
+  const [scenes, setScenes] = useState<Scene[]>([]);
+  const [selectedSceneId, setSelectedSceneId] = useState<string>('');
   const [settings, setSettings] = useState<ProjectSettings>(createDefaultSettings);
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleSegment[]>([]);
   const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(DEFAULT_SUBTITLE_STYLE);
+  const [speechClips, setSpeechClips] = useState<SpeechClip[]>([]);
+  const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
+  const [bufferSyncVersion, setBufferSyncVersion] = useState(0);
   const [activeTab, setActiveTab] = useState<InspectorTab>('scene');
   const [mobileTab, setMobileTab] = useState<'timeline' | 'scene' | 'media' | 'subtitles' | 'style'>('timeline');
   const [templateModal, setTemplateModal] = useState<TemplatePickerModalMode>({ open: false });
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0.8);
+  const [currentTime, setCurrentTime] = useState(0);
   const [mediaVersion, setMediaVersion] = useState(0);
   const [exportState, setExportState] = useState<ExportState>(INITIAL_EXPORT_STATE);
   const [updateModalState, setUpdateModalState] = useState<UpdateModalState>({ status: 'closed' });
@@ -119,7 +143,7 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const masterAudioRef = useRef<HTMLAudioElement | null>(null);
   const mediaMapRef = useRef<Map<string, MediaAssetEntry>>(new Map());
-  const playTimeRef = useRef<number>(0.8);
+  const playTimeRef = useRef<number>(0);
   const isPlayingRef = useRef<boolean>(false);
   const lastFramePerfRef = useRef<number>(0);
   const exportAbortRef = useRef<AbortController | null>(null);
@@ -159,12 +183,18 @@ export default function App() {
   );
 
   const hasAnyAudio = useMemo(() => {
+    if (speechClips.some((c) => !c.muted && c.volume > 0)) return true;
     if (masterAudioItem) return true;
     return scenes.some((s) => {
-      if (s.type !== 'media' || s.muteVideo || !s.mediaId) return false;
-      return mediaItems.some((m) => m.id === s.mediaId && m.kind === 'video');
+      if (s.type !== 'media') return false;
+      const playbackMap = getActiveMediaPlaybackMap(s);
+      for (const [mediaId, directive] of playbackMap.entries()) {
+        if (directive.muteVideo) continue;
+        if (mediaItems.some((m) => m.id === mediaId && m.kind === 'video')) return true;
+      }
+      return false;
     });
-  }, [masterAudioItem, scenes, mediaItems]);
+  }, [speechClips, masterAudioItem, scenes, mediaItems]);
 
   const latestRef = useRef({
     activeProjectId,
@@ -177,6 +207,8 @@ export default function App() {
     hasAnyAudio,
     subtitles,
     subtitleStyle,
+    speechClips,
+    mediaItems,
   });
   latestRef.current = {
     activeProjectId,
@@ -189,6 +221,8 @@ export default function App() {
     hasAnyAudio,
     subtitles,
     subtitleStyle,
+    speechClips,
+    mediaItems,
   };
 
   // Sync playTimeRef when state changes externally
@@ -236,15 +270,18 @@ export default function App() {
   const syncVideosForTime = useCallback((time: number, playing: boolean) => {
     const { timings: tList } = latestRef.current;
     const active = resolveSceneAtTime(tList, time);
-    const activeVideoId =
-      active && active.current.scene.type === 'media' ? active.current.scene.mediaId : undefined;
+    const activePlaybackMap =
+      active && active.current.scene.type === 'media'
+        ? getActiveMediaPlaybackMap(active.current.scene)
+        : null;
 
     mediaMapRef.current.forEach((entry, id) => {
       if (entry.kind !== 'video' || !(entry.element instanceof HTMLVideoElement)) return;
       const video = entry.element;
+      const directive = activePlaybackMap?.get(id);
 
-      if (id === activeVideoId && active && active.current.scene.type === 'media') {
-        const offset = active.current.scene.mediaStartOffset || 0;
+      if (directive && active) {
+        const offset = directive.startOffset || 0;
         const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
         const rawTarget = Math.max(0, offset + active.localTime);
         const target = maxDur ? Math.min(maxDur - 0.05, rawTarget) : rawTarget;
@@ -260,7 +297,7 @@ export default function App() {
 
         if (playing) {
           audioEngine.attachVideoElement(video);
-          audioEngine.setVideoAudioGain(video, active.current.scene.muteVideo ? 0 : 1);
+          audioEngine.setVideoAudioGain(video, directive.muteVideo ? 0 : 1);
           if (video.paused && (!maxDur || rawTarget < maxDur)) {
             video.play().catch(() => {});
           }
@@ -313,9 +350,30 @@ export default function App() {
     }
   }, [masterAudioItem]);
 
-  // Live playback rAF loop
+  // Pre-decode AudioBuffers for any saved speech clips on reload/project switch
+  useEffect(() => {
+    if (speechClips.length === 0 || mediaItems.length === 0) return;
+    let cancelled = false;
+    const needed = Array.from(new Set(speechClips.map((c) => c.mediaId)));
+    for (const mid of needed) {
+      if (getCachedAudioBuffer(mid)) continue;
+      const item = mediaItems.find((m) => m.id === mid);
+      if (!item) continue;
+      decodeMediaToAudioBuffer(item.id, item.url)
+        .then(() => {
+          if (!cancelled) setBufferSyncVersion((v) => v + 1);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [speechClips, mediaItems]);
+
+  // Live playback rAF loop (supports multi-clip speech scheduling + legacy master audio)
   useEffect(() => {
     if (!isPlaying) {
+      audioEngine.stopSpeechClips();
       if (masterAudioRef.current && !masterAudioRef.current.paused) {
         masterAudioRef.current.pause();
       }
@@ -328,8 +386,21 @@ export default function App() {
 
     const startAudio = async () => {
       await audioEngine.resume();
+      const activeClips = latestRef.current.speechClips;
       const audioEl = masterAudioRef.current;
-      if (audioEl && masterAudioItem) {
+
+      if (activeClips.length > 0) {
+        if (audioEl && !audioEl.paused) {
+          audioEl.pause();
+        }
+        audioEngine.setMasterVolume(settings.masterAudioVolume, settings.masterAudioMuted);
+        audioEngine.scheduleSpeechClips(
+          activeClips,
+          getAllCachedAudioBuffers(),
+          playTimeRef.current
+        );
+      } else if (audioEl && masterAudioItem) {
+        audioEngine.stopSpeechClips();
         audioEngine.attachMasterAudio(audioEl);
         audioEngine.setMasterVolume(settings.masterAudioVolume, settings.masterAudioMuted);
         if (Math.abs(audioEl.currentTime - playTimeRef.current) > 0.2) {
@@ -368,12 +439,25 @@ export default function App() {
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, masterAudioItem, settings.masterAudioVolume, settings.masterAudioMuted, drawAtTime, syncVideosForTime]);
+    return () => {
+      cancelAnimationFrame(rafId);
+      audioEngine.stopSpeechClips();
+    };
+  }, [
+    isPlaying,
+    masterAudioItem,
+    speechClips,
+    bufferSyncVersion,
+    settings.masterAudioVolume,
+    settings.masterAudioMuted,
+    drawAtTime,
+    syncVideosForTime,
+  ]);
 
-  // Spacebar shortcut for play/pause
+  // Spacebar shortcut for play/pause (disabled while full-screen lyrics editor handles Space/Tap-Sync)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (lyricsEditorOpen) return;
       if (e.code !== 'Space') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
@@ -389,7 +473,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exportState.status]);
+  }, [exportState.status, lyricsEditorOpen]);
 
   // Clean up object URLs on unmount
   useEffect(() => {
@@ -411,10 +495,17 @@ export default function App() {
       playTimeRef.current = clamped;
       setCurrentTime(clamped);
 
-      const audioEl = masterAudioRef.current;
-      if (audioEl && masterAudioItem) {
-        const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : null;
-        audioEl.currentTime = dur ? Math.min(dur - 0.05, clamped) : clamped;
+      const activeClips = latestRef.current.speechClips;
+      if (activeClips.length > 0) {
+        if (isPlayingRef.current) {
+          audioEngine.scheduleSpeechClips(activeClips, getAllCachedAudioBuffers(), clamped);
+        }
+      } else {
+        const audioEl = masterAudioRef.current;
+        if (audioEl && masterAudioItem) {
+          const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : null;
+          audioEl.currentTime = dur ? Math.min(dur - 0.05, clamped) : clamped;
+        }
       }
 
       syncVideosForTime(clamped, isPlayingRef.current);
@@ -728,6 +819,7 @@ export default function App() {
         setSettings(chosen.settings || createDefaultSettings());
         setSubtitles(chosen.subtitles || []);
         setSubtitleStyle(chosen.subtitleStyle || DEFAULT_SUBTITLE_STYLE);
+        setSpeechClips(chosen.speechClips || []);
         setSelectedSceneId(chosen.selectedSceneId || chosen.scenes[0]?.id || '');
 
         const initialSeek =
@@ -744,6 +836,7 @@ export default function App() {
           settings: latestRef.current.settings,
           subtitles: latestRef.current.subtitles,
           subtitleStyle: latestRef.current.subtitleStyle,
+          speechClips: latestRef.current.speechClips,
           selectedSceneId: latestRef.current.selectedSceneId,
           createdAt: projectCreatedAtRef.current,
           updatedAt: Date.now(),
@@ -751,6 +844,11 @@ export default function App() {
         await saveProjectRecord(firstRecord);
         await persistActiveProjectId(firstId);
         if (active) setSavedProjects([firstRecord]);
+      }
+
+      if (active) {
+        setMyVideosInitialTab('projects');
+        setMyVideosOpen(true);
       }
 
       isStorageHydratedRef.current = true;
@@ -772,6 +870,7 @@ export default function App() {
       settings: snap.settings,
       subtitles: snap.subtitles,
       subtitleStyle: snap.subtitleStyle,
+      speechClips: snap.speechClips,
       selectedSceneId: snap.selectedSceneId,
       createdAt: projectCreatedAtRef.current,
       updatedAt: Date.now(),
@@ -783,7 +882,7 @@ export default function App() {
     });
   }, []);
 
-  // Auto-save active project whenever scenes, settings, subtitles, or name changes
+  // Auto-save active project whenever scenes, settings, subtitles, speech clips, or name changes
   useEffect(() => {
     if (!isStorageHydratedRef.current) return;
     if (saveTimerRef.current !== null) {
@@ -807,6 +906,7 @@ export default function App() {
     settings,
     subtitles,
     subtitleStyle,
+    speechClips,
     effectiveSelectedId,
     flushCurrentProjectSave,
   ]);
@@ -831,8 +931,9 @@ export default function App() {
 
   // Real local media upload with ObjectURL + permanent IndexedDB Blob save (zero alteration)
   const handleUploadFiles = useCallback(
-    (files: FileList | File[]) => {
+    (files: FileList | File[]): MediaItem[] => {
       const list = Array.from(files);
+      const addedItems: MediaItem[] = [];
       let firstAudioId: string | undefined;
 
       list.forEach((file) => {
@@ -849,6 +950,8 @@ export default function App() {
           url,
           size: file.size,
         };
+
+        addedItems.push(item);
 
         if (kind === 'audio' && !firstAudioId) {
           firstAudioId = id;
@@ -873,9 +976,28 @@ export default function App() {
           prev.masterAudioId ? prev : { ...prev, masterAudioId: firstAudioId }
         );
       }
+
+      return addedItems;
     },
     [hydrateMediaElement]
   );
+
+  const handleUploadAudioFilesAsync = useCallback(
+    async (files: FileList): Promise<MediaItem[]> => handleUploadFiles(files),
+    [handleUploadFiles]
+  );
+
+  const handleExtendLastSceneTo = useCallback((targetTotalSec: number) => {
+    setScenes((prev) => {
+      if (prev.length === 0) return prev;
+      const beforeLast = getTotalDuration(prev.slice(0, -1));
+      const last = prev[prev.length - 1];
+      const neededLastDur = Math.max(last.duration, Math.ceil(targetTotalSec - beforeLast));
+      const next = [...prev];
+      next[next.length - 1] = { ...last, duration: neededLastDur };
+      return next;
+    });
+  }, []);
 
   const handleDeleteMedia = useCallback((mediaId: string) => {
     setMediaItems((prev) => {
@@ -891,13 +1013,21 @@ export default function App() {
       cached.element.pause();
     }
     mediaMapRef.current.delete(mediaId);
+    clearCachedAudioBuffer(mediaId);
     deleteMediaRecord(mediaId);
 
     setSettings((prev) =>
       prev.masterAudioId === mediaId ? { ...prev, masterAudioId: undefined } : prev
     );
+    setSpeechClips((prev) => prev.filter((c) => c.mediaId !== mediaId));
     setScenes((prev) =>
-      prev.map((s) => (s.mediaId === mediaId ? { ...s, mediaId: undefined } : s))
+      prev.map((s) =>
+        s.type === 'media'
+          ? clearDeletedMediaFromScene(s, mediaId)
+          : s.mediaId === mediaId
+            ? { ...s, mediaId: undefined }
+            : s
+      )
     );
     setMediaVersion((v) => v + 1);
   }, []);
@@ -908,7 +1038,10 @@ export default function App() {
       if (!item || item.kind === 'audio') return;
 
       if (selectedScene && selectedScene.type === 'media') {
-        handleUpdateScene({ ...selectedScene, mediaId });
+        const resolved = getResolvedMediaSlots(selectedScene);
+        const firstEmptyIdx = resolved.findIndex((sl) => !sl.mediaId);
+        const targetIdx = firstEmptyIdx >= 0 ? firstEmptyIdx : 0;
+        handleUpdateScene(updateMediaSlot(selectedScene, targetIdx, { mediaId }));
         setActiveTab('scene');
         setMobileTab('scene');
       } else {
@@ -971,6 +1104,8 @@ export default function App() {
         hasAnyAudio,
         subtitles,
         subtitleStyle,
+        speechClips,
+        mediaItems,
         signal: abortController.signal,
         onProgress: (info) => {
           setExportState((prev) => ({
@@ -1067,6 +1202,8 @@ export default function App() {
     hasAnyAudio,
     subtitles,
     subtitleStyle,
+    speechClips,
+    mediaItems,
     scenes,
     projectName,
     activeProjectId,
@@ -1083,6 +1220,7 @@ export default function App() {
       setSettings(proj.settings);
       setSubtitles(proj.subtitles || []);
       setSubtitleStyle(proj.subtitleStyle || DEFAULT_SUBTITLE_STYLE);
+      setSpeechClips(proj.speechClips || []);
       setSelectedSceneId(proj.selectedSceneId || proj.scenes[0]?.id || '');
       persistActiveProjectId(proj.id);
 
@@ -1113,10 +1251,11 @@ export default function App() {
     const newProj: SavedProjectRecord = {
       id: createId('proj'),
       name: `Projem ${nextNum}`,
-      scenes: createInitialScenes(),
+      scenes: [],
       settings: createDefaultSettings(),
       subtitles: [],
       subtitleStyle: DEFAULT_SUBTITLE_STYLE,
+      speechClips: [],
       selectedSceneId: '',
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -1170,7 +1309,7 @@ export default function App() {
         const fallback: SavedProjectRecord = {
           id: createId('proj'),
           name: 'Projem 1',
-          scenes: createInitialScenes(),
+          scenes: [],
           settings: createDefaultSettings(),
           subtitles: [],
           subtitleStyle: DEFAULT_SUBTITLE_STYLE,
@@ -1353,7 +1492,10 @@ export default function App() {
         canExport={hasScenes && totalDuration > 0}
         onCheckUpdates={handleManualCheckUpdates}
         hasUpdateBadge={hasUpdateBadge}
-        onOpenMyVideos={() => setMyVideosOpen(true)}
+        onOpenMyVideos={() => {
+          setMyVideosInitialTab('auto');
+          setMyVideosOpen(true);
+        }}
         savedVideoCount={exportedVideos.length}
         onBrandClick={() => handleHeaderTabChange('scene')}
       />
@@ -1490,6 +1632,8 @@ export default function App() {
               mediaItems={mediaItems}
               masterAudioId={settings.masterAudioId}
               totalDuration={totalDuration}
+              speechClipCount={speechClips.length}
+              onOpenLyricsEditor={() => setLyricsEditorOpen(true)}
               onSegmentsChange={setSubtitles}
               onStyleChange={setSubtitleStyle}
               onSeekTo={handleSeek}
@@ -1583,6 +1727,8 @@ export default function App() {
                 mediaItems={mediaItems}
                 masterAudioId={settings.masterAudioId}
                 totalDuration={totalDuration}
+                speechClipCount={speechClips.length}
+                onOpenLyricsEditor={() => setLyricsEditorOpen(true)}
                 onSegmentsChange={setSubtitles}
                 onStyleChange={setSubtitleStyle}
                 onSeekTo={handleSeek}
@@ -1611,6 +1757,8 @@ export default function App() {
       <ExportModal
         state={exportState}
         format={settings.format}
+        resolution={settings.exportResolution ?? '1080p'}
+        fps={settings.exportFps ?? 30}
         onCancel={handleCancelExport}
         onClose={() => setExportState(INITIAL_EXPORT_STATE)}
         onShareNative={(uri, name) => {
@@ -1621,6 +1769,7 @@ export default function App() {
       <MyVideosModal
         open={myVideosOpen}
         onClose={() => setMyVideosOpen(false)}
+        initialTab={myVideosInitialTab}
         projects={savedProjects}
         activeProjectId={activeProjectId}
         exportedVideos={exportedVideos}
@@ -1642,6 +1791,29 @@ export default function App() {
         }}
         onRetryInstallAfterPermission={handleRetryInstallAfterPermission}
         onRetryCheck={handleManualCheckUpdates}
+      />
+
+      <LyricsSubtitleEditorModal
+        open={lyricsEditorOpen}
+        onClose={() => setLyricsEditorOpen(false)}
+        timings={timings}
+        settings={settings}
+        totalDuration={totalDuration}
+        mediaItems={mediaItems}
+        mediaMapRef={mediaMapRef}
+        subtitles={subtitles}
+        subtitleStyle={subtitleStyle}
+        speechClips={speechClips}
+        currentTime={currentTime}
+        isPlaying={isPlaying}
+        onTogglePlay={handleTogglePlay}
+        onSeek={handleSeek}
+        onSubtitlesChange={setSubtitles}
+        onSubtitleStyleChange={setSubtitleStyle}
+        onSpeechClipsChange={setSpeechClips}
+        onUploadAudioFiles={handleUploadAudioFilesAsync}
+        onExtendLastSceneTo={handleExtendLastSceneTo}
+        onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
       />
     </div>
   );

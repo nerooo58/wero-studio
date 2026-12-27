@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { GITHUB_RELEASES_URL } from './config';
 import { InstalledVersionInfo, RemoteReleaseManifest } from './updaterService';
+import weroLogo from '../assets/images/wero_studio_logo_1798405642834.jpg';
 
 export type UpdateModalState =
   | { status: 'closed' }
@@ -66,28 +67,36 @@ export function UpdateModal({
     >
       <div className="w-full max-w-md rounded-2xl bg-[#11141B] border border-white/[0.1] p-6 shadow-[0_32px_88px_rgba(0,0,0,0.75)]">
         <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 id="update-modal-title" className="text-lg font-bold text-[#F4F6FA]">
-              {state.status === 'checking' && 'Güncelleme Denetleniyor'}
-              {state.status === 'upToDate' && 'Wero Studio Güncel'}
-              {state.status === 'available' && `Yeni sürüm: v${state.remote.version}`}
-              {state.status === 'downloading' && `İndiriliyor: v${state.remote.version}`}
-              {state.status === 'needsPermission' && 'Kurulum İzni Gerekli'}
-              {state.status === 'launched' && 'Kurulum Başlatıldı'}
-              {state.status === 'error' && 'Güncelleme Hatası'}
-            </h2>
-            <p className="mt-1 text-xs font-mono tabular-nums text-[#8792A8]">
-              {state.status === 'available' &&
-                `v${state.current.version} (${state.current.versionCode}) → v${state.remote.version} (${state.remote.versionCode})`}
-              {state.status === 'upToDate' &&
-                `Sürüm v${state.current.version} (${state.current.versionCode})`}
-              {(state.status === 'checking' || state.status === 'error') &&
-                `Mevcut sürüm: v${__APP_VERSION__} (${__APP_VERSION_CODE__})`}
-              {(state.status === 'downloading' ||
-                state.status === 'needsPermission' ||
-                state.status === 'launched') &&
-                `v${state.remote.version} · SHA-256 doğrulamalı`}
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src={weroLogo}
+              alt="Wero Studio"
+              referrerPolicy="no-referrer"
+              className="w-10 h-10 rounded-xl object-cover border border-white/[0.12] shadow-[0_2px_10px_rgba(59,130,246,0.25)] shrink-0"
+            />
+            <div className="min-w-0">
+              <h2 id="update-modal-title" className="text-lg font-bold text-[#F4F6FA] truncate">
+                {state.status === 'checking' && 'Güncelleme Denetleniyor'}
+                {state.status === 'upToDate' && 'Wero Studio Güncel'}
+                {state.status === 'available' && `Yeni sürüm: v${state.remote.version}`}
+                {state.status === 'downloading' && `İndiriliyor: v${state.remote.version}`}
+                {state.status === 'needsPermission' && 'Kurulum İzni Gerekli'}
+                {state.status === 'launched' && 'Kurulum Başlatıldı'}
+                {state.status === 'error' && 'Güncelleme Hatası'}
+              </h2>
+              <p className="mt-1 text-xs font-mono tabular-nums text-[#8792A8]">
+                {state.status === 'available' &&
+                  `v${state.current.version} (${state.current.versionCode}) → v${state.remote.version} (${state.remote.versionCode})`}
+                {state.status === 'upToDate' &&
+                  `Sürüm v${state.current.version} (${state.current.versionCode})`}
+                {(state.status === 'checking' || state.status === 'error') &&
+                  `Mevcut sürüm: v${__APP_VERSION__} (${__APP_VERSION_CODE__})`}
+                {(state.status === 'downloading' ||
+                  state.status === 'needsPermission' ||
+                  state.status === 'launched') &&
+                  `v${state.remote.version} · SHA-256 doğrulamalı`}
+              </p>
+            </div>
           </div>
 
           {!isBusy && (

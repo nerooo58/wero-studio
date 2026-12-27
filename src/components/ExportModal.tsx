@@ -1,10 +1,18 @@
 import { AlertCircle, CheckCircle2, Download, Share2, X } from 'lucide-react';
-import { ExportState, VideoFormat, getResolution } from '../types';
+import {
+  ExportFps,
+  ExportResolution,
+  ExportState,
+  VideoFormat,
+  getExportOutputResolution,
+} from '../types';
 import { formatTime } from '../engine/easing';
 
 interface ExportModalProps {
   state: ExportState;
   format: VideoFormat;
+  resolution?: ExportResolution;
+  fps?: ExportFps;
   onCancel: () => void;
   onClose: () => void;
   onShareNative?: (nativeUri: string, fileName: string) => void;
@@ -13,13 +21,15 @@ interface ExportModalProps {
 export function ExportModal({
   state,
   format,
+  resolution = '1080p',
+  fps = 30,
   onCancel,
   onClose,
   onShareNative,
 }: ExportModalProps) {
   if (state.status === 'idle') return null;
 
-  const { width, height } = getResolution(format);
+  const { width, height } = getExportOutputResolution(format, resolution);
   const extLabel = state.fileExtension ? state.fileExtension.toUpperCase() : 'MP4 / WebM';
   const isNativeSaved = Boolean(state.nativeUri);
 
@@ -39,7 +49,7 @@ export function ExportModal({
               {state.status === 'error' && 'Dışa Aktarma Durduruldu'}
             </h2>
             <p className="mt-1 text-xs font-mono tabular-nums text-[#8792A8]">
-              {width}×{height} · 30 FPS · {extLabel} · {formatTime(state.totalDuration)}
+              {width}×{height} · {fps} FPS · {extLabel} · {formatTime(state.totalDuration)}
             </p>
           </div>
           {state.status !== 'recording' && (

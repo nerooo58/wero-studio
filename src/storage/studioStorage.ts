@@ -1,4 +1,4 @@
-import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
+import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 import { MediaKind, ProjectSettings, Scene, VideoFormat } from '../types';
 
 const DB_NAME = 'wero_studio_db';
@@ -18,6 +18,7 @@ export interface SavedProjectRecord {
   settings: ProjectSettings;
   subtitles: SubtitleSegment[];
   subtitleStyle: SubtitleStyle;
+  speechClips?: SpeechClip[];
   selectedSceneId: string;
   createdAt: number;
   updatedAt: number;

@@ -13,6 +13,23 @@ export interface SubtitleSegment {
   startSec: number;
   endSec: number;
   words: SubtitleWord[];
+  clipId?: string;
+}
+
+export interface SpeechClip {
+  id: string;
+  mediaId: string;
+  name: string;
+  /** Video timeline start timestamp (seconds) where this speech clip plays */
+  timelineStartSec: number;
+  /** Trim offset inside the source audio file (seconds) */
+  sourceStartSec: number;
+  /** Duration of this speech clip (seconds) */
+  durationSec: number;
+  /** Full duration of the source audio file (seconds) */
+  sourceDurationSec: number;
+  volume: number;
+  muted: boolean;
 }
 
 export interface SubtitleStyle {

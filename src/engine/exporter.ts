@@ -1,9 +1,18 @@
-import { ProjectSettings, SceneTiming, getResolution } from '../types';
+import {
+  MediaItem,
+  ProjectSettings,
+  SceneTiming,
+  getExportOutputResolution,
+  getExportVideoBitrate,
+  getResolution,
+} from '../types';
 import { MediaAssetEntry } from '../scenes/common';
+import { getActiveMediaPlaybackMap } from '../scenes/mediaSlots';
 import { audioEngine } from './audioEngine';
 import { renderFrame } from './renderer';
 import { resolveSceneAtTime } from './timeline';
-import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
+import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
+import { decodeMediaToAudioBuffer, getAllCachedAudioBuffers } from '../subtitles/audioAnalysis';
 
 export interface SupportedMimeInfo {
   mimeType: string;
@@ -39,6 +48,8 @@ export interface ExportJobOptions {
   signal: AbortSignal;
   subtitles?: SubtitleSegment[];
   subtitleStyle?: SubtitleStyle;
+  speechClips?: SpeechClip[];
+  mediaItems?: MediaItem[];
 }
 
 export interface ExportJobResult {
@@ -61,6 +72,8 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
     signal,
     subtitles,
     subtitleStyle,
+    speechClips,
+    mediaItems,
   } = options;
 
   const mimeInfo = pickSupportedMimeType();
@@ -68,19 +81,64 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
     throw new Error('Bu tarayıcı video kaydı (MediaRecorder) özelliğini desteklemiyor.');
   }
 
-  const { width, height } = getResolution(settings.format);
+  const exportResolution = settings.exportResolution ?? '1080p';
+  const exportFps = settings.exportFps ?? 30;
+  const logicalRes = getResolution(settings.format);
+  const outputRes = getExportOutputResolution(settings.format, exportResolution);
+  const scaleX = outputRes.width / logicalRes.width;
+  const scaleY = outputRes.height / logicalRes.height;
+
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = outputRes.width;
+  canvas.height = outputRes.height;
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) {
     throw new Error('Canvas 2D bağlamı oluşturulamadı.');
   }
 
+  const paintScaledFrame = (timeSec: number) => {
+    ctx.save();
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    renderFrame({
+      ctx,
+      timings,
+      settings,
+      time: timeSec,
+      mediaMap,
+      frequencyData: audioEngine.getFrequencyData(),
+      hasAudioSource: hasAnyAudio,
+      isPlaying: true,
+      subtitles,
+      subtitleStyle,
+    });
+    ctx.restore();
+  };
+
   await audioEngine.resume();
 
-  // Connect master audio and video elements for export audio mixing
-  if (masterAudioEl) {
+  const useSpeechClips = Array.isArray(speechClips) && speechClips.length > 0;
+
+  if (useSpeechClips && speechClips) {
+    audioEngine.setMasterVolume(settings.masterAudioVolume, settings.masterAudioMuted);
+    if (masterAudioEl) {
+      masterAudioEl.pause();
+    }
+    const itemsList = mediaItems || [];
+    const neededMediaIds = Array.from(new Set(speechClips.map((c) => c.mediaId)));
+    for (const mid of neededMediaIds) {
+      const m = itemsList.find((it) => it.id === mid);
+      if (m) {
+        try {
+          await decodeMediaToAudioBuffer(m.id, m.url);
+        } catch {
+          // Skip undecodable clip gracefully
+        }
+      }
+    }
+  } else if (masterAudioEl) {
+    // Legacy single master audio path untouched
     audioEngine.attachMasterAudio(masterAudioEl);
     audioEngine.setMasterVolume(settings.masterAudioVolume, settings.masterAudioMuted);
     masterAudioEl.currentTime = 0;
@@ -105,21 +163,10 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
     }
   }
 
-  // Paint initial frame
-  renderFrame({
-    ctx,
-    timings,
-    settings,
-    time: 0,
-    mediaMap,
-    frequencyData: audioEngine.getFrequencyData(),
-    hasAudioSource: hasAnyAudio,
-    isPlaying: true,
-    subtitles,
-    subtitleStyle,
-  });
+  // Paint initial frame at target output resolution
+  paintScaledFrame(0);
 
-  const videoStream = canvas.captureStream(30);
+  const videoStream = canvas.captureStream(exportFps);
   const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
   if (hasAnyAudio) {
@@ -130,7 +177,7 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
   const combinedStream = new MediaStream(tracks);
 
   const recorderOpts: MediaRecorderOptions = {
-    videoBitsPerSecond: settings.format === '16:9' ? 8_000_000 : 6_500_000,
+    videoBitsPerSecond: getExportVideoBitrate(exportResolution, exportFps),
     audioBitsPerSecond: 128_000,
   };
   if (mimeInfo.mimeType) {
@@ -158,6 +205,7 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
 
     const cleanup = () => {
       cancelAnimationFrame(rafId);
+      audioEngine.stopSpeechClips();
       if (masterAudioEl) {
         masterAudioEl.pause();
       }
@@ -213,15 +261,15 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
         url,
         mimeType: actualMime,
         extension: ext,
-        fileName: `kodla-video-${formatSlug}-${stamp}.${ext}`,
+        fileName: `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.${ext}`,
       });
     };
 
     recorder.start(250);
     const startPerf = performance.now();
 
-    if (masterAudioEl && !settings.masterAudioMuted && settings.masterAudioVolume > 0) {
-      masterAudioEl.play().catch(() => {});
+    if (useSpeechClips && speechClips) {
+      audioEngine.scheduleSpeechClips(speechClips, getAllCachedAudioBuffers(), 0);
     } else if (masterAudioEl) {
       masterAudioEl.play().catch(() => {});
     }
@@ -236,15 +284,13 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
       // Sync active video clip playback and unmuted audio
       const active = resolveSceneAtTime(timings, clampedTime);
       activeVideoIds.clear();
-      if (active && active.current.scene.type === 'media' && active.current.scene.mediaId) {
-        const mediaId = active.current.scene.mediaId;
-        const v = videoElements.get(mediaId);
-        if (v) {
+      if (active && active.current.scene.type === 'media') {
+        const playbackMap = getActiveMediaPlaybackMap(active.current.scene);
+        playbackMap.forEach((directive, mediaId) => {
+          const v = videoElements.get(mediaId);
+          if (!v) return;
           activeVideoIds.add(mediaId);
-          const targetTime = Math.max(
-            0,
-            (active.current.scene.mediaStartOffset || 0) + active.localTime
-          );
+          const targetTime = Math.max(0, (directive.startOffset || 0) + active.localTime);
           const maxDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : null;
           const wrappedTarget = maxDur ? Math.min(maxDur - 0.05, targetTime) : targetTime;
           if (Math.abs(v.currentTime - wrappedTarget) > 0.25 && (!maxDur || targetTime < maxDur)) {
@@ -257,8 +303,8 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
           if (v.paused && (!maxDur || targetTime < maxDur)) {
             v.play().catch(() => {});
           }
-          audioEngine.setVideoAudioGain(v, active.current.scene.muteVideo ? 0 : 1);
-        }
+          audioEngine.setVideoAudioGain(v, directive.muteVideo ? 0 : 1);
+        });
       }
 
       videoElements.forEach((v, id) => {
@@ -268,18 +314,7 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
         }
       });
 
-      renderFrame({
-        ctx,
-        timings,
-        settings,
-        time: clampedTime,
-        mediaMap,
-        frequencyData: audioEngine.getFrequencyData(),
-        hasAudioSource: hasAnyAudio,
-        isPlaying: true,
-        subtitles,
-        subtitleStyle,
-      });
+      paintScaledFrame(clampedTime);
 
       const pct = totalDuration > 0 ? Math.min(100, (clampedTime / totalDuration) * 100) : 100;
       onProgress({

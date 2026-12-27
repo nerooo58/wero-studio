@@ -1,10 +1,13 @@
 import { Volume2 } from 'lucide-react';
 import {
   BackgroundMotion,
+  EXPORT_FPS_OPTIONS,
+  EXPORT_RESOLUTION_OPTIONS,
   MediaItem,
   ProjectSettings,
   ThemePalette,
   VideoFormat,
+  getExportOutputResolution,
 } from '../types';
 import { THEME_PALETTES } from '../presets';
 import { StudioSelect } from './StudioSelect';
@@ -20,6 +23,10 @@ interface StylePanelProps {
 }
 
 export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) {
+  const currentResolution = settings.exportResolution ?? '1080p';
+  const currentFps = settings.exportFps ?? 30;
+  const outputRes = getExportOutputResolution(settings.format, currentResolution);
+
   const updatePalette = <K extends keyof ThemePalette>(key: K, value: string) => {
     onChange({
       ...settings,
@@ -34,33 +41,96 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
 
   return (
     <div className="p-4 space-y-3">
-      {/* Format Card */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3">
-        <span className="block text-xs font-semibold text-[#9AA5BA]">Video Boyutu</span>
-        <div className="grid grid-cols-2 gap-2">
-          {(
-            [
-              { id: '16:9', title: '16:9 Yatay', sub: '1920×1080' },
-              { id: '9:16', title: '9:16 Dikey', sub: '1080×1920' },
-            ] as { id: VideoFormat; title: string; sub: string }[]
-          ).map((opt) => {
-            const active = settings.format === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onChange({ ...settings, format: opt.id })}
-                className={`min-h-[56px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  active
-                    ? 'bg-[#1A2438] border-[#3B82F6] text-[#F4F6FA]'
-                    : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
-                }`}
-              >
-                <div className="text-xs font-semibold">{opt.title}</div>
-                <div className="mt-0.5 text-[11px] font-mono text-[#78839B]">{opt.sub}</div>
-              </button>
-            );
-          })}
+      {/* Format, Resolution & FPS Card */}
+      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-4">
+        <div className="space-y-2.5">
+          <span className="block text-xs font-semibold text-[#9AA5BA]">Video Boyutu</span>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                { id: '16:9', title: '16:9 Yatay', sub: 'YouTube' },
+                { id: '9:16', title: '9:16 Dikey', sub: 'Shorts / Reels' },
+              ] as { id: VideoFormat; title: string; sub: string }[]
+            ).map((opt) => {
+              const active = settings.format === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChange({ ...settings, format: opt.id })}
+                  className={`min-h-[54px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#1A2438] border-[#3B82F6] text-[#F4F6FA]'
+                      : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{opt.title}</div>
+                  <div className="mt-0.5 text-[11px] text-[#78839B]">{opt.sub}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-2 pt-3 border-t border-white/[0.06]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#9AA5BA]">Çözünürlük</span>
+            <span className="text-[11px] font-mono tabular-nums text-[#60A5FA]">
+              {outputRes.width}×{outputRes.height}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {EXPORT_RESOLUTION_OPTIONS.map((res) => {
+              const active = currentResolution === res.id;
+              const dims = getExportOutputResolution(settings.format, res.id);
+              return (
+                <button
+                  key={res.id}
+                  type="button"
+                  onClick={() => onChange({ ...settings, exportResolution: res.id })}
+                  className={`min-h-[52px] px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#1A2438] border-[#3B82F6] text-[#F4F6FA]'
+                      : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{res.label}</div>
+                  <div className="mt-0.5 text-[10px] font-mono tabular-nums text-[#78839B]">
+                    {dims.width}×{dims.height}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-2 pt-3 border-t border-white/[0.06]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#9AA5BA]">Kare Hızı (FPS)</span>
+            <span className="text-[11px] font-mono tabular-nums text-[#60A5FA]">
+              {currentFps} FPS
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {EXPORT_FPS_OPTIONS.map((fpsOpt) => {
+              const active = currentFps === fpsOpt.value;
+              return (
+                <button
+                  key={fpsOpt.value}
+                  type="button"
+                  onClick={() => onChange({ ...settings, exportFps: fpsOpt.value })}
+                  className={`min-h-[50px] px-2 py-2 rounded-xl border text-center transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#1A2438] border-[#3B82F6] text-[#F4F6FA]'
+                      : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+                  }`}
+                >
+                  <div className="text-xs font-bold tabular-nums">{fpsOpt.label}</div>
+                  <div className="mt-0.5 text-[10px] text-[#78839B]">{fpsOpt.hint}</div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 

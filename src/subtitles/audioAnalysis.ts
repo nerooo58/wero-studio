@@ -1,0 +1,398 @@
+import { createId } from '../presets';
+import { SubtitleSegment, SubtitleWord } from './types';
+
+export interface SpeechRegion {
+  startSec: number;
+  endSec: number;
+}
+
+const audioBufferCache = new Map<string, AudioBuffer>();
+
+function round3(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function getTempAudioContext(): AudioContext {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) {
+    throw new Error('Bu cihazda Web Audio API desteklenmiyor.');
+  }
+  return new AudioCtx();
+}
+
+export function getCachedAudioBuffer(mediaId: string): AudioBuffer | null {
+  return audioBufferCache.get(mediaId) ?? null;
+}
+
+export function clearCachedAudioBuffer(mediaId: string): void {
+  audioBufferCache.delete(mediaId);
+}
+
+export function getAllCachedAudioBuffers(): Map<string, AudioBuffer> {
+  return audioBufferCache;
+}
+
+/**
+ * Decodes an audio or video URL into a cached Web Audio AudioBuffer without modifying
+ * the original file on disk or in storage.
+ */
+export async function decodeMediaToAudioBuffer(
+  mediaId: string,
+  mediaUrl: string
+): Promise<AudioBuffer> {
+  const existing = audioBufferCache.get(mediaId);
+  if (existing) return existing;
+
+  const response = await fetch(mediaUrl);
+  if (!response.ok) {
+    throw new Error('Ses dosyası okunamadı.');
+  }
+  const arrayBuffer = await response.arrayBuffer();
+
+  const ctx = getTempAudioContext();
+  try {
+    const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    audioBufferCache.set(mediaId, decoded);
+    return decoded;
+  } catch {
+    throw new Error('Bu medya dosyasının sesi çözümlenemedi.');
+  } finally {
+    ctx.close().catch(() => {});
+  }
+}
+
+/**
+ * Extracts normalized [0..1] waveform peaks for a trimmed slice of an AudioBuffer.
+ */
+export function extractWaveformPeaks(
+  buffer: AudioBuffer,
+  sourceStartSec: number,
+  durationSec: number,
+  barCount: number
+): number[] {
+  const safeBars = Math.max(8, Math.min(240, Math.round(barCount)));
+  const sr = buffer.sampleRate;
+  const totalSamples = buffer.length;
+  const startSample = Math.max(0, Math.min(totalSamples - 1, Math.floor(sourceStartSec * sr)));
+  const sliceSamples = Math.max(
+    1,
+    Math.min(totalSamples - startSample, Math.floor(durationSec * sr))
+  );
+  const channelCount = buffer.numberOfChannels;
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < channelCount; c++) {
+    channels.push(buffer.getChannelData(c));
+  }
+
+  const samplesPerBar = Math.max(1, Math.floor(sliceSamples / safeBars));
+  const rawPeaks: number[] = new Array(safeBars).fill(0);
+  let maxPeak = 0.001;
+
+  for (let i = 0; i < safeBars; i++) {
+    const bStart = startSample + i * samplesPerBar;
+    const bEnd = Math.min(totalSamples, bStart + samplesPerBar);
+    const step = Math.max(1, Math.floor((bEnd - bStart) / 64));
+    let peak = 0;
+    for (let s = bStart; s < bEnd; s += step) {
+      let sampleVal = 0;
+      for (let c = 0; c < channels.length; c++) {
+        sampleVal += Math.abs(channels[c][s]);
+      }
+      sampleVal /= channels.length;
+      if (sampleVal > peak) peak = sampleVal;
+    }
+    rawPeaks[i] = peak;
+    if (peak > maxPeak) maxPeak = peak;
+  }
+
+  return rawPeaks.map((p) => Math.max(0.06, Math.min(1, p / maxPeak)));
+}
+
+/**
+ * Computes real RMS voice energy across a trimmed audio range and returns active speech
+ * regions (relative to slice start 0..durationSec), skipping silent pauses and breaths.
+ */
+export function detectSpeechRegions(
+  buffer: AudioBuffer,
+  sourceStartSec: number,
+  durationSec: number,
+  options?: {
+    sensitivity?: number; // 0..1 (higher detects softer speech)
+    minSilenceSec?: number;
+    minRegionSec?: number;
+  }
+): SpeechRegion[] {
+  const sr = buffer.sampleRate;
+  const startSample = Math.max(0, Math.min(buffer.length - 1, Math.floor(sourceStartSec * sr)));
+  const sliceLen = Math.max(1, Math.min(buffer.length - startSample, Math.floor(durationSec * sr)));
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    channels.push(buffer.getChannelData(c));
+  }
+
+  const frameSec = 0.02; // 20 ms analysis windows
+  const frameSamples = Math.max(1, Math.floor(sr * frameSec));
+  const frameCount = Math.max(1, Math.floor(sliceLen / frameSamples));
+  const rmsValues = new Float32Array(frameCount);
+
+  for (let f = 0; f < frameCount; f++) {
+    const fStart = startSample + f * frameSamples;
+    const fEnd = Math.min(buffer.length, fStart + frameSamples);
+    let sumSq = 0;
+    let count = 0;
+    for (let s = fStart; s < fEnd; s += 2) {
+      let v = 0;
+      for (let c = 0; c < channels.length; c++) {
+        v += channels[c][s];
+      }
+      v /= channels.length;
+      sumSq += v * v;
+      count++;
+    }
+    rmsValues[f] = count > 0 ? Math.sqrt(sumSq / count) : 0;
+  }
+
+  // Adaptive threshold using percentile noise floor and loud speech energy
+  const sorted = Array.from(rmsValues).sort((a, b) => a - b);
+  const p20 = sorted[Math.floor(sorted.length * 0.2)] ?? 0;
+  const p90 = sorted[Math.floor(sorted.length * 0.9)] ?? 0.05;
+  const sensitivity = Math.max(0, Math.min(1, options?.sensitivity ?? 0.55));
+  const dynamicFactor = 0.24 - sensitivity * 0.14; // 0.10 .. 0.24
+  const threshold = Math.max(0.008, p20 * 1.9, p90 * dynamicFactor);
+
+  const minSilenceSec = options?.minSilenceSec ?? 0.18;
+  const minRegionSec = options?.minRegionSec ?? 0.09;
+
+  const rawRegions: SpeechRegion[] = [];
+  let inSpeech = false;
+  let regStart = 0;
+
+  for (let f = 0; f < frameCount; f++) {
+    const loud = rmsValues[f] >= threshold;
+    const t = f * frameSec;
+    if (loud && !inSpeech) {
+      inSpeech = true;
+      regStart = t;
+    } else if (!loud && inSpeech) {
+      inSpeech = false;
+      rawRegions.push({ startSec: regStart, endSec: t });
+    }
+  }
+  if (inSpeech) {
+    rawRegions.push({ startSec: regStart, endSec: Math.min(durationSec, frameCount * frameSec) });
+  }
+
+  if (rawRegions.length === 0) {
+    return [{ startSec: 0, endSec: Math.max(0.3, round3(durationSec)) }];
+  }
+
+  // Merge micro pauses inside syllables / quick speech
+  const merged: SpeechRegion[] = [];
+  for (const reg of rawRegions) {
+    const prev = merged[merged.length - 1];
+    if (prev && reg.startSec - prev.endSec < minSilenceSec) {
+      prev.endSec = reg.endSec;
+    } else {
+      merged.push({ ...reg });
+    }
+  }
+
+  // Filter out isolated clicks/pops
+  const filtered = merged.filter((r) => r.endSec - r.startSec >= minRegionSec);
+  const finalList = filtered.length > 0 ? filtered : merged;
+
+  // Add slight natural breathing padding without overlapping adjacent regions
+  return finalList.map((reg, idx) => {
+    const prevEnd = idx > 0 ? finalList[idx - 1].endSec : 0;
+    const nextStart = idx < finalList.length - 1 ? finalList[idx + 1].startSec : durationSec;
+    const padBefore = Math.min(0.03, (reg.startSec - prevEnd) * 0.4);
+    const padAfter = Math.min(0.04, (nextStart - reg.endSec) * 0.4);
+    return {
+      startSec: round3(Math.max(0, reg.startSec - padBefore)),
+      endSec: round3(Math.min(durationSec, reg.endSec + padAfter)),
+    };
+  });
+}
+
+function estimateWordSpeechWeight(word: string): number {
+  const letters = word.replace(/[^\p{L}\p{N}]/gu, '');
+  const vowels = (letters.match(/[aeıioöuüAEIİOÖUÜ]/g) || []).length;
+  const base = Math.max(1.5, vowels * 1.15 + letters.length * 0.35);
+  const pause = /[.!?…]$/.test(word) ? 1.8 : /[,;:]$/.test(word) ? 0.9 : 0;
+  return base + pause;
+}
+
+/**
+ * Distributes pasted text strictly across detected non-silent speech regions so words
+ * land on spoken parts rather than silent pauses.
+ */
+export function alignTextToSpeechRegions(
+  rawText: string,
+  regions: SpeechRegion[],
+  timelineOffsetSec: number,
+  options?: {
+    clipId?: string;
+    maxWordsPerSegment?: number;
+  }
+): SubtitleSegment[] {
+  const tokens = rawText
+    .replace(/\r/g, ' ')
+    .replace(/\n/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (tokens.length === 0 || regions.length === 0) return [];
+
+  const maxWordsPerSeg = Math.max(2, Math.min(10, options?.maxWordsPerSegment ?? 6));
+  const weights = tokens.map(estimateWordSpeechWeight);
+  const totalWordWeight = weights.reduce((a, b) => a + b, 0) || tokens.length;
+
+  const regionSpans = regions.map((r) => Math.max(0.05, r.endSec - r.startSec));
+  const totalSpeechSpan = regionSpans.reduce((a, b) => a + b, 0) || 1;
+
+  // Map a cumulative speech-time cursor (0..totalSpeechSpan) onto actual region timestamps
+  const speechPosToRealSec = (pos: number): number => {
+    const clamped = Math.max(0, Math.min(totalSpeechSpan, pos));
+    let acc = 0;
+    for (let i = 0; i < regions.length; i++) {
+      const span = regionSpans[i];
+      if (clamped <= acc + span || i === regions.length - 1) {
+        const local = Math.max(0, Math.min(span, clamped - acc));
+        return round3(timelineOffsetSec + regions[i].startSec + local);
+      }
+      acc += span;
+    }
+    const last = regions[regions.length - 1];
+    return round3(timelineOffsetSec + last.endSec);
+  };
+
+  const timedWords: SubtitleWord[] = [];
+  let cursorWeight = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const startSpeechPos = (cursorWeight / totalWordWeight) * totalSpeechSpan;
+    cursorWeight += weights[i];
+    const endSpeechPos = (cursorWeight / totalWordWeight) * totalSpeechSpan;
+
+    const startSec = speechPosToRealSec(startSpeechPos);
+    let endSec = speechPosToRealSec(endSpeechPos);
+    if (endSec <= startSec + 0.06) {
+      endSec = round3(startSec + 0.08);
+    }
+
+    timedWords.push({
+      text: tokens[i],
+      startSec,
+      endSec,
+    });
+  }
+
+  // Group into readable segments, breaking on long silent gaps (>0.45s), sentence ends, or maxWordsPerSeg
+  const segments: SubtitleSegment[] = [];
+  let bucket: SubtitleWord[] = [];
+
+  const flushBucket = () => {
+    if (bucket.length === 0) return;
+    segments.push({
+      id: createId('sub'),
+      startSec: bucket[0].startSec,
+      endSec: Math.max(bucket[0].startSec + 0.2, bucket[bucket.length - 1].endSec),
+      words: bucket,
+      clipId: options?.clipId,
+    });
+    bucket = [];
+  };
+
+  for (let i = 0; i < timedWords.length; i++) {
+    const w = timedWords[i];
+    const prev = bucket[bucket.length - 1];
+    if (prev && (w.startSec - prev.endSec > 0.45 || bucket.length >= maxWordsPerSeg)) {
+      flushBucket();
+    }
+    bucket.push(w);
+    if (/[.!?…]$/.test(w.text) && bucket.length >= 2) {
+      flushBucket();
+    }
+  }
+  flushBucket();
+
+  return segments;
+}
+
+/**
+ * Slices an AudioBuffer range into a compact 16 kHz mono 16-bit PCM WAV Blob
+ * for fast, accurate upload to Groq Whisper (even for long videos or trimmed clips).
+ */
+export function sliceAudioBufferToWavBlob(
+  buffer: AudioBuffer,
+  sourceStartSec: number,
+  durationSec: number,
+  targetSampleRate = 16000
+): Blob {
+  const srcRate = buffer.sampleRate;
+  const startSample = Math.max(0, Math.min(buffer.length - 1, Math.floor(sourceStartSec * srcRate)));
+  const sliceSamples = Math.max(
+    1,
+    Math.min(buffer.length - startSample, Math.floor(durationSec * srcRate))
+  );
+
+  // Mix down channels to mono
+  const mono = new Float32Array(sliceSamples);
+  const numChannels = buffer.numberOfChannels;
+  for (let c = 0; c < numChannels; c++) {
+    const ch = buffer.getChannelData(c);
+    for (let i = 0; i < sliceSamples; i++) {
+      mono[i] += ch[startSample + i] / numChannels;
+    }
+  }
+
+  // Linear downsample to targetSampleRate (16 kHz optimal for Whisper speech recognition)
+  const outRate = Math.min(srcRate, targetSampleRate);
+  const ratio = srcRate / outRate;
+  const outLength = Math.max(1, Math.floor(sliceSamples / ratio));
+  const pcm16 = new Int16Array(outLength);
+
+  for (let i = 0; i < outLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = mono[idx] ?? 0;
+    const s1 = mono[Math.min(sliceSamples - 1, idx + 1)] ?? s0;
+    const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+    pcm16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+
+  const dataByteLen = pcm16.byteLength;
+  const wavBuffer = new ArrayBuffer(44 + dataByteLen);
+  const view = new DataView(wavBuffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLen, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // Linear PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, outRate, true);
+  view.setUint32(28, outRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // Bits per sample
+  writeAscii(36, 'data');
+  view.setUint32(40, dataByteLen, true);
+
+  let offset = 44;
+  for (let i = 0; i < pcm16.length; i++, offset += 2) {
+    view.setInt16(offset, pcm16[i], true);
+  }
+
+  return new Blob([wavBuffer], { type: 'audio/wav' });
+}

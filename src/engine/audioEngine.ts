@@ -1,11 +1,19 @@
+import { SpeechClip } from '../subtitles/types';
+
 interface ConnectedAudioNode {
   source: MediaElementAudioSourceNode;
+  gain: GainNode;
+}
+
+interface ActiveClipSource {
+  source: AudioBufferSourceNode;
   gain: GainNode;
 }
 
 /**
  * Browser Web Audio API engine managing:
  * - Master audio track routing through AnalyserNode (for real waveform data)
+ * - Sample-accurate multi-clip speech tracks (AudioBufferSourceNode)
  * - Unmuted scene video audio routing
  * - Combined MediaStreamAudioDestinationNode for MediaRecorder video export
  */
@@ -15,9 +23,11 @@ export class StudioAudioEngine {
   private exportDest: MediaStreamAudioDestinationNode | null = null;
   private frequencyData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(64));
   private masterGain: GainNode | null = null;
+  private clipMixGain: GainNode | null = null;
   private masterElement: HTMLAudioElement | null = null;
   private videoNodes = new WeakMap<HTMLVideoElement, ConnectedAudioNode>();
   private mediaNodes = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
+  private activeClipSources: ActiveClipSource[] = [];
 
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -34,10 +44,15 @@ export class StudioAudioEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 1;
 
+      this.clipMixGain = this.ctx.createGain();
+      this.clipMixGain.gain.value = 1;
+
       // Analyser receives the combined mix for the live waveform bar
       this.masterGain.connect(this.analyser);
+      this.clipMixGain.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
       this.masterGain.connect(this.exportDest);
+      this.clipMixGain.connect(this.exportDest);
     }
     return this.ctx;
   }
@@ -78,6 +93,73 @@ export class StudioAudioEngine {
     }
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(safeVol, this.ctx.currentTime, 0.02);
+    }
+    if (this.clipMixGain && this.ctx) {
+      this.clipMixGain.gain.setTargetAtTime(safeVol, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  public stopSpeechClips(): void {
+    for (const entry of this.activeClipSources) {
+      try {
+        entry.source.stop();
+      } catch {
+        // Already stopped
+      }
+      try {
+        entry.source.disconnect();
+        entry.gain.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+    this.activeClipSources = [];
+  }
+
+  /**
+   * Schedules all unmuted speech clips relative to `timelineTimeSec` using sample-accurate
+   * Web Audio AudioBufferSourceNode scheduling so gaps remain silent and exports match 1:1.
+   */
+  public scheduleSpeechClips(
+    clips: SpeechClip[],
+    bufferMap: Map<string, AudioBuffer>,
+    timelineTimeSec: number
+  ): void {
+    this.stopSpeechClips();
+    if (clips.length === 0) return;
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.clipMixGain) return;
+
+    const nowCtx = ctx.currentTime + 0.02;
+
+    for (const clip of clips) {
+      if (clip.muted || clip.volume <= 0.001) continue;
+      const buffer = bufferMap.get(clip.mediaId);
+      if (!buffer) continue;
+
+      const clipEnd = clip.timelineStartSec + clip.durationSec;
+      if (clipEnd <= timelineTimeSec + 0.005) continue;
+
+      const delaySec = Math.max(0, clip.timelineStartSec - timelineTimeSec);
+      const passedSec = Math.max(0, timelineTimeSec - clip.timelineStartSec);
+      const offsetInSource = Math.max(0, clip.sourceStartSec + passedSec);
+      const maxSourceAvail = Math.max(0, buffer.duration - offsetInSource);
+      const remainingDur = Math.min(clip.durationSec - passedSec, maxSourceAvail);
+      if (remainingDur <= 0.01) continue;
+
+      try {
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        const gain = ctx.createGain();
+        gain.gain.value = Math.max(0, Math.min(1.5, clip.volume));
+        source.connect(gain);
+        gain.connect(this.clipMixGain);
+        source.start(nowCtx + delaySec, offsetInSource, remainingDur);
+        this.activeClipSources.push({ source, gain });
+      } catch {
+        // Skip invalid slice gracefully
+      }
     }
   }
 

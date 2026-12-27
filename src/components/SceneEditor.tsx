@@ -1,5 +1,5 @@
 import { ReactNode, useState } from 'react';
-import { ChevronDown, LayoutGrid, Plus, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, LayoutGrid, Plus, Trash2, Upload, X } from 'lucide-react';
 import {
   BackgroundMotion,
   CardItem,
@@ -20,6 +20,12 @@ import {
   TEXT_ANIMATION_LABELS,
 } from '../engine/animations';
 import { getTemplateMeta } from '../scenes/templates/catalog';
+import {
+  getMediaSlotCount,
+  getMediaSlotLabel,
+  getResolvedMediaSlots,
+  updateMediaSlot,
+} from '../scenes/mediaSlots';
 import { StudioSelect } from './StudioSelect';
 import {
   buildBackgroundMotionOptions,
@@ -182,9 +188,21 @@ export function SceneEditor({
   const meta = SCENE_TYPE_META[scene.type];
   const tplMeta = getTemplateMeta(scene.type, scene.templateId || 1);
   const visualMedia = mediaItems.filter((m) => m.kind === 'image' || m.kind === 'video');
-  const assignedMedia = scene.mediaId
-    ? mediaItems.find((m) => m.id === scene.mediaId)
-    : undefined;
+  const mediaSlotCount = scene.type === 'media' ? getMediaSlotCount(scene.templateId) : 0;
+  const mediaSlots = scene.type === 'media' ? getResolvedMediaSlots(scene) : [];
+  const filledMediaCount = mediaSlots.filter((sl) =>
+    Boolean(sl.mediaId && mediaItems.some((m) => m.id === sl.mediaId))
+  ).length;
+  const singleAssignedMedia =
+    scene.type === 'media' && mediaSlots[0]?.mediaId
+      ? mediaItems.find((m) => m.id === mediaSlots[0].mediaId)
+      : undefined;
+  const mediaAccordionSummary =
+    mediaSlotCount > 1
+      ? `${filledMediaCount}/${mediaSlotCount} medya seçili`
+      : singleAssignedMedia
+        ? singleAssignedMedia.name
+        : 'Seçilmedi';
 
   const updateBase = <K extends keyof Scene>(key: K, value: Scene[K]) => {
     onChange({ ...scene, [key]: value });
@@ -613,15 +631,17 @@ export function SceneEditor({
       {scene.type === 'media' && (
         <AccordionSection
           title="Medya"
-          summary={assignedMedia ? assignedMedia.name : 'Seçilmedi'}
+          summary={mediaAccordionSummary}
           isOpen={openSections.media}
           onToggle={() => toggleSection('media')}
         >
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <label htmlFor="scene-media" className="text-xs font-semibold text-[#9AA5BA]">
-                Görsel veya Video
-              </label>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#9AA5BA]">
+                {mediaSlotCount > 1
+                  ? `Medya Alanları (${mediaSlotCount} slot)`
+                  : 'Görsel veya Video'}
+              </span>
               <button
                 type="button"
                 onClick={onOpenMediaTab}
@@ -631,30 +651,115 @@ export function SceneEditor({
                 <span>Yükle</span>
               </button>
             </div>
-            {visualMedia.length === 0 ? (
-              <button
-                type="button"
-                onClick={onOpenMediaTab}
-                className="w-full min-h-[56px] py-4 px-3 rounded-xl border border-dashed border-white/[0.16] bg-[#0D1016] text-xs text-[#9AA5BA] hover:text-[#F4F6FA] hover:border-[#3B82F6] transition-colors cursor-pointer"
-              >
-                Görsel veya video yüklemek için dokunun.
-              </button>
-            ) : (
-              <StudioSelect
-                id="scene-media"
-                title="Görsel veya Video Seçin"
-                subtitle="Yüklenen medya orijinal kalitede oynatılır"
-                value={scene.mediaId || ''}
-                options={buildVisualMediaOptions(mediaItems)}
-                onChange={(val) =>
-                  onChange({ ...scene, mediaId: val || undefined })
-                }
-                columns={1}
-              />
-            )}
+
+            {mediaSlots.map((slot, idx) => {
+              const slotMedia = slot.mediaId
+                ? mediaItems.find((m) => m.id === slot.mediaId)
+                : undefined;
+              const slotLabel = getMediaSlotLabel(scene.templateId, idx);
+              const selectId = `scene-media-slot-${idx}`;
+
+              return (
+                <div
+                  key={idx}
+                  className={
+                    mediaSlotCount > 1
+                      ? 'rounded-xl border border-white/[0.08] bg-[#12161E] p-3 space-y-2.5'
+                      : 'space-y-2.5'
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={selectId}
+                      className="text-xs font-semibold text-[#CBD5E1] truncate"
+                    >
+                      {slotLabel}
+                    </label>
+                    {slotMedia && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChange(updateMediaSlot(scene, idx, { mediaId: undefined }))
+                        }
+                        title={`${slotLabel} temizle`}
+                        aria-label={`${slotLabel} kaldır`}
+                        className="inline-flex items-center gap-1 min-h-[28px] px-2 rounded-lg bg-[#1E2431] hover:bg-[#2B3345] text-[11px] font-semibold text-[#FCA5A5] transition-colors cursor-pointer shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Kaldır</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {visualMedia.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={onOpenMediaTab}
+                      className="w-full min-h-[52px] py-3 px-3 rounded-xl border border-dashed border-white/[0.16] bg-[#0D1016] text-xs text-[#9AA5BA] hover:text-[#F4F6FA] hover:border-[#3B82F6] transition-colors cursor-pointer"
+                    >
+                      Görsel veya video yüklemek için dokunun.
+                    </button>
+                  ) : (
+                    <StudioSelect
+                      id={selectId}
+                      title={`${slotLabel} Seçin`}
+                      subtitle="Yüklenen medya orijinal kalitede oynatılır"
+                      value={slot.mediaId || ''}
+                      options={buildVisualMediaOptions(mediaItems)}
+                      onChange={(val) =>
+                        onChange(updateMediaSlot(scene, idx, { mediaId: val || undefined }))
+                      }
+                      columns={1}
+                    />
+                  )}
+
+                  {slotMedia?.kind === 'video' && (
+                    <div className="space-y-2.5 pt-2.5 border-t border-white/[0.06]">
+                      <ToggleSwitch
+                        label="Video klibi sessiz oynat"
+                        checked={slot.muteVideo}
+                        onChange={(next) =>
+                          onChange(updateMediaSlot(scene, idx, { muteVideo: next }))
+                        }
+                      />
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label
+                            htmlFor={`media-offset-${idx}`}
+                            className="text-xs font-semibold text-[#9AA5BA]"
+                          >
+                            Başlangıç Saniyesi
+                          </label>
+                          <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
+                            {slot.startOffset.toFixed(1)} sn
+                          </span>
+                        </div>
+                        <input
+                          id={`media-offset-${idx}`}
+                          type="range"
+                          min={0}
+                          max={Math.max(0, (slotMedia.duration ?? 30) - 0.5)}
+                          step={0.5}
+                          value={slot.startOffset}
+                          onChange={(e) =>
+                            onChange(
+                              updateMediaSlot(scene, idx, {
+                                startOffset: Number(e.target.value),
+                              })
+                            )
+                          }
+                          className="studio-slider w-full"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
-          <div>
+          <div className="pt-2 border-t border-white/[0.06]">
             <span className={labelCls}>Çerçeveleme</span>
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
               {(
@@ -684,39 +789,6 @@ export function SceneEditor({
             checked={scene.showCaption}
             onChange={(next) => onChange({ ...scene, showCaption: next })}
           />
-
-          {assignedMedia?.kind === 'video' && (
-            <div className="space-y-3 pt-3 border-t border-white/[0.06]">
-              <ToggleSwitch
-                label="Video klibi sessiz oynat"
-                checked={scene.muteVideo}
-                onChange={(next) => onChange({ ...scene, muteVideo: next })}
-              />
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="media-offset" className="text-xs font-semibold text-[#9AA5BA]">
-                    Başlangıç Saniyesi
-                  </label>
-                  <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
-                    {scene.mediaStartOffset.toFixed(1)} sn
-                  </span>
-                </div>
-                <input
-                  id="media-offset"
-                  type="range"
-                  min={0}
-                  max={Math.max(0, (assignedMedia.duration ?? 30) - 0.5)}
-                  step={0.5}
-                  value={scene.mediaStartOffset}
-                  onChange={(e) =>
-                    onChange({ ...scene, mediaStartOffset: Number(e.target.value) })
-                  }
-                  className="studio-slider w-full"
-                />
-              </div>
-            </div>
-          )}
         </AccordionSection>
       )}
 

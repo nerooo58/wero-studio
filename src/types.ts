@@ -96,6 +96,12 @@ export interface TitleScene extends SceneBase {
   kicker: string;
 }
 
+export interface MediaSlot {
+  mediaId?: string;
+  muteVideo: boolean;
+  startOffset: number;
+}
+
 export interface MediaScene extends SceneBase {
   type: 'media';
   layout: MediaLayout;
@@ -103,6 +109,7 @@ export interface MediaScene extends SceneBase {
   showCaption: boolean;
   muteVideo: boolean;
   mediaStartOffset: number;
+  mediaSlots?: MediaSlot[];
 }
 
 export interface CardsScene extends SceneBase {
@@ -142,6 +149,31 @@ export type Scene =
   | StatScene
   | CtaScene;
 
+export type ExportResolution = '720p' | '1080p' | '2k' | '4k';
+
+export type ExportFps = 24 | 30 | 60;
+
+export const EXPORT_RESOLUTION_OPTIONS: {
+  id: ExportResolution;
+  label: string;
+  hint: string;
+}[] = [
+  { id: '720p', label: '720p HD', hint: 'Hızlı, küçük dosya' },
+  { id: '1080p', label: '1080p Full HD', hint: 'Önerilen kalite' },
+  { id: '2k', label: '2K (1440p)', hint: 'Yüksek netlik' },
+  { id: '4k', label: '4K Ultra HD', hint: 'En yüksek kalite' },
+];
+
+export const EXPORT_FPS_OPTIONS: {
+  value: ExportFps;
+  label: string;
+  hint: string;
+}[] = [
+  { value: 24, label: '24 FPS', hint: 'Sinematik' },
+  { value: 30, label: '30 FPS', hint: 'Standart' },
+  { value: 60, label: '60 FPS', hint: 'Çok akıcı' },
+];
+
 export interface ProjectSettings {
   format: VideoFormat;
   palette: ThemePalette;
@@ -150,6 +182,8 @@ export interface ProjectSettings {
   masterAudioId?: string;
   masterAudioVolume: number;
   masterAudioMuted: boolean;
+  exportResolution?: ExportResolution;
+  exportFps?: ExportFps;
 }
 
 export interface ExportState {
@@ -173,8 +207,46 @@ export interface SceneTiming {
   end: number;
 }
 
+/**
+ * Logical canvas coordinate resolution used by all 120 scene templates.
+ */
 export function getResolution(format: VideoFormat): { width: number; height: number } {
   return format === '16:9'
     ? { width: 1920, height: 1080 }
     : { width: 1080, height: 1920 };
+}
+
+/**
+ * Final encoded output pixel resolution for the selected ExportResolution preset.
+ */
+export function getExportOutputResolution(
+  format: VideoFormat,
+  resolution: ExportResolution = '1080p'
+): { width: number; height: number } {
+  const shortSide =
+    resolution === '720p'
+      ? 720
+      : resolution === '2k'
+        ? 1440
+        : resolution === '4k'
+          ? 2160
+          : 1080;
+  const longSide = Math.round((shortSide * 16) / 9);
+  return format === '16:9'
+    ? { width: longSide, height: shortSide }
+    : { width: shortSide, height: longSide };
+}
+
+export function getExportVideoBitrate(
+  resolution: ExportResolution = '1080p',
+  fps: ExportFps = 30
+): number {
+  const baseByRes: Record<ExportResolution, number> = {
+    '720p': 4_500_000,
+    '1080p': 8_000_000,
+    '2k': 14_000_000,
+    '4k': 24_000_000,
+  };
+  const fpsFactor = fps === 60 ? 1.5 : fps === 24 ? 0.85 : 1;
+  return Math.round(baseByRes[resolution] * fpsFactor);
 }
