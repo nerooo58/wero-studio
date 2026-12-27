@@ -49,7 +49,10 @@ import {
 import {
   clearSavedGroqKey,
   loadSavedGroqKey,
+  loadSavedGroqPrompt,
+  sanitizeSubtitleSegments,
   saveGroqKey,
+  saveGroqPrompt,
   transcribeWithGroqWhisper,
 } from './groqTranscriber';
 import { generateTimedSubtitlesFromText } from './parsers';
@@ -89,6 +92,16 @@ interface LyricsSubtitleEditorModalProps {
   onUploadAudioFiles: (files: FileList) => Promise<MediaItem[]>;
   onExtendLastSceneTo: (targetDurationSec: number) => void;
   onNotifyBuffersReady?: () => void;
+  initialEditorPrefs?: {
+    groqLang?: 'tr' | 'auto';
+    silenceSensitivity?: number;
+    timelineZoomPxPerSec?: number;
+  };
+  onEditorPrefsChange?: (patch: {
+    groqLang?: 'tr' | 'auto';
+    silenceSensitivity?: number;
+    timelineZoomPxPerSec?: number;
+  }) => void;
 }
 
 type SyncMethodTab = 'groq' | 'silence' | 'tap';
@@ -162,6 +175,8 @@ export function LyricsSubtitleEditorModal({
   onUploadAudioFiles,
   onExtendLastSceneTo,
   onNotifyBuffersReady,
+  initialEditorPrefs,
+  onEditorPrefsChange,
 }: LyricsSubtitleEditorModalProps) {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -169,7 +184,9 @@ export function LyricsSubtitleEditorModal({
 
   const [selectedClipId, setSelectedClipId] = useState<string>('');
   const [syncTab, setSyncTab] = useState<SyncMethodTab>('groq');
-  const [pxPerSec, setPxPerSec] = useState<number>(28);
+  const [pxPerSec, setPxPerSec] = useState<number>(
+    initialEditorPrefs?.timelineZoomPxPerSec ?? 28
+  );
   const [wordFilter, setWordFilter] = useState<'selected' | 'all'>('all');
   const [showAddMenu, setShowAddMenu] = useState(false);
 
@@ -180,12 +197,18 @@ export function LyricsSubtitleEditorModal({
   // Groq Whisper state (strictly localStorage)
   const [groqKey, setGroqKey] = useState<string>(() => loadSavedGroqKey());
   const [showGroqKey, setShowGroqKey] = useState(false);
-  const [groqLang, setGroqLang] = useState<'tr' | 'auto'>('tr');
+  const [groqLang, setGroqLang] = useState<'tr' | 'auto'>(initialEditorPrefs?.groqLang ?? 'tr');
+  const [groqPrompt, setGroqPrompt] = useState<string>(() => loadSavedGroqPrompt());
+  const [groqProgress, setGroqProgress] = useState<{ chunkIndex: number; totalChunks: number } | null>(
+    null
+  );
   const [isTranscribing, setIsTranscribing] = useState(false);
 
   // Silence detection alignment state
   const [silenceText, setSilenceText] = useState('');
-  const [silenceSensitivity, setSilenceSensitivity] = useState(0.55);
+  const [silenceSensitivity, setSilenceSensitivity] = useState(
+    initialEditorPrefs?.silenceSensitivity ?? 0.55
+  );
   const [isAligning, setIsAligning] = useState(false);
 
   // Tap-Sync state
@@ -282,10 +305,35 @@ export function LyricsSubtitleEditorModal({
     return map;
   }, [speechClips, pxPerSec, bufferVersion]);
 
-  // Save Groq API key strictly to localStorage
+  // Save Groq API key & prompt hint strictly to localStorage
   useEffect(() => {
     saveGroqKey(groqKey);
   }, [groqKey]);
+
+  useEffect(() => {
+    saveGroqPrompt(groqPrompt);
+  }, [groqPrompt]);
+
+  // Sync persisted per-project editor preferences when modal opens
+  useEffect(() => {
+    if (!open || !initialEditorPrefs) return;
+    if (initialEditorPrefs.groqLang) setGroqLang(initialEditorPrefs.groqLang);
+    if (typeof initialEditorPrefs.silenceSensitivity === 'number') {
+      setSilenceSensitivity(initialEditorPrefs.silenceSensitivity);
+    }
+    if (typeof initialEditorPrefs.timelineZoomPxPerSec === 'number') {
+      setPxPerSec(initialEditorPrefs.timelineZoomPxPerSec);
+    }
+  }, [open, initialEditorPrefs]);
+
+  useEffect(() => {
+    if (!open || !onEditorPrefsChange) return;
+    onEditorPrefsChange({
+      groqLang,
+      silenceSensitivity,
+      timelineZoomPxPerSec: pxPerSec,
+    });
+  }, [open, groqLang, silenceSensitivity, pxPerSec, onEditorPrefsChange]);
 
   // Keep selectedClipId valid
   useEffect(() => {
@@ -650,6 +698,7 @@ export function LyricsSubtitleEditorModal({
     }
 
     setIsTranscribing(true);
+    setGroqProgress(null);
     try {
       const extracted = await transcribeWithGroqWhisper({
         apiKey: groqKey,
@@ -657,11 +706,13 @@ export function LyricsSubtitleEditorModal({
         mediaUrl: targetMedia.url,
         fileName: targetMedia.name,
         language: groqLang,
+        prompt: groqPrompt,
         sourceStartSec: selectedClip?.sourceStartSec,
         durationSec: selectedClip?.durationSec,
         timelineOffsetSec: selectedClip?.timelineStartSec ?? 0,
         clipId: selectedClip?.id,
         maxWordsPerSegment: Math.max(4, subtitleStyle.wordsPerLine + 2),
+        onProgress: (info) => setGroqProgress(info),
       });
 
       const merged = replaceSubtitlesForScope(subtitles, extracted, selectedClip?.id);
@@ -679,6 +730,7 @@ export function LyricsSubtitleEditorModal({
       });
     } finally {
       setIsTranscribing(false);
+      setGroqProgress(null);
     }
   };
 
@@ -1284,9 +1336,22 @@ export function LyricsSubtitleEditorModal({
                   </button>
                 </div>
 
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#8792A8] block">
+                    Özel Kelimeler / İpucu (isteğe bağlı)
+                  </label>
+                  <input
+                    type="text"
+                    value={groqPrompt}
+                    onChange={(e) => setGroqPrompt(e.target.value)}
+                    placeholder="Örn: Valorant, CS2, FPS, özel isim veya terimler..."
+                    className="w-full min-h-[36px] rounded-xl bg-[#0D1016] border border-white/[0.08] px-3 text-xs text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
+                  />
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11px] text-[#78839B] leading-snug">
-                    Anahtar yalnızca bu cihazda saklanır; kaynak koda veya APK&apos;ya gömülmez.
+                    Anahtar yalnızca bu cihazda saklanır; uzun sesler otomatik bölünür.
                   </p>
                   <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0D1016] border border-white/[0.08]">
                     {(
@@ -1320,7 +1385,11 @@ export function LyricsSubtitleEditorModal({
                   {isTranscribing ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Kelime Zaman Damgaları Çıkarılıyor...</span>
+                      <span>
+                        {groqProgress && groqProgress.totalChunks > 1
+                          ? `Bölüm ${groqProgress.chunkIndex}/${groqProgress.totalChunks} Analiz Ediliyor...`
+                          : 'Kelime Zaman Damgaları Çıkarılıyor...'}
+                      </span>
                     </>
                   ) : (
                     <>
@@ -1478,10 +1547,28 @@ export function LyricsSubtitleEditorModal({
         {/* RIGHT / BOTTOM COLUMN: Word List & Global Sync Offset */}
         <section className="flex flex-col bg-[#0F1219] lg:min-h-0 lg:overflow-hidden">
           <div className="shrink-0 px-3 sm:px-4 py-3 border-b border-white/[0.08] bg-[#11141B] space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#CBD5E1]">
-                Kelime Listesi ({visibleWords.length})
-              </h3>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#CBD5E1]">
+                  Kelime Listesi ({visibleWords.length})
+                </h3>
+                {subtitles.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSubtitlesChange(sanitizeSubtitleSegments(subtitles));
+                      setFeedback({
+                        kind: 'success',
+                        text: 'Altyazı zaman çakışmaları temizlendi.',
+                      });
+                    }}
+                    title="Çakışan kelime sürelerini otomatik düzelt"
+                    className="px-2 py-0.5 rounded-md bg-[#171B24] border border-white/[0.1] text-[10px] font-semibold text-[#93C5FD] hover:text-white cursor-pointer"
+                  >
+                    Senkronu Temizle
+                  </button>
+                )}
+              </div>
               <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0D1016] border border-white/[0.08]">
                 <button
                   type="button"

@@ -1,12 +1,16 @@
+import { computeWavChunkPlan } from '../engine/exportHelpers';
 import { createId } from '../presets';
 import { decodeMediaToAudioBuffer, sliceAudioBufferToWavBlob } from './audioAnalysis';
 import { distributeWordsInWindow } from './parsers';
 import { SubtitleSegment, SubtitleWord } from './types';
 
 export const GROQ_API_KEY_STORAGE_KEY = 'wero_groq_api_key';
+export const GROQ_PROMPT_STORAGE_KEY = 'wero_groq_prompt_hint';
 
 const GROQ_TRANSCRIPTION_ENDPOINT = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const MAX_GROQ_FILE_BYTES = 24 * 1024 * 1024; // 24 MB safe margin under Groq 25 MB limit
+const DEFAULT_TR_PROMPT =
+  'Türkçe konuşma ve video anlatımı. Noktalama işaretleri ve yazım kuralları düzgün olsun.';
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -44,6 +48,29 @@ export function clearSavedGroqKey(): void {
   }
 }
 
+export function loadSavedGroqPrompt(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(GROQ_PROMPT_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveGroqPrompt(prompt: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = prompt.trim();
+    if (trimmed) {
+      window.localStorage.setItem(GROQ_PROMPT_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(GROQ_PROMPT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 interface GroqWord {
   word?: string;
   start?: number;
@@ -62,12 +89,165 @@ interface GroqVerboseResponse {
   segments?: GroqSegment[];
 }
 
-function buildSegmentsFromGroqResponse(
+const PHANTOM_HALLUCINATION_RE =
+  /^(?:altyazı\s*m\.?k\.?|izlediğiniz\s+için\s+teşekkür(?:ler| ederim)\.?|abone\s+olmayı\s+unutmayın\.?|beğenmeyi\s+unutmayın\.?|thank\s+you\s+for\s+watching\.?|subtitles?\s+by.*|\[?müzik\]?|\(?müzik\)?|\.{2,}|♪+|♫+)$/;
+
+export function isLikelyWhisperHallucination(text: string): boolean {
+  const clean = text.trim().toLocaleLowerCase('tr-TR');
+  if (!clean) return true;
+  return PHANTOM_HALLUCINATION_RE.test(clean);
+}
+
+/**
+ * Enforces monotonic, non-overlapping word and segment bounds so active karaoke highlights
+ * never jump backwards or flicker during high-precision MP4 exports.
+ */
+export function sanitizeSubtitleSegments(segments: SubtitleSegment[]): SubtitleSegment[] {
+  const validSegments: SubtitleSegment[] = [];
+
+  for (const seg of segments) {
+    const rawWords = seg.words
+      .map((w) => ({
+        text: w.text.trim(),
+        startSec: round3(Math.max(0, Number.isFinite(w.startSec) ? w.startSec : 0)),
+        endSec: round3(Math.max(0.05, Number.isFinite(w.endSec) ? w.endSec : 0.1)),
+      }))
+      .filter((w) => w.text.length > 0)
+      .sort((a, b) => a.startSec - b.startSec);
+
+    if (rawWords.length === 0) continue;
+
+    const fixedWords: SubtitleWord[] = [];
+    for (let i = 0; i < rawWords.length; i++) {
+      const curr = { ...rawWords[i] };
+      if (i > 0) {
+        const prev = fixedWords[fixedWords.length - 1];
+        if (curr.startSec < prev.startSec + 0.04) {
+          curr.startSec = round3(prev.startSec + 0.04);
+        }
+        if (prev.endSec > curr.startSec) {
+          prev.endSec = round3(Math.max(prev.startSec + 0.04, curr.startSec));
+        }
+      }
+      if (curr.endSec < curr.startSec + 0.05) {
+        curr.endSec = round3(curr.startSec + 0.05);
+      }
+      fixedWords.push(curr);
+    }
+
+    validSegments.push({
+      ...seg,
+      startSec: fixedWords[0].startSec,
+      endSec: Math.max(round3(fixedWords[0].startSec + 0.1), fixedWords[fixedWords.length - 1].endSec),
+      words: fixedWords,
+    });
+  }
+
+  validSegments.sort((a, b) => a.startSec - b.startSec);
+
+  for (let i = 1; i < validSegments.length; i++) {
+    const prev = validSegments[i - 1];
+    const curr = validSegments[i];
+    if (prev.endSec > curr.startSec) {
+      prev.endSec = round3(Math.max(prev.startSec + 0.1, curr.startSec));
+      const lastWord = prev.words[prev.words.length - 1];
+      if (lastWord && lastWord.endSec > prev.endSec) {
+        lastWord.endSec = round3(Math.max(lastWord.startSec + 0.04, prev.endSec));
+      }
+    }
+  }
+
+  return validSegments;
+}
+
+function computeAudioWindowPeakRms(
+  buffer: AudioBuffer,
+  startSec: number,
+  durationSec: number
+): number {
+  const sr = buffer.sampleRate;
+  const s0 = Math.max(0, Math.min(buffer.length - 1, Math.floor(startSec * sr)));
+  const len = Math.max(1, Math.min(buffer.length - s0, Math.floor(Math.max(0.04, durationSec) * sr)));
+  const chCount = buffer.numberOfChannels;
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < chCount; c++) {
+    channels.push(buffer.getChannelData(c));
+  }
+
+  const winSamples = Math.max(1, Math.floor(sr * 0.04));
+  let peakRms = 0;
+  for (let pos = s0; pos < s0 + len; pos += winSamples) {
+    const end = Math.min(s0 + len, pos + winSamples);
+    let sumSq = 0;
+    let cnt = 0;
+    for (let i = pos; i < end; i += 2) {
+      let v = 0;
+      for (let c = 0; c < chCount; c++) v += channels[c][i];
+      v /= chCount;
+      sumSq += v * v;
+      cnt++;
+    }
+    const rms = cnt > 0 ? Math.sqrt(sumSq / cnt) : 0;
+    if (rms > peakRms) peakRms = rms;
+  }
+  return peakRms;
+}
+
+/**
+ * Prevents Whisper from keeping the last word before a pause highlighted across dead silence.
+ */
+function tightenTrailingWordSilence(
+  buffer: AudioBuffer,
+  sourceSliceStartSec: number,
+  rawStartSec: number,
+  rawEndSec: number
+): number {
+  const span = rawEndSec - rawStartSec;
+  if (span <= 0.9) return rawEndSec;
+
+  const sr = buffer.sampleRate;
+  const absStart = Math.max(0, sourceSliceStartSec + rawStartSec);
+  const s0 = Math.max(0, Math.min(buffer.length - 1, Math.floor(absStart * sr)));
+  const sEnd = Math.min(buffer.length, Math.floor((sourceSliceStartSec + rawEndSec) * sr));
+  if (sEnd <= s0) return rawEndSec;
+
+  const ch0 = buffer.getChannelData(0);
+  const stepSamples = Math.max(1, Math.floor(sr * 0.04));
+  let lastActiveSec = rawStartSec + 0.25;
+
+  for (let pos = s0; pos < sEnd; pos += stepSamples) {
+    const end = Math.min(sEnd, pos + stepSamples);
+    let sumSq = 0;
+    let cnt = 0;
+    for (let i = pos; i < end; i += 2) {
+      const v = ch0[i];
+      sumSq += v * v;
+      cnt++;
+    }
+    const rms = cnt > 0 ? Math.sqrt(sumSq / cnt) : 0;
+    if (rms >= 0.008) {
+      lastActiveSec = rawStartSec + (end - s0) / sr;
+    }
+  }
+
+  return Math.min(rawEndSec, Math.max(rawStartSec + 0.25, lastActiveSec + 0.14));
+}
+
+export function buildSegmentsFromGroqResponse(
   data: GroqVerboseResponse,
   timelineOffsetSec: number,
-  clipId?: string,
-  maxWordsPerSegment = 6
+  options?: {
+    clipId?: string;
+    maxWordsPerSegment?: number;
+    audioBuffer?: AudioBuffer;
+    sourceSliceStartSec?: number;
+  }
 ): SubtitleSegment[] {
+  const clipId = options?.clipId;
+  const maxWordsPerSegment = Math.max(3, Math.min(10, options?.maxWordsPerSegment ?? 6));
+  const audioBuffer = options?.audioBuffer;
+  const sourceSliceStart = options?.sourceSliceStartSec ?? 0;
+
   const rawWords = Array.isArray(data.words) ? data.words : [];
   const cleanWords: SubtitleWord[] = [];
 
@@ -75,15 +255,29 @@ function buildSegmentsFromGroqResponse(
     const text = typeof w?.word === 'string' ? w.word.trim() : '';
     if (!text) continue;
     const rawStart = Number(w?.start);
-    const rawEnd = Number(w?.end);
+    let rawEnd = Number(w?.end);
     if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue;
+
+    if (audioBuffer) {
+      const peakRms = computeAudioWindowPeakRms(
+        audioBuffer,
+        sourceSliceStart + rawStart,
+        Math.max(0.08, rawEnd - rawStart)
+      );
+      if (isLikelyWhisperHallucination(text) && peakRms < 0.005) {
+        continue;
+      }
+      rawEnd = tightenTrailingWordSilence(audioBuffer, sourceSliceStart, rawStart, rawEnd);
+    } else if (isLikelyWhisperHallucination(text) && rawEnd - rawStart > 2.2) {
+      continue;
+    }
 
     const startSec = round3(Math.max(0, timelineOffsetSec + rawStart));
     const endSec = round3(Math.max(startSec + 0.05, timelineOffsetSec + rawEnd));
     cleanWords.push({ text, startSec, endSec });
   }
 
-  // Group real word-level timestamps cleanly into readable segments, breaking on breaths/pauses
+  // Group real word-level timestamps cleanly into readable segments, breaking on pauses/clauses
   if (cleanWords.length > 0) {
     const segments: SubtitleSegment[] = [];
     let bucket: SubtitleWord[] = [];
@@ -100,18 +294,23 @@ function buildSegmentsFromGroqResponse(
       bucket = [];
     };
 
+    const clauseMinWords = Math.max(3, maxWordsPerSegment - 2);
+
     for (const word of cleanWords) {
       const prev = bucket[bucket.length - 1];
-      if (prev && (word.startSec - prev.endSec > 0.45 || bucket.length >= maxWordsPerSegment)) {
+      if (prev && (word.startSec - prev.endSec > 0.38 || bucket.length >= maxWordsPerSegment)) {
         flush();
       }
       bucket.push(word);
-      if (/[.!?…]$/.test(word.text) && bucket.length >= 2) {
+      if (
+        ([/[.!?…]$/, /[,;:]$/][0].test(word.text) && bucket.length >= 2) ||
+        (/[,;:]$/.test(word.text) && bucket.length >= clauseMinWords)
+      ) {
         flush();
       }
     }
     flush();
-    return segments;
+    return sanitizeSubtitleSegments(segments);
   }
 
   // Fallback if provider returned segments without word granularity
@@ -122,6 +321,10 @@ function buildSegmentsFromGroqResponse(
     const s = Number(seg?.start);
     const e = Number(seg?.end);
     if (!text || !Number.isFinite(s) || !Number.isFinite(e)) continue;
+    if (audioBuffer && isLikelyWhisperHallucination(text)) {
+      const rms = computeAudioWindowPeakRms(audioBuffer, sourceSliceStart + s, Math.max(0.1, e - s));
+      if (rms < 0.005) continue;
+    }
     const tokens = text.split(/\s+/).filter(Boolean);
     if (tokens.length === 0) continue;
     const startSec = round3(Math.max(0, timelineOffsetSec + s));
@@ -134,7 +337,7 @@ function buildSegmentsFromGroqResponse(
       clipId,
     });
   }
-  return segList;
+  return sanitizeSubtitleSegments(segList);
 }
 
 export interface TranscribeWithGroqParams {
@@ -143,64 +346,36 @@ export interface TranscribeWithGroqParams {
   mediaUrl: string;
   fileName: string;
   language?: 'tr' | 'auto';
+  /** Optional custom vocabulary / proper names / context prompt */
+  prompt?: string;
   /** If transcribing a specific trimmed speech clip */
   sourceStartSec?: number;
   durationSec?: number;
   timelineOffsetSec?: number;
   clipId?: string;
   maxWordsPerSegment?: number;
+  onProgress?: (info: { chunkIndex: number; totalChunks: number }) => void;
 }
 
-export async function transcribeWithGroqWhisper(
-  params: TranscribeWithGroqParams
-): Promise<SubtitleSegment[]> {
-  const cleanKey = params.apiKey.trim();
-  if (!cleanKey) {
-    throw new Error('Lütfen önce kendi ücretsiz Groq API anahtarınızı girin.');
-  }
-
-  let uploadBlob: Blob;
-  let uploadName = params.fileName || 'audio.wav';
-  const offsetSec = Math.max(0, params.timelineOffsetSec ?? 0);
-
-  if (
-    params.sourceStartSec !== undefined &&
-    params.durationSec !== undefined &&
-    params.durationSec > 0.2
-  ) {
-    // Slice exact trimmed clip into compact 16kHz mono WAV for fast accurate word timestamps
-    const buffer = await decodeMediaToAudioBuffer(params.mediaId, params.mediaUrl);
-    uploadBlob = sliceAudioBufferToWavBlob(buffer, params.sourceStartSec, params.durationSec, 16000);
-    uploadName = 'clip.wav';
-  } else {
-    const res = await fetch(params.mediaUrl);
-    if (!res.ok) {
-      throw new Error('Yüklenen ses/video dosyası okunamadı.');
-    }
-    const rawBlob = await res.blob();
-    if (rawBlob.size <= MAX_GROQ_FILE_BYTES) {
-      uploadBlob = rawBlob;
-    } else {
-      const buffer = await decodeMediaToAudioBuffer(params.mediaId, params.mediaUrl);
-      uploadBlob = sliceAudioBufferToWavBlob(buffer, 0, buffer.duration, 16000);
-      uploadName = 'audio.wav';
-    }
-  }
-
-  if (uploadBlob.size > MAX_GROQ_FILE_BYTES) {
-    throw new Error(
-      'Ses parçası 24 MB sınırını aşıyor. Lütfen ses parçasını bölerek daha kısa bölümler halinde analiz edin.'
-    );
-  }
-
+async function sendGroqChunkRequest(options: {
+  apiKey: string;
+  blob: Blob;
+  fileName: string;
+  language?: 'tr' | 'auto';
+  prompt?: string;
+}): Promise<GroqVerboseResponse> {
   const formData = new FormData();
-  formData.append('file', uploadBlob, uploadName);
+  formData.append('file', options.blob, options.fileName);
   formData.append('model', 'whisper-large-v3-turbo');
   formData.append('response_format', 'verbose_json');
+  formData.append('temperature', '0');
   formData.append('timestamp_granularities[]', 'word');
   formData.append('timestamp_granularities[]', 'segment');
-  if (params.language !== 'auto') {
+  if (options.language !== 'auto') {
     formData.append('language', 'tr');
+  }
+  if (options.prompt && options.prompt.trim()) {
+    formData.append('prompt', options.prompt.trim().slice(0, 480));
   }
 
   let response: Response;
@@ -208,7 +383,7 @@ export async function transcribeWithGroqWhisper(
     response = await fetch(GROQ_TRANSCRIPTION_ENDPOINT, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${cleanKey}`,
+        Authorization: `Bearer ${options.apiKey}`,
       },
       body: formData,
     });
@@ -231,22 +406,128 @@ export async function transcribeWithGroqWhisper(
       throw new Error('Groq ücretsiz istek sınırı doldu. Biraz bekleyip tekrar deneyin.');
     }
     if (response.status === 413) {
-      throw new Error('Ses dosyası çok büyük. Parçayı bölerek tekrar deneyin.');
+      throw new Error('Ses parçası sunucu boyut sınırını aştı. Lütfen tekrar deneyin.');
     }
     throw new Error(errText || `Groq Whisper hatası (${response.status}).`);
   }
 
-  const payload = (await response.json()) as GroqVerboseResponse;
-  const segments = buildSegmentsFromGroqResponse(
-    payload,
-    offsetSec,
-    params.clipId,
-    params.maxWordsPerSegment ?? 6
-  );
+  return (await response.json()) as GroqVerboseResponse;
+}
 
-  if (segments.length === 0) {
-    throw new Error('Bu ses parçasında konuşma kelimesi algılanamadı.');
+export async function transcribeWithGroqWhisper(
+  params: TranscribeWithGroqParams
+): Promise<SubtitleSegment[]> {
+  const cleanKey = params.apiKey.trim();
+  if (!cleanKey) {
+    throw new Error('Lütfen önce kendi ücretsiz Groq API anahtarınızı girin.');
   }
 
-  return segments;
+  const offsetSec = Math.max(0, params.timelineOffsetSec ?? 0);
+  const customPrompt = params.prompt?.trim() || '';
+  const basePrompt = customPrompt || (params.language !== 'auto' ? DEFAULT_TR_PROMPT : '');
+
+  let decodedBuffer: AudioBuffer | null = null;
+  try {
+    decodedBuffer = await decodeMediaToAudioBuffer(params.mediaId, params.mediaUrl);
+  } catch {
+    decodedBuffer = null;
+  }
+
+  const hasTrim =
+    params.sourceStartSec !== undefined &&
+    params.durationSec !== undefined &&
+    params.durationSec > 0.2;
+
+  // Fast direct-file path ONLY for short whole-file uploads when AudioBuffer wasn't needed/available
+  if (!decodedBuffer) {
+    const res = await fetch(params.mediaUrl);
+    if (!res.ok) {
+      throw new Error('Yüklenen ses/video dosyası okunamadı.');
+    }
+    const rawBlob = await res.blob();
+    if (rawBlob.size > MAX_GROQ_FILE_BYTES) {
+      throw new Error(
+        'Ses dosyası 24 MB sınırını aşıyor ve çözümlenemedi. Lütfen ses parçasını bölün.'
+      );
+    }
+    params.onProgress?.({ chunkIndex: 1, totalChunks: 1 });
+    const payload = await sendGroqChunkRequest({
+      apiKey: cleanKey,
+      blob: rawBlob,
+      fileName: params.fileName || 'audio.mp3',
+      language: params.language,
+      prompt: basePrompt,
+    });
+    const segments = buildSegmentsFromGroqResponse(payload, offsetSec, {
+      clipId: params.clipId,
+      maxWordsPerSegment: params.maxWordsPerSegment ?? 6,
+    });
+    if (segments.length === 0) {
+      throw new Error('Bu ses parçasında konuşma kelimesi algılanamadı.');
+    }
+    return segments;
+  }
+
+  // Decoded AudioBuffer path: supports trimmed clips AND automatic chunking for arbitrarily long audio
+  const sliceStart = hasTrim ? Math.max(0, params.sourceStartSec!) : 0;
+  const sliceDuration = hasTrim
+    ? Math.min(params.durationSec!, Math.max(0.2, decodedBuffer.duration - sliceStart))
+    : decodedBuffer.duration;
+
+  const chunks = computeWavChunkPlan(sliceDuration, 450);
+  if (chunks.length === 0) {
+    throw new Error('Ses süresi analiz edilemeyecek kadar kısa.');
+  }
+
+  const allSegments: SubtitleSegment[] = [];
+  let rollingTailContext = '';
+
+  for (const chunk of chunks) {
+    params.onProgress?.({ chunkIndex: chunk.chunkIndex + 1, totalChunks: chunks.length });
+    const chunkSourceStart = sliceStart + chunk.startOffsetSec;
+    const chunkWav = sliceAudioBufferToWavBlob(
+      decodedBuffer,
+      chunkSourceStart,
+      chunk.durationSec,
+      16000
+    );
+
+    const chunkPrompt = rollingTailContext
+      ? `${customPrompt ? `${customPrompt}. ` : ''}${rollingTailContext}`.trim()
+      : basePrompt;
+
+    const payload = await sendGroqChunkRequest({
+      apiKey: cleanKey,
+      blob: chunkWav,
+      fileName: chunks.length > 1 ? `clip-part-${chunk.chunkIndex + 1}.wav` : 'clip.wav',
+      language: params.language,
+      prompt: chunkPrompt,
+    });
+
+    const chunkSegments = buildSegmentsFromGroqResponse(
+      payload,
+      offsetSec + chunk.startOffsetSec,
+      {
+        clipId: params.clipId,
+        maxWordsPerSegment: params.maxWordsPerSegment ?? 6,
+        audioBuffer: decodedBuffer,
+        sourceSliceStartSec: chunkSourceStart,
+      }
+    );
+
+    if (chunkSegments.length > 0) {
+      allSegments.push(...chunkSegments);
+      const tailWords = chunkSegments
+        .flatMap((s) => s.words.map((w) => w.text))
+        .slice(-14)
+        .join(' ');
+      if (tailWords) rollingTailContext = tailWords;
+    }
+  }
+
+  const sanitized = sanitizeSubtitleSegments(allSegments);
+  if (sanitized.length === 0) {
+    throw new Error('Bu ses parçasında konuşma kelimesi algılanamadı.');
+  }
+  return sanitized;
 }

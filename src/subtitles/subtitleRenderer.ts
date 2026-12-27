@@ -40,18 +40,29 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
   // Apply global sync offset (+offsetSec delays subtitles; -offsetSec advances them)
   const shiftedTime = timeSec - style.offsetSec;
 
-  const activeSegment = segments.find(
-    (seg) => shiftedTime >= seg.startSec && shiftedTime <= seg.endSec
-  );
+  const activeSegment = (() => {
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const seg = segments[i];
+      if (shiftedTime >= seg.startSec - 0.002 && shiftedTime <= seg.endSec + 0.002) {
+        return seg;
+      }
+    }
+    return undefined;
+  })();
   if (!activeSegment || activeSegment.words.length === 0) return;
 
-  // Resolve active word index cleanly
-  let activeWordIdx = activeSegment.words.findIndex(
-    (w) => shiftedTime >= w.startSec && shiftedTime <= w.endSec
-  );
+  // Resolve active word index cleanly via reverse scan so touching/overlapping bounds never flicker
+  let activeWordIdx = -1;
+  for (let i = activeSegment.words.length - 1; i >= 0; i--) {
+    const w = activeSegment.words[i];
+    if (shiftedTime >= w.startSec - 0.002 && shiftedTime <= w.endSec + 0.002) {
+      activeWordIdx = i;
+      break;
+    }
+  }
   if (activeWordIdx === -1) {
     for (let i = activeSegment.words.length - 1; i >= 0; i--) {
-      if (shiftedTime >= activeSegment.words[i].startSec) {
+      if (shiftedTime >= activeSegment.words[i].startSec - 0.002) {
         activeWordIdx = i;
         break;
       }
@@ -98,7 +109,7 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
     let currentRowW = 0;
 
     for (const pw of prepared) {
-      const neededW = pw.baseWidth * (pw.isActive ? 1.14 : 1.0) + (style.preset === 'box_highlight' ? fs * 0.36 : 0);
+      const neededW = pw.baseWidth * (pw.isActive ? 1.12 : 1.0) + (style.preset === 'box_highlight' && pw.isActive ? fs * 0.36 : 0);
       const nextW = currentRow.length === 0 ? neededW : currentRowW + spaceW + neededW;
       if (currentRow.length > 0 && nextW > maxSafeWidth) {
         rows.push(currentRow);

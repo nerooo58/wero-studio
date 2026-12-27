@@ -2512,7 +2512,10 @@ function ctaThreeTakeawaysClosing(scene: CtaScene, sctx: SceneRenderContext): vo
   const maxW = width - padX * 2;
   const topY = isPortrait ? height * 0.08 : height * 0.085;
   const cx = width * 0.5;
-  const activeIdx = Math.floor(anim.holdT * 0.9) % 3;
+  const activeIdx = Math.min(
+    2,
+    Math.floor(clamp((localTime - 0.25) / Math.max(1.0, sctx.duration * 0.58)) * 3)
+  );
 
   ctx.save();
   ctx.globalAlpha = anim.masterAlpha;

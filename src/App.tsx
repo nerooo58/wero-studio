@@ -7,7 +7,7 @@ import {
   Scene,
   SceneType,
 } from './types';
-import { createId, createSceneByType, THEME_PALETTES } from './presets';
+import { createId, createSceneByType } from './presets';
 import { buildSceneTimings, getTotalDuration, resolveSceneAtTime } from './engine/timeline';
 import { renderFrame } from './engine/renderer';
 import { audioEngine } from './engine/audioEngine';
@@ -38,13 +38,14 @@ import {
   getCachedAudioBuffer,
 } from './subtitles/audioAnalysis';
 import {
-  DEFAULT_SUBTITLE_STYLE,
   SpeechClip,
   SubtitleSegment,
   SubtitleStyle,
 } from './subtitles/types';
+import { shiftMediaOnSceneChange } from './subtitles/syncHelpers';
 import {
   ExportedVideoMeta,
+  ProjectEditorPrefs,
   SavedProjectRecord,
   deleteExportedVideoRecord,
   deleteMediaRecord,
@@ -54,10 +55,15 @@ import {
   loadAllMediaRecords,
   loadAllProjects,
   loadExportedVideoRecord,
+  loadRememberedDefaults,
+  normalizeEditorPrefs,
+  normalizeProjectSettings,
+  normalizeSubtitleStyle,
   requestPersistentDeviceStorage,
   saveExportedVideoRecord,
   saveMediaRecord,
   saveProjectRecord,
+  saveRememberedDefaults,
   setActiveProjectId as persistActiveProjectId,
   updateMediaRecordMetadata,
 } from './storage/studioStorage';
@@ -99,21 +105,8 @@ const INITIAL_EXPORT_STATE: ExportState = {
   errorMessage: null,
 };
 
-function createDefaultSettings(): ProjectSettings {
-  return {
-    format: '16:9',
-    palette: THEME_PALETTES[0],
-    showWaveform: true,
-    backgroundMotion: 'floatingShapes',
-    masterAudioId: undefined,
-    masterAudioVolume: 1,
-    masterAudioMuted: false,
-    exportResolution: '1080p',
-    exportFps: 30,
-  };
-}
-
 export default function App() {
+  const initialDefaultsRef = useRef(loadRememberedDefaults());
   const [activeProjectId, setActiveProjectId] = useState<string>(() => createId('proj'));
   const [projectName, setProjectName] = useState<string>('Projem 1');
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
@@ -123,15 +116,24 @@ export default function App() {
 
   const [scenes, setScenes] = useState<Scene[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string>('');
-  const [settings, setSettings] = useState<ProjectSettings>(createDefaultSettings);
+  const [settings, setSettings] = useState<ProjectSettings>(() => initialDefaultsRef.current.settings);
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleSegment[]>([]);
-  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(DEFAULT_SUBTITLE_STYLE);
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(
+    () => initialDefaultsRef.current.subtitleStyle
+  );
   const [speechClips, setSpeechClips] = useState<SpeechClip[]>([]);
+  const [editorPrefs, setEditorPrefs] = useState<ProjectEditorPrefs>(
+    () => initialDefaultsRef.current.editorPrefs
+  );
   const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
   const [bufferSyncVersion, setBufferSyncVersion] = useState(0);
-  const [activeTab, setActiveTab] = useState<InspectorTab>('scene');
-  const [mobileTab, setMobileTab] = useState<'timeline' | 'scene' | 'media' | 'subtitles' | 'style'>('timeline');
+  const [activeTab, setActiveTab] = useState<InspectorTab>(
+    () => initialDefaultsRef.current.editorPrefs.activeTab ?? 'scene'
+  );
+  const [mobileTab, setMobileTab] = useState<'timeline' | 'scene' | 'media' | 'subtitles' | 'style'>(
+    () => initialDefaultsRef.current.editorPrefs.mobileTab ?? 'timeline'
+  );
   const [templateModal, setTemplateModal] = useState<TemplatePickerModalMode>({ open: false });
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -208,6 +210,7 @@ export default function App() {
     subtitles,
     subtitleStyle,
     speechClips,
+    editorPrefs,
     mediaItems,
   });
   latestRef.current = {
@@ -222,6 +225,7 @@ export default function App() {
     subtitles,
     subtitleStyle,
     speechClips,
+    editorPrefs,
     mediaItems,
   };
 
@@ -564,9 +568,42 @@ export default function App() {
     [handleSeek]
   );
 
-  const handleUpdateScene = useCallback((updated: Scene) => {
-    setScenes((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+  /**
+   * Atomically updates scenes and shifts every SpeechClip & SubtitleSegment so voiceovers and
+   * subtitles stay strictly locked onto their owning scenes across inserts, reorders, duplicates,
+   * deletions, and duration adjustments.
+   */
+  const commitScenesMutation = useCallback((updater: (prev: Scene[]) => Scene[]) => {
+    const snap = latestRef.current;
+    const prevScenes = snap.scenes;
+    const nextScenes = updater(prevScenes);
+    const { clips: nextClips, subtitles: nextSubs } = shiftMediaOnSceneChange(
+      prevScenes,
+      nextScenes,
+      snap.speechClips,
+      snap.subtitles
+    );
+    latestRef.current.scenes = nextScenes;
+    latestRef.current.speechClips = nextClips;
+    latestRef.current.subtitles = nextSubs;
+    setScenes(nextScenes);
+    if (nextClips !== snap.speechClips) {
+      setSpeechClips(nextClips);
+    }
+    if (nextSubs !== snap.subtitles) {
+      setSubtitles(nextSubs);
+    }
+    return { prevScenes, nextScenes };
   }, []);
+
+  const handleUpdateScene = useCallback(
+    (updated: Scene) => {
+      commitScenesMutation((prev) =>
+        prev.map((s) => (s.id === updated.id ? updated : s))
+      );
+    },
+    [commitScenesMutation]
+  );
 
   const handleOpenAddSceneModal = useCallback(() => {
     setTemplateModal({ open: true, mode: 'add', initialType: 'title' });
@@ -587,8 +624,8 @@ export default function App() {
       if (next.type === 'media') {
         next.layout = templateId === 1 ? 'fullscreen' : 'framed';
       }
-      const newStart = getTotalDuration(scenes);
-      setScenes((prev) => [...prev, next]);
+      const newStart = getTotalDuration(latestRef.current.scenes);
+      commitScenesMutation((prev) => [...prev, next]);
       setSelectedSceneId(next.id);
       setActiveTab('scene');
       setMobileTab('scene');
@@ -598,7 +635,7 @@ export default function App() {
         drawAtTime(newStart + 0.6, false);
       }, 20);
     },
-    [scenes, drawAtTime]
+    [commitScenesMutation, drawAtTime]
   );
 
   const handleChangeSelectedTemplate = useCallback(
@@ -617,70 +654,104 @@ export default function App() {
     [selectedScene, handleUpdateScene]
   );
 
-  const handleDuplicateScene = useCallback((sceneId: string) => {
-    setScenes((prev) => {
-      const idx = prev.findIndex((s) => s.id === sceneId);
-      if (idx === -1) return prev;
-      const original = prev[idx];
-      const cloned: Scene = JSON.parse(JSON.stringify(original));
-      cloned.id = createId('scene');
-      if (cloned.type === 'cards') {
-        cloned.cards = cloned.cards.map((c) => ({ ...c, id: createId('card') }));
-      } else if (cloned.type === 'list') {
-        cloned.items = cloned.items.map((it) => ({ ...it, id: createId('item') }));
-      }
-      const next = [...prev.slice(0, idx + 1), cloned, ...prev.slice(idx + 1)];
-      setSelectedSceneId(cloned.id);
-      return next;
-    });
-  }, []);
+  const handleDuplicateScene = useCallback(
+    (sceneId: string) => {
+      commitScenesMutation((prev) => {
+        const idx = prev.findIndex((s) => s.id === sceneId);
+        if (idx === -1) return prev;
+        const original = prev[idx];
+        const cloned: Scene = JSON.parse(JSON.stringify(original));
+        cloned.id = createId('scene');
+        if (cloned.type === 'cards') {
+          cloned.cards = cloned.cards.map((c) => ({ ...c, id: createId('card') }));
+        } else if (cloned.type === 'list') {
+          cloned.items = cloned.items.map((it) => ({ ...it, id: createId('item') }));
+        }
+        const next = [...prev.slice(0, idx + 1), cloned, ...prev.slice(idx + 1)];
+        setSelectedSceneId(cloned.id);
+        return next;
+      });
+    },
+    [commitScenesMutation]
+  );
 
-  const handleDeleteScene = useCallback((sceneId: string) => {
-    setScenes((prev) => {
-      const idx = prev.findIndex((s) => s.id === sceneId);
-      const next = prev.filter((s) => s.id !== sceneId);
-      if (next.length === 0) {
-        setSelectedSceneId('');
-        setIsPlaying(false);
-        playTimeRef.current = 0;
-        setCurrentTime(0);
-      } else {
-        const fallback = next[Math.min(idx, next.length - 1)];
-        if (fallback) setSelectedSceneId(fallback.id);
-      }
-      return next;
-    });
-  }, []);
+  const handleDeleteScene = useCallback(
+    (sceneId: string) => {
+      commitScenesMutation((prev) => {
+        const idx = prev.findIndex((s) => s.id === sceneId);
+        const next = prev.filter((s) => s.id !== sceneId);
+        if (next.length === 0) {
+          setSelectedSceneId('');
+          setIsPlaying(false);
+          playTimeRef.current = 0;
+          setCurrentTime(0);
+        } else {
+          const fallback = next[Math.min(idx, next.length - 1)];
+          if (fallback) setSelectedSceneId(fallback.id);
+        }
+        return next;
+      });
+    },
+    [commitScenesMutation]
+  );
 
-  const handleMoveScene = useCallback((sceneId: string, direction: -1 | 1) => {
-    setScenes((prev) => {
-      const idx = prev.findIndex((s) => s.id === sceneId);
-      const target = idx + direction;
-      if (idx === -1 || target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      const [moved] = next.splice(idx, 1);
-      next.splice(target, 0, moved);
-      return next;
-    });
-  }, []);
+  const handleMoveScene = useCallback(
+    (sceneId: string, direction: -1 | 1) => {
+      const { nextScenes } = commitScenesMutation((prev) => {
+        const idx = prev.findIndex((s) => s.id === sceneId);
+        const target = idx + direction;
+        if (idx === -1 || target < 0 || target >= prev.length) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(idx, 1);
+        next.splice(target, 0, moved);
+        return next;
+      });
 
-  const handleReorderScene = useCallback((fromIndex: number, toIndex: number) => {
-    setScenes((prev) => {
-      if (
-        fromIndex === toIndex ||
-        fromIndex < 0 ||
-        toIndex < 0 ||
-        fromIndex >= prev.length ||
-        toIndex >= prev.length
-      ) {
-        return prev;
+      if (!isPlayingRef.current && latestRef.current.selectedSceneId === sceneId) {
+        const nextTiming = buildSceneTimings(nextScenes).find((t) => t.scene.id === sceneId);
+        if (nextTiming) {
+          const seekTo = nextTiming.start + Math.min(0.6, (nextTiming.end - nextTiming.start) * 0.25);
+          playTimeRef.current = seekTo;
+          setCurrentTime(seekTo);
+          setTimeout(() => drawAtTime(seekTo, false), 15);
+        }
       }
-      const next = [...prev];
-      const [moved] = next.splice(fromIndex, 1);
-      next.splice(toIndex, 0, moved);
-      return next;
-    });
-  }, []);
+    },
+    [commitScenesMutation, drawAtTime]
+  );
+
+  const handleReorderScene = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      let movedId = '';
+      const { nextScenes } = commitScenesMutation((prev) => {
+        if (
+          fromIndex === toIndex ||
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= prev.length ||
+          toIndex >= prev.length
+        ) {
+          return prev;
+        }
+        const next = [...prev];
+        const [moved] = next.splice(fromIndex, 1);
+        movedId = moved.id;
+        next.splice(toIndex, 0, moved);
+        return next;
+      });
+
+      if (movedId && !isPlayingRef.current && latestRef.current.selectedSceneId === movedId) {
+        const nextTiming = buildSceneTimings(nextScenes).find((t) => t.scene.id === movedId);
+        if (nextTiming) {
+          const seekTo = nextTiming.start + Math.min(0.6, (nextTiming.end - nextTiming.start) * 0.25);
+          playTimeRef.current = seekTo;
+          setCurrentTime(seekTo);
+          setTimeout(() => drawAtTime(seekTo, false), 15);
+        }
+      }
+    },
+    [commitScenesMutation, drawAtTime]
+  );
 
   const hydrateMediaElement = useCallback(
     (item: MediaItem, persistMeta: boolean) => {
@@ -812,14 +883,21 @@ export default function App() {
           (savedActiveId && storedProjects.find((p) => p.id === savedActiveId)) ||
           storedProjects[0];
 
+        const restoredSettings = normalizeProjectSettings(chosen.settings);
+        const restoredSubStyle = normalizeSubtitleStyle(chosen.subtitleStyle);
+        const restoredPrefs = normalizeEditorPrefs(chosen.editorPrefs);
+
         projectCreatedAtRef.current = chosen.createdAt || Date.now();
         setActiveProjectId(chosen.id);
         setProjectName(chosen.name || 'Projem 1');
         setScenes(chosen.scenes || []);
-        setSettings(chosen.settings || createDefaultSettings());
+        setSettings(restoredSettings);
         setSubtitles(chosen.subtitles || []);
-        setSubtitleStyle(chosen.subtitleStyle || DEFAULT_SUBTITLE_STYLE);
+        setSubtitleStyle(restoredSubStyle);
         setSpeechClips(chosen.speechClips || []);
+        setEditorPrefs(restoredPrefs);
+        if (restoredPrefs.activeTab) setActiveTab(restoredPrefs.activeTab);
+        if (restoredPrefs.mobileTab) setMobileTab(restoredPrefs.mobileTab);
         setSelectedSceneId(chosen.selectedSceneId || chosen.scenes[0]?.id || '');
 
         const initialSeek =
@@ -833,11 +911,12 @@ export default function App() {
           id: firstId,
           name: 'Projem 1',
           scenes: latestRef.current.scenes,
-          settings: latestRef.current.settings,
+          settings: normalizeProjectSettings(latestRef.current.settings),
           subtitles: latestRef.current.subtitles,
-          subtitleStyle: latestRef.current.subtitleStyle,
+          subtitleStyle: normalizeSubtitleStyle(latestRef.current.subtitleStyle),
           speechClips: latestRef.current.speechClips,
           selectedSceneId: latestRef.current.selectedSceneId,
+          editorPrefs: normalizeEditorPrefs(latestRef.current.editorPrefs),
           createdAt: projectCreatedAtRef.current,
           updatedAt: Date.now(),
         };
@@ -860,6 +939,12 @@ export default function App() {
     };
   }, [hydrateMediaElement]);
 
+  // Remember user's preferred defaults whenever settings, subtitle style, or editor preferences change
+  useEffect(() => {
+    if (!isStorageHydratedRef.current) return;
+    saveRememberedDefaults(settings, subtitleStyle, editorPrefs);
+  }, [settings, subtitleStyle, editorPrefs]);
+
   const flushCurrentProjectSave = useCallback(async () => {
     if (!isStorageHydratedRef.current) return;
     const snap = latestRef.current;
@@ -867,11 +952,12 @@ export default function App() {
       id: snap.activeProjectId,
       name: snap.projectName || 'Adsız Proje',
       scenes: snap.scenes,
-      settings: snap.settings,
+      settings: normalizeProjectSettings(snap.settings),
       subtitles: snap.subtitles,
-      subtitleStyle: snap.subtitleStyle,
+      subtitleStyle: normalizeSubtitleStyle(snap.subtitleStyle),
       speechClips: snap.speechClips,
       selectedSceneId: snap.selectedSceneId,
+      editorPrefs: normalizeEditorPrefs(snap.editorPrefs),
       createdAt: projectCreatedAtRef.current,
       updatedAt: Date.now(),
     };
@@ -882,7 +968,7 @@ export default function App() {
     });
   }, []);
 
-  // Auto-save active project whenever scenes, settings, subtitles, speech clips, or name changes
+  // Auto-save active project swiftly whenever scenes, settings, subtitles, speech clips, prefs, or name changes
   useEffect(() => {
     if (!isStorageHydratedRef.current) return;
     if (saveTimerRef.current !== null) {
@@ -891,7 +977,7 @@ export default function App() {
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       flushCurrentProjectSave();
-    }, 250);
+    }, 100);
 
     return () => {
       if (saveTimerRef.current !== null) {
@@ -907,11 +993,12 @@ export default function App() {
     subtitles,
     subtitleStyle,
     speechClips,
+    editorPrefs,
     effectiveSelectedId,
     flushCurrentProjectSave,
   ]);
 
-  // Flush immediately if app goes to background or closes on mobile
+  // Flush immediately if app goes to background or closes on mobile/desktop
   useEffect(() => {
     const onHide = () => {
       if (document.visibilityState === 'hidden') {
@@ -921,11 +1008,16 @@ export default function App() {
     const onPageHide = () => {
       flushCurrentProjectSave();
     };
+    const onBeforeUnload = () => {
+      flushCurrentProjectSave();
+    };
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
       document.removeEventListener('visibilitychange', onHide);
       window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
     };
   }, [flushCurrentProjectSave]);
 
@@ -987,17 +1079,20 @@ export default function App() {
     [handleUploadFiles]
   );
 
-  const handleExtendLastSceneTo = useCallback((targetTotalSec: number) => {
-    setScenes((prev) => {
-      if (prev.length === 0) return prev;
-      const beforeLast = getTotalDuration(prev.slice(0, -1));
-      const last = prev[prev.length - 1];
-      const neededLastDur = Math.max(last.duration, Math.ceil(targetTotalSec - beforeLast));
-      const next = [...prev];
-      next[next.length - 1] = { ...last, duration: neededLastDur };
-      return next;
-    });
-  }, []);
+  const handleExtendLastSceneTo = useCallback(
+    (targetTotalSec: number) => {
+      commitScenesMutation((prev) => {
+        if (prev.length === 0) return prev;
+        const beforeLast = getTotalDuration(prev.slice(0, -1));
+        const last = prev[prev.length - 1];
+        const neededLastDur = Math.max(last.duration, Math.ceil(targetTotalSec - beforeLast));
+        const next = [...prev];
+        next[next.length - 1] = { ...last, duration: neededLastDur };
+        return next;
+      });
+    },
+    [commitScenesMutation]
+  );
 
   const handleDeleteMedia = useCallback((mediaId: string) => {
     setMediaItems((prev) => {
@@ -1053,8 +1148,8 @@ export default function App() {
             newScene.duration = Math.max(2, Math.min(30, Math.round(item.duration)));
           }
         }
-        const newStart = getTotalDuration(scenes);
-        setScenes((prev) => [...prev, newScene]);
+        const newStart = getTotalDuration(latestRef.current.scenes);
+        commitScenesMutation((prev) => [...prev, newScene]);
         setSelectedSceneId(newScene.id);
         setActiveTab('scene');
         setMobileTab('scene');
@@ -1066,12 +1161,13 @@ export default function App() {
         }, 40);
       }
     },
-    [mediaItems, selectedScene, scenes, handleUpdateScene, syncVideosForTime, drawAtTime]
+    [mediaItems, selectedScene, commitScenesMutation, handleUpdateScene, syncVideosForTime, drawAtTime]
   );
 
-  // Real-time MediaRecorder video export
+  // Video export (WebCodecs MP4 primary + MediaRecorder fallback)
   const handleStartExport = useCallback(async () => {
     if (exportState.status === 'recording' || scenes.length === 0 || totalDuration <= 0) return;
+    await flushCurrentProjectSave();
     setIsPlaying(false);
 
     // Revoke previous export blob URL if any
@@ -1207,20 +1303,28 @@ export default function App() {
     scenes,
     projectName,
     activeProjectId,
+    flushCurrentProjectSave,
   ]);
 
   // Project & "Videolarım" handlers
   const applyProjectToWorkspace = useCallback(
     (proj: SavedProjectRecord) => {
       setIsPlaying(false);
+      const nextSettings = normalizeProjectSettings(proj.settings);
+      const nextSubStyle = normalizeSubtitleStyle(proj.subtitleStyle);
+      const nextPrefs = normalizeEditorPrefs(proj.editorPrefs);
+
       projectCreatedAtRef.current = proj.createdAt || Date.now();
       setActiveProjectId(proj.id);
       setProjectName(proj.name);
       setScenes(proj.scenes);
-      setSettings(proj.settings);
+      setSettings(nextSettings);
       setSubtitles(proj.subtitles || []);
-      setSubtitleStyle(proj.subtitleStyle || DEFAULT_SUBTITLE_STYLE);
+      setSubtitleStyle(nextSubStyle);
       setSpeechClips(proj.speechClips || []);
+      setEditorPrefs(nextPrefs);
+      if (nextPrefs.activeTab) setActiveTab(nextPrefs.activeTab);
+      if (nextPrefs.mobileTab) setMobileTab(nextPrefs.mobileTab);
       setSelectedSceneId(proj.selectedSceneId || proj.scenes[0]?.id || '');
       persistActiveProjectId(proj.id);
 
@@ -1247,16 +1351,18 @@ export default function App() {
 
   const handleCreateNewProject = useCallback(async () => {
     await flushCurrentProjectSave();
+    const defaults = loadRememberedDefaults();
     const nextNum = savedProjects.length + 1;
     const newProj: SavedProjectRecord = {
       id: createId('proj'),
       name: `Projem ${nextNum}`,
       scenes: [],
-      settings: createDefaultSettings(),
+      settings: defaults.settings,
       subtitles: [],
-      subtitleStyle: DEFAULT_SUBTITLE_STYLE,
+      subtitleStyle: defaults.subtitleStyle,
       speechClips: [],
       selectedSceneId: '',
+      editorPrefs: defaults.editorPrefs,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -1306,14 +1412,17 @@ export default function App() {
       const remaining = savedProjects.filter((p) => p.id !== projectId);
 
       if (remaining.length === 0) {
+        const defaults = loadRememberedDefaults();
         const fallback: SavedProjectRecord = {
           id: createId('proj'),
           name: 'Projem 1',
           scenes: [],
-          settings: createDefaultSettings(),
+          settings: defaults.settings,
           subtitles: [],
-          subtitleStyle: DEFAULT_SUBTITLE_STYLE,
+          subtitleStyle: defaults.subtitleStyle,
+          speechClips: [],
           selectedSceneId: '',
+          editorPrefs: defaults.editorPrefs,
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
@@ -1475,6 +1584,16 @@ export default function App() {
   const handleHeaderTabChange = useCallback((tab: InspectorTab) => {
     setActiveTab(tab);
     setMobileTab(tab);
+    setEditorPrefs((prev) => ({ ...prev, activeTab: tab, mobileTab: tab }));
+  }, []);
+
+  const handleEditorPrefsPatch = useCallback((patch: Partial<ProjectEditorPrefs>) => {
+    setEditorPrefs((prev) => {
+      const changed = Object.entries(patch).some(
+        ([k, v]) => prev[k as keyof ProjectEditorPrefs] !== v
+      );
+      return changed ? { ...prev, ...patch } : prev;
+    });
   }, []);
 
   const hasScenes = scenes.length > 0;
@@ -1565,6 +1684,11 @@ export default function App() {
                 onClick={() => {
                   setMobileTab(tab.id);
                   if (tab.id !== 'timeline') setActiveTab(tab.id);
+                  setEditorPrefs((prev) => ({
+                    ...prev,
+                    mobileTab: tab.id,
+                    ...(tab.id !== 'timeline' ? { activeTab: tab.id } : {}),
+                  }));
                 }}
                 className={`flex-auto min-h-[44px] text-xs font-semibold transition-colors whitespace-nowrap px-3 border-b-2 cursor-pointer ${
                   active
@@ -1814,6 +1938,8 @@ export default function App() {
         onUploadAudioFiles={handleUploadAudioFilesAsync}
         onExtendLastSceneTo={handleExtendLastSceneTo}
         onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
+        initialEditorPrefs={editorPrefs}
+        onEditorPrefsChange={handleEditorPrefsPatch}
       />
     </div>
   );

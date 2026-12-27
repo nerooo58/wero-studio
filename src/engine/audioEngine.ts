@@ -24,6 +24,9 @@ export class StudioAudioEngine {
   private frequencyData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(64));
   private masterGain: GainNode | null = null;
   private clipMixGain: GainNode | null = null;
+  private speakerMonitorGain: GainNode | null = null;
+  private keepAliveSource: ConstantSourceNode | null = null;
+  private keepAliveGain: GainNode | null = null;
   private masterElement: HTMLAudioElement | null = null;
   private videoNodes = new WeakMap<HTMLVideoElement, ConnectedAudioNode>();
   private mediaNodes = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
@@ -47,10 +50,14 @@ export class StudioAudioEngine {
       this.clipMixGain = this.ctx.createGain();
       this.clipMixGain.gain.value = 1;
 
+      this.speakerMonitorGain = this.ctx.createGain();
+      this.speakerMonitorGain.gain.value = 1;
+
       // Analyser receives the combined mix for the live waveform bar
       this.masterGain.connect(this.analyser);
       this.clipMixGain.connect(this.analyser);
-      this.analyser.connect(this.ctx.destination);
+      this.analyser.connect(this.speakerMonitorGain);
+      this.speakerMonitorGain.connect(this.ctx.destination);
       this.masterGain.connect(this.exportDest);
       this.clipMixGain.connect(this.exportDest);
     }
@@ -65,6 +72,59 @@ export class StudioAudioEngine {
       } catch {
         // Autoplay restriction handled gracefully until next gesture
       }
+    }
+  }
+
+  public setExportSpeakerMuted(muted: boolean): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.speakerMonitorGain) return;
+    this.speakerMonitorGain.gain.setValueAtTime(muted ? 0 : 1, ctx.currentTime);
+  }
+
+  /**
+   * Keeps MediaStreamAudioDestinationNode emitting continuous silent frames during
+   * silent gaps so MediaRecorder audio clock never stalls or doubles duration.
+   */
+  public setExportKeepAlive(enabled: boolean): void {
+    if (!enabled) {
+      if (this.keepAliveSource) {
+        try {
+          this.keepAliveSource.stop();
+        } catch {
+          // ignore
+        }
+        try {
+          this.keepAliveSource.disconnect();
+        } catch {
+          // ignore
+        }
+        this.keepAliveSource = null;
+      }
+      if (this.keepAliveGain) {
+        try {
+          this.keepAliveGain.disconnect();
+        } catch {
+          // ignore
+        }
+        this.keepAliveGain = null;
+      }
+      return;
+    }
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.exportDest || this.keepAliveSource) return;
+    try {
+      const src = ctx.createConstantSource();
+      src.offset.value = 0;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(g);
+      g.connect(this.exportDest);
+      src.start();
+      this.keepAliveSource = src;
+      this.keepAliveGain = g;
+    } catch {
+      // ConstantSourceNode unsupported — harmless fallback
     }
   }
 

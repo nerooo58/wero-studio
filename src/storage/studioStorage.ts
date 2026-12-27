@@ -1,5 +1,18 @@
-import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
-import { MediaKind, ProjectSettings, Scene, VideoFormat } from '../types';
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  SpeechClip,
+  SubtitleSegment,
+  SubtitleStyle,
+} from '../subtitles/types';
+import { THEME_PALETTES } from '../presets';
+import {
+  ExportFps,
+  ExportResolution,
+  MediaKind,
+  ProjectSettings,
+  Scene,
+  VideoFormat,
+} from '../types';
 
 const DB_NAME = 'wero_studio_db';
 const DB_VERSION = 1;
@@ -10,6 +23,15 @@ const STORE_EXPORTS = 'exported_videos';
 const STORE_META = 'meta';
 
 const FALLBACK_ACTIVE_PROJECT_KEY = 'wero_active_project_id';
+const REMEMBERED_DEFAULTS_KEY = 'wero_remembered_defaults_v1';
+
+export interface ProjectEditorPrefs {
+  activeTab?: 'scene' | 'media' | 'subtitles' | 'style';
+  mobileTab?: 'timeline' | 'scene' | 'media' | 'subtitles' | 'style';
+  groqLang?: 'tr' | 'auto';
+  silenceSensitivity?: number;
+  timelineZoomPxPerSec?: number;
+}
 
 export interface SavedProjectRecord {
   id: string;
@@ -20,8 +42,156 @@ export interface SavedProjectRecord {
   subtitleStyle: SubtitleStyle;
   speechClips?: SpeechClip[];
   selectedSceneId: string;
+  editorPrefs?: ProjectEditorPrefs;
   createdAt: number;
   updatedAt: number;
+}
+
+const BASE_PROJECT_SETTINGS: ProjectSettings = {
+  format: '16:9',
+  palette: THEME_PALETTES[0],
+  showWaveform: true,
+  backgroundMotion: 'floatingShapes',
+  masterAudioId: undefined,
+  masterAudioVolume: 1,
+  masterAudioMuted: false,
+  exportResolution: '1080p',
+  exportFps: 30,
+};
+
+const VALID_RESOLUTIONS: ExportResolution[] = ['720p', '1080p', '2k', '4k'];
+const VALID_FPS: ExportFps[] = [24, 30, 60];
+
+export function normalizeProjectSettings(
+  raw?: Partial<ProjectSettings> | null,
+  fallback: ProjectSettings = BASE_PROJECT_SETTINGS
+): ProjectSettings {
+  const safeFallback = fallback || BASE_PROJECT_SETTINGS;
+  const merged: ProjectSettings = {
+    ...safeFallback,
+    ...(raw || {}),
+    palette: {
+      ...(safeFallback.palette || THEME_PALETTES[0]),
+      ...(raw?.palette || {}),
+    },
+  };
+  merged.format = merged.format === '9:16' ? '9:16' : '16:9';
+  merged.showWaveform = Boolean(merged.showWaveform);
+  merged.masterAudioVolume =
+    typeof merged.masterAudioVolume === 'number' && Number.isFinite(merged.masterAudioVolume)
+      ? Math.max(0, Math.min(1, merged.masterAudioVolume))
+      : 1;
+  merged.masterAudioMuted = Boolean(merged.masterAudioMuted);
+  merged.exportResolution = VALID_RESOLUTIONS.includes(merged.exportResolution as ExportResolution)
+    ? (merged.exportResolution as ExportResolution)
+    : '1080p';
+  merged.exportFps = VALID_FPS.includes(merged.exportFps as ExportFps)
+    ? (merged.exportFps as ExportFps)
+    : 30;
+  return merged;
+}
+
+export function normalizeSubtitleStyle(
+  raw?: Partial<SubtitleStyle> | null,
+  fallback: SubtitleStyle = DEFAULT_SUBTITLE_STYLE
+): SubtitleStyle {
+  const safeFallback = fallback || DEFAULT_SUBTITLE_STYLE;
+  const merged: SubtitleStyle = {
+    ...safeFallback,
+    ...(raw || {}),
+  };
+  merged.enabled = Boolean(merged.enabled);
+  merged.fontSize =
+    typeof merged.fontSize === 'number' && Number.isFinite(merged.fontSize)
+      ? Math.max(24, Math.min(110, merged.fontSize))
+      : safeFallback.fontSize;
+  merged.wordsPerLine =
+    typeof merged.wordsPerLine === 'number' && Number.isFinite(merged.wordsPerLine)
+      ? Math.max(2, Math.min(7, merged.wordsPerLine))
+      : safeFallback.wordsPerLine;
+  merged.offsetSec =
+    typeof merged.offsetSec === 'number' && Number.isFinite(merged.offsetSec)
+      ? Math.max(-5, Math.min(5, merged.offsetSec))
+      : safeFallback.offsetSec;
+  return merged;
+}
+
+export function normalizeEditorPrefs(
+  raw?: Partial<ProjectEditorPrefs> | null,
+  fallback?: ProjectEditorPrefs
+): ProjectEditorPrefs {
+  const base: ProjectEditorPrefs = {
+    activeTab: 'scene',
+    mobileTab: 'timeline',
+    groqLang: 'tr',
+    silenceSensitivity: 0.55,
+    timelineZoomPxPerSec: 28,
+    ...(fallback || {}),
+    ...(raw || {}),
+  };
+  base.groqLang = base.groqLang === 'auto' ? 'auto' : 'tr';
+  base.silenceSensitivity =
+    typeof base.silenceSensitivity === 'number' && Number.isFinite(base.silenceSensitivity)
+      ? Math.max(0.1, Math.min(0.95, base.silenceSensitivity))
+      : 0.55;
+  base.timelineZoomPxPerSec =
+    typeof base.timelineZoomPxPerSec === 'number' && Number.isFinite(base.timelineZoomPxPerSec)
+      ? Math.max(12, Math.min(90, base.timelineZoomPxPerSec))
+      : 28;
+  return base;
+}
+
+export interface RememberedDefaults {
+  settings: ProjectSettings;
+  subtitleStyle: SubtitleStyle;
+  editorPrefs: ProjectEditorPrefs;
+}
+
+export function loadRememberedDefaults(): RememberedDefaults {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(REMEMBERED_DEFAULTS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<RememberedDefaults>;
+        const settings = normalizeProjectSettings(parsed.settings, BASE_PROJECT_SETTINGS);
+        // Never leak a previous project's specific audio file into brand-new projects
+        settings.masterAudioId = undefined;
+        return {
+          settings,
+          subtitleStyle: normalizeSubtitleStyle(parsed.subtitleStyle, DEFAULT_SUBTITLE_STYLE),
+          editorPrefs: normalizeEditorPrefs(parsed.editorPrefs),
+        };
+      }
+    }
+  } catch {
+    // Fall back to factory defaults
+  }
+  return {
+    settings: normalizeProjectSettings(BASE_PROJECT_SETTINGS),
+    subtitleStyle: normalizeSubtitleStyle(DEFAULT_SUBTITLE_STYLE),
+    editorPrefs: normalizeEditorPrefs(),
+  };
+}
+
+export function saveRememberedDefaults(
+  settings: ProjectSettings,
+  subtitleStyle: SubtitleStyle,
+  editorPrefs?: ProjectEditorPrefs
+): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const cleanSettings = normalizeProjectSettings(settings, BASE_PROJECT_SETTINGS);
+      cleanSettings.masterAudioId = undefined;
+      const payload: RememberedDefaults = {
+        settings: cleanSettings,
+        subtitleStyle: normalizeSubtitleStyle(subtitleStyle, DEFAULT_SUBTITLE_STYLE),
+        editorPrefs: normalizeEditorPrefs(editorPrefs),
+      };
+      window.localStorage.setItem(REMEMBERED_DEFAULTS_KEY, JSON.stringify(payload));
+    }
+  } catch {
+    // Ignore private mode / quota errors
+  }
 }
 
 export interface StoredMediaRecord {

@@ -2143,8 +2143,11 @@ function mediaQuadMomentsGrid(scene: MediaScene, sctx: SceneRenderContext): void
   const cellW = (maxW - gap) / 2;
   const cellH = (gridH - gap) / 2;
 
-  // Cycle subtle highlight ring sequentially around the 4 frames (strictly outside media pixels!)
-  const activeIdx = Math.floor(localTime * 1.15) % 4;
+  // Highlight frames sequentially 01 -> 04 and hold cleanly on 04 (strictly outside media pixels!)
+  const activeIdx = Math.min(
+    3,
+    Math.floor(clamp((localTime - 0.25) / Math.max(1.2, duration * 0.6)) * 4)
+  );
   const bob = Math.sin(localTime * 4.5) * 6;
 
   for (let i = 0; i < 4; i++) {

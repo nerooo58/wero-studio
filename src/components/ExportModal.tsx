@@ -81,7 +81,7 @@ export function ExportModal({
               />
             </div>
             <p className="mt-3.5 text-xs text-[#8792A8] leading-relaxed">
-              Gerçek zamanlı kayıt alınıyor. İşlem tamamlanana kadar bu ekranı açık tutun.
+              Video kare kare yüksek hassasiyetle işleniyor. İşlem tamamlanana kadar bu ekranı açık tutun.
             </p>
             <div className="mt-6 flex justify-end">
               <button

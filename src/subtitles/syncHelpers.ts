@@ -1,3 +1,5 @@
+import { Scene, SceneTiming } from '../types';
+import { buildSceneTimings } from '../engine/timeline';
 import { createId } from '../presets';
 import { SpeechClip, SubtitleSegment, SubtitleWord } from './types';
 
@@ -303,3 +305,143 @@ export function replaceSubtitlesForScope(
   const kept = existing.filter((s) => s.clipId !== clipId);
   return [...kept, ...newSegments].sort((a, b) => a.startSec - b.startSec);
 }
+
+function findOwningTiming(
+  startSec: number,
+  endSec: number,
+  timings: SceneTiming[]
+): SceneTiming | null {
+  if (timings.length === 0) return null;
+
+  const probeStart = Math.max(0, Number.isFinite(startSec) ? startSec : 0);
+  const probeEnd = Math.max(probeStart + 0.02, Number.isFinite(endSec) ? endSec : probeStart + 0.02);
+
+  let best: SceneTiming | null = null;
+  let bestOverlap = 0;
+
+  for (const t of timings) {
+    const overlap = Math.max(0, Math.min(probeEnd, t.end) - Math.max(probeStart, t.start));
+    if (overlap > bestOverlap + 0.0005) {
+      bestOverlap = overlap;
+      best = t;
+    }
+  }
+  if (best) return best;
+
+  for (const t of timings) {
+    if (probeStart >= t.start && probeStart < t.end) {
+      return t;
+    }
+  }
+  return timings[timings.length - 1];
+}
+
+function shiftSegmentByDelta(seg: SubtitleSegment, deltaSec: number): SubtitleSegment {
+  if (Math.abs(deltaSec) < 0.0005) return seg;
+  const words = seg.words.map((w) => {
+    const nextStart = round3(Math.max(0, w.startSec + deltaSec));
+    const nextEnd = round3(Math.max(nextStart + 0.05, w.endSec + deltaSec));
+    return {
+      ...w,
+      startSec: nextStart,
+      endSec: nextEnd,
+    };
+  });
+  const startSec = round3(Math.max(0, seg.startSec + deltaSec));
+  const endSec = round3(Math.max(startSec + 0.08, seg.endSec + deltaSec));
+  return {
+    ...seg,
+    startSec,
+    endSec,
+    words,
+  };
+}
+
+/**
+ * Keeps speech clips and subtitles locked to their owning scenes whenever scenes are
+ * added ahead of existing scenes, moved/reordered, duplicated, deleted, or resized.
+ */
+export function shiftMediaOnSceneChange(
+  prevScenes: Scene[],
+  nextScenes: Scene[],
+  clips: SpeechClip[],
+  segments: SubtitleSegment[]
+): { clips: SpeechClip[]; subtitles: SubtitleSegment[] } {
+  if (prevScenes.length === 0 || (clips.length === 0 && segments.length === 0)) {
+    return { clips, subtitles: segments };
+  }
+
+  const prevTimings = buildSceneTimings(prevScenes);
+  const nextTimings = buildSceneTimings(nextScenes);
+
+  const unchanged =
+    prevTimings.length === nextTimings.length &&
+    prevTimings.every(
+      (pt, i) =>
+        pt.scene.id === nextTimings[i].scene.id &&
+        pt.start === nextTimings[i].start &&
+        pt.end === nextTimings[i].end
+    );
+  if (unchanged) {
+    return { clips, subtitles: segments };
+  }
+
+  const nextBySceneId = new Map<string, SceneTiming>();
+  for (const nt of nextTimings) {
+    nextBySceneId.set(nt.scene.id, nt);
+  }
+
+  const clipDeltaMap = new Map<string, number>();
+
+  const nextClips = clips
+    .map((clip) => {
+      const ownerPrev = findOwningTiming(
+        clip.timelineStartSec,
+        clip.timelineStartSec + Math.max(0.1, clip.durationSec),
+        prevTimings
+      );
+      let rawDelta = 0;
+      if (ownerPrev) {
+        const ownerNext = nextBySceneId.get(ownerPrev.scene.id);
+        if (ownerNext) {
+          rawDelta = ownerNext.start - ownerPrev.start;
+        }
+      }
+
+      const nextStart = round3(Math.max(0, clip.timelineStartSec + rawDelta));
+      const appliedDelta = round3(nextStart - clip.timelineStartSec);
+      clipDeltaMap.set(clip.id, appliedDelta);
+
+      if (Math.abs(appliedDelta) < 0.0005) return clip;
+      return {
+        ...clip,
+        timelineStartSec: nextStart,
+      };
+    })
+    .sort((a, b) => a.timelineStartSec - b.timelineStartSec);
+
+  const nextSubtitles = segments
+    .map((seg) => {
+      let delta = 0;
+      if (seg.clipId && clipDeltaMap.has(seg.clipId)) {
+        delta = clipDeltaMap.get(seg.clipId)!;
+      } else {
+        const ownerPrev = findOwningTiming(
+          seg.startSec,
+          Math.max(seg.startSec + 0.05, seg.endSec),
+          prevTimings
+        );
+        if (ownerPrev) {
+          const ownerNext = nextBySceneId.get(ownerPrev.scene.id);
+          if (ownerNext) {
+            delta = ownerNext.start - ownerPrev.start;
+          }
+        }
+      }
+      return shiftSegmentByDelta(seg, delta);
+    })
+    .sort((a, b) => a.startSec - b.startSec);
+
+  return { clips: nextClips, subtitles: nextSubtitles };
+}
+

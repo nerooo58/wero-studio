@@ -163,24 +163,22 @@ function getStaggerExit(
   return easeInCubic(clamp((exitRaw - delay) / (1 - 0.34)));
 }
 
-/** Smoothly loops across [0..n) during scene playback for fluid hold highlights */
-function getCycleFloat(sctx: SceneRenderContext, n: number, speed = 0.65): number {
+/** Smoothly progresses across [0..n-1] and holds steadily on the final card without looping back */
+function getCycleFloat(sctx: SceneRenderContext, n: number, _speed = 0.65): number {
   if (n <= 1) return 0;
   const holdStart = Math.min(0.9, sctx.duration * 0.16);
   const elapsed = Math.max(0, sctx.localTime - holdStart);
-  const activeSpan = Math.max(1.2, sctx.duration - holdStart - sctx.duration * 0.14);
-  // Ensure every card gets a clean moment in the spotlight even in short scenes
-  const cycles = Math.max(1, Math.round(activeSpan * speed / Math.max(1, n)));
-  const norm = (elapsed / activeSpan) * n * cycles;
-  return norm % n;
+  const activeSpan = Math.max(1.0, sctx.duration - holdStart - sctx.duration * 0.22);
+  const sweepDur = Math.min(activeSpan, Math.max(1.1, (n - 1) * 0.65));
+  const t = clamp(elapsed / sweepDur);
+  return easeInOutCubic(t) * (n - 1);
 }
 
 /** Smooth Gaussian-like weight [0..1] showing how focused card `i` is at `cyclePos` */
 function getFocusWeight(cyclePos: number, index: number, total: number): number {
   if (total <= 1) return 1;
-  let d = Math.abs(cyclePos - index);
-  d = Math.min(d, total - d);
-  return Math.max(0, 1 - d * 1.45);
+  const d = Math.abs(cyclePos - index);
+  return Math.max(0, 1 - d * 1.35);
 }
 
 /** Clean Turkish-safe fitted text helper — never overflows box */
