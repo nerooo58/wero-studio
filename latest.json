@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.6",
-  "versionCode": 7,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.6+7/wero-studio-1.0.6-7.apk",
-  "sha256": "415958e2813c9dfb2a95b18c8ccfc73ea10ca42348574cb7fed197c53a682b0c",
-  "releaseNotes": "feat(studio): ultra-fix video export engine, per-project persistent settings, and scene-locked audio/subtitle ripple sync"
+  "version": "1.0.11",
+  "versionCode": 12,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.11+12/wero-studio-1.0.11-12.apk",
+  "sha256": "e5a716b87dcad9acddf2d1e0ce0bb6f26d65987f9f7e0cb31e18be13b099d87c",
+  "releaseNotes": "feat(studio): ultra-fix video export engine and project settings sync"
 }
