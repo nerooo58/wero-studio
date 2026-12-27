@@ -1,0 +1,505 @@
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Download,
+  Film,
+  FolderOpen,
+  Layers,
+  Pencil,
+  Play,
+  Plus,
+  Share2,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { formatFileSize, formatTime } from '../engine/easing';
+import { getTotalDuration } from '../engine/timeline';
+import { ExportedVideoMeta, SavedProjectRecord, loadExportedVideoRecord } from '../storage/studioStorage';
+
+interface MyVideosModalProps {
+  open: boolean;
+  onClose: () => void;
+  projects: SavedProjectRecord[];
+  activeProjectId: string;
+  exportedVideos: ExportedVideoMeta[];
+  onSelectProject: (projectId: string) => void;
+  onCreateProject: () => void;
+  onDuplicateProject: (projectId: string) => void;
+  onRenameProject: (projectId: string, newName: string) => void;
+  onDeleteProject: (projectId: string) => void;
+  onShareOrDownloadExport: (meta: ExportedVideoMeta) => Promise<void>;
+  onDeleteExportedVideo: (id: string) => void;
+}
+
+type ModalTab = 'exports' | 'projects';
+
+function formatSavedDate(ts: number): string {
+  try {
+    return new Intl.DateTimeFormat('tr-TR', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return '';
+  }
+}
+
+export function MyVideosModal({
+  open,
+  onClose,
+  projects,
+  activeProjectId,
+  exportedVideos,
+  onSelectProject,
+  onCreateProject,
+  onDuplicateProject,
+  onRenameProject,
+  onDeleteProject,
+  onShareOrDownloadExport,
+  onDeleteExportedVideo,
+}: MyVideosModalProps) {
+  const [tab, setTab] = useState<ModalTab>('exports');
+  const [playingVideo, setPlayingVideo] = useState<{
+    meta: ExportedVideoMeta;
+    url: string;
+  } | null>(null);
+  const [busyVideoId, setBusyVideoId] = useState<string | null>(null);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+
+  const isNativeAndroid =
+    Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+
+  useEffect(() => {
+    if (!open) {
+      setEditingProjectId(null);
+      setPlayingVideo((prev) => {
+        if (prev) URL.revokeObjectURL(prev.url);
+        return null;
+      });
+      return;
+    }
+    setTab(exportedVideos.length > 0 ? 'exports' : 'projects');
+  }, [open, exportedVideos.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (playingVideo) {
+          URL.revokeObjectURL(playingVideo.url);
+          setPlayingVideo(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, playingVideo, onClose]);
+
+  if (!open) return null;
+
+  const handleWatchVideo = async (meta: ExportedVideoMeta) => {
+    setBusyVideoId(meta.id);
+    try {
+      const rec = await loadExportedVideoRecord(meta.id);
+      if (!rec?.blob) return;
+      const url = URL.createObjectURL(rec.blob);
+      setPlayingVideo((prev) => {
+        if (prev) URL.revokeObjectURL(prev.url);
+        return { meta, url };
+      });
+    } finally {
+      setBusyVideoId(null);
+    }
+  };
+
+  const handleShareClick = async (meta: ExportedVideoMeta) => {
+    setBusyVideoId(meta.id);
+    try {
+      await onShareOrDownloadExport(meta);
+    } finally {
+      setBusyVideoId(null);
+    }
+  };
+
+  const closePlayer = () => {
+    if (playingVideo) {
+      URL.revokeObjectURL(playingVideo.url);
+      setPlayingVideo(null);
+    }
+  };
+
+  const commitRename = (projectId: string) => {
+    const trimmed = nameDraft.trim();
+    if (trimmed) {
+      onRenameProject(projectId, trimmed);
+    }
+    setEditingProjectId(null);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-5"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="my-videos-title"
+      onClick={onClose}
+    >
+      <div
+        className="w-full sm:max-w-2xl max-h-[88dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#11141B] border border-white/[0.1] shadow-[0_32px_88px_rgba(0,0,0,0.75)] overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+          <div className="min-w-0">
+            <h2
+              id="my-videos-title"
+              className="text-base sm:text-lg font-bold text-[#F4F6FA] truncate"
+            >
+              Videolarım
+            </h2>
+            <p className="mt-0.5 text-xs text-[#8792A8] truncate">
+              Projeleriniz, medyalarınız ve dışa aktarılan videolar cihazınıza otomatik kaydedilir
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Kapat"
+            className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1E2431] shrink-0 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Segmented Sub-tabs */}
+        <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#0D1016] shrink-0">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#171B24] border border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => setTab('exports')}
+              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                tab === 'exports'
+                  ? 'bg-[#222B3C] text-[#F4F6FA]'
+                  : 'text-[#8792A8] hover:text-[#F4F6FA]'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span>Videolar ({exportedVideos.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('projects')}
+              className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                tab === 'projects'
+                  ? 'bg-[#222B3C] text-[#F4F6FA]'
+                  : 'text-[#8792A8] hover:text-[#F4F6FA]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-[#34D399]" />
+              <span>Taslak Projeler ({projects.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Embedded Video Player when watching a saved export */}
+        {playingVideo && (
+          <div className="p-4 border-b border-white/[0.08] bg-[#07090D] shrink-0 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#F4F6FA] truncate">
+                  {playingVideo.meta.title}
+                </div>
+                <div className="text-[11px] font-mono text-[#78839B] truncate">
+                  {playingVideo.meta.format} · {formatTime(playingVideo.meta.duration)} ·{' '}
+                  {formatFileSize(playingVideo.meta.size)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closePlayer}
+                className="min-h-[34px] px-3 rounded-lg bg-[#171B24] hover:bg-[#222938] text-xs font-semibold text-[#CBD5E1] cursor-pointer shrink-0"
+              >
+                Oynatıcıyı Kapat
+              </button>
+            </div>
+            <div className="w-full flex items-center justify-center bg-black rounded-xl overflow-hidden border border-white/[0.08]">
+              <video
+                src={playingVideo.url}
+                controls
+                autoPlay
+                playsInline
+                className="max-h-[38dvh] w-auto max-w-full"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Body */}
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0 space-y-3">
+          {tab === 'exports' && (
+            <>
+              {exportedVideos.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#171B24] p-7 text-center">
+                  <div className="w-11 h-11 rounded-xl bg-[#3B82F6]/15 flex items-center justify-center mx-auto mb-3">
+                    <Film className="w-5 h-5 text-[#60A5FA]" />
+                  </div>
+                  <p className="text-sm font-semibold text-[#F4F6FA]">
+                    Henüz dışa aktarılmış video yok
+                  </p>
+                  <p className="mt-1 text-xs text-[#8792A8] max-w-xs mx-auto">
+                    Dışa Aktar ile ürettiğiniz videolar burada saklanır ve istediğiniz zaman tekrar izleyip paylaşabilirsiniz.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {exportedVideos.map((v) => {
+                    const isBusy = busyVideoId === v.id;
+                    return (
+                      <div
+                        key={v.id}
+                        className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-3.5 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="px-1.5 py-0.5 rounded bg-[#0D1016] border border-white/[0.08] text-[10px] font-mono text-[#60A5FA] shrink-0">
+                                {v.format}
+                              </span>
+                              <span className="text-sm font-semibold text-[#F4F6FA] truncate">
+                                {v.title}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-[11px] font-mono tabular-nums text-[#78839B] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span>{formatTime(v.duration)}</span>
+                              <span>·</span>
+                              <span>{formatFileSize(v.size)}</span>
+                              <span>·</span>
+                              <span>{v.extension.toUpperCase()}</span>
+                              <span>·</span>
+                              <span>{formatSavedDate(v.createdAt)}</span>
+                            </div>
+                            {v.savedLocation && (
+                              <div className="mt-1 text-[11px] text-[#6EE7B7]/85 truncate">
+                                Konum: {v.savedLocation}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleWatchVideo(v)}
+                            className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>İzle</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleShareClick(v)}
+                            className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#0D1016] hover:bg-[#1F2636] border border-white/[0.08] disabled:opacity-50 text-[#E2E8F0] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            {isNativeAndroid ? (
+                              <>
+                                <Share2 className="w-3.5 h-3.5 text-[#60A5FA]" />
+                                <span>Paylaş / Kaydet</span>
+                              </>
+                            ) : (
+                              <>
+                                <Download className="w-3.5 h-3.5 text-[#60A5FA]" />
+                                <span>İndir</span>
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (playingVideo?.meta.id === v.id) closePlayer();
+                              onDeleteExportedVideo(v.id);
+                            }}
+                            aria-label={`${v.title} videosunu sil`}
+                            className="w-10 h-10 rounded-xl bg-[#0D1016] border border-white/[0.08] text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] hover:border-[#F87171]/30 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'projects' && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onCreateProject();
+                  onClose();
+                }}
+                className="w-full min-h-[44px] rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-[0_2px_10px_rgba(59,130,246,0.28)]"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Yeni Video Projesi Başlat</span>
+              </button>
+
+              <div className="space-y-2.5">
+                {projects.map((p) => {
+                  const isActive = p.id === activeProjectId;
+                  const totalDur = getTotalDuration(p.scenes);
+                  const isEditing = editingProjectId === p.id;
+
+                  return (
+                    <div
+                      key={p.id}
+                      className={`rounded-2xl border p-3.5 space-y-3 transition-all ${
+                        isActive
+                          ? 'bg-[#1A2438] border-[#3B82F6] ring-1 ring-[#3B82F6]/30'
+                          : 'bg-[#171B24] border-white/[0.08]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0 flex-1">
+                          {isEditing ? (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={nameDraft}
+                                autoFocus
+                                onChange={(e) => setNameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') commitRename(p.id);
+                                  if (e.key === 'Escape') setEditingProjectId(null);
+                                }}
+                                className="flex-1 min-w-0 h-9 rounded-lg bg-[#0D1016] border border-[#3B82F6] px-2.5 text-sm text-[#F4F6FA] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => commitRename(p.id)}
+                                className="w-9 h-9 rounded-lg bg-[#3B82F6] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                aria-label="Adı Kaydet"
+                              >
+                                <Check className="w-4 h-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="px-1.5 py-0.5 rounded bg-[#0D1016] border border-white/[0.08] text-[10px] font-mono text-[#60A5FA] shrink-0">
+                                {p.settings.format}
+                              </span>
+                              <span className="text-sm font-semibold text-[#F4F6FA] truncate">
+                                {p.name}
+                              </span>
+                              {isActive && (
+                                <span className="px-2 py-0.5 rounded-full bg-[#3B82F6]/20 text-[#93C5FD] text-[10px] font-semibold shrink-0">
+                                  Açık
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="mt-1.5 flex items-center gap-2 text-[11px] font-mono tabular-nums text-[#78839B] flex-wrap">
+                            <span>{p.scenes.length} sahne</span>
+                            <span>·</span>
+                            <span>{formatTime(totalDur)}</span>
+                            {p.subtitles.length > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>{p.subtitles.length} altyazı</span>
+                              </>
+                            )}
+                            <span>·</span>
+                            <span>{formatSavedDate(p.updatedAt)}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                          <span
+                            className="w-3.5 h-3.5 rounded border border-white/15"
+                            style={{ backgroundColor: p.settings.palette.background }}
+                          />
+                          <span
+                            className="w-3.5 h-3.5 rounded border border-white/15"
+                            style={{ backgroundColor: p.settings.palette.accent }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {!isActive ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectProject(p.id);
+                              onClose();
+                            }}
+                            className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#0D1016] hover:bg-[#1F2636] border border-white/[0.08] text-[#F4F6FA] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5 text-[#60A5FA]" />
+                            <span>Projeyi Aç</span>
+                          </button>
+                        ) : (
+                          <div className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#0D1016]/60 border border-white/[0.06] text-[#93C5FD] text-xs font-semibold inline-flex items-center justify-center gap-1.5">
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Şu An Düzenleniyor</span>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingProjectId(p.id);
+                            setNameDraft(p.name);
+                          }}
+                          title="Yeniden Adlandır"
+                          aria-label="Projeyi Yeniden Adlandır"
+                          className="w-10 h-10 rounded-xl bg-[#0D1016] border border-white/[0.08] text-[#9AA5BA] hover:text-white hover:bg-[#1F2636] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onDuplicateProject(p.id)}
+                          title="Çoğalt"
+                          aria-label="Projeyi Çoğalt"
+                          className="w-10 h-10 rounded-xl bg-[#0D1016] border border-white/[0.08] text-[#9AA5BA] hover:text-white hover:bg-[#1F2636] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onDeleteProject(p.id)}
+                          title="Sil"
+                          aria-label="Projeyi Sil"
+                          className="w-10 h-10 rounded-xl bg-[#0D1016] border border-white/[0.08] text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] hover:border-[#F87171]/30 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

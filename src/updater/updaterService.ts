@@ -1,6 +1,6 @@
 import { App } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
-import { APP_PACKAGE_NAME, LATEST_JSON_URL } from './config';
+import { APP_PACKAGE_NAME, FALLBACK_LATEST_JSON_URL, LATEST_JSON_URL } from './config';
 import { DownloadProgressEvent, UpdaterPlugin } from './nativeUpdater';
 
 export interface InstalledVersionInfo {
@@ -90,30 +90,43 @@ function validateRemoteManifest(raw: unknown): RemoteReleaseManifest {
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   const current = await getInstalledVersionInfo();
-  const separator = LATEST_JSON_URL.includes('?') ? '&' : '?';
-  const requestUrl = `${LATEST_JSON_URL}${separator}t=${Date.now()}`;
+  const candidates = [LATEST_JSON_URL, FALLBACK_LATEST_JSON_URL];
+  let lastError: Error | null = null;
 
-  const response = await fetch(requestUrl, {
-    method: 'GET',
-    cache: 'no-store',
-    headers: {
-      'Cache-Control': 'no-store',
-      Pragma: 'no-cache',
-    },
-  });
+  for (const baseUrl of candidates) {
+    const separator = baseUrl.includes('?') ? '&' : '?';
+    const requestUrl = `${baseUrl}${separator}t=${Date.now()}`;
+    try {
+      const response = await fetch(requestUrl, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-store',
+          Pragma: 'no-cache',
+        },
+      });
 
-  if (!response.ok) {
-    throw new Error(`Güncelleme sunucusu yanıt vermedi (HTTP ${response.status}).`);
+      if (!response.ok) {
+        lastError = new Error(`Güncelleme sunucusu yanıt vermedi (HTTP ${response.status}).`);
+        continue;
+      }
+
+      const json: unknown = await response.json();
+      const remote = validateRemoteManifest(json);
+      return {
+        hasUpdate: remote.versionCode > current.versionCode,
+        current,
+        remote,
+      };
+    } catch (err) {
+      lastError =
+        err instanceof Error
+          ? err
+          : new Error('Güncelleme bilgisi alınamadı.');
+    }
   }
 
-  const json: unknown = await response.json();
-  const remote = validateRemoteManifest(json);
-
-  return {
-    hasUpdate: remote.versionCode > current.versionCode,
-    current,
-    remote,
-  };
+  throw lastError ?? new Error('Güncelleme sunucusuna ulaşılamadı.');
 }
 
 export async function computeWebSha256(data: ArrayBuffer): Promise<string> {

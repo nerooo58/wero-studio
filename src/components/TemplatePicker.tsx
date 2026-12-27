@@ -7,7 +7,7 @@ interface TemplatePickerProps {
   onSelect: (templateId: number) => void;
 }
 
-function TemplateThumbnail({
+export function TemplateThumbnail({
   type,
   id,
   active,

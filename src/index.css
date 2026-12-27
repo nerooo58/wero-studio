@@ -8,13 +8,18 @@
 }
 
 @layer base {
+  :root {
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
     min-height: 100%;
     font-family: var(--font-sans);
-    background-color: #0e1014;
-    color: #f1f3f7;
+    background-color: #0b0d12;
+    color: #f4f6fa;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1,
@@ -24,10 +29,10 @@
     font-family: var(--font-display);
   }
 
-  /* Custom subtle dark scrollbars */
+  /* Subtle dark slate scrollbars */
   * {
     scrollbar-width: thin;
-    scrollbar-color: #2e3440 transparent;
+    scrollbar-color: #2c3342 transparent;
   }
 
   *::-webkit-scrollbar {
@@ -40,60 +45,73 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background-color: #2e3440;
+    background-color: #2c3342;
     border-radius: 9999px;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background-color: #3f4756;
+    background-color: #3d475b;
   }
 }
 
-/* Custom sleek range input for scrubber and sliders */
+/* Touch-friendly modern range sliders */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
   background: transparent;
   cursor: pointer;
+  height: 28px;
+}
+
+input[type="range"].studio-slider:disabled {
+  cursor: not-allowed;
 }
 
 input[type="range"].studio-slider::-webkit-slider-runnable-track {
-  height: 4px;
+  height: 6px;
   border-radius: 9999px;
-  background: #2a303c;
+  background: #252b38;
 }
 
 input[type="range"].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
   border-radius: 9999px;
-  background: #f1f3f7;
-  border: 2px solid #3b82f6;
-  margin-top: -5px;
-  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  background: #f4f6fa;
+  border: 2.5px solid #3b82f6;
+  margin-top: -7px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.14s ease;
 }
 
-input[type="range"].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
+input[type="range"].studio-slider:not(:disabled)::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.22);
+}
+
+input[type="range"].studio-slider:not(:disabled):active::-webkit-slider-thumb {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 6px rgba(59, 130, 246, 0.28);
 }
 
 input[type="range"].studio-slider::-moz-range-track {
-  height: 4px;
+  height: 6px;
   border-radius: 9999px;
-  background: #2a303c;
+  background: #252b38;
 }
 
 input[type="range"].studio-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
+  width: 20px;
+  height: 20px;
   border-radius: 9999px;
-  background: #f1f3f7;
-  border: 2px solid #3b82f6;
+  background: #f4f6fa;
+  border: 2.5px solid #3b82f6;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
-/* Color picker clean swatch reset */
+/* Color picker clean rounded swatch */
 input[type="color"].studio-color {
   -webkit-appearance: none;
   appearance: none;
@@ -109,5 +127,10 @@ input[type="color"].studio-color::-webkit-color-swatch-wrapper {
 
 input[type="color"].studio-color::-webkit-color-swatch {
   border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 6px;
+  border-radius: 8px;
+}
+
+input[type="color"].studio-color::-moz-color-swatch {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
 }

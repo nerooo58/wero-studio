@@ -3,6 +3,7 @@ import { MediaAssetEntry } from '../scenes/common';
 import { audioEngine } from './audioEngine';
 import { renderFrame } from './renderer';
 import { resolveSceneAtTime } from './timeline';
+import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 
 export interface SupportedMimeInfo {
   mimeType: string;
@@ -36,6 +37,8 @@ export interface ExportJobOptions {
   hasAnyAudio: boolean;
   onProgress: (info: { progress: number; currentTime: number; mimeType: string; extension: string }) => void;
   signal: AbortSignal;
+  subtitles?: SubtitleSegment[];
+  subtitleStyle?: SubtitleStyle;
 }
 
 export interface ExportJobResult {
@@ -47,7 +50,18 @@ export interface ExportJobResult {
 }
 
 export async function exportVideoRealTime(options: ExportJobOptions): Promise<ExportJobResult> {
-  const { timings, settings, totalDuration, mediaMap, masterAudioEl, hasAnyAudio, onProgress, signal } = options;
+  const {
+    timings,
+    settings,
+    totalDuration,
+    mediaMap,
+    masterAudioEl,
+    hasAnyAudio,
+    onProgress,
+    signal,
+    subtitles,
+    subtitleStyle,
+  } = options;
 
   const mimeInfo = pickSupportedMimeType();
   if (!mimeInfo) {
@@ -101,6 +115,8 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
     frequencyData: audioEngine.getFrequencyData(),
     hasAudioSource: hasAnyAudio,
     isPlaying: true,
+    subtitles,
+    subtitleStyle,
   });
 
   const videoStream = canvas.captureStream(30);
@@ -261,6 +277,8 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
         frequencyData: audioEngine.getFrequencyData(),
         hasAudioSource: hasAnyAudio,
         isPlaying: true,
+        subtitles,
+        subtitleStyle,
       });
 
       const pct = totalDuration > 0 ? Math.min(100, (clampedTime / totalDuration) * 100) : 100;

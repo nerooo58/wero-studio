@@ -14,6 +14,8 @@ import {
   setActiveWrappedTextHook,
 } from './canvasHelpers';
 import { resolveSceneAtTime } from './timeline';
+import { renderSubtitlesFrame } from '../subtitles/subtitleRenderer';
+import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 
 export interface RenderFrameOptions {
   ctx: CanvasRenderingContext2D;
@@ -24,6 +26,8 @@ export interface RenderFrameOptions {
   frequencyData: Uint8Array;
   hasAudioSource: boolean;
   isPlaying: boolean;
+  subtitles?: SubtitleSegment[];
+  subtitleStyle?: SubtitleStyle;
 }
 
 // Reusable scratch buffers for smooth transitions & phase transforms
@@ -144,26 +148,6 @@ function drawSceneWithPhase(scene: Scene, sctx: SceneRenderContext): void {
     ctx.drawImage(scratchPhase, -width / 2, -height / 2);
   }
   ctx.restore();
-
-  // Subtle top hairline scene progress indicator driven deterministically by phase.progress
-  ctx.save();
-  ctx.fillStyle = hexToRgba(palette.accent, scene.type === 'media' ? 0.55 : 0.72);
-  ctx.fillRect(0, 0, width * phase.progress, sctx.isPortrait ? 6 : 4);
-  ctx.restore();
-
-  // Subtle traveling chrome accent dot/glint along top bar during hold (never over user media)
-  if (scene.type !== 'media' && phase.phaseName === 'hold') {
-    const sheenX = phase.shimmerPos * width;
-    const sheenW = Math.min(260, width * 0.16);
-    const sheenGrad = ctx.createLinearGradient(sheenX - sheenW, 0, sheenX + sheenW, 0);
-    sheenGrad.addColorStop(0, hexToRgba(palette.accent, 0));
-    sheenGrad.addColorStop(0.5, hexToRgba(palette.accent, 0.065));
-    sheenGrad.addColorStop(1, hexToRgba(palette.accent, 0));
-    ctx.save();
-    ctx.fillStyle = sheenGrad;
-    ctx.fillRect(sheenX - sheenW, 0, sheenW * 2, height);
-    ctx.restore();
-  }
 }
 
 function drawWaveformBar(
@@ -313,4 +297,18 @@ export function renderFrame(opts: RenderFrameOptions): void {
 
   // Optional bottom live audio waveform (real AnalyserNode data)
   drawWaveformBar(ctx, width, height, settings, frequencyData, hasAudioSource, isPlaying);
+
+  // Word-by-word karaoke subtitles rendered cleanly on top
+  if (opts.subtitles && opts.subtitleStyle) {
+    renderSubtitlesFrame({
+      ctx,
+      width,
+      height,
+      isPortrait,
+      timeSec: time,
+      segments: opts.subtitles,
+      style: opts.subtitleStyle,
+      hasBottomWaveform: settings.showWaveform,
+    });
+  }
 }

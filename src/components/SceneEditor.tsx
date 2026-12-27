@@ -1,42 +1,186 @@
-import { Plus, Trash2, Upload } from 'lucide-react';
+import { ReactNode, useState } from 'react';
+import { ChevronDown, LayoutGrid, Plus, Trash2, Upload } from 'lucide-react';
 import {
+  BackgroundMotion,
   CardItem,
   ListItem,
   ListStyle,
   MediaFit,
   MediaItem,
   MotionStyle,
+  ProjectSettings,
   Scene,
   TextAnimation,
+  ThemePalette,
   TransitionType,
 } from '../types';
-import { createId, SCENE_TYPE_META, TRANSITION_LABELS } from '../presets';
+import { createId, SCENE_TYPE_META, THEME_PALETTES, TRANSITION_LABELS } from '../presets';
 import {
-  ALL_TRANSITIONS,
   MOTION_STYLE_LABELS,
   TEXT_ANIMATION_LABELS,
 } from '../engine/animations';
-import { formatTime } from '../engine/easing';
-import { TemplatePicker } from './TemplatePicker';
+import { getTemplateMeta } from '../scenes/templates/catalog';
+import { StudioSelect } from './StudioSelect';
+import {
+  buildBackgroundMotionOptions,
+  buildTextAnimationOptions,
+  buildTransitionOptions,
+  buildVisualMediaOptions,
+} from './studioSelectOptions';
 
 interface SceneEditorProps {
-  scene: Scene;
+  scene?: Scene;
   mediaItems: MediaItem[];
+  settings: ProjectSettings;
   onChange: (updated: Scene) => void;
+  onSettingsChange: (updated: ProjectSettings) => void;
   onOpenMediaTab: () => void;
+  onOpenAddSceneModal: () => void;
+  onOpenChangeTemplateModal: (scene: Scene) => void;
 }
 
 const inputCls =
-  'w-full rounded-md bg-[#0F1218] border border-[#2A303D] px-3 py-2 text-sm text-[#F3F6FA] placeholder-[#5B6678] focus:outline-none focus:border-[#3B82F6] transition-colors';
-const labelCls = 'block text-xs font-medium text-[#94A0B4] mb-1.5';
+  'w-full min-h-[42px] rounded-xl bg-[#0D1016] border border-white/[0.1] px-3.5 py-2 text-sm text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6] focus:ring-2 focus:ring-[#3B82F6]/20 transition-all';
+const labelCls = 'block text-xs font-semibold text-[#9AA5BA] mb-2';
+
+type AccordionKey = 'content' | 'media' | 'timing' | 'motion' | 'style';
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className="w-full min-h-[40px] flex items-center justify-between gap-3 py-1 text-left cursor-pointer group"
+    >
+      <span className="text-sm text-[#E2E8F0] group-hover:text-white transition-colors">
+        {label}
+      </span>
+      <span
+        aria-hidden="true"
+        className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+          checked ? 'bg-[#3B82F6]' : 'bg-[#252C3A]'
+        }`}
+      >
+        <span
+          className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+            checked ? 'translate-x-5' : 'translate-x-0'
+          }`}
+        />
+      </span>
+    </button>
+  );
+}
+
+function AccordionSection({
+  title,
+  summary,
+  isOpen,
+  onToggle,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  isOpen: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-white/[0.08] bg-[#171B24] overflow-hidden">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={isOpen}
+        className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#1D222E] transition-colors cursor-pointer"
+      >
+        <div className="flex items-center justify-between gap-2 min-w-0 flex-1">
+          <span className="text-sm font-semibold text-[#F4F6FA] whitespace-nowrap">
+            {title}
+          </span>
+          {!isOpen && summary && (
+            <span className="text-[11px] text-[#78839B] truncate text-right">
+              {summary}
+            </span>
+          )}
+        </div>
+        <ChevronDown
+          className={`w-4 h-4 text-[#8792A8] shrink-0 transition-transform duration-200 ${
+            isOpen ? 'rotate-180 text-[#60A5FA]' : ''
+          }`}
+        />
+      </button>
+
+      <div
+        className={`grid transition-[grid-template-rows] duration-200 ease-out ${
+          isOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+        }`}
+      >
+        <div className="overflow-hidden">
+          <div className="px-4 pb-4 pt-2 border-t border-white/[0.06] space-y-4">
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function SceneEditor({
   scene,
   mediaItems,
+  settings,
   onChange,
+  onSettingsChange,
   onOpenMediaTab,
+  onOpenAddSceneModal,
+  onOpenChangeTemplateModal,
 }: SceneEditorProps) {
+  const [openSections, setOpenSections] = useState<Record<AccordionKey, boolean>>({
+    content: false,
+    media: false,
+    timing: false,
+    motion: false,
+    style: false,
+  });
+
+  const toggleSection = (key: AccordionKey) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  if (!scene) {
+    return (
+      <div className="p-6">
+        <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#171B24] p-6 flex flex-col items-center justify-center text-center">
+          <p className="text-sm font-semibold text-[#F4F6FA]">
+            Henüz sahne eklenmedi
+          </p>
+          <p className="mt-1 text-xs text-[#8792A8]">
+            Düzenlemek için yeni bir sahne ekleyin.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenAddSceneModal}
+            className="mt-4 inline-flex items-center gap-2 min-h-[40px] px-4 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Sahne Ekle</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const meta = SCENE_TYPE_META[scene.type];
+  const tplMeta = getTemplateMeta(scene.type, scene.templateId || 1);
   const visualMedia = mediaItems.filter((m) => m.kind === 'image' || m.kind === 'video');
   const assignedMedia = scene.mediaId
     ? mediaItems.find((m) => m.id === scene.mediaId)
@@ -46,159 +190,60 @@ export function SceneEditor({
     onChange({ ...scene, [key]: value });
   };
 
+  const updatePalette = <K extends keyof ThemePalette>(key: K, value: string) => {
+    onSettingsChange({
+      ...settings,
+      palette: {
+        ...settings.palette,
+        id: 'ozel',
+        name: 'Özel Palet',
+        [key]: value,
+      },
+    });
+  };
+
   return (
-    <div className="flex flex-col divide-y divide-[#222732]">
-      {/* Scene Identity */}
-      <div className="p-4 lg:p-5">
-        <h2 className="text-base font-bold text-[#F3F6FA]">{meta.label}</h2>
-        <p className="mt-1 text-xs text-[#8C98AB] leading-relaxed">{meta.description}</p>
-      </div>
+    <div className="p-4 space-y-3">
+      {/* Scene Identity Card + Single-line Template Row */}
+      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-[#F4F6FA] truncate">{meta.label}</h2>
+          <span className="px-2 py-0.5 rounded-lg bg-[#0B0D12] text-[11px] font-mono tabular-nums text-[#CBD5E1] shrink-0">
+            {scene.duration} sn
+          </span>
+        </div>
 
-      {/* 10-Template Visual Picker */}
-      <div className="p-4 lg:p-5">
-        <TemplatePicker
-          sceneType={scene.type}
-          selectedId={scene.templateId || 1}
-          onSelect={(templateId) => {
-            if (scene.type === 'media') {
-              onChange({
-                ...scene,
-                templateId,
-                layout: templateId === 1 ? 'fullscreen' : 'framed',
-              });
-            } else {
-              updateBase('templateId', templateId);
-            }
-          }}
-        />
-      </div>
-
-      {/* Common timing & transition */}
-      <div className="p-4 lg:p-5 space-y-4">
-        <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <label htmlFor="scene-duration" className="text-xs font-medium text-[#94A0B4]">
-              Sahne Süresi
-            </label>
-            <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
-              {scene.duration} sn
+        <div className="flex items-center justify-between gap-2.5 pl-3 pr-2 py-2 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+          <div className="flex items-center gap-2 min-w-0">
+            <LayoutGrid className="w-4 h-4 text-[#60A5FA] shrink-0" />
+            <span className="text-xs text-[#E2E8F0] truncate">
+              <span className="font-mono text-[#60A5FA]">
+                {String(tplMeta.id).padStart(2, '0')}
+              </span>{' '}
+              {tplMeta.name}
             </span>
           </div>
-          <div className="flex items-center gap-3">
-            <input
-              id="scene-duration"
-              type="range"
-              min={2}
-              max={30}
-              step={1}
-              value={scene.duration}
-              onChange={(e) =>
-                updateBase('duration', Math.max(2, Math.min(30, Number(e.target.value) || 2)))
-              }
-              className="studio-slider flex-1"
-            />
-            <input
-              type="number"
-              min={2}
-              max={30}
-              value={scene.duration}
-              aria-label="Sahne süresi saniye"
-              onChange={(e) =>
-                updateBase('duration', Math.max(2, Math.min(30, Number(e.target.value) || 2)))
-              }
-              className="w-16 rounded-md bg-[#0F1218] border border-[#2A303D] px-2 py-1.5 text-xs font-mono tabular-nums text-center text-[#F3F6FA] focus:outline-none focus:border-[#3B82F6]"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label htmlFor="scene-transition" className={labelCls}>
-            Sahne Geçiş Efekti (12+ Seçenek)
-          </label>
-          <select
-            id="scene-transition"
-            value={scene.transition}
-            onChange={(e) => updateBase('transition', e.target.value as TransitionType)}
-            className={inputCls}
+          <button
+            type="button"
+            onClick={() => onOpenChangeTemplateModal(scene)}
+            className="min-h-[36px] px-3 rounded-lg bg-[#1F2736] hover:bg-[#293348] text-xs font-semibold text-[#F4F6FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {ALL_TRANSITIONS.map((tr) => (
-              <option key={tr} value={tr}>
-                {TRANSITION_LABELS[tr]}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {scene.transition !== 'none' && (
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label htmlFor="scene-trans-dur" className="text-xs font-medium text-[#94A0B4]">
-                Geçiş Süresi
-              </label>
-              <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
-                {(scene.transitionDuration ?? 0.55).toFixed(2)} sn
-              </span>
-            </div>
-            <input
-              id="scene-trans-dur"
-              type="range"
-              min={0.2}
-              max={1.2}
-              step={0.05}
-              value={scene.transitionDuration ?? 0.55}
-              onChange={(e) =>
-                updateBase('transitionDuration', Math.max(0.2, Math.min(1.2, Number(e.target.value))))
-              }
-              className="studio-slider w-full"
-            />
-          </div>
-        )}
-
-        <div>
-          <span className={labelCls}>Hareket Tarzı</span>
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-md bg-[#0F1218] border border-[#252B36]">
-            {(['smooth', 'bouncy', 'elastic', 'sharp'] as MotionStyle[]).map((ms) => (
-              <button
-                key={ms}
-                type="button"
-                onClick={() => updateBase('motionStyle', ms)}
-                className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-                  (scene.motionStyle || 'smooth') === ms
-                    ? 'bg-[#283142] text-[#F3F6FA]'
-                    : 'text-[#8C98AB] hover:text-[#F3F6FA]'
-                }`}
-              >
-                {MOTION_STYLE_LABELS[ms]}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <label htmlFor="scene-text-anim" className={labelCls}>
-            Metin Animasyonu
-          </label>
-          <select
-            id="scene-text-anim"
-            value={scene.textAnimation || 'normal'}
-            onChange={(e) => updateBase('textAnimation', e.target.value as TextAnimation)}
-            className={inputCls}
-          >
-            {(Object.keys(TEXT_ANIMATION_LABELS) as TextAnimation[]).map((ta) => (
-              <option key={ta} value={ta}>
-                {TEXT_ANIMATION_LABELS[ta]}
-              </option>
-            ))}
-          </select>
+            Değiştir
+          </button>
         </div>
       </div>
 
-      {/* Main text fields */}
-      <div className="p-4 lg:p-5 space-y-3.5">
+      {/* Accordion 1: İçerik & Metin */}
+      <AccordionSection
+        title="İçerik & Metin"
+        summary={scene.title || 'Başlık ve alt metin'}
+        isOpen={openSections.content}
+        onToggle={() => toggleSection('content')}
+      >
         {scene.type === 'title' && (
           <div>
             <label htmlFor="scene-kicker" className={labelCls}>
-              Üst Etiket (Opsiyonel)
+              Üst Etiket
             </label>
             <input
               id="scene-kicker"
@@ -238,163 +283,38 @@ export function SceneEditor({
             className={`${inputCls} resize-none`}
           />
         </div>
-      </div>
 
-      {/* Type-specific settings */}
-      {scene.type === 'media' && (
-        <div className="p-4 lg:p-5 space-y-4">
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label htmlFor="scene-media" className="text-xs font-medium text-[#94A0B4]">
-                Atanan Görsel veya Video
-              </label>
-              <button
-                type="button"
-                onClick={onOpenMediaTab}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer"
-              >
-                <Upload className="w-3 h-3" />
-                <span>Medya Yükle</span>
-              </button>
-            </div>
-            {visualMedia.length === 0 ? (
-              <button
-                type="button"
-                onClick={onOpenMediaTab}
-                className="w-full py-4 px-3 rounded-md border border-dashed border-[#343C4C] text-xs text-[#8C98AB] hover:text-[#F3F6FA] hover:border-[#3B82F6] transition-colors cursor-pointer"
-              >
-                Henüz görsel veya video yüklenmedi. Medya eklemek için tıklayın.
-              </button>
-            ) : (
-              <select
-                id="scene-media"
-                value={scene.mediaId || ''}
-                onChange={(e) =>
-                  onChange({ ...scene, mediaId: e.target.value || undefined })
-                }
-                className={inputCls}
-              >
-                <option value="">Medya seçilmedi</option>
-                {visualMedia.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    [{m.kind === 'video' ? 'Video' : 'Görsel'}] {m.name}
-                    {m.duration ? ` (${formatTime(m.duration)})` : ''}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          <div>
-            <span className={labelCls}>Çerçeveleme (Bozulma Yok)</span>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-md bg-[#0F1218] border border-[#252B36]">
-              {(
-                [
-                  { id: 'contain', label: 'Tamamını Sığdır' },
-                  { id: 'cover', label: 'Alanı Doldur' },
-                ] as { id: MediaFit; label: string }[]
-              ).map((opt) => (
+        {scene.type === 'cards' && (
+          <div className="pt-3 border-t border-white/[0.06] space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#9AA5BA]">
+                Kartlar ({scene.cards.length}/4)
+              </span>
+              {scene.cards.length < 4 && (
                 <button
-                  key={opt.id}
                   type="button"
-                  onClick={() => onChange({ ...scene, fit: opt.id })}
-                  className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-                    scene.fit === opt.id
-                      ? 'bg-[#283142] text-[#F3F6FA]'
-                      : 'text-[#8C98AB] hover:text-[#F3F6FA]'
-                  }`}
+                  onClick={() => {
+                    const nextNum = String(scene.cards.length + 1).padStart(2, '0');
+                    const newCard: CardItem = {
+                      id: createId('card'),
+                      label: nextNum,
+                      title: 'Yeni Kart',
+                      description: 'Bu alana kısa bilgi ekleyin.',
+                    };
+                    onChange({ ...scene, cards: [...scene.cards, newCard] });
+                  }}
+                  className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1F2736] hover:bg-[#293348] text-xs font-semibold text-[#93C5FD] cursor-pointer"
                 >
-                  {opt.label}
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Ekle</span>
                 </button>
-              ))}
+              )}
             </div>
-          </div>
 
-          <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
-            <span className="text-sm text-[#E2E8F0]">Üst / alt başlığı göster</span>
-            <input
-              type="checkbox"
-              checked={scene.showCaption}
-              onChange={(e) => onChange({ ...scene, showCaption: e.target.checked })}
-              className="w-4 h-4 accent-[#3B82F6] cursor-pointer"
-            />
-          </label>
-
-          {assignedMedia?.kind === 'video' && (
-            <div className="space-y-3 pt-2 border-t border-[#222732]">
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
-                <span className="text-sm text-[#E2E8F0]">Video klibi sessiz oynat</span>
-                <input
-                  type="checkbox"
-                  checked={scene.muteVideo}
-                  onChange={(e) => onChange({ ...scene, muteVideo: e.target.checked })}
-                  className="w-4 h-4 accent-[#3B82F6] cursor-pointer"
-                />
-              </label>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="media-offset" className="text-xs font-medium text-[#94A0B4]">
-                    Başlangıç Saniyesi
-                  </label>
-                  <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
-                    {scene.mediaStartOffset.toFixed(1)} sn
-                  </span>
-                </div>
-                <input
-                  id="media-offset"
-                  type="range"
-                  min={0}
-                  max={Math.max(0, (assignedMedia.duration ?? 30) - 0.5)}
-                  step={0.5}
-                  value={scene.mediaStartOffset}
-                  onChange={(e) =>
-                    onChange({ ...scene, mediaStartOffset: Number(e.target.value) })
-                  }
-                  className="studio-slider w-full"
-                />
-              </div>
-            </div>
-          )}
-
-          <p className="text-xs text-[#6B7689] leading-relaxed">
-            Yüklenen görsel ve videolar üzerine hiçbir renk filtresi, efekt veya yazı bindirilmez.
-          </p>
-        </div>
-      )}
-
-      {scene.type === 'cards' && (
-        <div className="p-4 lg:p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-[#94A0B4]">
-              Kartlar ({scene.cards.length}/4)
-            </span>
-            {scene.cards.length < 4 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const nextNum = String(scene.cards.length + 1).padStart(2, '0');
-                  const newCard: CardItem = {
-                    id: createId('card'),
-                    label: nextNum,
-                    title: 'Yeni Kart',
-                    description: 'Bu alana kısa bilgi ekleyin.',
-                  };
-                  onChange({ ...scene, cards: [...scene.cards, newCard] });
-                }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Kart Ekle</span>
-              </button>
-            )}
-          </div>
-
-          <div className="space-y-3">
             {scene.cards.map((card, idx) => (
               <div
                 key={card.id}
-                className="pt-3 border-t border-[#222732] first:border-t-0 first:pt-0 space-y-2"
+                className="rounded-xl bg-[#0D1016] border border-white/[0.06] p-3 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <input
@@ -408,7 +328,7 @@ export function SceneEditor({
                     }}
                     placeholder="01"
                     aria-label={`${idx + 1}. kart etiketi`}
-                    className="w-16 rounded bg-[#0F1218] border border-[#2A303D] px-2 py-1 text-xs font-mono text-[#60A5FA] focus:outline-none focus:border-[#3B82F6]"
+                    className="w-16 min-h-[36px] rounded-lg bg-[#171B24] border border-white/[0.1] px-2.5 text-xs font-mono text-[#60A5FA] focus:outline-none focus:border-[#3B82F6]"
                   />
                   {scene.cards.length > 1 && (
                     <button
@@ -420,9 +340,9 @@ export function SceneEditor({
                         })
                       }
                       aria-label="Kartı sil"
-                      className="text-[#8C98AB] hover:text-[#F87171] p-1 cursor-pointer"
+                      className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   )}
                 </div>
@@ -453,29 +373,304 @@ export function SceneEditor({
               </div>
             ))}
           </div>
-        </div>
-      )}
+        )}
 
-      {scene.type === 'list' && (
-        <div className="p-4 lg:p-5 space-y-4">
+        {scene.type === 'list' && (
+          <div className="pt-3 border-t border-white/[0.06] space-y-4">
+            <div>
+              <span className={labelCls}>Liste Görünümü</span>
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+                {(
+                  [
+                    { id: 'numbered', label: 'Sıralı' },
+                    { id: 'check', label: 'Onaylı' },
+                    { id: 'comparison', label: 'Karşılaştır' },
+                  ] as { id: ListStyle; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChange({ ...scene, style: opt.id })}
+                    className={`min-h-[36px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                      scene.style === opt.id
+                        ? 'bg-[#222B3C] text-[#F4F6FA]'
+                        : 'text-[#8792A8] hover:text-[#F4F6FA]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#9AA5BA]">
+                  Maddeler ({scene.items.length}/5)
+                </span>
+                {scene.items.length < 5 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const item: ListItem = {
+                        id: createId('item'),
+                        title: 'Yeni madde',
+                        value: 'Not',
+                      };
+                      onChange({ ...scene, items: [...scene.items, item] });
+                    }}
+                    className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1F2736] hover:bg-[#293348] text-xs font-semibold text-[#93C5FD] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Ekle</span>
+                  </button>
+                )}
+              </div>
+
+              {scene.items.map((item, idx) => (
+                <div key={item.id} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={item.title}
+                    onChange={(e) => {
+                      const next = scene.items.map((it) =>
+                        it.id === item.id ? { ...it, title: e.target.value } : it
+                      );
+                      onChange({ ...scene, items: next });
+                    }}
+                    aria-label={`${idx + 1}. madde metni`}
+                    placeholder="Madde metni"
+                    className={`${inputCls} flex-1 min-w-0`}
+                  />
+                  <input
+                    type="text"
+                    value={item.value}
+                    onChange={(e) => {
+                      const next = scene.items.map((it) =>
+                        it.id === item.id ? { ...it, value: e.target.value } : it
+                      );
+                      onChange({ ...scene, items: next });
+                    }}
+                    aria-label={`${idx + 1}. madde değeri`}
+                    placeholder="Değer"
+                    className="w-20 sm:w-24 min-h-[42px] shrink-0 rounded-xl bg-[#0D1016] border border-white/[0.1] px-2.5 text-xs font-mono text-[#60A5FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
+                  />
+                  {scene.items.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChange({
+                          ...scene,
+                          items: scene.items.filter((it) => it.id !== item.id),
+                        })
+                      }
+                      aria-label="Maddeyi sil"
+                      className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {scene.type === 'stat' && (
+          <div className="pt-3 border-t border-white/[0.06] space-y-3.5">
+            <div>
+              <label htmlFor="stat-unit" className={labelCls}>
+                Üst Etiket
+              </label>
+              <input
+                id="stat-unit"
+                type="text"
+                value={scene.unitLabel}
+                onChange={(e) => onChange({ ...scene, unitLabel: e.target.value })}
+                placeholder="Ör. Başarı Oranı"
+                className={inputCls}
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label htmlFor="stat-prefix" className={labelCls}>
+                  Ön Ek
+                </label>
+                <input
+                  id="stat-prefix"
+                  type="text"
+                  value={scene.prefix}
+                  onChange={(e) => onChange({ ...scene, prefix: e.target.value })}
+                  placeholder="%"
+                  className={`${inputCls} font-mono text-center`}
+                />
+              </div>
+              <div>
+                <label htmlFor="stat-value" className={labelCls}>
+                  Sayı
+                </label>
+                <input
+                  id="stat-value"
+                  type="number"
+                  step="any"
+                  value={scene.value}
+                  onChange={(e) =>
+                    onChange({ ...scene, value: Number(e.target.value) || 0 })
+                  }
+                  className={`${inputCls} font-mono text-center tabular-nums`}
+                />
+              </div>
+              <div>
+                <label htmlFor="stat-suffix" className={labelCls}>
+                  Son Ek
+                </label>
+                <input
+                  id="stat-suffix"
+                  type="text"
+                  value={scene.suffix}
+                  onChange={(e) => onChange({ ...scene, suffix: e.target.value })}
+                  placeholder="+"
+                  className={`${inputCls} font-mono text-center`}
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="stat-bar" className="text-xs font-semibold text-[#9AA5BA]">
+                  İlerleme Göstergesi
+                </label>
+                <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
+                  %{scene.barProgress}
+                </span>
+              </div>
+              <input
+                id="stat-bar"
+                type="range"
+                min={0}
+                max={100}
+                value={scene.barProgress}
+                onChange={(e) =>
+                  onChange({ ...scene, barProgress: Number(e.target.value) })
+                }
+                className="studio-slider w-full"
+              />
+            </div>
+
+            <ToggleSwitch
+              label="Dairesel halka göster"
+              checked={scene.showBar}
+              onChange={(next) => onChange({ ...scene, showBar: next })}
+            />
+          </div>
+        )}
+
+        {scene.type === 'cta' && (
+          <div className="pt-3 border-t border-white/[0.06] space-y-3.5">
+            <div>
+              <label htmlFor="cta-channel" className={labelCls}>
+                Kanal / Marka Adı
+              </label>
+              <input
+                id="cta-channel"
+                type="text"
+                value={scene.channelName}
+                onChange={(e) => onChange({ ...scene, channelName: e.target.value })}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label htmlFor="cta-handle" className={labelCls}>
+                Kullanıcı Adı / Bağlantı
+              </label>
+              <input
+                id="cta-handle"
+                type="text"
+                value={scene.handle}
+                onChange={(e) => onChange({ ...scene, handle: e.target.value })}
+                className={`${inputCls} font-mono`}
+              />
+            </div>
+            <div>
+              <label htmlFor="cta-btn" className={labelCls}>
+                Çağrı Düğmesi Metni
+              </label>
+              <input
+                id="cta-btn"
+                type="text"
+                value={scene.buttonText}
+                onChange={(e) => onChange({ ...scene, buttonText: e.target.value })}
+                placeholder="Abone Ol"
+                className={inputCls}
+              />
+            </div>
+          </div>
+        )}
+      </AccordionSection>
+
+      {/* Accordion 2: Medya */}
+      {scene.type === 'media' && (
+        <AccordionSection
+          title="Medya"
+          summary={assignedMedia ? assignedMedia.name : 'Seçilmedi'}
+          isOpen={openSections.media}
+          onToggle={() => toggleSection('media')}
+        >
           <div>
-            <span className={labelCls}>Liste Görünümü</span>
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-md bg-[#0F1218] border border-[#252B36]">
+            <div className="flex items-center justify-between mb-2">
+              <label htmlFor="scene-media" className="text-xs font-semibold text-[#9AA5BA]">
+                Görsel veya Video
+              </label>
+              <button
+                type="button"
+                onClick={onOpenMediaTab}
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-[#1F2736] hover:bg-[#293348] text-xs font-semibold text-[#93C5FD] cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Yükle</span>
+              </button>
+            </div>
+            {visualMedia.length === 0 ? (
+              <button
+                type="button"
+                onClick={onOpenMediaTab}
+                className="w-full min-h-[56px] py-4 px-3 rounded-xl border border-dashed border-white/[0.16] bg-[#0D1016] text-xs text-[#9AA5BA] hover:text-[#F4F6FA] hover:border-[#3B82F6] transition-colors cursor-pointer"
+              >
+                Görsel veya video yüklemek için dokunun.
+              </button>
+            ) : (
+              <StudioSelect
+                id="scene-media"
+                title="Görsel veya Video Seçin"
+                subtitle="Yüklenen medya orijinal kalitede oynatılır"
+                value={scene.mediaId || ''}
+                options={buildVisualMediaOptions(mediaItems)}
+                onChange={(val) =>
+                  onChange({ ...scene, mediaId: val || undefined })
+                }
+                columns={1}
+              />
+            )}
+          </div>
+
+          <div>
+            <span className={labelCls}>Çerçeveleme</span>
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
               {(
                 [
-                  { id: 'numbered', label: 'Sıralı' },
-                  { id: 'check', label: 'Onaylı' },
-                  { id: 'comparison', label: 'Karşılaştır' },
-                ] as { id: ListStyle; label: string }[]
+                  { id: 'contain', label: 'Sığdır' },
+                  { id: 'cover', label: 'Doldur' },
+                ] as { id: MediaFit; label: string }[]
               ).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => onChange({ ...scene, style: opt.id })}
-                  className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-                    scene.style === opt.id
-                      ? 'bg-[#283142] text-[#F3F6FA]'
-                      : 'text-[#8C98AB] hover:text-[#F3F6FA]'
+                  onClick={() => onChange({ ...scene, fit: opt.id })}
+                  className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    scene.fit === opt.id
+                      ? 'bg-[#222B3C] text-[#F4F6FA]'
+                      : 'text-[#8792A8] hover:text-[#F4F6FA]'
                   }`}
                 >
                   {opt.label}
@@ -484,214 +679,276 @@ export function SceneEditor({
             </div>
           </div>
 
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#94A0B4]">
-                Maddeler ({scene.items.length}/5)
-              </span>
-              {scene.items.length < 5 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const item: ListItem = {
-                      id: createId('item'),
-                      title: 'Yeni madde',
-                      value: 'Not',
-                    };
-                    onChange({ ...scene, items: [...scene.items, item] });
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Madde Ekle</span>
-                </button>
-              )}
-            </div>
+          <ToggleSwitch
+            label="Üst / alt başlığı göster"
+            checked={scene.showCaption}
+            onChange={(next) => onChange({ ...scene, showCaption: next })}
+          />
 
-            {scene.items.map((item, idx) => (
-              <div key={item.id} className="flex items-center gap-2">
+          {assignedMedia?.kind === 'video' && (
+            <div className="space-y-3 pt-3 border-t border-white/[0.06]">
+              <ToggleSwitch
+                label="Video klibi sessiz oynat"
+                checked={scene.muteVideo}
+                onChange={(next) => onChange({ ...scene, muteVideo: next })}
+              />
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="media-offset" className="text-xs font-semibold text-[#9AA5BA]">
+                    Başlangıç Saniyesi
+                  </label>
+                  <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
+                    {scene.mediaStartOffset.toFixed(1)} sn
+                  </span>
+                </div>
                 <input
-                  type="text"
-                  value={item.title}
-                  onChange={(e) => {
-                    const next = scene.items.map((it) =>
-                      it.id === item.id ? { ...it, title: e.target.value } : it
-                    );
-                    onChange({ ...scene, items: next });
-                  }}
-                  aria-label={`${idx + 1}. madde metni`}
-                  placeholder="Madde metni"
-                  className={`${inputCls} flex-1 min-w-0`}
+                  id="media-offset"
+                  type="range"
+                  min={0}
+                  max={Math.max(0, (assignedMedia.duration ?? 30) - 0.5)}
+                  step={0.5}
+                  value={scene.mediaStartOffset}
+                  onChange={(e) =>
+                    onChange({ ...scene, mediaStartOffset: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
                 />
-                <input
-                  type="text"
-                  value={item.value}
-                  onChange={(e) => {
-                    const next = scene.items.map((it) =>
-                      it.id === item.id ? { ...it, value: e.target.value } : it
-                    );
-                    onChange({ ...scene, items: next });
-                  }}
-                  aria-label={`${idx + 1}. madde değeri`}
-                  placeholder="Değer"
-                  className="w-24 shrink-0 rounded-md bg-[#0F1218] border border-[#2A303D] px-2.5 py-2 text-xs font-mono text-[#60A5FA] placeholder-[#5B6678] focus:outline-none focus:border-[#3B82F6]"
-                />
-                {scene.items.length > 2 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChange({
-                        ...scene,
-                        items: scene.items.filter((it) => it.id !== item.id),
-                      })
-                    }
-                    aria-label="Maddeyi sil"
-                    className="text-[#8C98AB] hover:text-[#F87171] p-1 shrink-0 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
               </div>
-            ))}
-          </div>
-        </div>
+            </div>
+          )}
+        </AccordionSection>
       )}
 
-      {scene.type === 'stat' && (
-        <div className="p-4 lg:p-5 space-y-3.5">
-          <div>
-            <label htmlFor="stat-unit" className={labelCls}>
-              Üst Etiket
+      {/* Accordion 3: Süre & Geçiş */}
+      <AccordionSection
+        title="Süre & Geçiş"
+        summary={`${scene.duration} sn • ${TRANSITION_LABELS[scene.transition]}`}
+        isOpen={openSections.timing}
+        onToggle={() => toggleSection('timing')}
+      >
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <label htmlFor="scene-duration" className="text-xs font-semibold text-[#9AA5BA]">
+              Sahne Süresi
             </label>
+            <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
+              {scene.duration} sn
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
             <input
-              id="stat-unit"
-              type="text"
-              value={scene.unitLabel}
-              onChange={(e) => onChange({ ...scene, unitLabel: e.target.value })}
-              placeholder="Ör. Başarı Oranı"
-              className={inputCls}
+              id="scene-duration"
+              type="range"
+              min={2}
+              max={30}
+              step={1}
+              value={scene.duration}
+              onChange={(e) =>
+                updateBase('duration', Math.max(2, Math.min(30, Number(e.target.value) || 2)))
+              }
+              className="studio-slider flex-1"
+            />
+            <input
+              type="number"
+              min={2}
+              max={30}
+              value={scene.duration}
+              aria-label="Sahne süresi saniye"
+              onChange={(e) =>
+                updateBase('duration', Math.max(2, Math.min(30, Number(e.target.value) || 2)))
+              }
+              className="w-16 min-h-[40px] rounded-xl bg-[#0D1016] border border-white/[0.1] px-2 text-xs font-mono tabular-nums text-center text-[#F4F6FA] focus:outline-none focus:border-[#3B82F6]"
             />
           </div>
+        </div>
 
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label htmlFor="stat-prefix" className={labelCls}>
-                Ön Ek
-              </label>
-              <input
-                id="stat-prefix"
-                type="text"
-                value={scene.prefix}
-                onChange={(e) => onChange({ ...scene, prefix: e.target.value })}
-                placeholder="%"
-                className={`${inputCls} font-mono text-center`}
-              />
-            </div>
-            <div>
-              <label htmlFor="stat-value" className={labelCls}>
-                Sayı
-              </label>
-              <input
-                id="stat-value"
-                type="number"
-                step="any"
-                value={scene.value}
-                onChange={(e) =>
-                  onChange({ ...scene, value: Number(e.target.value) || 0 })
-                }
-                className={`${inputCls} font-mono text-center tabular-nums`}
-              />
-            </div>
-            <div>
-              <label htmlFor="stat-suffix" className={labelCls}>
-                Son Ek
-              </label>
-              <input
-                id="stat-suffix"
-                type="text"
-                value={scene.suffix}
-                onChange={(e) => onChange({ ...scene, suffix: e.target.value })}
-                placeholder="+"
-                className={`${inputCls} font-mono text-center`}
-              />
-            </div>
-          </div>
+        <div>
+          <label htmlFor="scene-transition" className={labelCls}>
+            Geçiş Efekti
+          </label>
+          <StudioSelect
+            id="scene-transition"
+            title="Geçiş Efekti Seçin"
+            subtitle="Önceki sahneden bu sahneye giriş efekti"
+            value={scene.transition}
+            options={buildTransitionOptions()}
+            onChange={(val) => updateBase('transition', val as TransitionType)}
+            columns={2}
+          />
+        </div>
 
+        {scene.transition !== 'none' && (
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label htmlFor="stat-bar" className="text-xs font-medium text-[#94A0B4]">
-                İlerleme Göstergesi
+              <label htmlFor="scene-trans-dur" className="text-xs font-semibold text-[#9AA5BA]">
+                Geçiş Süresi
               </label>
               <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
-                %{scene.barProgress}
+                {(scene.transitionDuration ?? 0.55).toFixed(2)} sn
               </span>
             </div>
             <input
-              id="stat-bar"
+              id="scene-trans-dur"
               type="range"
-              min={0}
-              max={100}
-              value={scene.barProgress}
+              min={0.2}
+              max={1.2}
+              step={0.05}
+              value={scene.transitionDuration ?? 0.55}
               onChange={(e) =>
-                onChange({ ...scene, barProgress: Number(e.target.value) })
+                updateBase('transitionDuration', Math.max(0.2, Math.min(1.2, Number(e.target.value))))
               }
               className="studio-slider w-full"
             />
           </div>
+        )}
+      </AccordionSection>
 
-          <label className="flex items-center justify-between gap-3 cursor-pointer">
-            <span className="text-sm text-[#E2E8F0]">Dairesel halka göster</span>
-            <input
-              type="checkbox"
-              checked={scene.showBar}
-              onChange={(e) => onChange({ ...scene, showBar: e.target.checked })}
-              className="w-4 h-4 accent-[#3B82F6] cursor-pointer"
-            />
+      {/* Accordion 4: Animasyon & Hareket */}
+      <AccordionSection
+        title="Animasyon & Hareket"
+        summary={`${MOTION_STYLE_LABELS[scene.motionStyle || 'smooth']} • ${
+          TEXT_ANIMATION_LABELS[scene.textAnimation || 'normal']
+        }`}
+        isOpen={openSections.motion}
+        onToggle={() => toggleSection('motion')}
+      >
+        <div>
+          <span className={labelCls}>Hareket Tarzı</span>
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+            {(['smooth', 'bouncy', 'elastic', 'sharp'] as MotionStyle[]).map((ms) => (
+              <button
+                key={ms}
+                type="button"
+                onClick={() => updateBase('motionStyle', ms)}
+                className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  (scene.motionStyle || 'smooth') === ms
+                    ? 'bg-[#222B3C] text-[#F4F6FA]'
+                    : 'text-[#8792A8] hover:text-[#F4F6FA]'
+                }`}
+              >
+                {MOTION_STYLE_LABELS[ms]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="scene-text-anim" className={labelCls}>
+            Metin Animasyonu
           </label>
+          <StudioSelect
+            id="scene-text-anim"
+            title="Metin Animasyonu Seçin"
+            subtitle="Başlık ve yazıların sahneye giriş şekli"
+            value={scene.textAnimation || 'normal'}
+            options={buildTextAnimationOptions()}
+            onChange={(val) => updateBase('textAnimation', val as TextAnimation)}
+            columns={2}
+          />
         </div>
-      )}
+      </AccordionSection>
 
-      {scene.type === 'cta' && (
-        <div className="p-4 lg:p-5 space-y-3.5">
-          <div>
-            <label htmlFor="cta-channel" className={labelCls}>
-              Kanal / Marka Adı
-            </label>
-            <input
-              id="cta-channel"
-              type="text"
-              value={scene.channelName}
-              onChange={(e) => onChange({ ...scene, channelName: e.target.value })}
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label htmlFor="cta-handle" className={labelCls}>
-              Kullanıcı Adı / Bağlantı
-            </label>
-            <input
-              id="cta-handle"
-              type="text"
-              value={scene.handle}
-              onChange={(e) => onChange({ ...scene, handle: e.target.value })}
-              className={`${inputCls} font-mono`}
-            />
-          </div>
-          <div>
-            <label htmlFor="cta-btn" className={labelCls}>
-              Çağrı Düğmesi Metni
-            </label>
-            <input
-              id="cta-btn"
-              type="text"
-              value={scene.buttonText}
-              onChange={(e) => onChange({ ...scene, buttonText: e.target.value })}
-              placeholder="Abone Ol"
-              className={inputCls}
-            />
-          </div>
+      {/* Accordion 5: Stil & Renk */}
+      <AccordionSection
+        title="Stil & Renk"
+        summary={settings.palette.name}
+        isOpen={openSections.style}
+        onToggle={() => toggleSection('style')}
+      >
+        <div className="space-y-1.5">
+          {THEME_PALETTES.map((palette) => {
+            const active = settings.palette.id === palette.id;
+            return (
+              <button
+                key={palette.id}
+                type="button"
+                onClick={() => onSettingsChange({ ...settings, palette })}
+                className={`w-full min-h-[42px] flex items-center justify-between gap-2 px-3 rounded-xl border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#1A2438] border-[#3B82F6]'
+                    : 'bg-[#0D1016] border-white/[0.08] hover:border-white/[0.16]'
+                }`}
+              >
+                <span className="text-xs font-semibold text-[#F4F6FA]">{palette.name}</span>
+                <div className="flex items-center gap-1">
+                  <span
+                    className="w-4 h-4 rounded-md border border-white/15"
+                    style={{ backgroundColor: palette.background }}
+                  />
+                  <span
+                    className="w-4 h-4 rounded-md border border-white/15"
+                    style={{ backgroundColor: palette.card }}
+                  />
+                  <span
+                    className="w-4 h-4 rounded-md border border-white/15"
+                    style={{ backgroundColor: palette.accent }}
+                  />
+                  <span
+                    className="w-4 h-4 rounded-md border border-white/15"
+                    style={{ backgroundColor: palette.text }}
+                  />
+                </div>
+              </button>
+            );
+          })}
         </div>
-      )}
+
+        <div className="space-y-2.5 pt-3 border-t border-white/[0.06]">
+          {(
+            [
+              { key: 'background', label: 'Arka Plan' },
+              { key: 'accent', label: 'Vurgu Rengi' },
+              { key: 'card', label: 'Kart Yüzeyi' },
+              { key: 'text', label: 'Ana Yazı' },
+            ] as { key: keyof ThemePalette; label: string }[]
+          ).map(({ key, label }) => (
+            <div key={key} className="flex items-center justify-between gap-2 min-h-[36px]">
+              <span className="text-xs font-medium text-[#CBD5E1]">{label}</span>
+              <div className="flex items-center gap-2.5">
+                <span className="text-[11px] font-mono text-[#78839B] uppercase">
+                  {settings.palette[key]}
+                </span>
+                <input
+                  type="color"
+                  aria-label={label}
+                  value={settings.palette[key]}
+                  onChange={(e) => updatePalette(key, e.target.value)}
+                  className="studio-color w-9 h-7 rounded-lg"
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="pt-3 border-t border-white/[0.06] space-y-3">
+          <div>
+            <label htmlFor="scene-bg-motion" className={labelCls}>
+              Arka Plan Hareketi
+            </label>
+            <StudioSelect
+              id="scene-bg-motion"
+              title="Arka Plan Hareketi"
+              subtitle="Tüm sahnelerin arkasındaki hafif hareket dokusu"
+              value={settings.backgroundMotion || 'none'}
+              options={buildBackgroundMotionOptions()}
+              onChange={(val) =>
+                onSettingsChange({
+                  ...settings,
+                  backgroundMotion: val as BackgroundMotion,
+                })
+              }
+              columns={2}
+            />
+          </div>
+
+          <ToggleSwitch
+            label="Alt Canlı Ses Dalga Formu"
+            checked={settings.showWaveform}
+            onChange={(next) => onSettingsChange({ ...settings, showWaveform: next })}
+          />
+        </div>
+      </AccordionSection>
     </div>
   );
 }

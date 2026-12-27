@@ -7,7 +7,11 @@ import {
   VideoFormat,
 } from '../types';
 import { THEME_PALETTES } from '../presets';
-import { BACKGROUND_MOTION_LABELS } from '../engine/animations';
+import { StudioSelect } from './StudioSelect';
+import {
+  buildAudioOptions,
+  buildBackgroundMotionOptions,
+} from './studioSelectOptions';
 
 interface StylePanelProps {
   settings: ProjectSettings;
@@ -29,47 +33,40 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
   };
 
   return (
-    <div className="flex flex-col divide-y divide-[#222732]">
-      {/* Format */}
-      <div className="p-4 lg:p-5 space-y-3">
-        <h2 className="text-base font-bold text-[#F3F6FA]">Format & Stil</h2>
-        <div>
-          <span className="block text-xs font-medium text-[#94A0B4] mb-1.5">
-            Video Boyutu
-          </span>
-          <div className="grid grid-cols-2 gap-2">
-            {(
-              [
-                { id: '16:9', title: '16:9 Yatay', sub: 'YouTube · 1920×1080' },
-                { id: '9:16', title: '9:16 Dikey', sub: 'Shorts · 1080×1920' },
-              ] as { id: VideoFormat; title: string; sub: string }[]
-            ).map((opt) => {
-              const active = settings.format === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onChange({ ...settings, format: opt.id })}
-                  className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#1D2432] border-[#3B82F6] text-[#F3F6FA]'
-                      : 'bg-[#0F1218] border-[#252B36] text-[#CBD5E1] hover:border-[#394252]'
-                  }`}
-                >
-                  <div className="text-sm font-semibold">{opt.title}</div>
-                  <div className="mt-0.5 text-[11px] font-mono text-[#8C98AB]">
-                    {opt.sub}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+    <div className="p-4 space-y-3">
+      {/* Format Card */}
+      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3">
+        <span className="block text-xs font-semibold text-[#9AA5BA]">Video Boyutu</span>
+        <div className="grid grid-cols-2 gap-2">
+          {(
+            [
+              { id: '16:9', title: '16:9 Yatay', sub: '1920×1080' },
+              { id: '9:16', title: '9:16 Dikey', sub: '1080×1920' },
+            ] as { id: VideoFormat; title: string; sub: string }[]
+          ).map((opt) => {
+            const active = settings.format === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChange({ ...settings, format: opt.id })}
+                className={`min-h-[56px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  active
+                    ? 'bg-[#1A2438] border-[#3B82F6] text-[#F4F6FA]'
+                    : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+                }`}
+              >
+                <div className="text-xs font-semibold">{opt.title}</div>
+                <div className="mt-0.5 text-[11px] font-mono text-[#78839B]">{opt.sub}</div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Preset themes */}
-      <div className="p-4 lg:p-5 space-y-3">
-        <span className="block text-xs font-medium text-[#94A0B4]">Hazır Renk Temaları</span>
+      {/* Preset Themes Card */}
+      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3">
+        <span className="block text-xs font-semibold text-[#9AA5BA]">Hazır Temalar</span>
         <div className="space-y-1.5">
           {THEME_PALETTES.map((palette) => {
             const active = settings.palette.id === palette.id;
@@ -78,31 +75,31 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
                 key={palette.id}
                 type="button"
                 onClick={() => onChange({ ...settings, palette })}
-                className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
+                className={`w-full min-h-[42px] flex items-center justify-between gap-3 px-3 rounded-xl border transition-all cursor-pointer ${
                   active
-                    ? 'bg-[#1D2432] border-[#3B82F6]'
-                    : 'bg-[#0F1218] border-[#252B36] hover:border-[#394252]'
+                    ? 'bg-[#1A2438] border-[#3B82F6]'
+                    : 'bg-[#0D1016] border-white/[0.08] hover:border-white/[0.16]'
                 }`}
               >
-                <span className="text-sm font-medium text-[#F3F6FA]">{palette.name}</span>
+                <span className="text-xs font-semibold text-[#F4F6FA]">{palette.name}</span>
                 <div className="flex items-center gap-1">
                   <span
-                    className="w-4 h-4 rounded-sm border border-white/15"
+                    className="w-4 h-4 rounded-md border border-white/15"
                     style={{ backgroundColor: palette.background }}
                     title="Arka Plan"
                   />
                   <span
-                    className="w-4 h-4 rounded-sm border border-white/15"
+                    className="w-4 h-4 rounded-md border border-white/15"
                     style={{ backgroundColor: palette.card }}
                     title="Kart"
                   />
                   <span
-                    className="w-4 h-4 rounded-sm border border-white/15"
+                    className="w-4 h-4 rounded-md border border-white/15"
                     style={{ backgroundColor: palette.accent }}
                     title="Vurgu"
                   />
                   <span
-                    className="w-4 h-4 rounded-sm border border-white/15"
+                    className="w-4 h-4 rounded-md border border-white/15"
                     style={{ backgroundColor: palette.text }}
                     title="Yazı"
                   />
@@ -113,9 +110,9 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
         </div>
       </div>
 
-      {/* Custom color pickers */}
-      <div className="p-4 lg:p-5 space-y-3">
-        <span className="block text-xs font-medium text-[#94A0B4]">Özel Renk Paleti</span>
+      {/* Custom Colors Card */}
+      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3">
+        <span className="block text-xs font-semibold text-[#9AA5BA]">Özel Renkler</span>
         <div className="space-y-2.5">
           {(
             [
@@ -126,10 +123,10 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
               { key: 'muted', label: 'İkincil Yazı' },
             ] as { key: keyof ThemePalette; label: string }[]
           ).map(({ key, label }) => (
-            <div key={key} className="flex items-center justify-between gap-3">
-              <span className="text-sm text-[#CBD5E1]">{label}</span>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-mono text-[#8C98AB] uppercase">
+            <div key={key} className="flex items-center justify-between gap-3 min-h-[36px]">
+              <span className="text-xs font-medium text-[#CBD5E1]">{label}</span>
+              <div className="flex items-center gap-2.5">
+                <span className="text-[11px] font-mono text-[#78839B] uppercase">
                   {settings.palette[key]}
                 </span>
                 <input
@@ -137,7 +134,7 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
                   aria-label={label}
                   value={settings.palette[key]}
                   onChange={(e) => updatePalette(key, e.target.value)}
-                  className="studio-color w-8 h-7 rounded"
+                  className="studio-color w-9 h-7 rounded-lg"
                 />
               </div>
             </div>
@@ -145,83 +142,82 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
         </div>
       </div>
 
-      {/* Live Background Motion Layer */}
-      <div className="p-4 lg:p-5 space-y-2.5">
-        <label htmlFor="bg-motion-select" className="block text-xs font-medium text-[#94A0B4]">
-          Canlı Arka Plan Hareket Katmanı
-        </label>
-        <select
-          id="bg-motion-select"
-          value={settings.backgroundMotion || 'none'}
-          onChange={(e) =>
-            onChange({
-              ...settings,
-              backgroundMotion: e.target.value as BackgroundMotion,
-            })
-          }
-          className="w-full rounded-md bg-[#0F1218] border border-[#2A303D] px-3 py-2 text-sm text-[#F3F6FA] focus:outline-none focus:border-[#3B82F6]"
-        >
-          {(Object.keys(BACKGROUND_MOTION_LABELS) as BackgroundMotion[]).map((bm) => (
-            <option key={bm} value={bm}>
-              {BACKGROUND_MOTION_LABELS[bm]}
-            </option>
-          ))}
-        </select>
-        <p className="text-[11px] text-[#6B7689] leading-relaxed">
-          Yalnızca sahne arka planında oynar; yüklediğiniz görsel veya videoların üstüne gelmez.
-        </p>
-      </div>
-
-      {/* Audio & Waveform settings */}
-      <div className="p-4 lg:p-5 space-y-4">
-        <label className="flex items-start justify-between gap-3 cursor-pointer">
-          <div>
-            <div className="text-sm font-medium text-[#F3F6FA]">Alt Canlı Ses Dalga Formu</div>
-            <div className="mt-0.5 text-xs text-[#8C98AB] leading-relaxed">
-              Yüklenen ses dosyasının gerçek frekans verisiyle (AnalyserNode) hareket eder.
-            </div>
-          </div>
-          <input
-            type="checkbox"
-            checked={settings.showWaveform}
-            onChange={(e) => onChange({ ...settings, showWaveform: e.target.checked })}
-            className="w-4 h-4 mt-1 accent-[#3B82F6] shrink-0 cursor-pointer"
+      {/* Background & Audio Card */}
+      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-4">
+        <div>
+          <label htmlFor="bg-motion-select" className="block text-xs font-semibold text-[#9AA5BA] mb-2">
+            Arka Plan Hareketi
+          </label>
+          <StudioSelect
+            id="bg-motion-select"
+            title="Arka Plan Hareketi"
+            subtitle="Tüm sahnelerin arkasındaki hafif hareket dokusu"
+            value={settings.backgroundMotion || 'none'}
+            options={buildBackgroundMotionOptions()}
+            onChange={(val) =>
+              onChange({
+                ...settings,
+                backgroundMotion: val as BackgroundMotion,
+              })
+            }
+            columns={2}
           />
-        </label>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={settings.showWaveform}
+          onClick={() => onChange({ ...settings, showWaveform: !settings.showWaveform })}
+          className="w-full min-h-[42px] pt-3 border-t border-white/[0.06] flex items-center justify-between gap-3 text-left cursor-pointer"
+        >
+          <div>
+            <div className="text-xs font-semibold text-[#F4F6FA]">Alt Canlı Ses Dalga Formu</div>
+            <div className="text-[11px] text-[#78839B]">AnalyserNode frekans çubuğu</div>
+          </div>
+          <span
+            aria-hidden="true"
+            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+              settings.showWaveform ? 'bg-[#3B82F6]' : 'bg-[#252C3A]'
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                settings.showWaveform ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
 
         {audioItems.length > 0 && (
-          <div className="space-y-3 pt-3 border-t border-[#222732]">
+          <div className="space-y-3 pt-3 border-t border-white/[0.06]">
             <div>
               <label
                 htmlFor="master-audio-select"
-                className="block text-xs font-medium text-[#94A0B4] mb-1.5"
+                className="block text-xs font-semibold text-[#9AA5BA] mb-2"
               >
-                Arka Plan Sesi / Seslendirme
+                Ana Ses / Seslendirme
               </label>
-              <select
+              <StudioSelect
                 id="master-audio-select"
+                title="Ana Ses / Seslendirme"
+                subtitle="Video boyunca çalacak ses dosyası"
                 value={settings.masterAudioId || ''}
-                onChange={(e) =>
+                options={buildAudioOptions(audioItems, true)}
+                onChange={(val) =>
                   onChange({
                     ...settings,
-                    masterAudioId: e.target.value || undefined,
+                    masterAudioId: val || undefined,
                   })
                 }
-                className="w-full rounded-md bg-[#0F1218] border border-[#2A303D] px-3 py-2 text-sm text-[#F3F6FA] focus:outline-none focus:border-[#3B82F6]"
-              >
-                <option value="">Ana ses kullanma</option>
-                {audioItems.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
+                columns={1}
+              />
             </div>
 
             {settings.masterAudioId && (
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A0B4]">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9AA5BA]">
                     <Volume2 className="w-3.5 h-3.5" />
                     Ses Düzeyi
                   </span>

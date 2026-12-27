@@ -21,6 +21,28 @@ import { SceneEditor } from './components/SceneEditor';
 import { MediaLibrary } from './components/MediaLibrary';
 import { StylePanel } from './components/StylePanel';
 import { ExportModal } from './components/ExportModal';
+import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
+import { MyVideosModal } from './components/MyVideosModal';
+import { SubtitlePanel } from './subtitles/SubtitlePanel';
+import { DEFAULT_SUBTITLE_STYLE, SubtitleSegment, SubtitleStyle } from './subtitles/types';
+import {
+  ExportedVideoMeta,
+  SavedProjectRecord,
+  deleteExportedVideoRecord,
+  deleteMediaRecord,
+  deleteProjectRecord,
+  getActiveProjectId,
+  loadAllExportedVideoMetas,
+  loadAllMediaRecords,
+  loadAllProjects,
+  loadExportedVideoRecord,
+  requestPersistentDeviceStorage,
+  saveExportedVideoRecord,
+  saveMediaRecord,
+  saveProjectRecord,
+  setActiveProjectId as persistActiveProjectId,
+  updateMediaRecordMetadata,
+} from './storage/studioStorage';
 import { UpdateModal, UpdateModalState } from './updater/UpdateModal';
 import {
   RemoteReleaseManifest,
@@ -59,10 +81,8 @@ const INITIAL_EXPORT_STATE: ExportState = {
   errorMessage: null,
 };
 
-export default function App() {
-  const [scenes, setScenes] = useState<Scene[]>(() => createInitialScenes());
-  const [selectedSceneId, setSelectedSceneId] = useState<string>(() => '');
-  const [settings, setSettings] = useState<ProjectSettings>({
+function createDefaultSettings(): ProjectSettings {
+  return {
     format: '16:9',
     palette: THEME_PALETTES[0],
     showWaveform: true,
@@ -70,9 +90,25 @@ export default function App() {
     masterAudioId: undefined,
     masterAudioVolume: 1,
     masterAudioMuted: false,
-  });
+  };
+}
+
+export default function App() {
+  const [activeProjectId, setActiveProjectId] = useState<string>(() => createId('proj'));
+  const [projectName, setProjectName] = useState<string>('Projem 1');
+  const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
+  const [exportedVideos, setExportedVideos] = useState<ExportedVideoMeta[]>([]);
+  const [myVideosOpen, setMyVideosOpen] = useState(false);
+
+  const [scenes, setScenes] = useState<Scene[]>(() => createInitialScenes());
+  const [selectedSceneId, setSelectedSceneId] = useState<string>(() => '');
+  const [settings, setSettings] = useState<ProjectSettings>(createDefaultSettings);
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
+  const [subtitles, setSubtitles] = useState<SubtitleSegment[]>([]);
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle>(DEFAULT_SUBTITLE_STYLE);
   const [activeTab, setActiveTab] = useState<InspectorTab>('scene');
+  const [mobileTab, setMobileTab] = useState<'timeline' | 'scene' | 'media' | 'subtitles' | 'style'>('timeline');
+  const [templateModal, setTemplateModal] = useState<TemplatePickerModalMode>({ open: false });
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0.8);
   const [mediaVersion, setMediaVersion] = useState(0);
@@ -87,6 +123,9 @@ export default function App() {
   const isPlayingRef = useRef<boolean>(false);
   const lastFramePerfRef = useRef<number>(0);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const isStorageHydratedRef = useRef<boolean>(false);
+  const projectCreatedAtRef = useRef<number>(Date.now());
+  const saveTimerRef = useRef<number | null>(null);
 
   const timings = useMemo(() => buildSceneTimings(scenes), [scenes]);
   const totalDuration = useMemo(() => getTotalDuration(scenes), [scenes]);
@@ -128,12 +167,29 @@ export default function App() {
   }, [masterAudioItem, scenes, mediaItems]);
 
   const latestRef = useRef({
+    activeProjectId,
+    projectName,
+    scenes,
+    selectedSceneId: effectiveSelectedId,
     timings,
     settings,
     totalDuration,
     hasAnyAudio,
+    subtitles,
+    subtitleStyle,
   });
-  latestRef.current = { timings, settings, totalDuration, hasAnyAudio };
+  latestRef.current = {
+    activeProjectId,
+    projectName,
+    scenes,
+    selectedSceneId: effectiveSelectedId,
+    timings,
+    settings,
+    totalDuration,
+    hasAnyAudio,
+    subtitles,
+    subtitleStyle,
+  };
 
   // Sync playTimeRef when state changes externally
   useEffect(() => {
@@ -155,7 +211,13 @@ export default function App() {
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
-    const { timings: tList, settings: st, hasAnyAudio: audioFlag } = latestRef.current;
+    const {
+      timings: tList,
+      settings: st,
+      hasAnyAudio: audioFlag,
+      subtitles: subs,
+      subtitleStyle: subStyle,
+    } = latestRef.current;
     renderFrame({
       ctx,
       timings: tList,
@@ -165,6 +227,8 @@ export default function App() {
       frequencyData: audioEngine.getFrequencyData(),
       hasAudioSource: audioFlag,
       isPlaying: playing,
+      subtitles: subs,
+      subtitleStyle: subStyle,
     });
   }, []);
 
@@ -211,13 +275,13 @@ export default function App() {
     });
   }, []);
 
-  // Redraw whenever visual state changes while paused (or on format/font update)
+  // Redraw whenever visual state changes while paused (or on format/font/subtitle update)
   useEffect(() => {
     if (!isPlaying) {
       syncVideosForTime(playTimeRef.current, false);
       drawAtTime(playTimeRef.current, false);
     }
-  }, [scenes, settings, mediaVersion, isPlaying, drawAtTime, syncVideosForTime]);
+  }, [scenes, settings, subtitles, subtitleStyle, mediaVersion, isPlaying, drawAtTime, syncVideosForTime]);
 
   // Redraw once Google Fonts finish loading so Turkish display type is crisp immediately
   useEffect(() => {
@@ -315,7 +379,7 @@ export default function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
         return;
       }
-      if (exportState.status === 'recording') return;
+      if (exportState.status === 'recording' || latestRef.current.totalDuration <= 0) return;
       e.preventDefault();
       if (!isPlayingRef.current && playTimeRef.current >= latestRef.current.totalDuration - 0.05) {
         playTimeRef.current = 0;
@@ -360,6 +424,7 @@ export default function App() {
   );
 
   const handleTogglePlay = useCallback(() => {
+    if (latestRef.current.totalDuration <= 0) return;
     if (!isPlayingRef.current && playTimeRef.current >= latestRef.current.totalDuration - 0.05) {
       playTimeRef.current = 0;
       setCurrentTime(0);
@@ -371,6 +436,7 @@ export default function App() {
   }, [masterAudioItem]);
 
   const handleRestart = useCallback(() => {
+    if (latestRef.current.totalDuration <= 0) return;
     handleSeek(0);
     setIsPlaying(true);
   }, [handleSeek]);
@@ -402,6 +468,7 @@ export default function App() {
       const jumpOffset = Math.min(0.95, scene.duration * 0.35);
       handleSeek(startTime + jumpOffset);
       setActiveTab('scene');
+      setMobileTab('scene');
     },
     [handleSeek]
   );
@@ -410,13 +477,30 @@ export default function App() {
     setScenes((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
   }, []);
 
+  const handleOpenAddSceneModal = useCallback(() => {
+    setTemplateModal({ open: true, mode: 'add', initialType: 'title' });
+  }, []);
+
+  const handleOpenChangeTemplateModal = useCallback((scene: Scene) => {
+    setTemplateModal({
+      open: true,
+      mode: 'change',
+      sceneType: scene.type,
+      currentTemplateId: scene.templateId || 1,
+    });
+  }, []);
+
   const handleAddScene = useCallback(
-    (type: SceneType) => {
-      const next = createSceneByType(type);
+    (type: SceneType, templateId = 1) => {
+      const next = createSceneByType(type, templateId);
+      if (next.type === 'media') {
+        next.layout = templateId === 1 ? 'fullscreen' : 'framed';
+      }
+      const newStart = getTotalDuration(scenes);
       setScenes((prev) => [...prev, next]);
       setSelectedSceneId(next.id);
       setActiveTab('scene');
-      const newStart = getTotalDuration(scenes);
+      setMobileTab('scene');
       setTimeout(() => {
         playTimeRef.current = newStart + 0.6;
         setCurrentTime(newStart + 0.6);
@@ -424,6 +508,22 @@ export default function App() {
       }, 20);
     },
     [scenes, drawAtTime]
+  );
+
+  const handleChangeSelectedTemplate = useCallback(
+    (templateId: number) => {
+      if (!selectedScene) return;
+      if (selectedScene.type === 'media') {
+        handleUpdateScene({
+          ...selectedScene,
+          templateId,
+          layout: templateId === 1 ? 'fullscreen' : 'framed',
+        });
+      } else {
+        handleUpdateScene({ ...selectedScene, templateId });
+      }
+    },
+    [selectedScene, handleUpdateScene]
   );
 
   const handleDuplicateScene = useCallback((sceneId: string) => {
@@ -446,11 +546,17 @@ export default function App() {
 
   const handleDeleteScene = useCallback((sceneId: string) => {
     setScenes((prev) => {
-      if (prev.length <= 1) return prev;
       const idx = prev.findIndex((s) => s.id === sceneId);
       const next = prev.filter((s) => s.id !== sceneId);
-      const fallback = next[Math.min(idx, next.length - 1)];
-      if (fallback) setSelectedSceneId(fallback.id);
+      if (next.length === 0) {
+        setSelectedSceneId('');
+        setIsPlaying(false);
+        playTimeRef.current = 0;
+        setCurrentTime(0);
+      } else {
+        const fallback = next[Math.min(idx, next.length - 1)];
+        if (fallback) setSelectedSceneId(fallback.id);
+      }
       return next;
     });
   }, []);
@@ -467,7 +573,263 @@ export default function App() {
     });
   }, []);
 
-  // Real local media upload with ObjectURL (zero alteration)
+  const handleReorderScene = useCallback((fromIndex: number, toIndex: number) => {
+    setScenes((prev) => {
+      if (
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= prev.length ||
+        toIndex >= prev.length
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  }, []);
+
+  const hydrateMediaElement = useCallback(
+    (item: MediaItem, persistMeta: boolean) => {
+      const { id, kind, url } = item;
+      if (kind === 'image') {
+        const img = new Image();
+        img.onload = () => {
+          mediaMapRef.current.set(id, {
+            element: img,
+            kind: 'image',
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+          });
+          setMediaItems((prev) =>
+            prev.map((m) =>
+              m.id === id
+                ? { ...m, width: img.naturalWidth, height: img.naturalHeight }
+                : m
+            )
+          );
+          if (persistMeta) {
+            updateMediaRecordMetadata(id, {
+              width: img.naturalWidth,
+              height: img.naturalHeight,
+            });
+          }
+          setMediaVersion((v) => v + 1);
+        };
+        img.src = url;
+      } else if (kind === 'video') {
+        const video = document.createElement('video');
+        video.preload = 'auto';
+        video.playsInline = true;
+        video.muted = true;
+        video.onloadedmetadata = () => {
+          const dur = Number.isFinite(video.duration) ? video.duration : undefined;
+          mediaMapRef.current.set(id, {
+            element: video,
+            kind: 'video',
+            width: video.videoWidth,
+            height: video.videoHeight,
+          });
+          setMediaItems((prev) =>
+            prev.map((m) =>
+              m.id === id
+                ? {
+                    ...m,
+                    width: video.videoWidth,
+                    height: video.videoHeight,
+                    duration: dur,
+                  }
+                : m
+            )
+          );
+          if (persistMeta) {
+            updateMediaRecordMetadata(id, {
+              width: video.videoWidth,
+              height: video.videoHeight,
+              duration: dur,
+            });
+          }
+          setMediaVersion((v) => v + 1);
+        };
+        video.onseeked = () => {
+          if (!isPlayingRef.current) {
+            drawAtTime(playTimeRef.current, false);
+          }
+        };
+        video.src = url;
+      } else if (kind === 'audio') {
+        const probe = new Audio();
+        probe.preload = 'metadata';
+        probe.onloadedmetadata = () => {
+          if (Number.isFinite(probe.duration)) {
+            const dur = probe.duration;
+            setMediaItems((prev) =>
+              prev.map((m) => (m.id === id ? { ...m, duration: dur } : m))
+            );
+            if (persistMeta) {
+              updateMediaRecordMetadata(id, { duration: dur });
+            }
+          }
+        };
+        probe.src = url;
+      }
+    },
+    [drawAtTime]
+  );
+
+  // Hydrate all saved media, projects, and exported videos from IndexedDB on startup
+  useEffect(() => {
+    let active = true;
+
+    const hydrateAll = async () => {
+      await requestPersistentDeviceStorage();
+
+      const [storedMedia, storedProjects, storedExports, savedActiveId] = await Promise.all([
+        loadAllMediaRecords(),
+        loadAllProjects(),
+        loadAllExportedVideoMetas(),
+        getActiveProjectId(),
+      ]);
+      if (!active) return;
+
+      // 1. Restore uploaded media files (Blob -> fresh ObjectURL, zero alteration)
+      if (storedMedia.length > 0) {
+        const restoredItems: MediaItem[] = storedMedia.map((rec) => ({
+          id: rec.id,
+          name: rec.name,
+          kind: rec.kind,
+          mimeType: rec.mimeType,
+          url: URL.createObjectURL(rec.blob),
+          size: rec.size,
+          duration: rec.duration,
+          width: rec.width,
+          height: rec.height,
+        }));
+        setMediaItems(restoredItems);
+        restoredItems.forEach((item) => hydrateMediaElement(item, false));
+      }
+
+      // 2. Restore exported videos list
+      setExportedVideos(storedExports);
+
+      // 3. Restore projects or seed first project
+      if (storedProjects.length > 0) {
+        setSavedProjects(storedProjects);
+        const chosen =
+          (savedActiveId && storedProjects.find((p) => p.id === savedActiveId)) ||
+          storedProjects[0];
+
+        projectCreatedAtRef.current = chosen.createdAt || Date.now();
+        setActiveProjectId(chosen.id);
+        setProjectName(chosen.name || 'Projem 1');
+        setScenes(chosen.scenes || []);
+        setSettings(chosen.settings || createDefaultSettings());
+        setSubtitles(chosen.subtitles || []);
+        setSubtitleStyle(chosen.subtitleStyle || DEFAULT_SUBTITLE_STYLE);
+        setSelectedSceneId(chosen.selectedSceneId || chosen.scenes[0]?.id || '');
+
+        const initialSeek =
+          chosen.scenes.length > 0 ? Math.min(0.8, (chosen.scenes[0]?.duration || 3) * 0.25) : 0;
+        playTimeRef.current = initialSeek;
+        setCurrentTime(initialSeek);
+        persistActiveProjectId(chosen.id);
+      } else {
+        const firstId = latestRef.current.activeProjectId;
+        const firstRecord: SavedProjectRecord = {
+          id: firstId,
+          name: 'Projem 1',
+          scenes: latestRef.current.scenes,
+          settings: latestRef.current.settings,
+          subtitles: latestRef.current.subtitles,
+          subtitleStyle: latestRef.current.subtitleStyle,
+          selectedSceneId: latestRef.current.selectedSceneId,
+          createdAt: projectCreatedAtRef.current,
+          updatedAt: Date.now(),
+        };
+        await saveProjectRecord(firstRecord);
+        await persistActiveProjectId(firstId);
+        if (active) setSavedProjects([firstRecord]);
+      }
+
+      isStorageHydratedRef.current = true;
+    };
+
+    hydrateAll();
+    return () => {
+      active = false;
+    };
+  }, [hydrateMediaElement]);
+
+  const flushCurrentProjectSave = useCallback(async () => {
+    if (!isStorageHydratedRef.current) return;
+    const snap = latestRef.current;
+    const record: SavedProjectRecord = {
+      id: snap.activeProjectId,
+      name: snap.projectName || 'Adsız Proje',
+      scenes: snap.scenes,
+      settings: snap.settings,
+      subtitles: snap.subtitles,
+      subtitleStyle: snap.subtitleStyle,
+      selectedSceneId: snap.selectedSceneId,
+      createdAt: projectCreatedAtRef.current,
+      updatedAt: Date.now(),
+    };
+    await saveProjectRecord(record);
+    setSavedProjects((prev) => {
+      const filtered = prev.filter((p) => p.id !== record.id);
+      return [record, ...filtered].sort((a, b) => b.updatedAt - a.updatedAt);
+    });
+  }, []);
+
+  // Auto-save active project whenever scenes, settings, subtitles, or name changes
+  useEffect(() => {
+    if (!isStorageHydratedRef.current) return;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      flushCurrentProjectSave();
+    }, 250);
+
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [
+    activeProjectId,
+    projectName,
+    scenes,
+    settings,
+    subtitles,
+    subtitleStyle,
+    effectiveSelectedId,
+    flushCurrentProjectSave,
+  ]);
+
+  // Flush immediately if app goes to background or closes on mobile
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') {
+        flushCurrentProjectSave();
+      }
+    };
+    const onPageHide = () => {
+      flushCurrentProjectSave();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [flushCurrentProjectSave]);
+
+  // Real local media upload with ObjectURL + permanent IndexedDB Blob save (zero alteration)
   const handleUploadFiles = useCallback(
     (files: FileList | File[]) => {
       const list = Array.from(files);
@@ -488,74 +850,22 @@ export default function App() {
           size: file.size,
         };
 
-        setMediaItems((prev) => [...prev, item]);
-
-        if (kind === 'image') {
-          const img = new Image();
-          img.onload = () => {
-            mediaMapRef.current.set(id, {
-              element: img,
-              kind: 'image',
-              width: img.naturalWidth,
-              height: img.naturalHeight,
-            });
-            setMediaItems((prev) =>
-              prev.map((m) =>
-                m.id === id
-                  ? { ...m, width: img.naturalWidth, height: img.naturalHeight }
-                  : m
-              )
-            );
-            setMediaVersion((v) => v + 1);
-          };
-          img.src = url;
-        } else if (kind === 'video') {
-          const video = document.createElement('video');
-          video.preload = 'auto';
-          video.playsInline = true;
-          video.muted = true;
-          video.onloadedmetadata = () => {
-            mediaMapRef.current.set(id, {
-              element: video,
-              kind: 'video',
-              width: video.videoWidth,
-              height: video.videoHeight,
-            });
-            setMediaItems((prev) =>
-              prev.map((m) =>
-                m.id === id
-                  ? {
-                      ...m,
-                      width: video.videoWidth,
-                      height: video.videoHeight,
-                      duration: Number.isFinite(video.duration) ? video.duration : undefined,
-                    }
-                  : m
-              )
-            );
-            setMediaVersion((v) => v + 1);
-          };
-          video.onseeked = () => {
-            if (!isPlayingRef.current) {
-              drawAtTime(playTimeRef.current, false);
-            }
-          };
-          video.src = url;
-        } else if (kind === 'audio') {
-          if (!firstAudioId) firstAudioId = id;
-          const probe = new Audio();
-          probe.preload = 'metadata';
-          probe.onloadedmetadata = () => {
-            setMediaItems((prev) =>
-              prev.map((m) =>
-                m.id === id && Number.isFinite(probe.duration)
-                  ? { ...m, duration: probe.duration }
-                  : m
-              )
-            );
-          };
-          probe.src = url;
+        if (kind === 'audio' && !firstAudioId) {
+          firstAudioId = id;
         }
+
+        setMediaItems((prev) => [...prev, item]);
+        saveMediaRecord({
+          id,
+          name: file.name,
+          kind,
+          mimeType: file.type,
+          size: file.size,
+          blob: file,
+          createdAt: Date.now(),
+        });
+
+        hydrateMediaElement(item, true);
       });
 
       if (firstAudioId) {
@@ -564,7 +874,7 @@ export default function App() {
         );
       }
     },
-    [drawAtTime]
+    [hydrateMediaElement]
   );
 
   const handleDeleteMedia = useCallback((mediaId: string) => {
@@ -581,6 +891,7 @@ export default function App() {
       cached.element.pause();
     }
     mediaMapRef.current.delete(mediaId);
+    deleteMediaRecord(mediaId);
 
     setSettings((prev) =>
       prev.masterAudioId === mediaId ? { ...prev, masterAudioId: undefined } : prev
@@ -599,6 +910,7 @@ export default function App() {
       if (selectedScene && selectedScene.type === 'media') {
         handleUpdateScene({ ...selectedScene, mediaId });
         setActiveTab('scene');
+        setMobileTab('scene');
       } else {
         const newScene = createSceneByType('media');
         if (newScene.type === 'media') {
@@ -612,6 +924,7 @@ export default function App() {
         setScenes((prev) => [...prev, newScene]);
         setSelectedSceneId(newScene.id);
         setActiveTab('scene');
+        setMobileTab('scene');
         setTimeout(() => {
           playTimeRef.current = newStart + 0.5;
           setCurrentTime(newStart + 0.5);
@@ -625,7 +938,7 @@ export default function App() {
 
   // Real-time MediaRecorder video export
   const handleStartExport = useCallback(async () => {
-    if (exportState.status === 'recording') return;
+    if (exportState.status === 'recording' || scenes.length === 0 || totalDuration <= 0) return;
     setIsPlaying(false);
 
     // Revoke previous export blob URL if any
@@ -656,6 +969,8 @@ export default function App() {
         mediaMap: mediaMapRef.current,
         masterAudioEl: masterAudioItem ? masterAudioRef.current : null,
         hasAnyAudio,
+        subtitles,
+        subtitleStyle,
         signal: abortController.signal,
         onProgress: (info) => {
           setExportState((prev) => ({
@@ -669,6 +984,45 @@ export default function App() {
       });
 
       const nativeResult = await saveAndShareExportedVideo(result.blob, result.fileName);
+
+      // Persist exported video permanently to IndexedDB for "Videolarım"
+      const exportId = createId('vid');
+      const createdAt = Date.now();
+      const firstTitle =
+        scenes.find((s) => s.title.trim())?.title.trim() || projectName || 'Wero Studio Video';
+      const exportedRecord = {
+        id: exportId,
+        projectId: activeProjectId,
+        title: firstTitle,
+        fileName: result.fileName,
+        mimeType: result.mimeType,
+        extension: result.extension,
+        format: settings.format,
+        duration: totalDuration,
+        size: result.blob.size,
+        nativeUri: nativeResult.nativeUri,
+        savedLocation: nativeResult.savedLocation,
+        createdAt,
+        blob: result.blob,
+      };
+      await saveExportedVideoRecord(exportedRecord);
+      setExportedVideos((prev) => [
+        {
+          id: exportedRecord.id,
+          projectId: exportedRecord.projectId,
+          title: exportedRecord.title,
+          fileName: exportedRecord.fileName,
+          mimeType: exportedRecord.mimeType,
+          extension: exportedRecord.extension,
+          format: exportedRecord.format,
+          duration: exportedRecord.duration,
+          size: exportedRecord.size,
+          nativeUri: exportedRecord.nativeUri,
+          savedLocation: exportedRecord.savedLocation,
+          createdAt: exportedRecord.createdAt,
+        },
+        ...prev,
+      ]);
 
       setExportState({
         status: 'done',
@@ -703,7 +1057,170 @@ export default function App() {
     } finally {
       exportAbortRef.current = null;
     }
-  }, [exportState.status, exportState.downloadUrl, timings, settings, totalDuration, masterAudioItem, hasAnyAudio]);
+  }, [
+    exportState.status,
+    exportState.downloadUrl,
+    timings,
+    settings,
+    totalDuration,
+    masterAudioItem,
+    hasAnyAudio,
+    subtitles,
+    subtitleStyle,
+    scenes,
+    projectName,
+    activeProjectId,
+  ]);
+
+  // Project & "Videolarım" handlers
+  const applyProjectToWorkspace = useCallback(
+    (proj: SavedProjectRecord) => {
+      setIsPlaying(false);
+      projectCreatedAtRef.current = proj.createdAt || Date.now();
+      setActiveProjectId(proj.id);
+      setProjectName(proj.name);
+      setScenes(proj.scenes);
+      setSettings(proj.settings);
+      setSubtitles(proj.subtitles || []);
+      setSubtitleStyle(proj.subtitleStyle || DEFAULT_SUBTITLE_STYLE);
+      setSelectedSceneId(proj.selectedSceneId || proj.scenes[0]?.id || '');
+      persistActiveProjectId(proj.id);
+
+      const startAt =
+        proj.scenes.length > 0 ? Math.min(0.8, (proj.scenes[0]?.duration || 3) * 0.25) : 0;
+      playTimeRef.current = startAt;
+      setCurrentTime(startAt);
+      setTimeout(() => {
+        syncVideosForTime(startAt, false);
+        drawAtTime(startAt, false);
+      }, 30);
+    },
+    [syncVideosForTime, drawAtTime]
+  );
+
+  const handleSelectSavedProject = useCallback(
+    async (projectId: string) => {
+      await flushCurrentProjectSave();
+      const target = savedProjects.find((p) => p.id === projectId);
+      if (target) applyProjectToWorkspace(target);
+    },
+    [flushCurrentProjectSave, savedProjects, applyProjectToWorkspace]
+  );
+
+  const handleCreateNewProject = useCallback(async () => {
+    await flushCurrentProjectSave();
+    const nextNum = savedProjects.length + 1;
+    const newProj: SavedProjectRecord = {
+      id: createId('proj'),
+      name: `Projem ${nextNum}`,
+      scenes: createInitialScenes(),
+      settings: createDefaultSettings(),
+      subtitles: [],
+      subtitleStyle: DEFAULT_SUBTITLE_STYLE,
+      selectedSceneId: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    await saveProjectRecord(newProj);
+    setSavedProjects((prev) => [newProj, ...prev]);
+    applyProjectToWorkspace(newProj);
+  }, [flushCurrentProjectSave, savedProjects.length, applyProjectToWorkspace]);
+
+  const handleDuplicateSavedProject = useCallback(
+    async (projectId: string) => {
+      await flushCurrentProjectSave();
+      const source = savedProjects.find((p) => p.id === projectId);
+      if (!source) return;
+      const cloned: SavedProjectRecord = {
+        ...(JSON.parse(JSON.stringify(source)) as SavedProjectRecord),
+        id: createId('proj'),
+        name: `${source.name} (Kopya)`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      await saveProjectRecord(cloned);
+      setSavedProjects((prev) => [cloned, ...prev]);
+    },
+    [flushCurrentProjectSave, savedProjects]
+  );
+
+  const handleRenameSavedProject = useCallback(
+    async (projectId: string, newName: string) => {
+      if (projectId === activeProjectId) {
+        setProjectName(newName);
+      }
+      const target = savedProjects.find((p) => p.id === projectId);
+      if (target) {
+        const updated = { ...target, name: newName, updatedAt: Date.now() };
+        await saveProjectRecord(updated);
+        setSavedProjects((prev) =>
+          prev.map((p) => (p.id === projectId ? updated : p))
+        );
+      }
+    },
+    [activeProjectId, savedProjects]
+  );
+
+  const handleDeleteSavedProject = useCallback(
+    async (projectId: string) => {
+      await deleteProjectRecord(projectId);
+      const remaining = savedProjects.filter((p) => p.id !== projectId);
+
+      if (remaining.length === 0) {
+        const fallback: SavedProjectRecord = {
+          id: createId('proj'),
+          name: 'Projem 1',
+          scenes: createInitialScenes(),
+          settings: createDefaultSettings(),
+          subtitles: [],
+          subtitleStyle: DEFAULT_SUBTITLE_STYLE,
+          selectedSceneId: '',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        await saveProjectRecord(fallback);
+        setSavedProjects([fallback]);
+        applyProjectToWorkspace(fallback);
+      } else {
+        setSavedProjects(remaining);
+        if (projectId === activeProjectId) {
+          applyProjectToWorkspace(remaining[0]);
+        }
+      }
+    },
+    [savedProjects, activeProjectId, applyProjectToWorkspace]
+  );
+
+  const handleShareOrDownloadExport = useCallback(async (meta: ExportedVideoMeta) => {
+    const rec = await loadExportedVideoRecord(meta.id);
+    if (!rec?.blob) return;
+
+    if (meta.nativeUri) {
+      try {
+        await reopenNativeVideoShare(meta.nativeUri, meta.fileName);
+        return;
+      } catch {
+        // Fallback to saving a fresh native copy or browser download
+      }
+    }
+
+    const nativeRes = await saveAndShareExportedVideo(rec.blob, meta.fileName);
+    if (!nativeRes.isNativeAndroid) {
+      const url = URL.createObjectURL(rec.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = meta.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }, []);
+
+  const handleDeleteExportedVideo = useCallback(async (id: string) => {
+    await deleteExportedVideoRecord(id);
+    setExportedVideos((prev) => prev.filter((v) => v.id !== id));
+  }, []);
 
   const handleCancelExport = useCallback(() => {
     if (exportAbortRef.current) {
@@ -816,73 +1333,142 @@ export default function App() {
     []
   );
 
+  const handleHeaderTabChange = useCallback((tab: InspectorTab) => {
+    setActiveTab(tab);
+    setMobileTab(tab);
+  }, []);
+
+  const hasScenes = scenes.length > 0;
+
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#0E1014] text-[#F1F3F7]">
+    <div className="h-[100dvh] lg:h-screen overflow-hidden flex flex-col bg-[#0B0D12] text-[#F4F6FA]">
       {/* Hidden persistent audio element for master voiceover/music */}
       <audio ref={masterAudioRef} preload="auto" className="hidden" />
 
       <Header
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
+        format={settings.format}
+        onFormatChange={(format) => setSettings((prev) => ({ ...prev, format }))}
         onExport={handleStartExport}
         isExporting={exportState.status === 'recording'}
-        canExport={scenes.length > 0 && totalDuration > 0}
+        canExport={hasScenes && totalDuration > 0}
         onCheckUpdates={handleManualCheckUpdates}
         hasUpdateBadge={hasUpdateBadge}
+        onOpenMyVideos={() => setMyVideosOpen(true)}
+        savedVideoCount={exportedVideos.length}
+        onBrandClick={() => handleHeaderTabChange('scene')}
       />
 
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        {/* Main Stage + Timeline */}
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-          <PreviewPlayer
-            canvasRef={canvasRef}
-            format={settings.format}
-            isPlaying={isPlaying}
-            currentTime={currentTime}
-            totalDuration={totalDuration}
-            hasMasterAudio={Boolean(masterAudioItem)}
-            masterAudioMuted={settings.masterAudioMuted}
-            onTogglePlay={handleTogglePlay}
-            onRestart={handleRestart}
-            onPrevScene={handlePrevScene}
-            onNextScene={handleNextScene}
-            onSeek={handleSeek}
-            onToggleMasterMute={() =>
-              setSettings((prev) => ({
-                ...prev,
-                masterAudioMuted: !prev.masterAudioMuted,
-              }))
-            }
-            onFormatChange={(format) => setSettings((prev) => ({ ...prev, format }))}
-          />
+      <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {/* Main Stage (+ Desktop/Tablet Timeline below preview) */}
+        <div className="shrink-0 h-[47dvh] min-h-[256px] max-h-[450px] lg:max-h-none lg:h-auto lg:flex-1 min-w-0 lg:min-h-0 flex flex-col">
+          <div className="flex-1 min-h-0 w-full">
+            <PreviewPlayer
+              canvasRef={canvasRef}
+              format={settings.format}
+              hasScenes={hasScenes}
+              isPlaying={isPlaying}
+              currentTime={currentTime}
+              totalDuration={totalDuration}
+              hasMasterAudio={Boolean(masterAudioItem)}
+              masterAudioMuted={settings.masterAudioMuted}
+              onTogglePlay={handleTogglePlay}
+              onRestart={handleRestart}
+              onPrevScene={handlePrevScene}
+              onNextScene={handleNextScene}
+              onSeek={handleSeek}
+              onToggleMasterMute={() =>
+                setSettings((prev) => ({
+                  ...prev,
+                  masterAudioMuted: !prev.masterAudioMuted,
+                }))
+              }
+              onOpenAddSceneModal={handleOpenAddSceneModal}
+            />
+          </div>
 
-          <Timeline
-            timings={timings}
-            selectedSceneId={effectiveSelectedId}
-            activeSceneId={activeInfo?.current.scene.id ?? null}
-            onSelectScene={handleSelectSceneFromTimeline}
-            onAddScene={handleAddScene}
-            onDuplicateScene={handleDuplicateScene}
-            onDeleteScene={handleDeleteScene}
-            onMoveScene={handleMoveScene}
-          />
+          <div className="hidden lg:block shrink-0">
+            <Timeline
+              timings={timings}
+              selectedSceneId={effectiveSelectedId}
+              activeSceneId={activeInfo?.current.scene.id ?? null}
+              onSelectScene={handleSelectSceneFromTimeline}
+              onOpenAddModal={handleOpenAddSceneModal}
+              onDuplicateScene={handleDuplicateScene}
+              onDeleteScene={handleDeleteScene}
+              onMoveScene={handleMoveScene}
+              onReorderScene={handleReorderScene}
+            />
+          </div>
         </div>
 
-        {/* Right Inspector Sidebar (Stacks below timeline on phone/tablet) */}
-        <aside
-          aria-label="Düzenleme Paneli"
-          className="w-full lg:w-[360px] xl:w-[392px] shrink-0 border-t lg:border-t-0 lg:border-l border-[#252A34] bg-[#14171E] lg:overflow-y-auto"
+        {/* Mobile Tab Bar (Phone / Portrait narrow screens only) */}
+        <nav
+          aria-label="Mobil Panel Sekmeleri"
+          className="lg:hidden shrink-0 flex items-stretch border-y border-white/[0.08] bg-[#11141B] overflow-x-auto"
         >
-          {activeTab === 'scene' && selectedScene && (
-            <SceneEditor
-              scene={selectedScene}
-              mediaItems={mediaItems}
-              onChange={handleUpdateScene}
-              onOpenMediaTab={() => setActiveTab('media')}
+          {(
+            [
+              { id: 'timeline', label: 'Zaman Çizelgesi' },
+              { id: 'scene', label: 'Ayarlar' },
+              { id: 'media', label: 'Medya' },
+              { id: 'subtitles', label: 'Altyazı' },
+              { id: 'style', label: 'Stil' },
+            ] as const
+          ).map((tab) => {
+            const active = mobileTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setMobileTab(tab.id);
+                  if (tab.id !== 'timeline') setActiveTab(tab.id);
+                }}
+                className={`flex-auto min-h-[44px] text-xs font-semibold transition-colors whitespace-nowrap px-3 border-b-2 cursor-pointer ${
+                  active
+                    ? 'border-[#3B82F6] text-[#F4F6FA] bg-[#171C26]'
+                    : 'border-transparent text-[#8792A8] hover:text-[#CBD5E1]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Mobile Panel Content */}
+        <div className="lg:hidden flex-1 min-h-0 overflow-y-auto bg-[#11141B] w-full">
+          {mobileTab === 'timeline' && (
+            <Timeline
+              timings={timings}
+              selectedSceneId={effectiveSelectedId}
+              activeSceneId={activeInfo?.current.scene.id ?? null}
+              onSelectScene={handleSelectSceneFromTimeline}
+              onOpenAddModal={handleOpenAddSceneModal}
+              onDuplicateScene={handleDuplicateScene}
+              onDeleteScene={handleDeleteScene}
+              onMoveScene={handleMoveScene}
+              onReorderScene={handleReorderScene}
             />
           )}
 
-          {activeTab === 'media' && (
+          {mobileTab === 'scene' && (
+            <SceneEditor
+              scene={selectedScene}
+              mediaItems={mediaItems}
+              settings={settings}
+              onChange={handleUpdateScene}
+              onSettingsChange={setSettings}
+              onOpenMediaTab={() => {
+                setActiveTab('media');
+                setMobileTab('media');
+              }}
+              onOpenAddSceneModal={handleOpenAddSceneModal}
+              onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
+            />
+          )}
+
+          {mobileTab === 'media' && (
             <MediaLibrary
               items={mediaItems}
               masterAudioId={settings.masterAudioId}
@@ -897,15 +1483,130 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'style' && (
+          {mobileTab === 'subtitles' && (
+            <SubtitlePanel
+              segments={subtitles}
+              style={subtitleStyle}
+              mediaItems={mediaItems}
+              masterAudioId={settings.masterAudioId}
+              totalDuration={totalDuration}
+              onSegmentsChange={setSubtitles}
+              onStyleChange={setSubtitleStyle}
+              onSeekTo={handleSeek}
+              onOpenMediaTab={() => {
+                setActiveTab('media');
+                setMobileTab('media');
+              }}
+            />
+          )}
+
+          {mobileTab === 'style' && (
             <StylePanel
               settings={settings}
               audioItems={audioItems}
               onChange={setSettings}
             />
           )}
+        </div>
+
+        {/* Right Inspector Sidebar (Desktop / Tablet landscape) */}
+        <aside
+          aria-label="Düzenleme Paneli"
+          className="hidden lg:flex lg:flex-col w-[368px] xl:w-[400px] shrink-0 border-l border-white/[0.08] bg-[#11141B] min-h-0"
+        >
+          <div
+            role="tablist"
+            aria-label="Panel Sekmeleri"
+            className="shrink-0 grid grid-cols-4 gap-1 p-2 border-b border-white/[0.08] bg-[#0D1016]"
+          >
+            {(
+              [
+                { id: 'scene', label: 'Ayarlar' },
+                { id: 'media', label: 'Medya' },
+                { id: 'subtitles', label: 'Altyazı' },
+                { id: 'style', label: 'Stil' },
+              ] as const
+            ).map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleHeaderTabChange(tab.id)}
+                  className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#1D2433] text-[#F4F6FA] shadow-sm'
+                      : 'text-[#8792A8] hover:text-[#E2E8F0] hover:bg-[#151A24]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {activeTab === 'scene' && (
+              <SceneEditor
+                scene={selectedScene}
+                mediaItems={mediaItems}
+                settings={settings}
+                onChange={handleUpdateScene}
+                onSettingsChange={setSettings}
+                onOpenMediaTab={() => setActiveTab('media')}
+                onOpenAddSceneModal={handleOpenAddSceneModal}
+                onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
+              />
+            )}
+
+            {activeTab === 'media' && (
+              <MediaLibrary
+                items={mediaItems}
+                masterAudioId={settings.masterAudioId}
+                activeSceneMediaId={selectedScene?.mediaId}
+                isActiveSceneMediaType={selectedScene?.type === 'media'}
+                onUploadFiles={handleUploadFiles}
+                onAssignMasterAudio={(mediaId) =>
+                  setSettings((prev) => ({ ...prev, masterAudioId: mediaId }))
+                }
+                onAssignToActiveScene={handleAssignToActiveScene}
+                onDeleteMedia={handleDeleteMedia}
+              />
+            )}
+
+            {activeTab === 'subtitles' && (
+              <SubtitlePanel
+                segments={subtitles}
+                style={subtitleStyle}
+                mediaItems={mediaItems}
+                masterAudioId={settings.masterAudioId}
+                totalDuration={totalDuration}
+                onSegmentsChange={setSubtitles}
+                onStyleChange={setSubtitleStyle}
+                onSeekTo={handleSeek}
+                onOpenMediaTab={() => setActiveTab('media')}
+              />
+            )}
+
+            {activeTab === 'style' && (
+              <StylePanel
+                settings={settings}
+                audioItems={audioItems}
+                onChange={setSettings}
+              />
+            )}
+          </div>
         </aside>
       </main>
+
+      <TemplatePickerModal
+        state={templateModal}
+        onClose={() => setTemplateModal({ open: false })}
+        onAddScene={handleAddScene}
+        onChangeTemplate={handleChangeSelectedTemplate}
+      />
 
       <ExportModal
         state={exportState}
@@ -915,6 +1616,21 @@ export default function App() {
         onShareNative={(uri, name) => {
           reopenNativeVideoShare(uri, name).catch(() => {});
         }}
+      />
+
+      <MyVideosModal
+        open={myVideosOpen}
+        onClose={() => setMyVideosOpen(false)}
+        projects={savedProjects}
+        activeProjectId={activeProjectId}
+        exportedVideos={exportedVideos}
+        onSelectProject={handleSelectSavedProject}
+        onCreateProject={handleCreateNewProject}
+        onDuplicateProject={handleDuplicateSavedProject}
+        onRenameProject={handleRenameSavedProject}
+        onDeleteProject={handleDeleteSavedProject}
+        onShareOrDownloadExport={handleShareOrDownloadExport}
+        onDeleteExportedVideo={handleDeleteExportedVideo}
       />
 
       <UpdateModal

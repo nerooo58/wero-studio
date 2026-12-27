@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  GripVertical,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -16,174 +17,213 @@ interface TimelineProps {
   selectedSceneId: string;
   activeSceneId: string | null;
   onSelectScene: (scene: Scene, startTime: number) => void;
-  onAddScene: (type: SceneType) => void;
+  onOpenAddModal: () => void;
   onDuplicateScene: (sceneId: string) => void;
   onDeleteScene: (sceneId: string) => void;
   onMoveScene: (sceneId: string, direction: -1 | 1) => void;
+  onReorderScene: (fromIndex: number, toIndex: number) => void;
 }
 
-const SCENE_TYPES: SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'cta'];
+const CATEGORY_COLORS: Record<SceneType, string> = {
+  title: 'bg-[#3B82F6]',
+  media: 'bg-[#10B981]',
+  cards: 'bg-[#F59E0B]',
+  list: 'bg-[#8B5CF6]',
+  stat: 'bg-[#06B6D4]',
+  cta: 'bg-[#F43F5E]',
+};
 
 export function Timeline({
   timings,
   selectedSceneId,
   activeSceneId,
   onSelectScene,
-  onAddScene,
+  onOpenAddModal,
   onDuplicateScene,
   onDeleteScene,
   onMoveScene,
+  onReorderScene,
 }: TimelineProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   return (
     <section
       aria-label="Sahne Zaman Çizelgesi"
-      className="shrink-0 border-t border-[#252A34] bg-[#14171E] px-4 lg:px-5 py-3"
+      className="shrink-0 lg:border-t border-white/[0.08] bg-[#11141B] px-3 sm:px-5 py-3.5"
     >
-      <div className="flex items-center justify-between gap-3 mb-2.5">
-        <div className="flex items-center gap-2 text-xs text-[#94A0B4]">
-          <span className="font-semibold text-[#E2E8F0]">Zaman Çizelgesi</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">{timings.length} sahne</span>
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="text-sm font-bold text-[#F4F6FA] whitespace-nowrap">
+            Zaman Çizelgesi
+          </span>
+          <span className="px-2 py-0.5 rounded-full bg-[#1B212E] text-[11px] font-mono tabular-nums text-[#9AA5BA] whitespace-nowrap">
+            {timings.length} sahne
+          </span>
         </div>
 
-        <div className="relative">
+        <button
+          type="button"
+          onClick={onOpenAddModal}
+          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-xs font-semibold text-white shadow-[0_2px_10px_rgba(59,130,246,0.28)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Sahne Ekle</span>
+        </button>
+      </div>
+
+      {timings.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0D1016] px-5 py-7 flex flex-col sm:flex-row items-center justify-center gap-3 text-center">
+          <span className="text-sm text-[#9AA5BA]">
+            Henüz sahne eklenmedi
+          </span>
           <button
             type="button"
-            onClick={() => setMenuOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#222834] hover:bg-[#2C3444] text-xs font-semibold text-[#F3F6FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={onOpenAddModal}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#1C2332] hover:bg-[#252E42] border border-white/[0.1] text-xs font-semibold text-[#F4F6FA] transition-colors whitespace-nowrap cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4 text-[#60A5FA]" />
             <span>Sahne Ekle</span>
           </button>
-
-          {menuOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-30"
-                onClick={() => setMenuOpen(false)}
-              />
-              <div className="absolute right-0 bottom-10 z-40 w-64 rounded-lg bg-[#1A1F28] border border-[#2D3442] shadow-[0_18px_48px_rgba(0,0,0,0.6)] p-1.5">
-                {SCENE_TYPES.map((type) => {
-                  const meta = SCENE_TYPE_META[type];
-                  return (
-                    <button
-                      key={type}
-                      type="button"
-                      onClick={() => {
-                        onAddScene(type);
-                        setMenuOpen(false);
-                      }}
-                      className="w-full text-left px-3 py-2 rounded-md hover:bg-[#262D3B] transition-colors cursor-pointer"
-                    >
-                      <div className="text-sm font-medium text-[#F3F6FA]">{meta.label}</div>
-                      <div className="text-xs text-[#8C98AB] leading-snug">{meta.description}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          )}
         </div>
-      </div>
+      ) : (
+        <div className="flex items-stretch gap-3 overflow-x-auto pb-1.5">
+          {timings.map((item, idx) => {
+            const isSelected = item.scene.id === selectedSceneId;
+            const isCurrent = item.scene.id === activeSceneId;
+            const isDragTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+            const meta = SCENE_TYPE_META[item.scene.type];
+            const tplMeta = getTemplateMeta(item.scene.type, item.scene.templateId || 1);
 
-      {/* Horizontal scrollable scene cards */}
-      <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
-        {timings.map((item, idx) => {
-          const isSelected = item.scene.id === selectedSceneId;
-          const isCurrent = item.scene.id === activeSceneId;
-          const meta = SCENE_TYPE_META[item.scene.type];
-
-          return (
-            <div
-              key={item.scene.id}
-              className={`group shrink-0 w-44 rounded-lg border transition-colors flex flex-col justify-between p-2.5 cursor-pointer ${
-                isSelected
-                  ? 'bg-[#1D2432] border-[#3B82F6]'
-                  : isCurrent
-                  ? 'bg-[#1A202B] border-[#3B4659]'
-                  : 'bg-[#181C24] border-[#252B36] hover:border-[#394252]'
-              }`}
-              onClick={() => onSelectScene(item.scene, item.start)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onSelectScene(item.scene, item.start);
-                }
-              }}
-            >
-              <div>
-                <div className="flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-[#8C98AB]">
-                  <span>
-                    {String(idx + 1).padStart(2, '0')} · {meta.shortLabel}
-                  </span>
-                  <span>{item.scene.duration} sn</span>
-                </div>
-                <div className="mt-1 text-xs font-semibold text-[#F1F3F7] truncate">
-                  {item.scene.title || meta.label}
-                </div>
-                <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#6B7689] truncate">
-                  {formatTime(item.start)}–{formatTime(item.end)} · #{item.scene.templateId || 1}{' '}
-                  {getTemplateMeta(item.scene.type, item.scene.templateId || 1).name}
-                </div>
-              </div>
-
+            return (
               <div
-                className="mt-2 pt-2 border-t border-[#262C38] flex items-center justify-between gap-1"
-                onClick={(e) => e.stopPropagation()}
+                key={item.scene.id}
+                draggable
+                onDragStart={() => setDragIndex(idx)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragOverIndex !== idx) setDragOverIndex(idx);
+                }}
+                onDragLeave={() => {
+                  if (dragOverIndex === idx) setDragOverIndex(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragIndex !== null && dragIndex !== idx) {
+                    onReorderScene(dragIndex, idx);
+                  }
+                  setDragIndex(null);
+                  setDragOverIndex(null);
+                }}
+                onDragEnd={() => {
+                  setDragIndex(null);
+                  setDragOverIndex(null);
+                }}
+                className={`group shrink-0 w-52 rounded-xl border transition-all flex flex-col justify-between overflow-hidden cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#192234] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
+                    : isCurrent
+                    ? 'bg-[#171D29] border-white/[0.18]'
+                    : 'bg-[#171B24] border-white/[0.08] hover:border-white/[0.18]'
+                } ${isDragTarget ? 'ring-2 ring-[#3B82F6] scale-[1.02]' : ''} ${
+                  dragIndex === idx ? 'opacity-50' : ''
+                }`}
+                onClick={() => onSelectScene(item.scene, item.start)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectScene(item.scene, item.start);
+                  }
+                }}
               >
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={() => onMoveScene(item.scene.id, -1)}
-                    title="Sola Taşı"
-                    aria-label="Sola Taşı"
-                    className="w-7 h-7 inline-flex items-center justify-center rounded text-[#8C98AB] hover:text-white hover:bg-[#262E3D] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === timings.length - 1}
-                    onClick={() => onMoveScene(item.scene.id, 1)}
-                    title="Sağa Taşı"
-                    aria-label="Sağa Taşı"
-                    className="w-7 h-7 inline-flex items-center justify-center rounded text-[#8C98AB] hover:text-white hover:bg-[#262E3D] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                {/* Top category accent bar */}
+                <div className={`h-1 w-full ${CATEGORY_COLORS[item.scene.type]}`} />
 
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onDuplicateScene(item.scene.id)}
-                    title="Çoğalt"
-                    aria-label="Sahneyi Çoğalt"
-                    className="w-7 h-7 inline-flex items-center justify-center rounded text-[#8C98AB] hover:text-white hover:bg-[#262E3D] cursor-pointer"
+                <div className="p-3 pb-2 flex-1 flex flex-col justify-between gap-2.5">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <GripVertical
+                          className="w-3.5 h-3.5 text-[#586278] group-hover:text-[#9AA5BA] shrink-0 hidden sm:block"
+                          aria-hidden="true"
+                        />
+                        <span className="text-[11px] font-mono font-semibold tabular-nums text-[#8792A8]">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <span className="text-[11px] font-medium text-[#B4BDD0] truncate">
+                          {meta.shortLabel}
+                        </span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#0B0D12]/80 text-[10px] font-mono tabular-nums text-[#CBD5E1] shrink-0">
+                        {item.scene.duration} sn
+                      </span>
+                    </div>
+
+                    <div className="mt-2 text-sm font-semibold text-[#F4F6FA] truncate">
+                      {item.scene.title || meta.label}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#78839B] truncate">
+                      {formatTime(item.start)}–{formatTime(item.end)} · {tplMeta.name}
+                    </div>
+                  </div>
+
+                  {/* Controls row: Reorder on left, Copy + Delete separated on right */}
+                  <div
+                    className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-1"
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    <Copy className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={timings.length <= 1}
-                    onClick={() => onDeleteScene(item.scene.id)}
-                    title="Sil"
-                    aria-label="Sahneyi Sil"
-                    className="w-7 h-7 inline-flex items-center justify-center rounded text-[#8C98AB] hover:text-[#F87171] hover:bg-[#2C1F24] disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => onMoveScene(item.scene.id, -1)}
+                        title="Sola Taşı"
+                        aria-label="Sola Taşı"
+                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-[#0F131A] text-[#9AA5BA] hover:text-white hover:bg-[#222A3B] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === timings.length - 1}
+                        onClick={() => onMoveScene(item.scene.id, 1)}
+                        title="Sağa Taşı"
+                        aria-label="Sağa Taşı"
+                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-[#0F131A] text-[#9AA5BA] hover:text-white hover:bg-[#222A3B] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onDuplicateScene(item.scene.id)}
+                        title="Çoğalt"
+                        aria-label="Sahneyi Çoğalt"
+                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#9AA5BA] hover:text-white hover:bg-[#222A3B] transition-colors cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteScene(item.scene.id)}
+                        title="Sil"
+                        aria-label="Sahneyi Sil"
+                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

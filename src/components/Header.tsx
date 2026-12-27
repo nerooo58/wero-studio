@@ -1,81 +1,113 @@
-import { Download, RefreshCw } from 'lucide-react';
+import { Download, Film, RefreshCw } from 'lucide-react';
+import { VideoFormat } from '../types';
 
-export type InspectorTab = 'scene' | 'media' | 'style';
+export type InspectorTab = 'scene' | 'media' | 'subtitles' | 'style';
 
 interface HeaderProps {
-  activeTab: InspectorTab;
-  onTabChange: (tab: InspectorTab) => void;
+  format: VideoFormat;
+  onFormatChange: (format: VideoFormat) => void;
   onExport: () => void;
   isExporting: boolean;
   canExport: boolean;
   onCheckUpdates: () => void;
   hasUpdateBadge?: boolean;
+  onOpenMyVideos: () => void;
+  savedVideoCount?: number;
+  onBrandClick?: () => void;
 }
 
-const TABS: { id: InspectorTab; label: string }[] = [
-  { id: 'scene', label: 'Sahne' },
-  { id: 'media', label: 'Medya' },
-  { id: 'style', label: 'Stil' },
-];
-
 export function Header({
-  activeTab,
-  onTabChange,
+  format,
+  onFormatChange,
   onExport,
   isExporting,
   canExport,
   onCheckUpdates,
   hasUpdateBadge = false,
+  onOpenMyVideos,
+  savedVideoCount = 0,
+  onBrandClick,
 }: HeaderProps) {
   return (
-    <header className="h-14 shrink-0 border-b border-[#252A34] bg-[#12151B] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-6">
-      {/* Zone 1: Brand wordmark */}
-      <a
-        href="#top"
-        onClick={(e) => {
-          e.preventDefault();
-          onTabChange('scene');
-        }}
-        className="font-display text-base sm:text-lg font-bold tracking-tight text-[#F3F6FA] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded"
+    <header className="h-16 shrink-0 border-b border-white/[0.08] bg-[#11141B] px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-4">
+      {/* Left: Brand */}
+      <button
+        type="button"
+        onClick={onBrandClick}
+        className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded-lg"
       >
-        Wero Studio
-      </a>
+        <span
+          aria-hidden="true"
+          className="w-7 h-7 rounded-lg bg-[#3B82F6] inline-flex items-center justify-center text-white font-display font-extrabold text-sm shadow-[0_2px_10px_rgba(59,130,246,0.35)] shrink-0"
+        >
+          W
+        </span>
+        <span className="font-display text-base font-bold tracking-tight text-[#F4F6FA] hidden sm:inline">
+          Wero Studio
+        </span>
+      </button>
 
-      {/* Zone 2: Clean single-line navigation tabs */}
-      <nav aria-label="Stüdyo Panelleri" className="flex items-center gap-1 sm:gap-2">
-        {TABS.map((tab) => {
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onTabChange(tab.id)}
-              className={`px-2.5 sm:px-4 h-9 text-xs sm:text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
-                isActive
-                  ? 'bg-[#222732] text-[#F3F6FA]'
-                  : 'text-[#94A0B4] hover:text-[#F3F6FA] hover:bg-[#1B2029]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </nav>
+      {/* Center: Compact 16:9 / 9:16 format switch */}
+      <div
+        role="group"
+        aria-label="Video Formatı"
+        className="flex items-center p-1 rounded-xl bg-[#0B0D12] border border-white/[0.08] shrink-0"
+      >
+        <button
+          type="button"
+          onClick={() => onFormatChange('16:9')}
+          className={`min-h-[34px] px-2.5 sm:px-3.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+            format === '16:9'
+              ? 'bg-[#1F2636] text-[#F4F6FA] shadow-sm'
+              : 'text-[#8792A8] hover:text-[#E2E8F0]'
+          }`}
+        >
+          16:9
+        </button>
+        <button
+          type="button"
+          onClick={() => onFormatChange('9:16')}
+          className={`min-h-[34px] px-2.5 sm:px-3.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+            format === '9:16'
+              ? 'bg-[#1F2636] text-[#F4F6FA] shadow-sm'
+              : 'text-[#8792A8] hover:text-[#E2E8F0]'
+          }`}
+        >
+          9:16
+        </button>
+      </div>
 
-      {/* Zone 3: Update button + Primary export action */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Right: My Videos + Update + Primary Export */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenMyVideos}
+          title="Videolarım"
+          aria-label="Videolarım"
+          className="relative inline-flex items-center justify-center gap-2 min-h-[40px] w-10 md:w-auto md:px-3.5 rounded-xl border border-white/[0.1] bg-[#171B24] hover:bg-[#1F2532] text-[#CBD5E1] hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
+        >
+          <Film className="w-4 h-4 shrink-0 text-[#60A5FA]" />
+          <span className="hidden md:inline">Videolarım</span>
+          {savedVideoCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-[#3B82F6]/25 text-[#93C5FD] text-[10px] font-mono tabular-nums absolute -top-1 -right-1 md:static">
+              {savedVideoCount}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={onCheckUpdates}
           title="Güncellemeleri Denetle"
-          className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 h-9 rounded-md border border-[#2B3240] bg-[#181C24] hover:bg-[#222834] text-[#CBD5E1] hover:text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
+          aria-label="Güncellemeleri Denetle"
+          className="relative inline-flex items-center justify-center gap-2 min-h-[40px] w-10 lg:w-auto lg:px-3.5 rounded-xl border border-white/[0.1] bg-[#171B24] hover:bg-[#1F2532] text-[#CBD5E1] hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
         >
-          <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden md:inline">Güncelleme</span>
+          <RefreshCw className="w-4 h-4 shrink-0" />
+          <span className="hidden lg:inline">Güncelleme</span>
           {hasUpdateBadge && (
             <span
               aria-label="Yeni güncelleme var"
-              className="w-2 h-2 rounded-full bg-[#3B82F6]"
+              className="w-2 h-2 rounded-full bg-[#3B82F6] ring-2 ring-[#11141B] absolute top-1.5 right-1.5 lg:static lg:ring-0"
             />
           )}
         </button>
@@ -84,11 +116,10 @@ export function Header({
           type="button"
           onClick={onExport}
           disabled={!canExport || isExporting}
-          className="inline-flex items-center gap-2 px-3 sm:px-4 h-9 rounded-md bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#93C5FD]"
+          className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3 sm:px-4 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold shadow-[0_2px_12px_rgba(59,130,246,0.3)] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#93C5FD]"
         >
           <Download className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">Videoyu Dışa Aktar</span>
-          <span className="sm:hidden">Dışa Aktar</span>
+          <span>Dışa Aktar</span>
         </button>
       </div>
     </header>
