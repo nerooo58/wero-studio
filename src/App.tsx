@@ -2199,6 +2199,7 @@ export default function App() {
         onClose={() => setAiDirectorOpen(false)}
         mediaItems={mediaItems}
         currentFormat={settings.format}
+        existingSubtitles={subtitles}
         onUploadFiles={handleUploadFiles}
         onDeleteMedia={handleDeleteMedia}
         onApplyPlan={handleApplyAIDirectorPlan}

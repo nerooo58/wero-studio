@@ -39,6 +39,8 @@ import {
   DirectorPlanResult,
   DirectorPlanSceneRaw,
   DirectorProvider,
+  QAAuditIssue,
+  VirtualVideoClip,
 } from './types';
 
 const VALID_SCENE_TYPES: SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'cta'];
@@ -1210,7 +1212,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
         }
         const startOffset =
           rs && typeof rs.startOffset === 'number' && Number.isFinite(rs.startOffset)
-            ? Math.max(0, Math.min(matched?.duration ? Math.max(0, matched.duration - 0.5) : 600, rs.startOffset))
+            ? Math.max(0, Math.min(matched?.duration ? Math.max(0, matched.duration - 0.5) : 3600, rs.startOffset))
             : 0;
         resolvedSlots.push({
           mediaId: matched?.id,
@@ -1573,3 +1575,121 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
     repairPassUsed: params.repairPassUsed,
   };
 }
+
+export interface AssembledQAAuditParams {
+  raw: DirectorPlanRaw;
+  visualItems: MediaItem[];
+  mediaNotes: Record<string, DirectorMediaNote>;
+  totalAudioSec: number;
+  subtitleEndSec: number;
+  virtualClips: VirtualVideoClip[];
+  userPrompt?: string;
+}
+
+/**
+ * Deterministic end-to-end QA inspection for Kalite Kontrol & Senkron Ajanı:
+ * checks empty fields, out-of-range video cuts, duration/subtitle drift,
+ * raw camera names, boilerplate leakage, unplaced media, and transition variety.
+ */
+export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAuditIssue[] {
+  const issues: QAAuditIssue[] = [];
+  const legacyIssues = auditDirectorDraftPlan({
+    raw: params.raw,
+    visualItems: params.visualItems,
+    mediaNotes: params.mediaNotes,
+    totalAudioSec: params.totalAudioSec,
+    userPrompt: params.userPrompt,
+  });
+
+  for (const msg of legacyIssues) {
+    const lower = msg.toLocaleLowerCase('tr-TR');
+    const sceneMatch = /sahne\s+(\d+)/i.exec(msg);
+    const sceneIndex = sceneMatch ? Number.parseInt(sceneMatch[1], 10) - 1 : undefined;
+    let category: QAAuditIssue['category'] = 'copy_quality';
+    let severity: QAAuditIssue['severity'] = 'medium';
+    if (lower.includes('boş') || lower.includes('extrafields') || lower.includes('cards') || lower.includes('items')) {
+      category = 'empty_field';
+      severity = 'high';
+    } else if (lower.includes('media') || lower.includes('yuva') || lower.includes('yerleştirilmemiş')) {
+      category = 'media_mismatch';
+      severity = 'high';
+    } else if (lower.includes('süre') || lower.includes('dengele')) {
+      category = 'duration_sync';
+      severity = 'high';
+    } else if (lower.includes('geçiş')) {
+      category = 'transition';
+      severity = 'low';
+    }
+    issues.push({ category, severity, sceneIndex, message: msg });
+  }
+
+  const rawScenes = Array.isArray(params.raw?.scenes) ? params.raw.scenes : [];
+  const matchVisual = buildVisualMediaMatcher(params.visualItems, params.mediaNotes);
+  let totalPlannedDur = 0;
+
+  rawScenes.forEach((sc, idx) => {
+    if (!sc || typeof sc !== 'object') return;
+    const rawType = sc.type as SceneType;
+    const dur = clampDuration(sc.duration, computeSmartFallbackDuration(sc, rawType));
+    totalPlannedDur += dur;
+
+    // Check video cut boundaries against actual video duration (up to 1-hour videos)
+    if (rawType === 'media' && Array.isArray(sc.mediaSlots)) {
+      sc.mediaSlots.forEach((slot, si) => {
+        if (!slot) return;
+        const visual = matchVisual(slot.mediaId, slot.fileName);
+        if (!visual || visual.kind !== 'video') return;
+        const offset =
+          typeof slot.startOffset === 'number' && Number.isFinite(slot.startOffset)
+            ? slot.startOffset
+            : 0;
+        if (offset < 0) {
+          issues.push({
+            category: 'media_mismatch',
+            severity: 'high',
+            sceneIndex: idx,
+            message: `Sahne ${idx + 1} Medya ${si + 1}: "${visual.name}" için negatif startOffset (${offset.toFixed(1)}s) verilmiş; 0 veya geçerli pozitif saniye yap.`,
+          });
+        } else if (visual.duration && visual.duration > 0.5) {
+          if (offset >= visual.duration - 0.3) {
+            issues.push({
+              category: 'duration_sync',
+              severity: 'high',
+              sceneIndex: idx,
+              message: `Sahne ${idx + 1} Medya ${si + 1}: "${visual.name}" (${visual.duration.toFixed(1)}s) için startOffset (${offset.toFixed(1)}s) video süresini aşıyor. Geçerli bir kesit aralığına çek.`,
+            });
+          } else if (offset + dur > visual.duration + 1.5 && visual.duration >= 3) {
+            issues.push({
+              category: 'duration_sync',
+              severity: 'medium',
+              sceneIndex: idx,
+              message: `Sahne ${idx + 1}: "${visual.name}" videosunda ${offset.toFixed(1)}s noktasından başlayan ${dur.toFixed(1)}s kesit video bitimini (${visual.duration.toFixed(1)}s) aşıyor. startOffset veya sahne süresini ayarla.`,
+            });
+          }
+        }
+      });
+    }
+
+    // Check empty title/subtitle on non-multi-field scenes
+    if (rawType !== 'media' && !safeStr(sc.title, 120)) {
+      issues.push({
+        category: 'empty_field',
+        severity: 'high',
+        sceneIndex: idx,
+        message: `Sahne ${idx + 1} (${rawType}): Başlık alanı boş kalmış. Dikkat çekici kısa bir Türkçe başlık yaz.`,
+      });
+    }
+  });
+
+  // Subtitle drift beyond total video timeline
+  if (params.subtitleEndSec > 0 && totalPlannedDur > 0 && params.subtitleEndSec > totalPlannedDur + 1.5) {
+    issues.push({
+      category: 'subtitle_sync',
+      severity: 'high',
+      message: `Altyazılar ${params.subtitleEndSec.toFixed(1)} sn sürüyor ancak toplam sahne süresi ${totalPlannedDur.toFixed(1)} sn. Altyazıların kesilmemesi için sahne sürelerini toplam ~${params.subtitleEndSec.toFixed(1)} sn seviyesine çıkar.`,
+    });
+  }
+
+  return issues.slice(0, 14);
+}
+

@@ -8,8 +8,10 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Info,
   KeyRound,
   Loader2,
+  Lock,
   Music,
   Play,
   RefreshCw,
@@ -24,20 +26,26 @@ import { formatTime } from '../engine/easing';
 import { MediaItem, VideoFormat } from '../types';
 import { getTotalCatalogTemplateCount } from './catalogSummary';
 import { runAIDirectorPipeline } from './directorEngine';
+import { SubtitleSegment } from '../subtitles/types';
 import {
-  clearSavedGeminiKey,
-  clearSavedGroqKey,
+  buildAgentCredentialPool,
+  clearAgentKey,
+  getAgentKeyBadgeInfo,
+  hasAnyConfiguredKey,
+  isAgentEnabled,
+  loadAgentConfigs,
   loadDirectorMediaNotes,
   loadDirectorPrefs,
-  loadSavedGeminiKey,
-  loadSavedGroqKey,
-  maskApiKey,
+  resolveAgentCredential,
+  saveAllAgentConfigs,
   saveDirectorMediaNotes,
   saveDirectorPrefs,
-  saveGeminiKey,
-  saveGroqKey,
 } from './settings';
 import {
+  AGENT_DEFINITIONS,
+  AgentConfigsMap,
+  AgentId,
+  AgentRunStatus,
   AudioTranscriptEntry,
   DIRECTOR_VIDEO_STYLES,
   DirectorMediaNote,
@@ -53,6 +61,7 @@ interface AIDirectorModalProps {
   onClose: () => void;
   mediaItems: MediaItem[];
   currentFormat: VideoFormat;
+  existingSubtitles?: SubtitleSegment[];
   onUploadFiles: (files: FileList | File[]) => MediaItem[];
   onDeleteMedia: (mediaId: string) => void;
   onApplyPlan: (plan: DirectorPlanResult, options: { applyPalette: boolean }) => void;
@@ -77,6 +86,7 @@ export function AIDirectorModal({
   onClose,
   mediaItems,
   currentFormat,
+  existingSubtitles,
   onUploadFiles,
   onDeleteMedia,
   onApplyPlan,
@@ -92,13 +102,14 @@ export function AIDirectorModal({
   const [displayPercent, setDisplayPercent] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  // Device-only API keys
-  const [groqKey, setGroqKey] = useState<string>(() => loadSavedGroqKey());
-  const [geminiKey, setGeminiKey] = useState<string>(() => loadSavedGeminiKey());
-  const [groqKeyInput, setGroqKeyInput] = useState<string>(() => loadSavedGroqKey());
-  const [geminiKeyInput, setGeminiKeyInput] = useState<string>(() => loadSavedGeminiKey());
-  const [showGroqKey, setShowGroqKey] = useState(false);
-  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  // Per-agent device-only API keys & providers (never embedded in source/APK)
+  const [agentConfigs, setAgentConfigs] = useState<AgentConfigsMap>(() => loadAgentConfigs());
+  const [agentDraftConfigs, setAgentDraftConfigs] = useState<AgentConfigsMap>(() =>
+    loadAgentConfigs()
+  );
+  const [revealedAgentKeys, setRevealedAgentKeys] = useState<Partial<Record<AgentId, boolean>>>(
+    {}
+  );
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string>('');
 
   // Preferences
@@ -210,16 +221,14 @@ export function AIDirectorModal({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, previewMediaId, previewOrderedItems, previewIndex]);
 
-  // Sync format & reset transient completed/error phase when modal opens
+  // Sync format & reload saved 5-agent configs when modal opens
   useEffect(() => {
     if (open) {
       setTargetFormat(currentFormat);
-      const savedGroq = loadSavedGroqKey();
-      const savedGemini = loadSavedGeminiKey();
-      setGroqKey(savedGroq);
-      setGeminiKey(savedGemini);
-      setGroqKeyInput(savedGroq);
-      setGeminiKeyInput(savedGemini);
+      const loadedAgents = loadAgentConfigs();
+      setAgentConfigs(loadedAgents);
+      setAgentDraftConfigs(loadedAgents);
+      setPrimaryProvider(loadedAgents.director.provider);
       setSettingsSavedMsg('');
       if (phase === 'ready' || phase === 'error') {
         setPhase('idle');
@@ -229,10 +238,13 @@ export function AIDirectorModal({
     }
   }, [open, currentFormat]);
 
-  // Smooth incremental percentage climb while waiting on LLM planning/repair calls
+  // Smooth incremental percentage climb while waiting on active specialist agents
   const isBusy =
     phase === 'transcribing' ||
+    phase === 'clip_extracting' ||
     phase === 'planning' ||
+    phase === 'copywriting' ||
+    phase === 'qa_checking' ||
     phase === 'repairing' ||
     phase === 'validating' ||
     phase === 'ready';
@@ -248,19 +260,25 @@ export function AIDirectorModal({
 
     const cap =
       phase === 'transcribing'
-        ? 46
-        : phase === 'planning'
-          ? 80
-          : phase === 'repairing'
-            ? 92
-            : 98;
+        ? 23
+        : phase === 'clip_extracting'
+          ? 47
+          : phase === 'planning'
+            ? 63
+            : phase === 'copywriting'
+              ? 75
+              : phase === 'qa_checking'
+                ? 88
+                : phase === 'repairing'
+                  ? 94
+                  : 98;
 
     const timer = window.setInterval(() => {
       setDisplayPercent((prev) => {
         if (prev >= cap) return prev;
         return Math.min(cap, prev + 1);
       });
-    }, 320);
+    }, 340);
 
     return () => window.clearInterval(timer);
   }, [isBusy, phase, progress]);
@@ -280,10 +298,24 @@ export function AIDirectorModal({
     saveDirectorMediaNotes(mediaNotes);
   }, [mediaNotes]);
 
-  const hasGroqKey = groqKey.trim().length > 0;
-  const hasGeminiKey = geminiKey.trim().length > 0;
-  const hasAnyDirectorKey = hasGeminiKey || hasGroqKey;
-  const needsGroqForAudio = selectedAudioIds.length > 0 && !hasGroqKey;
+  const transcriberEnabled = isAgentEnabled('transcriber', agentConfigs);
+  const clipExtractorEnabled = isAgentEnabled('clipExtractor', agentConfigs);
+  const copywriterEnabled = isAgentEnabled('copywriter', agentConfigs);
+  const qaInspectorEnabled = isAgentEnabled('qaInspector', agentConfigs);
+  const transcriberCred = resolveAgentCredential('transcriber', agentConfigs, false);
+  const directorPool = buildAgentCredentialPool('director', agentConfigs, allowFallback);
+  const directorCred = directorPool[0] ?? null;
+  const hasAnyDirectorKey = Boolean(directorCred) || hasAnyConfiguredKey(agentConfigs);
+  const needsGroqInfo = transcriberEnabled && selectedAudioIds.length > 0 && !transcriberCred;
+  const configuredOwnKeyCount = AGENT_DEFINITIONS.filter(
+    (d) => agentConfigs[d.id]?.apiKey?.trim().length > 0
+  ).length;
+  const activeAgentCount = AGENT_DEFINITIONS.filter((d) =>
+    isAgentEnabled(d.id, agentConfigs)
+  ).length;
+  const selectedVideoCount = visualItems.filter(
+    (m) => m.kind === 'video' && !excludedMediaIds.has(m.id)
+  ).length;
 
   if (!open) return null;
 
@@ -332,27 +364,47 @@ export function AIDirectorModal({
     }));
   };
 
+  const handleUpdateAgentDraft = (
+    agentId: AgentId,
+    patch: Partial<{ provider: DirectorProvider; apiKey: string; enabled: boolean }>
+  ) => {
+    setAgentDraftConfigs((prev) => ({
+      ...prev,
+      [agentId]: {
+        ...prev[agentId],
+        ...patch,
+        enabled:
+          agentId === 'director'
+            ? true
+            : patch.enabled !== undefined
+              ? patch.enabled
+              : prev[agentId].enabled !== false,
+      },
+    }));
+  };
+
   const handleSaveApiSettings = () => {
-    const cleanGroq = groqKeyInput.trim();
-    const cleanGemini = geminiKeyInput.trim();
-    saveGroqKey(cleanGroq);
-    saveGeminiKey(cleanGemini);
-    setGroqKey(cleanGroq);
-    setGeminiKey(cleanGemini);
-    setSettingsSavedMsg('API anahtarları yalnızca bu cihaza kaydedildi.');
-    window.setTimeout(() => setSettingsSavedMsg(''), 3200);
+    saveAllAgentConfigs(agentDraftConfigs);
+    const synced = loadAgentConfigs();
+    setAgentConfigs(synced);
+    setAgentDraftConfigs(synced);
+    setPrimaryProvider(synced.director.provider);
+    setSettingsSavedMsg(
+      '5 ajanın açma/kapatma, sağlayıcı ve API anahtarı ayarları yalnızca bu cihaza kaydedildi.'
+    );
+    window.setTimeout(() => setSettingsSavedMsg(''), 3400);
   };
 
-  const handleClearGroq = () => {
-    clearSavedGroqKey();
-    setGroqKey('');
-    setGroqKeyInput('');
-  };
-
-  const handleClearGemini = () => {
-    clearSavedGeminiKey();
-    setGeminiKey('');
-    setGeminiKeyInput('');
+  const handleClearSingleAgentKey = (agentId: AgentId) => {
+    const next = clearAgentKey(agentId, agentConfigs);
+    setAgentConfigs(next);
+    setAgentDraftConfigs((prev) => ({
+      ...prev,
+      [agentId]: {
+        ...prev[agentId],
+        apiKey: '',
+      },
+    }));
   };
 
   const handleStartGenerate = async () => {
@@ -367,15 +419,11 @@ export function AIDirectorModal({
       return;
     }
 
-    if (needsGroqForAudio) {
-      setView('settings');
-      setSettingsSavedMsg('Ses analizi için ücretsiz Groq API anahtarınızı ekleyin.');
-      return;
-    }
-
     if (!hasAnyDirectorKey) {
       setView('settings');
-      setSettingsSavedMsg('Kurgu planı oluşturmak için ücretsiz Gemini veya Groq API anahtarı girin.');
+      setSettingsSavedMsg(
+        '5 ajanlı kurguyu başlatmak için AI Ayarları bölümünden ücretsiz Gemini veya Groq API anahtarı girin.'
+      );
       return;
     }
 
@@ -387,35 +435,108 @@ export function AIDirectorModal({
 
     setView('studio');
     setErrorMessage('');
-    const initialPhase = selectedAudioIds.length > 0 ? 'transcribing' : 'planning';
+
+    const runTranscriber = selectedAudioIds.length > 0 && transcriberEnabled;
+    const runClipExtractor = selectedVideoCount > 0 && clipExtractorEnabled;
+    const initialPhase = runTranscriber
+      ? 'transcribing'
+      : runClipExtractor
+        ? 'clip_extracting'
+        : 'planning';
+    const initialAgent: AgentId = runTranscriber
+      ? 'transcriber'
+      : runClipExtractor
+        ? 'clipExtractor'
+        : 'director';
+
+    const initAgentNotes: Partial<Record<AgentId, string>> = {};
+    const initHandoffNotes: string[] = [];
+    if (selectedAudioIds.length > 0 && !transcriberEnabled) {
+      const m = 'Kapalı — mevcut ses/altyazı verisiyle devam edildi.';
+      initAgentNotes.transcriber = m;
+      initHandoffNotes.push(`Ses Çözümleyici: ${m}`);
+    }
+    if (selectedVideoCount > 0 && !clipExtractorEnabled) {
+      const m = 'Kapalı — videolar Ana Kurgu Yönetmenine devredildi.';
+      initAgentNotes.clipExtractor = m;
+      initHandoffNotes.push(`Kesit Çıkarıcı: ${m}`);
+    }
+    if (!copywriterEnabled) {
+      const m = 'Kapalı — başlık ve yazılar Ana Yönetmen tarafından yazılacak.';
+      initAgentNotes.copywriter = m;
+      initHandoffNotes.push(`Metin & Kanca Yazarı: ${m}`);
+    }
+    if (!qaInspectorEnabled) {
+      const m = 'Kapalı — kurgu bitince doğrudan stüdyoda açılacak.';
+      initAgentNotes.qaInspector = m;
+      initHandoffNotes.push(`Kalite Kontrol: ${m}`);
+    }
+
     setPhase(initialPhase);
     setDisplayPercent(4);
     setProgress({
       phase: initialPhase,
-      message:
-        selectedAudioIds.length > 0
-          ? 'Ses dosyaları çözümleniyor...'
-          : 'Kurgu promptu ve medyalar analiz ediliyor...',
+      activeAgent: initialAgent,
+      agentStatuses: {
+        transcriber:
+          selectedAudioIds.length === 0
+            ? 'skipped'
+            : transcriberEnabled
+              ? 'active'
+              : 'delegated',
+        clipExtractor:
+          selectedVideoCount === 0
+            ? 'skipped'
+            : !clipExtractorEnabled
+              ? 'delegated'
+              : runTranscriber
+                ? 'waiting'
+                : 'active',
+        director: !runTranscriber && !runClipExtractor ? 'active' : 'waiting',
+        copywriter: copywriterEnabled ? 'waiting' : 'delegated',
+        qaInspector: qaInspectorEnabled ? 'waiting' : 'delegated',
+      },
+      agentNotes: initAgentNotes,
+      handoffNotes: initHandoffNotes,
+      message: runTranscriber
+        ? 'Ses Çözümleyici başlatılıyor...'
+        : runClipExtractor
+          ? 'Kesit Çıkarıcı başlatılıyor...'
+          : 'Ana Kurgu Yönetmeni başlatılıyor...',
       percent: 4,
     });
 
+    let lastProgressSnapshot: DirectorProgressUpdate | null = null;
+
     try {
+      const effectiveGroqFallback =
+        resolveAgentCredential('transcriber', agentConfigs, false)?.apiKey || '';
+      const effectiveGeminiFallback =
+        agentConfigs.director.provider === 'gemini'
+          ? agentConfigs.director.apiKey
+          : agentConfigs.clipExtractor.provider === 'gemini'
+            ? agentConfigs.clipExtractor.apiKey
+            : '';
+
       const result = await runAIDirectorPipeline(mediaItems, {
         prompt,
         videoStyle,
         format: targetFormat,
-        primaryProvider,
+        primaryProvider: agentConfigs.director.provider,
         allowFallback,
-        groqApiKey: groqKey,
-        geminiApiKey: geminiKey,
+        groqApiKey: effectiveGroqFallback,
+        geminiApiKey: effectiveGeminiFallback,
+        agentConfigs,
         selectedAudioIds,
         selectedVisualIds,
         bgMusicMediaId: bgMusicMediaId || undefined,
         mediaNotes,
+        existingSubtitles,
         cachedTranscripts: transcriptCacheRef.current,
         audioBuffersReadyCallback: onNotifyBuffersReady,
         signal: controller.signal,
         onProgress: (upd) => {
+          lastProgressSnapshot = upd;
           setPhase(upd.phase);
           setProgress(upd);
           setDisplayPercent((prev) => Math.max(prev, upd.percent));
@@ -428,6 +549,10 @@ export function AIDirectorModal({
       setDisplayPercent(100);
       setProgress({
         phase: 'ready',
+        activeAgent: 'director',
+        agentStatuses: lastProgressSnapshot?.agentStatuses,
+        agentNotes: lastProgressSnapshot?.agentNotes,
+        handoffNotes: result.handoffNotes ?? lastProgressSnapshot?.handoffNotes,
         message: 'Hazır',
         detail: `${result.stats.sceneCount} sahne oluşturuldu, stüdyo açılıyor...`,
         percent: 100,
@@ -441,7 +566,7 @@ export function AIDirectorModal({
         setProgress(null);
         setDisplayPercent(0);
         onClose();
-      }, 380);
+      }, 420);
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -596,6 +721,11 @@ export function AIDirectorModal({
                 </span>
                 {dimText && <span className="tabular-nums">• {dimText}</span>}
                 {durText && <span className="tabular-nums">• {durText}</span>}
+                {item.kind === 'video' && (item.duration ?? 0) > 3600 && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/15 text-[#FBBF24]">
+                    İlk 60 dk incelenir
+                  </span>
+                )}
                 {sizeText && <span className="tabular-nums">• {sizeText}</span>}
               </div>
 
@@ -661,10 +791,10 @@ export function AIDirectorModal({
             </span>
             <div className="min-w-0">
               <h2 id="ai-director-title" className="text-sm sm:text-base font-bold text-[#F4F6FA] truncate">
-                AI Otomatik Kurgu Yönetmeni
+                AI 5 Ajanlı Kurgu Stüdyosu
               </h2>
               <p className="text-[11px] text-[#8792A8] truncate">
-                Ücretsiz Groq Whisper + {primaryProvider === 'gemini' ? 'Gemini' : 'Groq'} • {totalCatalogCount} şablon hazır
+                Ana Kurgu Yönetmeni Merkezli • {activeAgentCount}/5 Ajan Açık • {totalCatalogCount} şablon hazır
               </p>
             </div>
           </div>
@@ -684,9 +814,9 @@ export function AIDirectorModal({
               <span className="hidden sm:inline">AI Ayarları</span>
               <span
                 className={`w-2 h-2 rounded-full ${
-                  hasGroqKey && hasGeminiKey
+                  configuredOwnKeyCount >= 5 || (Boolean(directorCred) && Boolean(transcriberCred))
                     ? 'bg-[#22C55E]'
-                    : hasGroqKey || hasGeminiKey
+                    : hasAnyDirectorKey
                       ? 'bg-[#F59E0B]'
                       : 'bg-[#EF4444]'
                 }`}
@@ -705,13 +835,13 @@ export function AIDirectorModal({
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
-          {/* === API SETTINGS VIEW === */}
+          {/* === 5-AGENT API SETTINGS VIEW === */}
           {view === 'settings' && (
             <div className="space-y-4">
               <div className="rounded-xl bg-[#0D1016] border border-[#22C55E]/25 p-3.5 flex items-start gap-3">
                 <ShieldCheck className="w-5 h-5 text-[#4ADE80] shrink-0 mt-0.5" />
                 <div className="text-xs text-[#CBD5E1] leading-relaxed">
-                  API anahtarların <strong className="text-[#F4F6FA]">yalnızca bu cihazda</strong> saklanır; kaynak koda veya APK içine gömülmez. İstersen daha önce Altyazı Editörüne girdiğin anahtarlar otomatik kullanılır.
+                  Hiçbir API anahtarı kaynak koda veya APK içine gömülmez. Her ajan için <strong className="text-[#F4F6FA]">ayrı ücretsiz API anahtarı</strong> girip kotaları ayrı kullanabilirsin. İstersen yardımcı ajanları kapatabilirsin; kapalı ajanların görevi <strong className="text-[#F4F6FA]">Ana Kurgu Yönetmeni</strong>ne devredilir ve hata vermez.
                 </div>
               </div>
 
@@ -722,194 +852,224 @@ export function AIDirectorModal({
                 </div>
               )}
 
-              {/* Groq API Key */}
-              <div className="rounded-xl bg-[#141923] border border-white/[0.08] p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[#F4F6FA]">
-                      Groq API Anahtarı (Ücretsiz)
-                    </h3>
-                    <p className="text-xs text-[#8792A8]">
-                      Aşama 1 kelime bazlı Türkçe ses çözümleme (Whisper) ve yedek yönetmen
-                    </p>
-                  </div>
-                  <span
-                    className={`text-[11px] font-mono px-2 py-0.5 rounded-full shrink-0 ${
-                      hasGroqKey
-                        ? 'bg-[#22C55E]/15 text-[#4ADE80]'
-                        : 'bg-white/[0.06] text-[#94A3B8]'
-                    }`}
-                  >
-                    {hasGroqKey ? maskApiKey(groqKey) : 'Girilmedi'}
-                  </span>
-                </div>
+              <div className="space-y-3">
+                {AGENT_DEFINITIONS.map((def) => {
+                  const draft = agentDraftConfigs[def.id];
+                  const isRequired = Boolean(def.required);
+                  const isEnabled = isRequired ? true : draft?.enabled !== false;
+                  const isRevealed = Boolean(revealedAgentKeys[def.id]);
+                  const badge = getAgentKeyBadgeInfo(def.id, agentDraftConfigs, allowFallback);
+                  const hasOwnDraftKey = (draft?.apiKey || '').trim().length > 0;
+                  const canSwitchProvider = def.supportedProviders.length > 1;
 
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1 min-w-0">
-                    <input
-                      type={showGroqKey ? 'text' : 'password'}
-                      value={groqKeyInput}
-                      onChange={(e) => setGroqKeyInput(e.target.value)}
-                      placeholder="gsk_..."
-                      autoComplete="off"
-                      className="w-full bg-[#0B0D12] border border-white/[0.1] focus:border-[#3B82F6] rounded-xl px-3 py-2.5 pr-10 text-xs font-mono text-[#F4F6FA] outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowGroqKey((v) => !v)}
-                      aria-label={showGroqKey ? 'Anahtarı gizle' : 'Anahtarı göster'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8792A8] hover:text-white cursor-pointer"
+                  return (
+                    <div
+                      key={def.id}
+                      className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 transition-colors ${
+                        isEnabled
+                          ? 'bg-[#141923] border-white/[0.08]'
+                          : 'bg-[#0F131A] border-white/[0.05]'
+                      }`}
                     >
-                      {showGroqKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  {hasGroqKey && (
-                    <button
-                      type="button"
-                      onClick={handleClearGroq}
-                      className="min-h-[38px] px-3 rounded-xl border border-white/[0.1] bg-[#0B0D12] text-xs font-medium text-[#FCA5A5] hover:bg-[#F87171]/10 cursor-pointer shrink-0"
-                    >
-                      Sil
-                    </button>
-                  )}
-                </div>
-              </div>
+                      <div className="flex flex-wrap items-start justify-between gap-2.5">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <span
+                            className={`w-6 h-6 rounded-lg border text-[11px] font-bold font-mono flex items-center justify-center shrink-0 mt-0.5 ${
+                              isEnabled
+                                ? 'bg-[#3B82F6]/18 border-[#3B82F6]/35 text-[#93C5FD]'
+                                : 'bg-white/[0.04] border-white/[0.08] text-[#64748B]'
+                            }`}
+                          >
+                            {def.order}
+                          </span>
+                          <div className="min-w-0">
+                            <h3
+                              className={`text-xs sm:text-sm font-semibold ${
+                                isEnabled ? 'text-[#F4F6FA]' : 'text-[#94A3B8]'
+                              }`}
+                            >
+                              {def.name}
+                            </h3>
+                            <p className="text-[11px] text-[#8792A8] leading-snug mt-0.5">
+                              {def.roleDesc}
+                            </p>
+                          </div>
+                        </div>
 
-              {/* Gemini API Key */}
-              <div className="rounded-xl bg-[#141923] border border-white/[0.08] p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[#F4F6FA]">
-                      Gemini API Anahtarı (Ücretsiz)
-                    </h3>
-                    <p className="text-xs text-[#8792A8]">
-                      Aşama 2 gelişmiş AI kurgu yönetmeni (önerilen ana motor)
-                    </p>
-                  </div>
-                  <span
-                    className={`text-[11px] font-mono px-2 py-0.5 rounded-full shrink-0 ${
-                      hasGeminiKey
-                        ? 'bg-[#22C55E]/15 text-[#4ADE80]'
-                        : 'bg-white/[0.06] text-[#94A3B8]'
-                    }`}
-                  >
-                    {hasGeminiKey ? maskApiKey(geminiKey) : 'Girilmedi'}
-                  </span>
-                </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 ${
+                              badge.status === 'own'
+                                ? 'bg-[#22C55E]/15 text-[#4ADE80]'
+                                : badge.status === 'fallback'
+                                  ? 'bg-[#3B82F6]/15 text-[#93C5FD]'
+                                  : badge.status === 'disabled'
+                                    ? 'bg-[#F59E0B]/15 text-[#FBBF24]'
+                                    : 'bg-white/[0.06] text-[#94A3B8]'
+                            }`}
+                          >
+                            {badge.label}
+                          </span>
 
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1 min-w-0">
-                    <input
-                      type={showGeminiKey ? 'text' : 'password'}
-                      value={geminiKeyInput}
-                      onChange={(e) => setGeminiKeyInput(e.target.value)}
-                      placeholder="AIza..."
-                      autoComplete="off"
-                      className="w-full bg-[#0B0D12] border border-white/[0.1] focus:border-[#3B82F6] rounded-xl px-3 py-2.5 pr-10 text-xs font-mono text-[#F4F6FA] outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowGeminiKey((v) => !v)}
-                      aria-label={showGeminiKey ? 'Anahtarı gizle' : 'Anahtarı göster'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8792A8] hover:text-white cursor-pointer"
-                    >
-                      {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  {hasGeminiKey && (
-                    <button
-                      type="button"
-                      onClick={handleClearGemini}
-                      className="min-h-[38px] px-3 rounded-xl border border-white/[0.1] bg-[#0B0D12] text-xs font-medium text-[#FCA5A5] hover:bg-[#F87171]/10 cursor-pointer shrink-0"
-                    >
-                      Sil
-                    </button>
-                  )}
-                </div>
-              </div>
+                          {isRequired ? (
+                            <span
+                              title="Ana Kurgu Yönetmeni zorunludur ve kapatılamaz"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#22C55E]/12 border border-[#22C55E]/30 text-[10px] font-semibold text-[#4ADE80] shrink-0"
+                            >
+                              <Lock className="w-3 h-3" />
+                              <span>Zorunlu</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isEnabled}
+                              aria-label={`${def.name} ${isEnabled ? 'kapat' : 'aç'}`}
+                              onClick={() =>
+                                handleUpdateAgentDraft(def.id, { enabled: !isEnabled })
+                              }
+                              className={`relative w-11 h-6 rounded-full border transition-colors cursor-pointer shrink-0 ${
+                                isEnabled
+                                  ? 'bg-[#3B82F6] border-[#60A5FA]/60'
+                                  : 'bg-[#0B0D12] border-white/[0.18]'
+                              }`}
+                            >
+                              <span
+                                className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${
+                                  isEnabled ? 'left-[21px]' : 'left-0.5'
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </div>
+                      </div>
 
-              {/* Primary Provider Selection */}
-              <div className="rounded-xl bg-[#141923] border border-white/[0.08] p-4 space-y-3">
-                <h3 className="text-sm font-semibold text-[#F4F6FA]">
-                  Ana Kurgu Yönetmeni Seçimi
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {(
-                    [
-                      {
-                        id: 'gemini' as const,
-                        title: 'Gemini (Önerilen)',
-                        desc: 'Geniş bağlamda tüm şablonları çok isabetli seçer',
-                      },
-                      {
-                        id: 'groq' as const,
-                        title: 'Groq (Hızlı / Yedek)',
-                        desc: 'Çok hızlı yanıt verir, Gemini kotası dolduğunda idealdir',
-                      },
-                    ]
-                  ).map((opt) => {
-                    const active = primaryProvider === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setPrimaryProvider(opt.id)}
-                        className={`text-left p-3 rounded-xl border transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#3B82F6]/15 border-[#3B82F6] text-white'
-                            : 'bg-[#0B0D12] border-white/[0.08] text-[#CBD5E1] hover:bg-[#171C26]'
+                      <div
+                        className={`flex flex-wrap items-center gap-2 transition-opacity ${
+                          isEnabled ? 'opacity-100' : 'opacity-55'
                         }`}
                       >
-                        <div className="text-xs font-bold">{opt.title}</div>
-                        <div className="mt-0.5 text-[11px] text-[#8792A8]">{opt.desc}</div>
-                      </button>
-                    );
-                  })}
-                </div>
+                        {canSwitchProvider ? (
+                          <div className="flex items-center p-0.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] shrink-0">
+                            {def.supportedProviders.map((prov) => {
+                              const active = draft.provider === prov;
+                              return (
+                                <button
+                                  key={prov}
+                                  type="button"
+                                  onClick={() => handleUpdateAgentDraft(def.id, { provider: prov })}
+                                  className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[#1F2636] text-[#F4F6FA]'
+                                      : 'text-[#8792A8] hover:text-[#CBD5E1]'
+                                  }`}
+                                >
+                                  {prov === 'gemini' ? 'Gemini' : 'Groq'}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="px-2.5 py-1.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-[11px] font-semibold text-[#93C5FD] shrink-0">
+                            Groq Whisper
+                          </span>
+                        )}
 
-                <label className="flex items-center gap-2.5 text-xs text-[#CBD5E1] cursor-pointer pt-1">
+                        <div className="relative flex-1 min-w-[180px]">
+                          <input
+                            type={isRevealed ? 'text' : 'password'}
+                            value={draft.apiKey}
+                            onChange={(e) =>
+                              handleUpdateAgentDraft(def.id, { apiKey: e.target.value })
+                            }
+                            placeholder={
+                              isEnabled
+                                ? def.keyPlaceholderByProvider[draft.provider]
+                                : 'Kapalı (isteğe bağlı yedek anahtar)'
+                            }
+                            autoComplete="off"
+                            className="w-full bg-[#0B0D12] border border-white/[0.1] focus:border-[#3B82F6] rounded-xl px-3 py-2 pr-9 text-xs font-mono text-[#F4F6FA] outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedAgentKeys((prev) => ({
+                                ...prev,
+                                [def.id]: !prev[def.id],
+                              }))
+                            }
+                            aria-label={isRevealed ? 'Anahtarı gizle' : 'Anahtarı göster'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8792A8] hover:text-white cursor-pointer"
+                          >
+                            {isRevealed ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+
+                        {hasOwnDraftKey && (
+                          <button
+                            type="button"
+                            onClick={() => handleClearSingleAgentKey(def.id)}
+                            className="min-h-[34px] px-2.5 rounded-xl border border-white/[0.1] bg-[#0B0D12] text-[11px] font-medium text-[#FCA5A5] hover:bg-[#F87171]/10 cursor-pointer shrink-0"
+                          >
+                            Sil
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-xl bg-[#141923] border border-white/[0.08] p-3.5">
+                <label className="flex items-start gap-2.5 text-xs text-[#CBD5E1] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={allowFallback}
                     onChange={(e) => setAllowFallback(e.target.checked)}
-                    className="w-4 h-4 accent-[#3B82F6] rounded"
+                    className="w-4 h-4 accent-[#3B82F6] rounded mt-0.5 shrink-0"
                   />
-                  <span>Birinde hata veya kota sınırı çıkarsa diğerine otomatik geç</span>
+                  <span>
+                    Bir ajanın anahtarı boşsa, kota sınırına takılırsa veya yanıt vermezse önce aynı sağlayıcıdaki diğer anahtarları, yoksa uyumlu diğer sağlayıcıyı otomatik dene
+                  </span>
                 </label>
               </div>
             </div>
           )}
 
-          {/* === PROGRESS VIEW (0% -> 100%) === */}
+          {/* === 5-AGENT LIVE PROGRESS VIEW (0% -> 100%) === */}
           {view === 'studio' && isBusy && (
-            <div className="py-10 px-4 flex flex-col items-center justify-center text-center space-y-6">
+            <div className="py-7 sm:py-9 px-3 sm:px-4 flex flex-col items-center justify-center text-center space-y-5">
               <div
-                className={`w-16 h-16 rounded-2xl border flex items-center justify-center ${
+                className={`w-15 h-15 rounded-2xl border flex items-center justify-center ${
                   phase === 'ready'
                     ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#34D399]'
                     : 'bg-[#3B82F6]/15 border-[#3B82F6]/30 text-[#60A5FA]'
                 }`}
               >
                 {phase === 'ready' ? (
-                  <CheckCircle2 className="w-8 h-8" />
+                  <CheckCircle2 className="w-7 h-7" />
                 ) : (
-                  <Loader2 className="w-8 h-8 animate-spin" />
+                  <Loader2 className="w-7 h-7 animate-spin" />
                 )}
               </div>
 
-              <div className="space-y-2 max-w-md">
+              <div className="space-y-1.5 max-w-lg">
                 <div className="text-4xl sm:text-5xl font-extrabold font-mono tabular-nums tracking-tight text-[#F4F6FA]">
                   %{Math.max(0, Math.min(100, Math.round(displayPercent)))}
                 </div>
-                <h3 className="text-base sm:text-lg font-bold text-[#F4F6FA]">
-                  {progress?.message || 'Kurgu hazırlanıyor...'} (%{Math.round(displayPercent)})
+                <h3 className="text-sm sm:text-base font-bold text-[#F4F6FA]">
+                  {progress?.message || 'Kurgu hazırlanıyor...'} — %{Math.round(displayPercent)}
                 </h3>
                 {progress?.detail && (
-                  <p className="text-xs sm:text-sm text-[#94A3B8]">{progress.detail}</p>
+                  <p className="text-xs text-[#94A3B8] leading-relaxed">{progress.detail}</p>
                 )}
               </div>
 
-              <div className="w-full max-w-md space-y-3">
+              <div className="w-full max-w-lg space-y-4">
                 <div className="h-3 rounded-full bg-[#1E2433] overflow-hidden border border-white/[0.06]">
                   <div
                     className={`h-full rounded-full transition-[width] duration-300 ${
@@ -918,50 +1078,91 @@ export function AIDirectorModal({
                     style={{ width: `${Math.max(4, Math.min(100, displayPercent))}%` }}
                   />
                 </div>
-                <div className="grid grid-cols-4 gap-1.5 text-[11px] font-medium pt-1">
-                  <span
-                    className={
-                      phase === 'transcribing'
-                        ? 'text-[#60A5FA] font-semibold'
-                        : 'text-[#4ADE80]'
-                    }
-                  >
-                    1. Ses
-                  </span>
-                  <span
-                    className={
-                      phase === 'planning'
-                        ? 'text-[#60A5FA] font-semibold'
-                        : phase === 'repairing' || phase === 'validating' || phase === 'ready'
-                          ? 'text-[#4ADE80]'
-                          : 'text-[#64748B]'
-                    }
-                  >
-                    2. Kurgu
-                  </span>
-                  <span
-                    className={
-                      phase === 'repairing'
-                        ? 'text-[#60A5FA] font-semibold'
-                        : phase === 'validating' || phase === 'ready'
-                          ? 'text-[#4ADE80]'
-                          : 'text-[#64748B]'
-                    }
-                  >
-                    3. İyileştirme
-                  </span>
-                  <span
-                    className={
-                      phase === 'ready'
-                        ? 'text-[#4ADE80] font-semibold'
-                        : phase === 'validating'
-                          ? 'text-[#60A5FA] font-semibold'
-                          : 'text-[#64748B]'
-                    }
-                  >
-                    4. Hazır
-                  </span>
+
+                {/* Live 5-Agent Team Board (Central Orchestration Flow) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left">
+                  {[
+                    { id: 'transcriber' as AgentId, step: '1. Ses Çözümleyici' },
+                    { id: 'clipExtractor' as AgentId, step: '2. Kesit Çıkarıcı' },
+                    { id: 'director' as AgentId, step: '3. Ana Kurgu Yönetmeni' },
+                    { id: 'copywriter' as AgentId, step: '4. Metin & Kanca Yazarı' },
+                    { id: 'qaInspector' as AgentId, step: '5. Kalite Kontrol & Senkron' },
+                  ].map((item) => {
+                    const st: AgentRunStatus = progress?.agentStatuses?.[item.id] ?? 'waiting';
+                    const agentNote = progress?.agentNotes?.[item.id];
+                    const isActive = st === 'active' || progress?.activeAgent === item.id;
+                    const isFinalDone =
+                      st === 'done' ||
+                      (phase === 'ready' && st !== 'skipped' && st !== 'delegated' && st !== 'error');
+                    const statusText = isFinalDone
+                      ? 'Tamam'
+                      : st === 'active'
+                        ? 'Çalışıyor...'
+                        : st === 'delegated'
+                          ? 'Devredildi'
+                          : st === 'skipped'
+                            ? 'Atlandı'
+                            : st === 'error'
+                              ? 'Hata'
+                              : 'Bekliyor';
+
+                    return (
+                      <div
+                        key={item.id}
+                        className={`px-3 py-2 rounded-xl border text-xs transition-colors ${
+                          item.id === 'director' ? 'sm:col-span-2' : ''
+                        } ${
+                          isActive && phase !== 'ready'
+                            ? 'bg-[#3B82F6]/15 border-[#3B82F6]/60 text-white'
+                            : isFinalDone
+                              ? 'bg-[#10B981]/10 border-[#10B981]/30 text-[#D1FAE5]'
+                              : st === 'delegated'
+                                ? 'bg-[#F59E0B]/10 border-[#F59E0B]/30 text-[#FDE68A]'
+                                : st === 'error'
+                                  ? 'bg-[#EF4444]/10 border-[#EF4444]/35 text-[#FCA5A5]'
+                                  : 'bg-[#0D1016] border-white/[0.06] text-[#8792A8]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {isActive && phase !== 'ready' ? (
+                              <Loader2 className="w-3.5 h-3.5 text-[#60A5FA] animate-spin shrink-0" />
+                            ) : isFinalDone ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
+                            ) : st === 'delegated' ? (
+                              <Info className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+                            ) : st === 'error' ? (
+                              <AlertCircle className="w-3.5 h-3.5 text-[#FCA5A5] shrink-0" />
+                            ) : (
+                              <span className="w-2 h-2 rounded-full bg-white/20 shrink-0 ml-0.5 mr-1" />
+                            )}
+                            <span className="font-semibold truncate">{item.step}</span>
+                          </div>
+                          <span className="text-[10px] font-mono shrink-0">{statusText}</span>
+                        </div>
+                        {agentNote && (
+                          <p className="mt-1 pl-5 text-[10px] leading-snug opacity-85">
+                            {agentNote}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
+
+                {progress?.handoffNotes && progress.handoffNotes.length > 0 && (
+                  <div className="rounded-xl bg-[#0D1016] border border-[#F59E0B]/25 p-3 text-left space-y-1">
+                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#FBBF24]">
+                      <Info className="w-3.5 h-3.5 shrink-0" />
+                      <span>Devir & Yedek Anahtar Bilgisi</span>
+                    </div>
+                    {progress.handoffNotes.slice(0, 5).map((note, idx) => (
+                      <p key={idx} className="text-[11px] text-[#CBD5E1] leading-snug">
+                        • {note}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1013,7 +1214,7 @@ export function AIDirectorModal({
           {view === 'studio' && phase === 'idle' && (
             <div className="space-y-5">
               {/* Quick missing-key banner */}
-              {(!hasAnyDirectorKey || needsGroqForAudio) && (
+              {(!hasAnyDirectorKey || needsGroqInfo) && (
                 <button
                   type="button"
                   onClick={() => setView('settings')}
@@ -1023,8 +1224,8 @@ export function AIDirectorModal({
                     <KeyRound className="w-4 h-4 text-[#FBBF24] shrink-0" />
                     <span className="text-xs text-[#FDE68A]">
                       {!hasAnyDirectorKey
-                        ? 'Başlamak için ücretsiz Groq ve/veya Gemini API anahtarını cihazına ekle.'
-                        : 'Ses dosyalarını kelime bazlı analiz etmek için ücretsiz Groq API anahtarı gerekli.'}
+                        ? 'Başlamak için AI Ayarları bölümünden ücretsiz Gemini ve/veya Groq API anahtarı ekle.'
+                        : 'Groq anahtarı girilmediği için ses çözümleme adımı otomatik atlanır (istersen şimdi ekleyebilir veya Ses Çözümleyiciyi kapatabilirsin).'}
                     </span>
                   </div>
                   <span className="text-xs font-semibold text-[#FBBF24] shrink-0">Ayarla →</span>
@@ -1226,15 +1427,24 @@ export function AIDirectorModal({
                   </div>
 
                   <div className="flex items-center gap-1.5 text-xs text-[#94A3B8]">
-                    <span>Yönetmen:</span>
+                    <span>Ana Yönetmen:</span>
                     <button
                       type="button"
-                      onClick={() =>
-                        setPrimaryProvider((p) => (p === 'gemini' ? 'groq' : 'gemini'))
-                      }
+                      onClick={() => {
+                        const nextProv: DirectorProvider =
+                          agentConfigs.director.provider === 'gemini' ? 'groq' : 'gemini';
+                        const updated: AgentConfigsMap = {
+                          ...agentConfigs,
+                          director: { ...agentConfigs.director, provider: nextProv },
+                        };
+                        saveAllAgentConfigs(updated);
+                        setAgentConfigs(updated);
+                        setAgentDraftConfigs(updated);
+                        setPrimaryProvider(nextProv);
+                      }}
                       className="min-h-[34px] px-3 rounded-lg bg-[#171B24] border border-white/[0.1] text-xs font-semibold text-[#CBD5E1] hover:bg-[#202634] cursor-pointer"
                     >
-                      {primaryProvider === 'gemini' ? 'Gemini (Önerilen)' : 'Groq'}
+                      {agentConfigs.director.provider === 'gemini' ? 'Gemini (Önerilen)' : 'Groq'}
                     </button>
                   </div>
                 </div>

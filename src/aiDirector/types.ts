@@ -18,6 +18,148 @@ export type DirectorVideoStyle =
 
 export type DirectorProvider = 'gemini' | 'groq';
 
+export type AgentId =
+  | 'transcriber'
+  | 'clipExtractor'
+  | 'copywriter'
+  | 'qaInspector'
+  | 'director';
+
+export type AgentRunStatus = 'waiting' | 'active' | 'done' | 'skipped' | 'delegated' | 'error';
+
+export interface AgentDefinition {
+  id: AgentId;
+  order: number;
+  name: string;
+  shortName: string;
+  roleDesc: string;
+  defaultProvider: DirectorProvider;
+  supportedProviders: DirectorProvider[];
+  keyPlaceholderByProvider: Record<DirectorProvider, string>;
+  required?: boolean;
+}
+
+export const AGENT_DEFINITIONS: AgentDefinition[] = [
+  {
+    id: 'transcriber',
+    order: 1,
+    name: 'Ses Çözümleyici Ajan',
+    shortName: 'Ses Çözümleyici',
+    roleDesc:
+      'Ses ve konuşmaları Groq Whisper ile kelime kelime tam başlangıç–bitiş saniyesiyle altyazıya döker.',
+    defaultProvider: 'groq',
+    supportedProviders: ['groq'],
+    keyPlaceholderByProvider: {
+      groq: 'gsk_... (Groq Whisper)',
+      gemini: 'AIza...',
+    },
+  },
+  {
+    id: 'clipExtractor',
+    order: 2,
+    name: 'Kesit Çıkarıcı Ajan',
+    shortName: 'Kesit Çıkarıcı',
+    roleDesc:
+      '1+ videoyu (maks. 1 saat/video) sırayla görsel kare + sesli olarak inceleyip en iyi sanal kesitleri çıkarır.',
+    defaultProvider: 'gemini',
+    supportedProviders: ['gemini', 'groq'],
+    keyPlaceholderByProvider: {
+      gemini: 'AIza... (Gemini)',
+      groq: 'gsk_... (Groq)',
+    },
+  },
+  {
+    id: 'copywriter',
+    order: 3,
+    name: 'Metin & Kanca Yazarı Ajan',
+    shortName: 'Metin & Kanca',
+    roleDesc:
+      'Tüm şablonlardaki kanca, başlık, alt başlık, kart, madde, sayı ve kapanış yazılarını vurucu Türkçeyle yazar.',
+    defaultProvider: 'gemini',
+    supportedProviders: ['gemini', 'groq'],
+    keyPlaceholderByProvider: {
+      gemini: 'AIza... (Gemini)',
+      groq: 'gsk_... (Groq)',
+    },
+  },
+  {
+    id: 'qaInspector',
+    order: 4,
+    name: 'Kalite Kontrol & Senkron Ajanı',
+    shortName: 'Kalite Kontrol',
+    roleDesc:
+      'Boş alanları, yanlış kesitleri, süre taşmalarını, kayan altyazıları ve atlanan istekleri baştan sona denetler.',
+    defaultProvider: 'gemini',
+    supportedProviders: ['gemini', 'groq'],
+    keyPlaceholderByProvider: {
+      gemini: 'AIza... (Gemini)',
+      groq: 'gsk_... (Groq)',
+    },
+  },
+  {
+    id: 'director',
+    order: 5,
+    name: 'Ana Kurgu Yönetmeni Ajan (Merkez)',
+    shortName: 'Ana Yönetmen',
+    roleDesc:
+      'Tüm ekipten gelen altyazı, kesit, yazı ve denetim raporlarını birleştirip eksiksiz final projesini kurar.',
+    defaultProvider: 'gemini',
+    supportedProviders: ['gemini', 'groq'],
+    keyPlaceholderByProvider: {
+      gemini: 'AIza... (Gemini)',
+      groq: 'gsk_... (Groq)',
+    },
+    required: true,
+  },
+];
+
+export interface AgentConfig {
+  provider: DirectorProvider;
+  apiKey: string;
+  enabled: boolean;
+}
+
+export type AgentConfigsMap = Record<AgentId, AgentConfig>;
+
+export interface VirtualVideoClip {
+  id: string;
+  mediaId: string;
+  fileName: string;
+  displayName: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  description: string;
+  reason: string;
+  hasSpeech?: boolean;
+}
+
+export type QAIssueSeverity = 'high' | 'medium' | 'low';
+
+export type QAIssueCategory =
+  | 'empty_field'
+  | 'media_mismatch'
+  | 'duration_sync'
+  | 'subtitle_sync'
+  | 'transition'
+  | 'prompt_missing'
+  | 'copy_quality';
+
+export interface QAAuditIssue {
+  category: QAIssueCategory;
+  severity: QAIssueSeverity;
+  sceneIndex?: number;
+  message: string;
+}
+
+export interface QAAuditReport {
+  passed: boolean;
+  statusLabel: 'Geçti' | 'Düzeltme Gerekli';
+  round: number;
+  summary: string;
+  issues: QAAuditIssue[];
+}
+
 export interface DirectorVideoStyleOption {
   id: DirectorVideoStyle;
   label: string;
@@ -160,6 +302,11 @@ export interface DirectorPlanResult {
   modelUsed: string;
   fixes: string[];
   repairPassUsed?: boolean;
+  virtualClips?: VirtualVideoClip[];
+  qaReport?: QAAuditReport;
+  qaRoundsUsed?: number;
+  agentsSummary?: Partial<Record<AgentId, string>>;
+  handoffNotes?: string[];
 }
 
 export interface DirectorGenerateOptions {
@@ -170,10 +317,12 @@ export interface DirectorGenerateOptions {
   allowFallback: boolean;
   groqApiKey: string;
   geminiApiKey: string;
+  agentConfigs?: AgentConfigsMap;
   selectedAudioIds: string[];
   selectedVisualIds: string[];
   bgMusicMediaId?: string;
   mediaNotes: Record<string, DirectorMediaNote>;
+  existingSubtitles?: SubtitleSegment[];
   audioBuffersReadyCallback?: () => void;
   cachedTranscripts?: Map<string, AudioTranscriptEntry>;
   signal?: AbortSignal;
@@ -183,19 +332,28 @@ export interface DirectorGenerateOptions {
 export type DirectorPhase =
   | 'idle'
   | 'transcribing'
+  | 'clip_extracting'
   | 'planning'
+  | 'copywriting'
+  | 'qa_checking'
   | 'repairing'
   | 'validating'
   | 'ready'
   | 'error';
 
 export interface DirectorProgressUpdate {
-  phase: 'transcribing' | 'planning' | 'repairing' | 'validating' | 'ready';
+  phase: Exclude<DirectorPhase, 'idle' | 'error'>;
   message: string;
   detail?: string;
   currentIndex?: number;
   totalCount?: number;
   percent: number;
+  activeAgent?: AgentId;
+  agentStatuses?: Partial<Record<AgentId, AgentRunStatus>>;
+  agentNotes?: Partial<Record<AgentId, string>>;
+  handoffNotes?: string[];
+  qaRound?: number;
+  maxQaRounds?: number;
 }
 
 export type ValidatedSceneMeta = {
