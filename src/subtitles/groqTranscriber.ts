@@ -364,34 +364,41 @@ async function sendGroqChunkRequest(options: {
   language?: 'tr' | 'auto';
   prompt?: string;
 }): Promise<GroqVerboseResponse> {
-  const formData = new FormData();
-  formData.append('file', options.blob, options.fileName);
-  formData.append('model', 'whisper-large-v3-turbo');
-  formData.append('response_format', 'verbose_json');
-  formData.append('temperature', '0');
-  formData.append('timestamp_granularities[]', 'word');
-  formData.append('timestamp_granularities[]', 'segment');
-  if (options.language !== 'auto') {
-    formData.append('language', 'tr');
-  }
-  if (options.prompt && options.prompt.trim()) {
-    formData.append('prompt', options.prompt.trim().slice(0, 480));
-  }
+  const models = ['whisper-large-v3-turbo', 'whisper-large-v3'];
+  let lastError: Error | null = null;
 
-  let response: Response;
-  try {
-    response = await fetch(GROQ_TRANSCRIPTION_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${options.apiKey}`,
-      },
-      body: formData,
-    });
-  } catch {
-    throw new Error('Groq sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edin.');
-  }
+  for (const model of models) {
+    const formData = new FormData();
+    formData.append('file', options.blob, options.fileName);
+    formData.append('model', model);
+    formData.append('response_format', 'verbose_json');
+    formData.append('temperature', '0');
+    formData.append('timestamp_granularities[]', 'word');
+    formData.append('timestamp_granularities[]', 'segment');
+    if (options.language !== 'auto') {
+      formData.append('language', 'tr');
+    }
+    if (options.prompt && options.prompt.trim()) {
+      formData.append('prompt', options.prompt.trim().slice(0, 480));
+    }
 
-  if (!response.ok) {
+    let response: Response;
+    try {
+      response = await fetch(GROQ_TRANSCRIPTION_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${options.apiKey}`,
+        },
+        body: formData,
+      });
+    } catch {
+      throw new Error('Groq sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edin.');
+    }
+
+    if (response.ok) {
+      return (await response.json()) as GroqVerboseResponse;
+    }
+
     let errText = '';
     try {
       const errJson = (await response.json()) as { error?: { message?: string } };
@@ -408,10 +415,20 @@ async function sendGroqChunkRequest(options: {
     if (response.status === 413) {
       throw new Error('Ses parçası sunucu boyut sınırını aştı. Lütfen tekrar deneyin.');
     }
-    throw new Error(errText || `Groq Whisper hatası (${response.status}).`);
+
+    lastError = new Error(errText || `Groq Whisper hatası (${response.status}).`);
+    const lower = errText.toLowerCase();
+    const isModelAccessErr =
+      response.status === 404 ||
+      lower.includes('does not exist') ||
+      lower.includes('do not have access') ||
+      lower.includes('model');
+    if (!isModelAccessErr) {
+      throw lastError;
+    }
   }
 
-  return (await response.json()) as GroqVerboseResponse;
+  throw lastError ?? new Error('Groq Whisper ses çözümleme başarısız oldu.');
 }
 
 export async function transcribeWithGroqWhisper(

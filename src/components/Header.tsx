@@ -1,4 +1,4 @@
-import { Download, Film, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Download, Film, RefreshCw, Sparkles } from 'lucide-react';
 import { VideoFormat } from '../types';
 import weroLogo from '../assets/images/wero_studio_logo_1798405642834.jpg';
 
@@ -13,8 +13,10 @@ interface HeaderProps {
   onCheckUpdates: () => void;
   hasUpdateBadge?: boolean;
   onOpenMyVideos: () => void;
+  onOpenAIDirector?: () => void;
   savedVideoCount?: number;
   onBrandClick?: () => void;
+  onGoHome?: () => void;
 }
 
 export function Header({
@@ -26,27 +28,44 @@ export function Header({
   onCheckUpdates,
   hasUpdateBadge = false,
   onOpenMyVideos,
+  onOpenAIDirector,
   savedVideoCount = 0,
   onBrandClick,
+  onGoHome,
 }: HeaderProps) {
   return (
     <header className="h-16 shrink-0 border-b border-white/[0.08] bg-[#11141B] px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-4">
-      {/* Left: Brand */}
-      <button
-        type="button"
-        onClick={onBrandClick}
-        className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded-lg"
-      >
-        <img
-          src={weroLogo}
-          alt="Wero Studio"
-          referrerPolicy="no-referrer"
-          className="w-8 h-8 rounded-xl object-cover border border-white/[0.12] shadow-[0_2px_10px_rgba(59,130,246,0.28)] shrink-0"
-        />
-        <span className="font-display text-base font-bold tracking-tight text-[#F4F6FA] hidden sm:inline">
-          Wero Studio
-        </span>
-      </button>
+      {/* Left: Home Back + Brand */}
+      <div className="flex items-center gap-2 min-w-0 shrink-0">
+        {onGoHome && (
+          <button
+            type="button"
+            onClick={onGoHome}
+            title="Ana Ekrana Dön"
+            aria-label="Ana Ekrana Dön"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 rounded-xl border border-white/[0.1] bg-[#171B24] hover:bg-[#1F2532] text-[#CBD5E1] hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span className="hidden md:inline">Ana Ekran</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onBrandClick}
+          className="flex items-center gap-2 text-left whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded-lg"
+        >
+          <img
+            src={weroLogo}
+            alt="Wero Studio"
+            referrerPolicy="no-referrer"
+            className="w-8 h-8 rounded-xl object-cover border border-white/[0.12] shadow-[0_2px_10px_rgba(59,130,246,0.28)] shrink-0"
+          />
+          <span className="font-display text-base font-bold tracking-tight text-[#F4F6FA] hidden sm:inline">
+            Wero Studio
+          </span>
+        </button>
+      </div>
 
       {/* Center: Compact 16:9 / 9:16 format switch */}
       <div
@@ -78,8 +97,21 @@ export function Header({
         </button>
       </div>
 
-      {/* Right: My Videos + Update + Primary Export */}
+      {/* Right: AI Director + My Videos + Update + Primary Export */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {onOpenAIDirector && (
+          <button
+            type="button"
+            onClick={onOpenAIDirector}
+            title="AI Otomatik Kurgu Yönetmeni"
+            aria-label="AI Otomatik Kurgu Yönetmeni"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] w-10 md:w-auto md:px-3 rounded-xl border border-[#3B82F6]/35 bg-[#3B82F6]/12 hover:bg-[#3B82F6]/20 text-[#93C5FD] hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
+          >
+            <Sparkles className="w-4 h-4 shrink-0 text-[#60A5FA]" />
+            <span className="hidden md:inline">AI Yönetmen</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onOpenMyVideos}

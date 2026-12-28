@@ -18,7 +18,8 @@ import {
 import { renderFrame } from './renderer';
 import { resolveSceneAtTime } from './timeline';
 import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
-import { decodeMediaToAudioBuffer, getAllCachedAudioBuffers } from '../subtitles/audioAnalysis';
+import { decodeMediaToAudioBuffer, getAllCachedAudioBuffers, getCachedAudioBuffer } from '../subtitles/audioAnalysis';
+import { applyBgMusicEnvelopeToGain } from './bgMusicMix';
 
 export interface SupportedMimeInfo {
   mimeType: string;
@@ -351,6 +352,48 @@ async function renderOfflineMixedAudio(options: {
         scheduledSources++;
       } catch {
         // Video might have no audio track
+      }
+    }
+  }
+
+  // Mix optional Background Music (independent volume, loop, speech-aware auto-ducking, fade in/out)
+  const bgMusicVol = settings.bgMusicMuted
+    ? 0
+    : Math.max(0, Math.min(1, settings.bgMusicVolume ?? 0.35));
+  if (settings.bgMusicMediaId && bgMusicVol > 0.001 && durationSec > 0.02) {
+    const musicItem = mediaItems.find((m) => m.id === settings.bgMusicMediaId);
+    if (musicItem) {
+      try {
+        const decodedMusic = await decodeMediaToAudioBuffer(musicItem.id, musicItem.url);
+        const trackDur = Math.max(0.05, decodedMusic.duration);
+        const loop = settings.bgMusicLoop !== false;
+        const playDur = loop ? durationSec : Math.min(durationSec, trackDur);
+        if (playDur > 0.01) {
+          const src = offlineCtx.createBufferSource();
+          src.buffer = decodedMusic;
+          src.loop = loop;
+          if (loop) {
+            src.loopStart = 0;
+            src.loopEnd = decodedMusic.duration;
+          }
+
+          const g = offlineCtx.createGain();
+          applyBgMusicEnvelopeToGain(g.gain, 0, 0, {
+            durationSec,
+            baseVolume: bgMusicVol,
+            muted: Boolean(settings.bgMusicMuted),
+            autoDuck: settings.bgMusicAutoDuck !== false,
+            fadeInOut: settings.bgMusicFadeInOut !== false,
+            speechClips: speechClips || [],
+          });
+
+          src.connect(g);
+          g.connect(offlineCtx.destination);
+          src.start(0, 0, playDur);
+          scheduledSources++;
+        }
+      } catch {
+        // Skip undecodable background music gracefully
       }
     }
   }
@@ -885,6 +928,21 @@ async function exportWithMediaRecorderFallback(
     masterAudioEl.currentTime = 0;
   }
 
+  const bgMusicMediaId = settings.bgMusicMediaId;
+  const bgMusicVol = settings.bgMusicMuted
+    ? 0
+    : Math.max(0, Math.min(1, settings.bgMusicVolume ?? 0.35));
+  if (bgMusicMediaId && bgMusicVol > 0.001) {
+    const musicItem = (mediaItems || []).find((it) => it.id === bgMusicMediaId);
+    if (musicItem && !getCachedAudioBuffer(bgMusicMediaId)) {
+      try {
+        await decodeMediaToAudioBuffer(musicItem.id, musicItem.url);
+      } catch {
+        // Skip undecodable background music
+      }
+    }
+  }
+
   const videoElements = new Map<string, HTMLVideoElement>();
   mediaMap.forEach((entry, id) => {
     if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
@@ -949,6 +1007,7 @@ async function exportWithMediaRecorderFallback(
       window.clearInterval(pumpTimerId);
       window.clearTimeout(stopDelayId);
       audioEngine.stopSpeechClips();
+      audioEngine.stopBackgroundMusic();
       audioEngine.setExportKeepAlive(false);
       audioEngine.setExportSpeakerMuted(false);
       if (masterAudioEl) {
@@ -1018,6 +1077,21 @@ async function exportWithMediaRecorderFallback(
       audioEngine.scheduleSpeechClips(speechClips, getAllCachedAudioBuffers(), 0);
     } else if (masterAudioEl) {
       masterAudioEl.play().catch(() => {});
+    }
+
+    if (bgMusicMediaId && bgMusicVol > 0.001) {
+      const musicBuf = getCachedAudioBuffer(bgMusicMediaId) ?? null;
+      audioEngine.scheduleBackgroundMusic({
+        buffer: musicBuf,
+        timelineTimeSec: 0,
+        totalDurationSec: totalDuration,
+        volume: bgMusicVol,
+        muted: Boolean(settings.bgMusicMuted),
+        loop: settings.bgMusicLoop !== false,
+        autoDuck: settings.bgMusicAutoDuck !== false,
+        fadeInOut: settings.bgMusicFadeInOut !== false,
+        speechClips: speechClips || [],
+      });
     }
 
     const activeVideoIds = new Set<string>();

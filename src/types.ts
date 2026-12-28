@@ -215,6 +215,12 @@ export interface ProjectSettings {
   masterAudioId?: string;
   masterAudioVolume: number;
   masterAudioMuted: boolean;
+  bgMusicMediaId?: string;
+  bgMusicVolume?: number;
+  bgMusicMuted?: boolean;
+  bgMusicLoop?: boolean;
+  bgMusicAutoDuck?: boolean;
+  bgMusicFadeInOut?: boolean;
   exportResolution?: ExportResolution;
   exportFps?: ExportFps;
 }

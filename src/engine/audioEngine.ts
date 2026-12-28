@@ -1,4 +1,5 @@
 import { SpeechClip } from '../subtitles/types';
+import { applyBgMusicEnvelopeToGain } from './bgMusicMix';
 
 interface ConnectedAudioNode {
   source: MediaElementAudioSourceNode;
@@ -24,6 +25,7 @@ export class StudioAudioEngine {
   private frequencyData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(64));
   private masterGain: GainNode | null = null;
   private clipMixGain: GainNode | null = null;
+  private bgMusicMixGain: GainNode | null = null;
   private speakerMonitorGain: GainNode | null = null;
   private keepAliveSource: ConstantSourceNode | null = null;
   private keepAliveGain: GainNode | null = null;
@@ -31,6 +33,7 @@ export class StudioAudioEngine {
   private videoNodes = new WeakMap<HTMLVideoElement, ConnectedAudioNode>();
   private mediaNodes = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
   private activeClipSources: ActiveClipSource[] = [];
+  private activeBgMusicSource: ActiveClipSource | null = null;
 
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -50,16 +53,21 @@ export class StudioAudioEngine {
       this.clipMixGain = this.ctx.createGain();
       this.clipMixGain.gain.value = 1;
 
+      this.bgMusicMixGain = this.ctx.createGain();
+      this.bgMusicMixGain.gain.value = 1;
+
       this.speakerMonitorGain = this.ctx.createGain();
       this.speakerMonitorGain.gain.value = 1;
 
       // Analyser receives the combined mix for the live waveform bar
       this.masterGain.connect(this.analyser);
       this.clipMixGain.connect(this.analyser);
+      this.bgMusicMixGain.connect(this.analyser);
       this.analyser.connect(this.speakerMonitorGain);
       this.speakerMonitorGain.connect(this.ctx.destination);
       this.masterGain.connect(this.exportDest);
       this.clipMixGain.connect(this.exportDest);
+      this.bgMusicMixGain.connect(this.exportDest);
     }
     return this.ctx;
   }
@@ -220,6 +228,86 @@ export class StudioAudioEngine {
       } catch {
         // Skip invalid slice gracefully
       }
+    }
+  }
+
+  public stopBackgroundMusic(): void {
+    if (!this.activeBgMusicSource) return;
+    try {
+      this.activeBgMusicSource.source.stop();
+    } catch {
+      // Already stopped
+    }
+    try {
+      this.activeBgMusicSource.source.disconnect();
+      this.activeBgMusicSource.gain.disconnect();
+    } catch {
+      // Ignore
+    }
+    this.activeBgMusicSource = null;
+  }
+
+  /**
+   * Schedules background music synchronized to `timelineTimeSec` with seamless looping,
+   * fade-in/out, and speech-aware auto-ducking matching offline export 1:1.
+   */
+  public scheduleBackgroundMusic(options: {
+    buffer: AudioBuffer | null;
+    timelineTimeSec: number;
+    totalDurationSec: number;
+    volume: number;
+    muted: boolean;
+    loop: boolean;
+    autoDuck: boolean;
+    fadeInOut: boolean;
+    speechClips: SpeechClip[];
+  }): void {
+    this.stopBackgroundMusic();
+    const { buffer, timelineTimeSec, totalDurationSec, volume, muted, loop, autoDuck, fadeInOut, speechClips } =
+      options;
+    if (!buffer || muted || volume <= 0.001 || totalDurationSec <= 0.02) return;
+    if (timelineTimeSec >= totalDurationSec - 0.01) return;
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.bgMusicMixGain) return;
+
+    const trackDur = Math.max(0.05, buffer.duration);
+    if (!loop && timelineTimeSec >= trackDur - 0.02) return;
+
+    const remainingVideo = Math.max(0, totalDurationSec - timelineTimeSec);
+    const playDur = loop
+      ? remainingVideo
+      : Math.min(remainingVideo, Math.max(0, trackDur - timelineTimeSec));
+    if (playDur <= 0.01) return;
+
+    const offsetInTrack = loop ? timelineTimeSec % trackDur : timelineTimeSec;
+    const nowCtx = ctx.currentTime + 0.02;
+
+    try {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = loop;
+      if (loop) {
+        source.loopStart = 0;
+        source.loopEnd = buffer.duration;
+      }
+
+      const gain = ctx.createGain();
+      applyBgMusicEnvelopeToGain(gain.gain, nowCtx, timelineTimeSec, {
+        durationSec: totalDurationSec,
+        baseVolume: volume,
+        muted,
+        autoDuck,
+        fadeInOut,
+        speechClips,
+      });
+
+      source.connect(gain);
+      gain.connect(this.bgMusicMixGain);
+      source.start(nowCtx, offsetInTrack, playDur);
+      this.activeBgMusicSource = { source, gain };
+    } catch {
+      // Ignore transient WebAudio errors cleanly
     }
   }
 

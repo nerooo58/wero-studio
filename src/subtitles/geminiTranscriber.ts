@@ -142,6 +142,154 @@ function normalizeGeminiSegments(raw: RawGeminiTranscriptResponse): SubtitleSegm
   return normalized.sort((a, b) => a.startSec - b.startSec);
 }
 
+const GEMINI_PREFERRED_MODELS = [
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3-flash',
+  'gemini-3-flash-preview',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-2.5-pro',
+  'gemini-pro-latest',
+];
+
+const GEMINI_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
+];
+
+function isExcludedGeminiModel(id: string): boolean {
+  const lower = id.toLowerCase();
+  if (!lower.startsWith('gemini-')) return true;
+  if (
+    lower.includes('embedding') ||
+    lower.includes('imagen') ||
+    lower.includes('veo') ||
+    lower.includes('lyria') ||
+    lower.includes('tts') ||
+    lower.includes('transcribe') ||
+    lower.includes('native-audio') ||
+    lower.includes('live') ||
+    lower.includes('robotics') ||
+    lower.includes('computer-use') ||
+    lower.includes('deep-research') ||
+    lower.includes('-image') ||
+    lower.includes('decision')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function rankGeminiModels(ids: string[]): string[] {
+  const unique = Array.from(new Set(ids));
+  const nonLegacy = unique.filter(
+    (id) => !/^gemini-(1\.0|1\.5|2\.0)-/i.test(id)
+  );
+  const pool = nonLegacy.length > 0 ? nonLegacy : unique;
+
+  const score = (id: string): number => {
+    const exactIdx = GEMINI_PREFERRED_MODELS.indexOf(id);
+    if (exactIdx >= 0) return exactIdx;
+    const prefixIdx = GEMINI_PREFERRED_MODELS.findIndex((p) => id.startsWith(p));
+    if (prefixIdx >= 0) return prefixIdx + 0.25;
+    if (id.includes('flash-lite')) return 40;
+    if (id.includes('flash')) return 35;
+    if (id.includes('pro')) return 50;
+    return 60;
+  };
+
+  return [...pool].sort((a, b) => score(a) - score(b));
+}
+
+/**
+ * Queries the user's Gemini API key capabilities dynamically so requests only target
+ * models actually enabled and accessible for `generateContent` on that key.
+ */
+export async function discoverGeminiGenerateModels(
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) return [...GEMINI_FALLBACK_MODELS];
+
+  try {
+    const res = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+      {
+        method: 'GET',
+        headers: {
+          'x-goog-api-key': cleanKey,
+        },
+        signal,
+      }
+    );
+
+    if (!res.ok) {
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        let msg = '';
+        try {
+          const j = (await res.json()) as { error?: { message?: string } };
+          msg = j?.error?.message || '';
+        } catch {
+          msg = '';
+        }
+        const lower = msg.toLowerCase();
+        if (
+          res.status === 401 ||
+          res.status === 403 ||
+          lower.includes('api key') ||
+          lower.includes('api_key_invalid')
+        ) {
+          throw new Error(
+            'Gemini API anahtarı geçersiz veya yetkisiz. Lütfen AI Ayarları bölümünden kontrol edin.'
+          );
+        }
+      }
+      return [...GEMINI_FALLBACK_MODELS];
+    }
+
+    const payload = (await res.json()) as {
+      models?: Array<{
+        name?: string;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+
+    const validIds = (payload.models ?? [])
+      .filter((m) =>
+        Array.isArray(m.supportedGenerationMethods)
+          ? m.supportedGenerationMethods.includes('generateContent')
+          : false
+      )
+      .map((m) => (m.name || '').replace(/^models\//, '').trim())
+      .filter((id) => id.length > 0 && !isExcludedGeminiModel(id));
+
+    if (validIds.length === 0) {
+      return [...GEMINI_FALLBACK_MODELS];
+    }
+
+    return rankGeminiModels(validIds);
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new Error('İşlem iptal edildi.');
+    }
+    if (
+      err instanceof Error &&
+      err.message.includes('Gemini API anahtarı geçersiz')
+    ) {
+      throw err;
+    }
+    return [...GEMINI_FALLBACK_MODELS];
+  }
+}
+
 export interface TranscribeMediaParams {
   apiKey: string;
   mediaUrl: string;
@@ -173,86 +321,71 @@ export async function transcribeMediaWithGemini(
   const resolvedMime = resolveMimeType(params.mimeType || blob.type, params.fileName, params.kind);
 
   const ai = new GoogleGenAI({ apiKey: cleanKey });
+  const models = await discoverGeminiGenerateModels(cleanKey);
 
   const prompt = [
     'Bu ses/video kaydındaki konuşmaları Türkçe (veya konuşulan dilde) kelimesi kelimesine deşifre et.',
     'Her cümle/ifade segmenti için saniye cinsinden başlangıç (startSec) ve bitiş (endSec) zamanlarını döndür.',
     'Her segmentin içindeki words dizisinde her kelimenin metnini (text), başlangıç saniyesini (startSec) ve bitiş saniyesini (endSec) mümkün olduğunca doğru şekilde belirt.',
     'Sessiz kısımları atla. Zaman damgaları kronolojik sırada ve kesinlikle saniye cinsinden ondalıklı sayı olsun.',
+    'Yanıtı yalnızca şu JSON yapısında ver: {"segments":[{"text":"...","startSec":0,"endSec":1.2,"words":[{"text":"...","startSec":0,"endSec":0.4}]}]}',
   ].join(' ');
 
-  const mediaBlock =
-    params.kind === 'video'
-      ? { type: 'video' as const, data: base64Data, mime_type: resolvedMime }
-      : { type: 'audio' as const, data: base64Data, mime_type: resolvedMime };
+  let lastError: unknown = null;
 
-  try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      store: false,
-      input: [
-        { type: 'text', text: prompt },
-        mediaBlock,
-      ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            segments: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  text: { type: 'string' },
-                  startSec: { type: 'number' },
-                  endSec: { type: 'number' },
-                  words: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        text: { type: 'string' },
-                        startSec: { type: 'number' },
-                        endSec: { type: 'number' },
-                      },
-                      required: ['text', 'startSec', 'endSec'],
-                    },
-                  },
-                },
-                required: ['text', 'startSec', 'endSec', 'words'],
-              },
-            },
-          },
-          required: ['segments'],
+  for (const model of models.slice(0, 5)) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: [
+          { text: prompt },
+          { inlineData: { data: base64Data, mimeType: resolvedMime } },
+        ],
+        config: {
+          responseMimeType: 'application/json',
         },
-      },
-    });
+      });
 
-    const outputText = interaction.output_text || '';
-    if (!outputText.trim()) {
-      throw new Error('Gemini boş yanıt döndürdü. Kayıtta konuşma sesi bulunamamış olabilir.');
-    }
+      const outputText = (response.text || '').trim();
+      if (!outputText) {
+        throw new Error('Gemini boş yanıt döndürdü. Kayıtta konuşma sesi bulunamamış olabilir.');
+      }
 
-    const parsed = JSON.parse(outputText) as RawGeminiTranscriptResponse;
-    const segments = normalizeGeminiSegments(parsed);
-    if (segments.length === 0) {
-      throw new Error('Konuşma segmenti çıkarılamadı. Farklı bir ses dosyası deneyin.');
+      const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(outputText);
+      const rawJson = fenceMatch ? fenceMatch[1].trim() : outputText;
+      const sIdx = rawJson.indexOf('{');
+      const eIdx = rawJson.lastIndexOf('}');
+      const jsonStr = sIdx >= 0 && eIdx > sIdx ? rawJson.slice(sIdx, eIdx + 1) : rawJson;
+
+      const parsed = JSON.parse(jsonStr) as RawGeminiTranscriptResponse;
+      const segments = normalizeGeminiSegments(parsed);
+      if (segments.length === 0) {
+        throw new Error('Konuşma segmenti çıkarılamadı. Farklı bir ses dosyası deneyin.');
+      }
+      return segments;
+    } catch (err) {
+      lastError = err;
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const lower = rawMsg.toLowerCase();
+      if (
+        lower.includes('api_key_invalid') ||
+        lower.includes('api key') ||
+        lower.includes('401') ||
+        lower.includes('403')
+      ) {
+        throw new Error('Gemini API anahtarı geçersiz veya yetkisiz. Lütfen anahtarınızı kontrol edin.');
+      }
     }
-    return segments;
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    const lower = rawMsg.toLowerCase();
-    if (lower.includes('api_key_invalid') || lower.includes('api key') || lower.includes('401') || lower.includes('403')) {
-      throw new Error('Gemini API anahtarı geçersiz veya yetkisiz. Lütfen anahtarınızı kontrol edin.');
-    }
-    if (lower.includes('429') || lower.includes('quota') || lower.includes('rate')) {
-      throw new Error('Gemini API istek/kota sınırı aşıldı. Kısa süre sonra tekrar deneyin.');
-    }
-    if (err instanceof Error && err.message) {
-      throw err;
-    }
-    throw new Error('Ses çözümleme sırasında beklenmeyen bir hata oluştu.');
   }
+
+  const rawMsg = lastError instanceof Error ? lastError.message : String(lastError || '');
+  const lower = rawMsg.toLowerCase();
+  if (lower.includes('429') || lower.includes('quota') || lower.includes('rate')) {
+    throw new Error('Gemini API istek/kota sınırı aşıldı. Kısa süre sonra tekrar deneyin.');
+  }
+  if (lastError instanceof Error && lastError.message) {
+    throw lastError;
+  }
+  throw new Error('Ses çözümleme sırasında beklenmeyen bir hata oluştu.');
 }
+

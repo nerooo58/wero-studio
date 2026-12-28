@@ -9,7 +9,7 @@ import {
   TransitionDirection,
   TransitionType,
 } from './types';
-import { createId, createSceneByType } from './presets';
+import { THEME_PALETTES, createId, createSceneByType } from './presets';
 import { buildSceneTimings, getTotalDuration, resolveSceneAtTime } from './engine/timeline';
 import { renderFrame } from './engine/renderer';
 import { audioEngine } from './engine/audioEngine';
@@ -51,6 +51,7 @@ import { StylePanel } from './components/StylePanel';
 import { ExportModal } from './components/ExportModal';
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
 import { MyVideosModal } from './components/MyVideosModal';
+import { HomeScreen } from './components/HomeScreen';
 import { SubtitlePanel } from './subtitles/SubtitlePanel';
 import { LyricsSubtitleEditorModal } from './subtitles/LyricsSubtitleEditorModal';
 import {
@@ -97,6 +98,8 @@ import {
   openInstallPermissionSettings,
   retryInstallDownloadedApk,
 } from './updater/updaterService';
+import { AIDirectorModal } from './aiDirector/AIDirectorModal';
+import { DirectorPlanResult } from './aiDirector/types';
 
 function detectMediaKind(file: File): MediaKind | null {
   const mime = (file.type || '').toLowerCase();
@@ -131,9 +134,10 @@ export default function App() {
   const initialDefaultsRef = useRef(loadRememberedDefaults());
   const [activeProjectId, setActiveProjectId] = useState<string>(() => createId('proj'));
   const [projectName, setProjectName] = useState<string>('Projem 1');
+  const [appView, setAppView] = useState<'home' | 'editor'>('home');
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
   const [exportedVideos, setExportedVideos] = useState<ExportedVideoMeta[]>([]);
-  const [myVideosOpen, setMyVideosOpen] = useState(true);
+  const [myVideosOpen, setMyVideosOpen] = useState(false);
   const [myVideosInitialTab, setMyVideosInitialTab] = useState<'auto' | 'exports' | 'projects'>('projects');
 
   const [scenes, setScenes] = useState<Scene[]>([]);
@@ -149,6 +153,7 @@ export default function App() {
     () => initialDefaultsRef.current.editorPrefs
   );
   const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
+  const [aiDirectorOpen, setAiDirectorOpen] = useState(false);
   const [bufferSyncVersion, setBufferSyncVersion] = useState(0);
   const [activeTab, setActiveTab] = useState<InspectorTab>(
     () => initialDefaultsRef.current.editorPrefs.activeTab ?? 'scene'
@@ -172,6 +177,7 @@ export default function App() {
   const lastFramePerfRef = useRef<number>(0);
   const exportAbortRef = useRef<AbortController | null>(null);
   const isStorageHydratedRef = useRef<boolean>(false);
+  const hasPersistedActiveProjectRef = useRef<boolean>(false);
   const projectCreatedAtRef = useRef<number>(Date.now());
   const saveTimerRef = useRef<number | null>(null);
 
@@ -206,9 +212,17 @@ export default function App() {
     [mediaItems, settings.masterAudioId]
   );
 
+  const bgMusicItem = useMemo(
+    () => mediaItems.find((m) => m.id === settings.bgMusicMediaId && m.kind === 'audio'),
+    [mediaItems, settings.bgMusicMediaId]
+  );
+
   const hasAnyAudio = useMemo(() => {
     if (speechClips.some((c) => !c.muted && c.volume > 0)) return true;
     if (masterAudioItem) return true;
+    if (bgMusicItem && !settings.bgMusicMuted && (settings.bgMusicVolume ?? 0.35) > 0.001) {
+      return true;
+    }
     return scenes.some((s) => {
       if (s.type !== 'media') return false;
       const playbackMap = getActiveMediaPlaybackMap(s);
@@ -218,7 +232,15 @@ export default function App() {
       }
       return false;
     });
-  }, [speechClips, masterAudioItem, scenes, mediaItems]);
+  }, [
+    speechClips,
+    masterAudioItem,
+    bgMusicItem,
+    settings.bgMusicMuted,
+    settings.bgMusicVolume,
+    scenes,
+    mediaItems,
+  ]);
 
   const latestRef = useRef({
     activeProjectId,
@@ -338,13 +360,13 @@ export default function App() {
     });
   }, []);
 
-  // Redraw whenever visual state changes while paused (or on format/font/subtitle update)
+  // Redraw whenever visual state changes while paused or entering editor view
   useEffect(() => {
-    if (!isPlaying) {
+    if (appView === 'editor' && !isPlaying) {
       syncVideosForTime(playTimeRef.current, false);
       drawAtTime(playTimeRef.current, false);
     }
-  }, [scenes, settings, subtitles, subtitleStyle, mediaVersion, isPlaying, drawAtTime, syncVideosForTime]);
+  }, [appView, scenes, settings, subtitles, subtitleStyle, mediaVersion, isPlaying, drawAtTime, syncVideosForTime]);
 
   // Redraw once Google Fonts finish loading so Turkish display type is crisp immediately
   useEffect(() => {
@@ -376,12 +398,16 @@ export default function App() {
     }
   }, [masterAudioItem]);
 
-  // Pre-decode AudioBuffers for any saved speech clips on reload/project switch
+  // Pre-decode AudioBuffers for any saved speech clips and background music on reload/project switch
   useEffect(() => {
-    if (speechClips.length === 0 || mediaItems.length === 0) return;
+    if (mediaItems.length === 0) return;
+    if (speechClips.length === 0 && !settings.bgMusicMediaId) return;
     let cancelled = false;
-    const needed = Array.from(new Set(speechClips.map((c) => c.mediaId)));
-    for (const mid of needed) {
+    const neededIds = new Set<string>(speechClips.map((c) => c.mediaId));
+    if (settings.bgMusicMediaId) {
+      neededIds.add(settings.bgMusicMediaId);
+    }
+    for (const mid of neededIds) {
       if (getCachedAudioBuffer(mid)) continue;
       const item = mediaItems.find((m) => m.id === mid);
       if (!item) continue;
@@ -394,12 +420,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [speechClips, mediaItems]);
+  }, [speechClips, settings.bgMusicMediaId, mediaItems]);
 
-  // Live playback rAF loop (supports multi-clip speech scheduling + legacy master audio)
+  // Live playback rAF loop (supports multi-clip speech scheduling, background music + legacy master audio)
   useEffect(() => {
     if (!isPlaying) {
       audioEngine.stopSpeechClips();
+      audioEngine.stopBackgroundMusic();
       if (masterAudioRef.current && !masterAudioRef.current.paused) {
         masterAudioRef.current.pause();
       }
@@ -437,6 +464,23 @@ export default function App() {
         }
         audioEl.play().catch(() => {});
       }
+
+      const st = latestRef.current.settings;
+      const bgItem = st.bgMusicMediaId
+        ? latestRef.current.mediaItems.find((m) => m.id === st.bgMusicMediaId && m.kind === 'audio')
+        : undefined;
+      const bgBuf = bgItem ? (getCachedAudioBuffer(bgItem.id) ?? null) : null;
+      audioEngine.scheduleBackgroundMusic({
+        buffer: bgBuf,
+        timelineTimeSec: playTimeRef.current,
+        totalDurationSec: latestRef.current.totalDuration,
+        volume: st.bgMusicVolume ?? 0.35,
+        muted: Boolean(st.bgMusicMuted),
+        loop: st.bgMusicLoop !== false,
+        autoDuck: st.bgMusicAutoDuck !== false,
+        fadeInOut: st.bgMusicFadeInOut !== false,
+        speechClips: activeClips,
+      });
     };
     startAudio();
 
@@ -468,22 +512,29 @@ export default function App() {
     return () => {
       cancelAnimationFrame(rafId);
       audioEngine.stopSpeechClips();
+      audioEngine.stopBackgroundMusic();
     };
   }, [
     isPlaying,
     masterAudioItem,
+    bgMusicItem,
     speechClips,
     bufferSyncVersion,
     settings.masterAudioVolume,
     settings.masterAudioMuted,
+    settings.bgMusicVolume,
+    settings.bgMusicMuted,
+    settings.bgMusicLoop,
+    settings.bgMusicAutoDuck,
+    settings.bgMusicFadeInOut,
     drawAtTime,
     syncVideosForTime,
   ]);
 
-  // Spacebar shortcut for play/pause (disabled while full-screen lyrics editor handles Space/Tap-Sync)
+  // Spacebar shortcut for play/pause (disabled on HomeScreen, full-screen lyrics editor, or AI director modal)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (lyricsEditorOpen) return;
+      if (appView !== 'editor' || lyricsEditorOpen || aiDirectorOpen) return;
       if (e.code !== 'Space') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
@@ -499,7 +550,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exportState.status, lyricsEditorOpen]);
+  }, [appView, exportState.status, lyricsEditorOpen, aiDirectorOpen]);
 
   // Clean up object URLs on unmount
   useEffect(() => {
@@ -534,10 +585,30 @@ export default function App() {
         }
       }
 
+      if (isPlayingRef.current) {
+        const st = latestRef.current.settings;
+        const bgBuf = bgMusicItem ? (getCachedAudioBuffer(bgMusicItem.id) ?? null) : null;
+        if (bgBuf) {
+          audioEngine.scheduleBackgroundMusic({
+            buffer: bgBuf,
+            timelineTimeSec: clamped,
+            totalDurationSec: latestRef.current.totalDuration,
+            volume: st.bgMusicVolume ?? 0.35,
+            muted: Boolean(st.bgMusicMuted),
+            loop: st.bgMusicLoop !== false,
+            autoDuck: st.bgMusicAutoDuck !== false,
+            fadeInOut: st.bgMusicFadeInOut !== false,
+            speechClips: activeClips,
+          });
+        } else {
+          audioEngine.stopBackgroundMusic();
+        }
+      }
+
       syncVideosForTime(clamped, isPlayingRef.current);
       drawAtTime(clamped, isPlayingRef.current);
     },
-    [totalDuration, masterAudioItem, syncVideosForTime, drawAtTime]
+    [totalDuration, masterAudioItem, bgMusicItem, syncVideosForTime, drawAtTime]
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -940,8 +1011,9 @@ export default function App() {
       // 2. Restore exported videos list
       setExportedVideos(storedExports);
 
-      // 3. Restore projects or seed first project
+      // 3. Restore saved projects cleanly (do not create phantom empty project on cold start)
       if (storedProjects.length > 0) {
+        hasPersistedActiveProjectRef.current = true;
         setSavedProjects(storedProjects);
         const chosen =
           (savedActiveId && storedProjects.find((p) => p.id === savedActiveId)) ||
@@ -970,28 +1042,8 @@ export default function App() {
         setCurrentTime(initialSeek);
         persistActiveProjectId(chosen.id);
       } else {
-        const firstId = latestRef.current.activeProjectId;
-        const firstRecord: SavedProjectRecord = {
-          id: firstId,
-          name: 'Projem 1',
-          scenes: latestRef.current.scenes,
-          settings: normalizeProjectSettings(latestRef.current.settings),
-          subtitles: latestRef.current.subtitles,
-          subtitleStyle: normalizeSubtitleStyle(latestRef.current.subtitleStyle),
-          speechClips: latestRef.current.speechClips,
-          selectedSceneId: latestRef.current.selectedSceneId,
-          editorPrefs: normalizeEditorPrefs(latestRef.current.editorPrefs),
-          createdAt: projectCreatedAtRef.current,
-          updatedAt: Date.now(),
-        };
-        await saveProjectRecord(firstRecord);
-        await persistActiveProjectId(firstId);
-        if (active) setSavedProjects([firstRecord]);
-      }
-
-      if (active) {
-        setMyVideosInitialTab('projects');
-        setMyVideosOpen(true);
+        hasPersistedActiveProjectRef.current = false;
+        setSavedProjects([]);
       }
 
       isStorageHydratedRef.current = true;
@@ -1005,12 +1057,12 @@ export default function App() {
 
   // Remember user's preferred defaults whenever settings, subtitle style, or editor preferences change
   useEffect(() => {
-    if (!isStorageHydratedRef.current) return;
+    if (!isStorageHydratedRef.current || !hasPersistedActiveProjectRef.current) return;
     saveRememberedDefaults(settings, subtitleStyle, editorPrefs);
   }, [settings, subtitleStyle, editorPrefs]);
 
   const flushCurrentProjectSave = useCallback(async () => {
-    if (!isStorageHydratedRef.current) return;
+    if (!isStorageHydratedRef.current || !hasPersistedActiveProjectRef.current) return;
     const snap = latestRef.current;
     const record: SavedProjectRecord = {
       id: snap.activeProjectId,
@@ -1034,7 +1086,7 @@ export default function App() {
 
   // Auto-save active project swiftly whenever scenes, settings, subtitles, speech clips, prefs, or name changes
   useEffect(() => {
-    if (!isStorageHydratedRef.current) return;
+    if (!isStorageHydratedRef.current || !hasPersistedActiveProjectRef.current) return;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1175,9 +1227,14 @@ export default function App() {
     clearCachedAudioBuffer(mediaId);
     deleteMediaRecord(mediaId);
 
-    setSettings((prev) =>
-      prev.masterAudioId === mediaId ? { ...prev, masterAudioId: undefined } : prev
-    );
+    setSettings((prev) => {
+      if (prev.masterAudioId !== mediaId && prev.bgMusicMediaId !== mediaId) return prev;
+      return {
+        ...prev,
+        ...(prev.masterAudioId === mediaId ? { masterAudioId: undefined } : {}),
+        ...(prev.bgMusicMediaId === mediaId ? { bgMusicMediaId: undefined } : {}),
+      };
+    });
     setSpeechClips((prev) => prev.filter((c) => c.mediaId !== mediaId));
     setScenes((prev) =>
       prev.map((s) =>
@@ -1408,7 +1465,11 @@ export default function App() {
     async (projectId: string) => {
       await flushCurrentProjectSave();
       const target = savedProjects.find((p) => p.id === projectId);
-      if (target) applyProjectToWorkspace(target);
+      if (target) {
+        hasPersistedActiveProjectRef.current = true;
+        applyProjectToWorkspace(target);
+        setAppView('editor');
+      }
     },
     [flushCurrentProjectSave, savedProjects, applyProjectToWorkspace]
   );
@@ -1430,9 +1491,11 @@ export default function App() {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
+    hasPersistedActiveProjectRef.current = true;
     await saveProjectRecord(newProj);
     setSavedProjects((prev) => [newProj, ...prev]);
     applyProjectToWorkspace(newProj);
+    setAppView('editor');
   }, [flushCurrentProjectSave, savedProjects.length, applyProjectToWorkspace]);
 
   const handleDuplicateSavedProject = useCallback(
@@ -1477,22 +1540,25 @@ export default function App() {
 
       if (remaining.length === 0) {
         const defaults = loadRememberedDefaults();
-        const fallback: SavedProjectRecord = {
-          id: createId('proj'),
-          name: 'Projem 1',
-          scenes: [],
-          settings: defaults.settings,
-          subtitles: [],
-          subtitleStyle: defaults.subtitleStyle,
-          speechClips: [],
-          selectedSceneId: '',
-          editorPrefs: defaults.editorPrefs,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        await saveProjectRecord(fallback);
-        setSavedProjects([fallback]);
-        applyProjectToWorkspace(fallback);
+        hasPersistedActiveProjectRef.current = false;
+        setSavedProjects([]);
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+        audioEngine.stopSpeechClips();
+        audioEngine.stopBackgroundMusic();
+        setActiveProjectId(createId('proj'));
+        setProjectName('Projem 1');
+        setScenes([]);
+        setSettings(defaults.settings);
+        setSubtitles([]);
+        setSubtitleStyle(defaults.subtitleStyle);
+        setSpeechClips([]);
+        setEditorPrefs(defaults.editorPrefs);
+        setSelectedSceneId('');
+        playTimeRef.current = 0;
+        setCurrentTime(0);
+        setMyVideosOpen(false);
+        setAppView('home');
       } else {
         setSavedProjects(remaining);
         if (projectId === activeProjectId) {
@@ -1502,6 +1568,18 @@ export default function App() {
     },
     [savedProjects, activeProjectId, applyProjectToWorkspace]
   );
+
+  const handleGoHome = useCallback(async () => {
+    setIsPlaying(false);
+    isPlayingRef.current = false;
+    audioEngine.stopSpeechClips();
+    audioEngine.stopBackgroundMusic();
+    if (masterAudioRef.current && !masterAudioRef.current.paused) {
+      masterAudioRef.current.pause();
+    }
+    await flushCurrentProjectSave();
+    setAppView('home');
+  }, [flushCurrentProjectSave]);
 
   const handleShareOrDownloadExport = useCallback(async (meta: ExportedVideoMeta) => {
     const rec = await loadExportedVideoRecord(meta.id);
@@ -1660,28 +1738,133 @@ export default function App() {
     });
   }, []);
 
+  const handleApplyAIDirectorPlan = useCallback(
+    async (plan: DirectorPlanResult, options: { applyPalette: boolean }) => {
+      await flushCurrentProjectSave();
+      setIsPlaying(false);
+      isPlayingRef.current = false;
+
+      const defaults = loadRememberedDefaults();
+      const baseSettings = normalizeProjectSettings(latestRef.current.settings);
+      const clippedMediaIds = new Set(plan.speechClips.map((c) => c.mediaId));
+      const matchedPalette =
+        options.applyPalette && plan.recommendedPaletteId
+          ? THEME_PALETTES.find((p) => p.id === plan.recommendedPaletteId)
+          : undefined;
+
+      const nextSettings = normalizeProjectSettings({
+        ...baseSettings,
+        format: plan.format,
+        ...(baseSettings.masterAudioId && clippedMediaIds.has(baseSettings.masterAudioId)
+          ? { masterAudioId: undefined }
+          : {}),
+        ...(plan.recommendedBgMotion ? { backgroundMotion: plan.recommendedBgMotion } : {}),
+        ...(plan.recommendedShowWaveform !== undefined
+          ? { showWaveform: plan.recommendedShowWaveform }
+          : {}),
+        ...(matchedPalette ? { palette: matchedPalette } : {}),
+        ...(plan.bgMusicMediaId
+          ? {
+              bgMusicMediaId: plan.bgMusicMediaId,
+              bgMusicMuted: false,
+              bgMusicVolume: plan.recommendedBgMusicVolume ?? 0.35,
+              bgMusicLoop: true,
+              bgMusicAutoDuck: plan.recommendedBgMusicAutoDuck ?? true,
+              bgMusicFadeInOut: true,
+            }
+          : { bgMusicMediaId: undefined }),
+      });
+
+      const currentSubStyle = latestRef.current.subtitleStyle ?? defaults.subtitleStyle;
+      const nextSubStyle = normalizeSubtitleStyle({
+        ...currentSubStyle,
+        ...(plan.recommendedSubtitleStyle ?? {}),
+        enabled:
+          plan.subtitles.length > 0 || plan.speechClips.length > 0
+            ? true
+            : currentSubStyle.enabled,
+      });
+
+      const rawTitle =
+        plan.scenes.find((s) => s.title.trim())?.title.trim() || plan.summary?.trim() || '';
+      const cleanTitle = rawTitle.replace(/\s+/g, ' ').trim();
+      const projectTitle = cleanTitle
+        ? cleanTitle.length > 36
+          ? `${cleanTitle.slice(0, 34).trim()}…`
+          : cleanTitle
+        : `AI Kurgu ${savedProjects.length + 1}`;
+
+      const now = Date.now();
+      const nextPrefs = normalizeEditorPrefs({
+        ...latestRef.current.editorPrefs,
+        activeTab: 'scene',
+        mobileTab: 'timeline',
+      });
+
+      const newProj: SavedProjectRecord = {
+        id: createId('proj'),
+        name: projectTitle,
+        scenes: plan.scenes,
+        settings: nextSettings,
+        subtitles: plan.subtitles,
+        subtitleStyle: nextSubStyle,
+        speechClips: plan.speechClips,
+        selectedSceneId: plan.scenes[0]?.id ?? '',
+        editorPrefs: nextPrefs,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      hasPersistedActiveProjectRef.current = true;
+      await saveProjectRecord(newProj);
+      await persistActiveProjectId(newProj.id);
+      setSavedProjects((prev) => [newProj, ...prev.filter((p) => p.id !== newProj.id)]);
+      applyProjectToWorkspace(newProj);
+      setBufferSyncVersion((v) => v + 1);
+      setActiveTab('scene');
+      setMobileTab('timeline');
+      setAppView('editor');
+    },
+    [flushCurrentProjectSave, savedProjects.length, applyProjectToWorkspace]
+  );
+
   const hasScenes = scenes.length > 0;
 
   return (
-    <div className="h-[100dvh] lg:h-screen overflow-hidden flex flex-col bg-[#0B0D12] text-[#F4F6FA]">
-      {/* Hidden persistent audio element for master voiceover/music */}
-      <audio ref={masterAudioRef} preload="auto" className="hidden" />
+    <>
+      {appView === 'home' ? (
+        <HomeScreen
+          projects={savedProjects}
+          hasUpdateBadge={hasUpdateBadge}
+          onCreateNewVideo={handleCreateNewProject}
+          onOpenAIDirector={() => setAiDirectorOpen(true)}
+          onOpenProject={handleSelectSavedProject}
+          onRenameProject={handleRenameSavedProject}
+          onDeleteProject={handleDeleteSavedProject}
+          onCheckUpdates={handleManualCheckUpdates}
+        />
+      ) : (
+        <div className="h-[100dvh] lg:h-screen overflow-hidden flex flex-col bg-[#0B0D12] text-[#F4F6FA]">
+          {/* Hidden persistent audio element for master voiceover/music */}
+          <audio ref={masterAudioRef} preload="auto" className="hidden" />
 
-      <Header
-        format={settings.format}
-        onFormatChange={(format) => setSettings((prev) => ({ ...prev, format }))}
-        onExport={handleStartExport}
-        isExporting={exportState.status === 'recording'}
-        canExport={hasScenes && totalDuration > 0}
-        onCheckUpdates={handleManualCheckUpdates}
-        hasUpdateBadge={hasUpdateBadge}
-        onOpenMyVideos={() => {
-          setMyVideosInitialTab('auto');
-          setMyVideosOpen(true);
-        }}
-        savedVideoCount={exportedVideos.length}
-        onBrandClick={() => handleHeaderTabChange('scene')}
-      />
+          <Header
+            format={settings.format}
+            onFormatChange={(format) => setSettings((prev) => ({ ...prev, format }))}
+            onExport={handleStartExport}
+            isExporting={exportState.status === 'recording'}
+            canExport={hasScenes && totalDuration > 0}
+            onCheckUpdates={handleManualCheckUpdates}
+            hasUpdateBadge={hasUpdateBadge}
+            onOpenMyVideos={() => {
+              setMyVideosInitialTab('auto');
+              setMyVideosOpen(true);
+            }}
+            onOpenAIDirector={() => setAiDirectorOpen(true)}
+            savedVideoCount={exportedVideos.length}
+            onBrandClick={() => handleHeaderTabChange('scene')}
+            onGoHome={handleGoHome}
+          />
 
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* Main Stage (+ Desktop/Tablet Timeline below preview) */}
@@ -1972,17 +2155,6 @@ export default function App() {
         onDeleteExportedVideo={handleDeleteExportedVideo}
       />
 
-      <UpdateModal
-        state={updateModalState}
-        onClose={() => setUpdateModalState({ status: 'closed' })}
-        onStartUpdate={handleStartUpdate}
-        onOpenPermissionSettings={() => {
-          openInstallPermissionSettings().catch(() => {});
-        }}
-        onRetryInstallAfterPermission={handleRetryInstallAfterPermission}
-        onRetryCheck={handleManualCheckUpdates}
-      />
-
       <LyricsSubtitleEditorModal
         open={lyricsEditorOpen}
         onClose={() => setLyricsEditorOpen(false)}
@@ -2001,12 +2173,37 @@ export default function App() {
         onSubtitlesChange={setSubtitles}
         onSubtitleStyleChange={setSubtitleStyle}
         onSpeechClipsChange={setSpeechClips}
+        onSettingsChange={setSettings}
         onUploadAudioFiles={handleUploadAudioFilesAsync}
         onExtendLastSceneTo={handleExtendLastSceneTo}
         onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
         initialEditorPrefs={editorPrefs}
         onEditorPrefsChange={handleEditorPrefsPatch}
       />
-    </div>
+        </div>
+      )}
+
+      <UpdateModal
+        state={updateModalState}
+        onClose={() => setUpdateModalState({ status: 'closed' })}
+        onStartUpdate={handleStartUpdate}
+        onOpenPermissionSettings={() => {
+          openInstallPermissionSettings().catch(() => {});
+        }}
+        onRetryInstallAfterPermission={handleRetryInstallAfterPermission}
+        onRetryCheck={handleManualCheckUpdates}
+      />
+
+      <AIDirectorModal
+        open={aiDirectorOpen}
+        onClose={() => setAiDirectorOpen(false)}
+        mediaItems={mediaItems}
+        currentFormat={settings.format}
+        onUploadFiles={handleUploadFiles}
+        onDeleteMedia={handleDeleteMedia}
+        onApplyPlan={handleApplyAIDirectorPlan}
+        onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
+      />
+    </>
   );
 }

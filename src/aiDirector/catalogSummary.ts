@@ -1,0 +1,191 @@
+import {
+  ALL_TRANSITIONS,
+  BACKGROUND_MOTION_LABELS,
+  DIRECTIONAL_TRANSITIONS,
+  MOTION_STYLE_LABELS,
+  TEXT_ANIMATION_LABELS,
+  TRANSITION_CATEGORY_LABELS,
+  TRANSITION_CATEGORY_MAP,
+  TRANSITION_DIRECTION_LABELS,
+  TRANSITION_LABELS_FULL,
+} from '../engine/animations';
+import { THEME_PALETTES } from '../presets';
+import { CARDS_MULTI_FIELD_SCHEMAS } from '../scenes/cardsTemplateFields';
+import { LIST_MULTI_FIELD_SCHEMAS } from '../scenes/listTemplateFields';
+import { getMediaSlotCount, getMediaSlotShortTag } from '../scenes/mediaSlots';
+import { MEDIA_MULTI_FIELD_SCHEMAS } from '../scenes/mediaTemplateFields';
+import { STAT_MULTI_FIELD_SCHEMAS } from '../scenes/statTemplateFields';
+import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
+import { TITLE_MULTI_FIELD_SCHEMAS } from '../scenes/titleTemplateFields';
+import { SUBTITLE_PRESET_OPTIONS } from '../subtitles/types';
+import { SceneType, TransitionType } from '../types';
+
+export interface FieldSchemaEntry {
+  key: string;
+  label: string;
+}
+
+/**
+ * Returns the exact multi-field schema definitions for a template, or null for classic templates.
+ */
+export function getTemplateMultiFieldSchema(
+  type: SceneType,
+  templateId: number
+): FieldSchemaEntry[] | null {
+  switch (type) {
+    case 'title':
+      return TITLE_MULTI_FIELD_SCHEMAS[templateId] ?? null;
+    case 'media':
+      return MEDIA_MULTI_FIELD_SCHEMAS[templateId] ?? null;
+    case 'cards':
+      return CARDS_MULTI_FIELD_SCHEMAS[templateId] ?? null;
+    case 'list':
+      return LIST_MULTI_FIELD_SCHEMAS[templateId] ?? null;
+    case 'stat':
+      return STAT_MULTI_FIELD_SCHEMAS[templateId] ?? null;
+    case 'cta':
+      return null;
+  }
+}
+
+export function getTotalCatalogTemplateCount(): number {
+  return (Object.keys(TEMPLATE_CATALOG) as SceneType[]).reduce(
+    (sum, type) => sum + TEMPLATE_CATALOG[type].length,
+    0
+  );
+}
+
+function buildCategorizedTransitionsLine(): string {
+  const grouped: Record<string, string[]> = {};
+  for (const t of ALL_TRANSITIONS) {
+    const cat = TRANSITION_CATEGORY_MAP[t as TransitionType] || 'classic';
+    if (!grouped[cat]) grouped[cat] = [];
+    grouped[cat].push(`${t} (${TRANSITION_LABELS_FULL[t]})`);
+  }
+  return (Object.keys(grouped) as Array<keyof typeof TRANSITION_CATEGORY_LABELS>)
+    .map((cat) => `- ${TRANSITION_CATEGORY_LABELS[cat]}: ${grouped[cat].join(', ')}`)
+    .join('\n');
+}
+
+/**
+ * Generates a compact, exact, live catalog reference covering ALL 240 templates,
+ * their real media slot counts, their exact extraFields keys, categorized transitions,
+ * transition durations, directions, motion styles, text animations, background motions,
+ * waveform/music options, subtitle presets, and palettes.
+ */
+export function buildLiveCatalogPromptBlock(): string {
+  const lines: string[] = [];
+
+  lines.push('=== WERO STUDIO CANLI ŞABLON KATALOĞU ===');
+  lines.push(`Toplam şablon: ${getTotalCatalogTemplateCount()} (6 kategori). YALNIZCA bu ID ve alan adlarını kullan.`);
+  lines.push('');
+
+  const typeHeaders: Record<SceneType, string> = {
+    title: 'KATEGORİ "title" (Başlık / Açılış) — klasik (1-20): kicker,title,subtitle | çoklu alanlı (21-40): extraFields',
+    media: 'KATEGORİ "media" (Kendi Medya Sahnesi) — mediaSlots ile yüklenen görsel/video atanır (layout: framed|fullscreen, fit: contain|cover, showCaption: true|false; ASLA filtre yok!)',
+    cards: 'KATEGORİ "cards" (Kartlar / Vurgu) — klasik (1-20): cards[{label,title,description}] | çoklu alanlı (21-40): extraFields',
+    list: 'KATEGORİ "list" (Madde / Sıralama / Liste) — klasik (1-20): style(numbered|check|comparison),items[{title,value}] | çoklu alanlı (21-40): extraFields',
+    stat: 'KATEGORİ "stat" (İstatistik / Sayaç) — klasik (1-20): value,prefix,suffix,decimals,barProgress,showBar,unitLabel | çoklu alanlı (21-40): extraFields',
+    cta: 'KATEGORİ "cta" (Kapanış / Çağrı) — alanlar: title,subtitle,channelName,handle,buttonText',
+  };
+
+  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {
+    lines.push(typeHeaders[type]);
+    for (const meta of TEMPLATE_CATALOG[type]) {
+      const parts: string[] = [`#${meta.id} ${meta.name} (${meta.shortDesc})`];
+      if (type === 'media') {
+        const slotCount = getMediaSlotCount(meta.id);
+        const slotTags: string[] = [];
+        for (let i = 0; i < slotCount; i++) {
+          slotTags.push(getMediaSlotShortTag(meta.id, i));
+        }
+        parts.push(`[medya:${slotCount} (${slotTags.join(', ')})]`);
+      }
+      const schema = getTemplateMultiFieldSchema(type, meta.id);
+      if (schema && schema.length > 0) {
+        parts.push(`[alanlar:${schema.map((f) => f.key).join(',')}]`);
+      }
+      lines.push(`- ${parts.join(' ')}`);
+    }
+    lines.push('');
+  }
+
+  lines.push('=== GEÇİŞ EFEKTLERİ (transition) VE SÜRESİ (transitionDuration: 0.25-1.2 sn) ===');
+  lines.push(buildCategorizedTransitionsLine());
+  lines.push('');
+  lines.push('YÖN DESTEKLEYEN GEÇİŞLER (transitionDirection):');
+  lines.push(
+    `Geçişler: ${Array.from(DIRECTIONAL_TRANSITIONS).join(', ')} | Yönler: ${Object.keys(TRANSITION_DIRECTION_LABELS).join(', ')}`
+  );
+  lines.push('');
+  lines.push(`HAREKET TARZLARI (motionStyle): ${Object.keys(MOTION_STYLE_LABELS).join(', ')}`);
+  lines.push(`METİN ANİMASYONLARI (textAnimation): ${Object.keys(TEXT_ANIMATION_LABELS).join(', ')}`);
+  lines.push(`ARKA PLAN HAREKETİ (recommendedBgMotion): ${Object.keys(BACKGROUND_MOTION_LABELS).join(', ')}`);
+  lines.push(
+    `RENK PALETLERİ (recommendedPaletteId): ${THEME_PALETTES.map((p) => `${p.id} (${p.name})`).join(', ')}`
+  );
+  lines.push(
+    `ALTYAZI STİLLERİ (recommendedSubtitlePreset): ${SUBTITLE_PRESET_OPTIONS.map((p) => `${p.id} (${p.name}: ${p.hint})`).join(', ')}`
+  );
+  lines.push(
+    'DİĞER PROJE AYARLARI: recommendedShowWaveform (true|false), recommendedBgMusicVolume (0.15-0.65), recommendedBgMusicAutoDuck (true|false), recommendedSubtitlePosition (bottom|top|center), recommendedSubtitleWordsPerLine (2-6), recommendedSubtitleFontSize (38-64)'
+  );
+
+  return lines.join('\n');
+}
+
+/**
+ * Lighter catalog block for smaller/rate-limited fallback models (like Groq Llama 70B)
+ * while still listing ALL real templates, media slot counts, and exact multi-field keys.
+ */
+export function buildCompactCatalogPromptBlock(): string {
+  const lines: string[] = [];
+  lines.push(`ŞABLONLAR (toplam ${getTotalCatalogTemplateCount()}):`);
+  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {
+    const entries = TEMPLATE_CATALOG[type].map((meta) => {
+      const schema = getTemplateMultiFieldSchema(type, meta.id);
+      const mediaTag = type === 'media' ? `|m${getMediaSlotCount(meta.id)}` : '';
+      const keysTag = schema && schema.length > 0 ? `|f:${schema.map((f) => f.key).join('/')}` : '';
+      return `${meta.id}:${meta.name}${mediaTag}${keysTag}`;
+    });
+    lines.push(`${type}: ${entries.join('; ')}`);
+  }
+  lines.push(`transition (duration 0.25-1.2s): ${ALL_TRANSITIONS.join(',')}`);
+  lines.push(`transitionDirection (${Array.from(DIRECTIONAL_TRANSITIONS).join(',')}): left,right,up,down`);
+  lines.push(`motionStyle: ${Object.keys(MOTION_STYLE_LABELS).join(',')}`);
+  lines.push(`textAnimation: ${Object.keys(TEXT_ANIMATION_LABELS).join(',')}`);
+  lines.push(`recommendedBgMotion: ${Object.keys(BACKGROUND_MOTION_LABELS).join(',')}`);
+  lines.push(`recommendedPaletteId: ${THEME_PALETTES.map((p) => p.id).join(',')}`);
+  lines.push(`recommendedSubtitlePreset: ${SUBTITLE_PRESET_OPTIONS.map((p) => p.id).join(',')}`);
+  lines.push('options: recommendedShowWaveform(bool), recommendedBgMusicVolume(0.15-0.65), recommendedBgMusicAutoDuck(bool), recommendedSubtitlePosition(bottom|top|center), recommendedSubtitleWordsPerLine(2-6), recommendedSubtitleFontSize(38-64)');
+  return lines.join('\n');
+}
+
+/**
+ * Ultra-lightweight catalog summary (~5k chars) covering ALL 240 templates ID:Name
+ * for Groq free-tier TPM constraints without hiding 75% of the catalog.
+ */
+export function buildUltraCompactCatalogPromptBlock(): string {
+  const lines: string[] = [];
+  lines.push(`TÜM ŞABLONLAR (${getTotalCatalogTemplateCount()}):`);
+  lines.push(
+    'NOT: 1-20 arası şablonlar standart alanları (kicker/title/subtitle, cards[], items[], value/unitLabel, mediaSlots[]) kullanır. 21-40 şablonlarını yalnızca tüm extraFields anahtarlarını biliyorsan seç; aksi halde 1-20 şablonlarını tercih et.'
+  );
+  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {
+    const entries = TEMPLATE_CATALOG[type].map((meta) => {
+      const mTag = type === 'media' && getMediaSlotCount(meta.id) > 1 ? `(m${getMediaSlotCount(meta.id)})` : '';
+      return `${meta.id}:${meta.name}${mTag}`;
+    });
+    lines.push(`${type}: ${entries.join(', ')}`);
+  }
+  lines.push(`transition: ${ALL_TRANSITIONS.join(',')}`);
+  lines.push(`transitionDirection (${Array.from(DIRECTIONAL_TRANSITIONS).join(',')}): left,right,up,down`);
+  lines.push(`motionStyle: ${Object.keys(MOTION_STYLE_LABELS).join(',')}`);
+  lines.push(`textAnimation: ${Object.keys(TEXT_ANIMATION_LABELS).join(',')}`);
+  lines.push(`recommendedBgMotion: ${Object.keys(BACKGROUND_MOTION_LABELS).join(',')}`);
+  lines.push(`recommendedPaletteId: ${THEME_PALETTES.map((p) => p.id).join(',')}`);
+  lines.push(`recommendedSubtitlePreset: ${SUBTITLE_PRESET_OPTIONS.map((p) => p.id).join(',')}`);
+  return lines.join('\n');
+}
+
+

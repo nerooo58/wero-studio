@@ -16,6 +16,7 @@ import {
   KeyRound,
   Loader2,
   Minus,
+  Music,
   Pause,
   Play,
   Plus,
@@ -89,6 +90,7 @@ interface LyricsSubtitleEditorModalProps {
   onSubtitlesChange: (next: SubtitleSegment[]) => void;
   onSubtitleStyleChange: (next: SubtitleStyle) => void;
   onSpeechClipsChange: (next: SpeechClip[]) => void;
+  onSettingsChange: (next: ProjectSettings) => void;
   onUploadAudioFiles: (files: FileList) => Promise<MediaItem[]>;
   onExtendLastSceneTo: (targetDurationSec: number) => void;
   onNotifyBuffersReady?: () => void;
@@ -172,6 +174,7 @@ export function LyricsSubtitleEditorModal({
   onSubtitlesChange,
   onSubtitleStyleChange,
   onSpeechClipsChange,
+  onSettingsChange,
   onUploadAudioFiles,
   onExtendLastSceneTo,
   onNotifyBuffersReady,
@@ -180,6 +183,7 @@ export function LyricsSubtitleEditorModal({
 }: LyricsSubtitleEditorModalProps) {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const bgMusicInputRef = useRef<HTMLInputElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [selectedClipId, setSelectedClipId] = useState<string>('');
@@ -189,6 +193,7 @@ export function LyricsSubtitleEditorModal({
   );
   const [wordFilter, setWordFilter] = useState<'selected' | 'all'>('all');
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [showBgMusicPicker, setShowBgMusicPicker] = useState(false);
 
   // Waveform peak cache keyed by clip signature
   const [bufferVersion, setBufferVersion] = useState(0);
@@ -240,9 +245,19 @@ export function LyricsSubtitleEditorModal({
     [mediaItems]
   );
 
+  const musicOnlyItems = useMemo(
+    () => mediaItems.filter((m) => m.kind === 'audio'),
+    [mediaItems]
+  );
+
   const masterAudioItem = useMemo(
     () => mediaItems.find((m) => m.id === settings.masterAudioId && m.kind === 'audio'),
     [mediaItems, settings.masterAudioId]
+  );
+
+  const bgMusicItem = useMemo(
+    () => mediaItems.find((m) => m.id === settings.bgMusicMediaId),
+    [mediaItems, settings.bgMusicMediaId]
   );
 
   const selectedClip = useMemo(() => {
@@ -342,11 +357,13 @@ export function LyricsSubtitleEditorModal({
     }
   }, [speechClips, selectedClipId]);
 
-  // Decode audio buffers for all clips in the editor so real waveforms & playback work instantly
+  // Decode audio buffers for all clips and background music so waveforms & playback work instantly
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    const needed = Array.from(new Set(speechClips.map((c) => c.mediaId)));
+    const idSet = new Set(speechClips.map((c) => c.mediaId));
+    if (settings.bgMusicMediaId) idSet.add(settings.bgMusicMediaId);
+    const needed = Array.from(idSet);
 
     for (const mediaId of needed) {
       if (getCachedAudioBuffer(mediaId)) continue;
@@ -378,7 +395,7 @@ export function LyricsSubtitleEditorModal({
     return () => {
       cancelled = true;
     };
-  }, [open, speechClips, mediaItems, onNotifyBuffersReady]);
+  }, [open, speechClips, settings.bgMusicMediaId, mediaItems, onNotifyBuffersReady]);
 
   // Paint mirror preview canvas live so active karaoke word glows & scales in real time
   useEffect(() => {
@@ -388,8 +405,11 @@ export function LyricsSubtitleEditorModal({
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
+    const hasBgMusic = Boolean(
+      bgMusicItem && !settings.bgMusicMuted && (settings.bgMusicVolume ?? 0.35) > 0.001
+    );
     const hasAudioSource =
-      Boolean(masterAudioItem) || speechClips.some((c) => !c.muted && c.volume > 0);
+      Boolean(masterAudioItem) || hasBgMusic || speechClips.some((c) => !c.muted && c.volume > 0);
 
     renderFrame({
       ctx,
@@ -550,6 +570,66 @@ export function LyricsSubtitleEditorModal({
       setFeedback({ kind: 'error', text: 'Ses dosyası yüklenirken hata oluştu.' });
     }
     e.target.value = '';
+  };
+
+  const handleUploadBgMusic = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setFeedback(null);
+    try {
+      const added = await onUploadAudioFiles(files);
+      const track = added.find((m) => m.kind === 'audio' || m.kind === 'video');
+      if (track) {
+        try {
+          await decodeMediaToAudioBuffer(track.id, track.url);
+          setBufferVersion((v) => v + 1);
+          onNotifyBuffersReady?.();
+        } catch {
+          // Playback & export fallback gracefully if format requires probing
+        }
+        onSettingsChange({
+          ...settings,
+          bgMusicMediaId: track.id,
+          bgMusicMuted: false,
+          bgMusicVolume: settings.bgMusicVolume ?? 0.35,
+          bgMusicLoop: settings.bgMusicLoop !== false,
+          bgMusicAutoDuck: settings.bgMusicAutoDuck !== false,
+          bgMusicFadeInOut: settings.bgMusicFadeInOut !== false,
+        });
+        setShowBgMusicPicker(false);
+        setFeedback({
+          kind: 'success',
+          text: `"${track.name}" arka plan müziği olarak eklendi.`,
+        });
+      }
+    } catch {
+      setFeedback({ kind: 'error', text: 'Arka plan müziği yüklenirken hata oluştu.' });
+    }
+    e.target.value = '';
+  };
+
+  const handleSelectExistingBgMusic = async (media: MediaItem) => {
+    setShowBgMusicPicker(false);
+    try {
+      await decodeMediaToAudioBuffer(media.id, media.url);
+      setBufferVersion((v) => v + 1);
+      onNotifyBuffersReady?.();
+    } catch {
+      // Ignore
+    }
+    onSettingsChange({
+      ...settings,
+      bgMusicMediaId: media.id,
+      bgMusicMuted: false,
+      bgMusicVolume: settings.bgMusicVolume ?? 0.35,
+      bgMusicLoop: settings.bgMusicLoop !== false,
+      bgMusicAutoDuck: settings.bgMusicAutoDuck !== false,
+      bgMusicFadeInOut: settings.bgMusicFadeInOut !== false,
+    });
+    setFeedback({
+      kind: 'success',
+      text: `"${media.name}" arka plan müziği olarak seçildi.`,
+    });
   };
 
   const handleSplitAtPlayhead = () => {
@@ -878,6 +958,13 @@ export function LyricsSubtitleEditorModal({
         accept="audio/*,video/*"
         multiple
         onChange={handleUploadNewAudio}
+        className="hidden"
+      />
+      <input
+        ref={bgMusicInputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac"
+        onChange={handleUploadBgMusic}
         className="hidden"
       />
 
@@ -1256,6 +1343,211 @@ export function LyricsSubtitleEditorModal({
               <div className="text-center text-xs font-mono font-semibold text-[#93C5FD]">
                 Taşınıyor: {formatExactTimestamp(draggingInfo.startSec)} →{' '}
                 {formatExactTimestamp(draggingInfo.endSec)} (bağlı altyazılar otomatik kayıyor)
+              </div>
+            )}
+          </section>
+
+          {/* 2b. Background Music Controls */}
+          <section className="bg-[#0F131B] border-b border-white/[0.08] px-3 sm:px-5 py-3.5 space-y-3 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center shrink-0 text-[#34D399]">
+                  <Music className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-xs sm:text-sm font-bold text-[#F4F6FA] leading-tight">
+                    Arka Plan Müziği
+                  </h3>
+                  <p className="text-[11px] text-[#8792A8] truncate">
+                    {bgMusicItem
+                      ? `${bgMusicItem.name}${bgMusicItem.duration ? ` · ${formatExactTimestamp(bgMusicItem.duration)}` : ''}`
+                      : 'Konuşmanın arkasında çalacak müzik seçin'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 relative">
+                <button
+                  type="button"
+                  onClick={() => bgMusicInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#171B24] hover:bg-[#1F2636] border border-[#10B981]/35 text-[#6EE7B7] text-xs font-semibold cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{bgMusicItem ? 'Değiştir' : 'Müzik Yükle'}</span>
+                </button>
+
+                {musicOnlyItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBgMusicPicker((v) => !v)}
+                    className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-xl bg-[#171B24] hover:bg-[#1F2636] border border-white/[0.1] text-[#CBD5E1] text-xs font-semibold cursor-pointer"
+                  >
+                    <span>Kütüphane</span>
+                  </button>
+                )}
+
+                {bgMusicItem && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSettingsChange({
+                        ...settings,
+                        bgMusicMediaId: undefined,
+                      })
+                    }
+                    aria-label="Arka plan müziğini kaldır"
+                    className="inline-flex items-center justify-center min-h-[38px] w-9 rounded-xl bg-[#171B24] hover:bg-[#2D1B20] border border-white/[0.1] text-[#94A3B8] hover:text-[#FCA5A5] cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+
+                {showBgMusicPicker && musicOnlyItems.length > 0 && (
+                  <div className="absolute right-0 top-11 z-30 w-64 rounded-2xl bg-[#171B24] border border-white/[0.12] shadow-2xl p-2 space-y-1">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#8792A8]">
+                      Yüklenen Seslerden Seç
+                    </div>
+                    <div className="max-h-44 overflow-y-auto space-y-1">
+                      {musicOnlyItems.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => handleSelectExistingBgMusic(m)}
+                          className={`w-full px-3 py-2 rounded-xl text-left text-xs truncate cursor-pointer ${
+                            m.id === settings.bgMusicMediaId
+                              ? 'bg-[#10B981]/20 text-[#6EE7B7]'
+                              : 'hover:bg-[#212838] text-[#E2E8F0]'
+                          }`}
+                        >
+                          {m.name}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowBgMusicPicker(false)}
+                      className="w-full py-1.5 text-[11px] text-[#8792A8] hover:text-white cursor-pointer"
+                    >
+                      Kapat
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {bgMusicItem && (
+              <div className="rounded-2xl bg-[#151A24] border border-white/[0.08] p-3.5 space-y-3">
+                {/* Music Volume Slider + Mute */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSettingsChange({
+                            ...settings,
+                            bgMusicMuted: !settings.bgMusicMuted,
+                          })
+                        }
+                        aria-label={settings.bgMusicMuted ? 'Müziğin sesini aç' : 'Müziği sessize al'}
+                        className="w-8 h-8 rounded-lg bg-[#0D1016] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
+                      >
+                        {settings.bgMusicMuted ? (
+                          <VolumeX className="w-4 h-4 text-[#FCA5A5]" />
+                        ) : (
+                          <Volume2 className="w-4 h-4 text-[#34D399]" />
+                        )}
+                      </button>
+                      <span className="text-xs font-semibold text-[#E2E8F0]">Müzik Ses Seviyesi</span>
+                    </div>
+                    <span className="text-xs font-mono font-semibold tabular-nums text-[#6EE7B7]">
+                      {settings.bgMusicMuted
+                        ? 'Sessiz'
+                        : `%${Math.round((settings.bgMusicVolume ?? 0.35) * 100)}`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={settings.bgMusicMuted ? 0 : (settings.bgMusicVolume ?? 0.35)}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      onSettingsChange({
+                        ...settings,
+                        bgMusicVolume: val,
+                        bgMusicMuted: val <= 0.001,
+                      });
+                    }}
+                    className="studio-slider w-full"
+                  />
+                </div>
+
+                {/* Loop, Auto-Duck, Fade-In/Out Switches */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-white/[0.06]">
+                  {(
+                    [
+                      {
+                        key: 'bgMusicLoop' as const,
+                        label: 'Döngü',
+                        hint: 'Video boyunca tekrarla',
+                        checked: settings.bgMusicLoop !== false,
+                      },
+                      {
+                        key: 'bgMusicAutoDuck' as const,
+                        label: 'Otomatik Kısma',
+                        hint: 'Konuşma varken kısılır',
+                        checked: settings.bgMusicAutoDuck !== false,
+                      },
+                      {
+                        key: 'bgMusicFadeInOut' as const,
+                        label: 'Yumuşak Giriş/Bitiş',
+                        hint: 'Yavaş başlar & biter',
+                        checked: settings.bgMusicFadeInOut !== false,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      role="switch"
+                      aria-checked={item.checked}
+                      onClick={() =>
+                        onSettingsChange({
+                          ...settings,
+                          [item.key]: !item.checked,
+                        })
+                      }
+                      className={`min-h-[44px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                        item.checked
+                          ? 'bg-[#10B981]/12 border-[#10B981]/40 text-[#F4F6FA]'
+                          : 'bg-[#0D1016] border-white/[0.08] text-[#94A3B8]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold leading-tight truncate">
+                          {item.label}
+                        </div>
+                        <div className="text-[10px] text-[#78839B] leading-tight truncate">
+                          {item.hint}
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                          item.checked ? 'bg-[#10B981]' : 'bg-[#252C3A]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                            item.checked ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </section>

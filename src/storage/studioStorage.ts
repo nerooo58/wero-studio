@@ -55,6 +55,12 @@ const BASE_PROJECT_SETTINGS: ProjectSettings = {
   masterAudioId: undefined,
   masterAudioVolume: 1,
   masterAudioMuted: false,
+  bgMusicMediaId: undefined,
+  bgMusicVolume: 0.35,
+  bgMusicMuted: false,
+  bgMusicLoop: true,
+  bgMusicAutoDuck: true,
+  bgMusicFadeInOut: true,
   exportResolution: '1080p',
   exportFps: 30,
 };
@@ -82,6 +88,16 @@ export function normalizeProjectSettings(
       ? Math.max(0, Math.min(1, merged.masterAudioVolume))
       : 1;
   merged.masterAudioMuted = Boolean(merged.masterAudioMuted);
+  merged.bgMusicVolume =
+    typeof merged.bgMusicVolume === 'number' && Number.isFinite(merged.bgMusicVolume)
+      ? Math.max(0, Math.min(1, merged.bgMusicVolume))
+      : 0.35;
+  merged.bgMusicMuted = Boolean(merged.bgMusicMuted);
+  merged.bgMusicLoop = merged.bgMusicLoop !== undefined ? Boolean(merged.bgMusicLoop) : true;
+  merged.bgMusicAutoDuck =
+    merged.bgMusicAutoDuck !== undefined ? Boolean(merged.bgMusicAutoDuck) : true;
+  merged.bgMusicFadeInOut =
+    merged.bgMusicFadeInOut !== undefined ? Boolean(merged.bgMusicFadeInOut) : true;
   merged.exportResolution = VALID_RESOLUTIONS.includes(merged.exportResolution as ExportResolution)
     ? (merged.exportResolution as ExportResolution)
     : '1080p';
@@ -156,6 +172,7 @@ export function loadRememberedDefaults(): RememberedDefaults {
         const settings = normalizeProjectSettings(parsed.settings, BASE_PROJECT_SETTINGS);
         // Never leak a previous project's specific audio file into brand-new projects
         settings.masterAudioId = undefined;
+        settings.bgMusicMediaId = undefined;
         return {
           settings,
           subtitleStyle: normalizeSubtitleStyle(parsed.subtitleStyle, DEFAULT_SUBTITLE_STYLE),
@@ -182,6 +199,7 @@ export function saveRememberedDefaults(
     if (typeof window !== 'undefined' && window.localStorage) {
       const cleanSettings = normalizeProjectSettings(settings, BASE_PROJECT_SETTINGS);
       cleanSettings.masterAudioId = undefined;
+      cleanSettings.bgMusicMediaId = undefined;
       const payload: RememberedDefaults = {
         settings: cleanSettings,
         subtitleStyle: normalizeSubtitleStyle(subtitleStyle, DEFAULT_SUBTITLE_STYLE),
