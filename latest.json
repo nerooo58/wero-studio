@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.17",
-  "versionCode": 18,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.17+18/wero-studio-1.0.17-18.apk",
-  "sha256": "380ce814a4d101446d2c0629607f7e03cb20ec6f16b97e8484157c245db84098",
-  "releaseNotes": "feat(ai-director): enhance agent pipeline resilience and timeout handling"
+  "version": "1.0.18",
+  "versionCode": 19,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.18+19/wero-studio-1.0.18-19.apk",
+  "sha256": "6acf789d888b17057b6696273aa97c35d73790b859aa3a7218f8bced76c55279",
+  "releaseNotes": "feat(ai-director): add agent orchestration and API pool management"
 }
