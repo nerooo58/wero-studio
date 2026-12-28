@@ -1,5 +1,5 @@
-import { ReactNode, useState } from 'react';
-import { ChevronDown, LayoutGrid, Plus, Trash2, Upload, X } from 'lucide-react';
+import { ReactNode, useEffect, useState } from 'react';
+import { Check, ChevronDown, Copy, LayoutGrid, Plus, Trash2, Upload, X } from 'lucide-react';
 import {
   BackgroundMotion,
   CardItem,
@@ -12,12 +12,15 @@ import {
   Scene,
   TextAnimation,
   ThemePalette,
+  TransitionDirection,
   TransitionType,
 } from '../types';
 import { createId, SCENE_TYPE_META, THEME_PALETTES, TRANSITION_LABELS } from '../presets';
 import {
+  DIRECTIONAL_TRANSITIONS,
   MOTION_STYLE_LABELS,
   TEXT_ANIMATION_LABELS,
+  TRANSITION_DIRECTION_LABELS,
 } from '../engine/animations';
 import { getTemplateMeta } from '../scenes/templates/catalog';
 import {
@@ -26,6 +29,36 @@ import {
   getResolvedMediaSlots,
   updateMediaSlot,
 } from '../scenes/mediaSlots';
+import {
+  getTitleFieldValue,
+  getTitleTemplateFields,
+  isMultiFieldTitleTemplate,
+  setTitleFieldValue,
+} from '../scenes/titleTemplateFields';
+import {
+  getMediaFieldValue,
+  getMediaTemplateFields,
+  isMultiFieldMediaTemplate,
+  setMediaFieldValue,
+} from '../scenes/mediaTemplateFields';
+import {
+  getCardsFieldValue,
+  getCardsTemplateFields,
+  isMultiFieldCardsTemplate,
+  setCardsFieldValue,
+} from '../scenes/cardsTemplateFields';
+import {
+  getListFieldValue,
+  getListTemplateFields,
+  isMultiFieldListTemplate,
+  setListFieldValue,
+} from '../scenes/listTemplateFields';
+import {
+  getStatFieldValue,
+  getStatTemplateFields,
+  isMultiFieldStatTemplate,
+  setStatFieldValue,
+} from '../scenes/statTemplateFields';
 import { StudioSelect } from './StudioSelect';
 import {
   buildBackgroundMotionOptions,
@@ -43,6 +76,11 @@ interface SceneEditorProps {
   onOpenMediaTab: () => void;
   onOpenAddSceneModal: () => void;
   onOpenChangeTemplateModal: (scene: Scene) => void;
+  onApplyTransitionToAll?: (
+    transition: TransitionType,
+    transitionDuration: number,
+    transitionDirection?: TransitionDirection
+  ) => void;
 }
 
 const inputCls =
@@ -149,7 +187,9 @@ export function SceneEditor({
   onOpenMediaTab,
   onOpenAddSceneModal,
   onOpenChangeTemplateModal,
+  onApplyTransitionToAll,
 }: SceneEditorProps) {
+  const [appliedAllFeedback, setAppliedAllFeedback] = useState(false);
   const [openSections, setOpenSections] = useState<Record<AccordionKey, boolean>>({
     content: false,
     media: false,
@@ -161,6 +201,33 @@ export function SceneEditor({
   const toggleSection = (key: AccordionKey) => {
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
   };
+
+  const sceneKey = scene ? `${scene.id}-${scene.type}-${scene.templateId || 1}` : '';
+  const isProTitleSelected = Boolean(
+    scene && scene.type === 'title' && isMultiFieldTitleTemplate(scene.templateId || 1)
+  );
+  const isProMediaSelected = Boolean(
+    scene && scene.type === 'media' && isMultiFieldMediaTemplate(scene.templateId || 1)
+  );
+  const isProCardsSelected = Boolean(
+    scene && scene.type === 'cards' && isMultiFieldCardsTemplate(scene.templateId || 1)
+  );
+  const isProListSelected = Boolean(
+    scene && scene.type === 'list' && isMultiFieldListTemplate(scene.templateId || 1)
+  );
+  const isProStatSelected = Boolean(
+    scene && scene.type === 'stat' && isMultiFieldStatTemplate(scene.templateId || 1)
+  );
+
+  useEffect(() => {
+    if (isProTitleSelected || isProCardsSelected || isProListSelected || isProStatSelected) {
+      setOpenSections((prev) => (prev.content ? prev : { ...prev, content: true }));
+    } else if (isProMediaSelected) {
+      setOpenSections((prev) =>
+        prev.content && prev.media ? prev : { ...prev, content: true, media: true }
+      );
+    }
+  }, [sceneKey, isProTitleSelected, isProMediaSelected, isProCardsSelected, isProListSelected, isProStatSelected]);
 
   if (!scene) {
     return (
@@ -252,57 +319,294 @@ export function SceneEditor({
       </div>
 
       {/* Accordion 1: İçerik & Metin */}
-      <AccordionSection
-        title="İçerik & Metin"
-        summary={scene.title || 'Başlık ve alt metin'}
-        isOpen={openSections.content}
-        onToggle={() => toggleSection('content')}
-      >
-        {scene.type === 'title' && (
-          <div>
-            <label htmlFor="scene-kicker" className={labelCls}>
-              Üst Etiket
-            </label>
-            <input
-              id="scene-kicker"
-              type="text"
-              value={scene.kicker}
-              onChange={(e) => onChange({ ...scene, kicker: e.target.value })}
-              placeholder="Ör. Yeni Bölüm"
-              className={inputCls}
-            />
-          </div>
-        )}
+      {(() => {
+        const titleFields =
+          scene.type === 'title' ? getTitleTemplateFields(scene.templateId || 1) : [];
+        const mediaFields =
+          scene.type === 'media' ? getMediaTemplateFields(scene.templateId || 1) : [];
+        const cardsFields =
+          scene.type === 'cards' ? getCardsTemplateFields(scene.templateId || 1) : [];
+        const listFields =
+          scene.type === 'list' ? getListTemplateFields(scene.templateId || 1) : [];
+        const statFields =
+          scene.type === 'stat' ? getStatTemplateFields(scene.templateId || 1) : [];
+        const useCustomTitleFields = scene.type === 'title' && titleFields.length > 0;
+        const useCustomMediaFields = scene.type === 'media' && mediaFields.length > 0;
+        const useCustomCardsFields = scene.type === 'cards' && cardsFields.length > 0;
+        const useCustomListFields = scene.type === 'list' && listFields.length > 0;
+        const useCustomStatFields = scene.type === 'stat' && statFields.length > 0;
+        const activeFieldCount = useCustomTitleFields
+          ? titleFields.length
+          : useCustomMediaFields
+            ? mediaFields.length
+            : useCustomCardsFields
+              ? cardsFields.length
+              : useCustomListFields
+                ? listFields.length
+                : useCustomStatFields
+                  ? statFields.length
+                  : 0;
 
-        <div>
-          <label htmlFor="scene-title" className={labelCls}>
-            Başlık
-          </label>
-          <input
-            id="scene-title"
-            type="text"
-            value={scene.title}
-            onChange={(e) => updateBase('title', e.target.value)}
-            placeholder="Sahne başlığını yazın"
-            className={inputCls}
-          />
-        </div>
+        return (
+          <AccordionSection
+            title="İçerik & Metin"
+            summary={
+              activeFieldCount > 0
+                ? `${tplMeta.name} • ${activeFieldCount} yazı alanı`
+                : scene.title || 'Başlık ve alt metin'
+            }
+            isOpen={openSections.content}
+            onToggle={() => toggleSection('content')}
+          >
+            {useCustomTitleFields && scene.type === 'title' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {titleFields.map((field) => {
+                  const inputId = `scene-tpl-${scene.templateId}-${field.key}`;
+                  const value = getTitleFieldValue(scene, field.key);
+                  return (
+                    <div
+                      key={field.key}
+                      className={field.halfWidth ? 'col-span-1' : 'col-span-1 sm:col-span-2'}
+                    >
+                      <label htmlFor={inputId} className={labelCls}>
+                        {field.label}
+                      </label>
+                      {field.multiline ? (
+                        <textarea
+                          id={inputId}
+                          rows={2}
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setTitleFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} resize-none ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      ) : (
+                        <input
+                          id={inputId}
+                          type="text"
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setTitleFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : useCustomMediaFields && scene.type === 'media' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {mediaFields.map((field) => {
+                  const inputId = `scene-media-tpl-${scene.templateId}-${field.key}`;
+                  const value = getMediaFieldValue(scene, field.key);
+                  return (
+                    <div
+                      key={field.key}
+                      className={field.halfWidth ? 'col-span-1' : 'col-span-1 sm:col-span-2'}
+                    >
+                      <label htmlFor={inputId} className={labelCls}>
+                        {field.label}
+                      </label>
+                      {field.multiline ? (
+                        <textarea
+                          id={inputId}
+                          rows={2}
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setMediaFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} resize-none ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      ) : (
+                        <input
+                          id={inputId}
+                          type="text"
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setMediaFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : useCustomCardsFields && scene.type === 'cards' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {cardsFields.map((field) => {
+                  const inputId = `scene-cards-tpl-${scene.templateId}-${field.key}`;
+                  const value = getCardsFieldValue(scene, field.key);
+                  return (
+                    <div
+                      key={field.key}
+                      className={field.halfWidth ? 'col-span-1' : 'col-span-1 sm:col-span-2'}
+                    >
+                      <label htmlFor={inputId} className={labelCls}>
+                        {field.label}
+                      </label>
+                      {field.multiline ? (
+                        <textarea
+                          id={inputId}
+                          rows={2}
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setCardsFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} resize-none ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      ) : (
+                        <input
+                          id={inputId}
+                          type="text"
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setCardsFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : useCustomListFields && scene.type === 'list' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {listFields.map((field) => {
+                  const inputId = `scene-list-tpl-${scene.templateId}-${field.key}`;
+                  const value = getListFieldValue(scene, field.key);
+                  return (
+                    <div
+                      key={field.key}
+                      className={field.halfWidth ? 'col-span-1' : 'col-span-1 sm:col-span-2'}
+                    >
+                      <label htmlFor={inputId} className={labelCls}>
+                        {field.label}
+                      </label>
+                      {field.multiline ? (
+                        <textarea
+                          id={inputId}
+                          rows={2}
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setListFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} resize-none ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      ) : (
+                        <input
+                          id={inputId}
+                          type="text"
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setListFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : useCustomStatFields && scene.type === 'stat' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {statFields.map((field) => {
+                  const inputId = `scene-stat-tpl-${scene.templateId}-${field.key}`;
+                  const value = getStatFieldValue(scene, field.key);
+                  return (
+                    <div
+                      key={field.key}
+                      className={field.halfWidth ? 'col-span-1' : 'col-span-1 sm:col-span-2'}
+                    >
+                      <label htmlFor={inputId} className={labelCls}>
+                        {field.label}
+                      </label>
+                      {field.multiline ? (
+                        <textarea
+                          id={inputId}
+                          rows={2}
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setStatFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} resize-none ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      ) : (
+                        <input
+                          id={inputId}
+                          type="text"
+                          value={value}
+                          onChange={(e) =>
+                            onChange(setStatFieldValue(scene, field.key, e.target.value))
+                          }
+                          placeholder={field.placeholder}
+                          className={`${inputCls} ${field.mono ? 'font-mono text-xs' : ''}`}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <>
+                {scene.type === 'title' && (
+                  <div>
+                    <label htmlFor="scene-kicker" className={labelCls}>
+                      Üst Etiket
+                    </label>
+                    <input
+                      id="scene-kicker"
+                      type="text"
+                      value={scene.kicker}
+                      onChange={(e) => onChange({ ...scene, kicker: e.target.value })}
+                      placeholder="Ör. Yeni Bölüm"
+                      className={inputCls}
+                    />
+                  </div>
+                )}
 
-        <div>
-          <label htmlFor="scene-subtitle" className={labelCls}>
-            Alt Metin
-          </label>
-          <textarea
-            id="scene-subtitle"
-            rows={2}
-            value={scene.subtitle}
-            onChange={(e) => updateBase('subtitle', e.target.value)}
-            placeholder="Kısa açıklama ekleyin"
-            className={`${inputCls} resize-none`}
-          />
-        </div>
+                <div>
+                  <label htmlFor="scene-title" className={labelCls}>
+                    Başlık
+                  </label>
+                  <input
+                    id="scene-title"
+                    type="text"
+                    value={scene.title}
+                    onChange={(e) => updateBase('title', e.target.value)}
+                    placeholder="Sahne başlığını yazın"
+                    className={inputCls}
+                  />
+                </div>
 
-        {scene.type === 'cards' && (
+                <div>
+                  <label htmlFor="scene-subtitle" className={labelCls}>
+                    Alt Metin
+                  </label>
+                  <textarea
+                    id="scene-subtitle"
+                    rows={2}
+                    value={scene.subtitle}
+                    onChange={(e) => updateBase('subtitle', e.target.value)}
+                    placeholder="Kısa açıklama ekleyin"
+                    className={`${inputCls} resize-none`}
+                  />
+                </div>
+              </>
+            )}
+
+        {scene.type === 'cards' && !useCustomCardsFields && (
           <div className="pt-3 border-t border-white/[0.06] space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#9AA5BA]">
@@ -393,7 +697,7 @@ export function SceneEditor({
           </div>
         )}
 
-        {scene.type === 'list' && (
+        {scene.type === 'list' && !useCustomListFields && (
           <div className="pt-3 border-t border-white/[0.06] space-y-4">
             <div>
               <span className={labelCls}>Liste Görünümü</span>
@@ -494,7 +798,7 @@ export function SceneEditor({
           </div>
         )}
 
-        {scene.type === 'stat' && (
+        {scene.type === 'stat' && !useCustomStatFields && (
           <div className="pt-3 border-t border-white/[0.06] space-y-3.5">
             <div>
               <label htmlFor="stat-unit" className={labelCls}>
@@ -625,7 +929,9 @@ export function SceneEditor({
             </div>
           </div>
         )}
-      </AccordionSection>
+          </AccordionSection>
+        );
+      })()}
 
       {/* Accordion 2: Medya */}
       {scene.type === 'media' && (
@@ -851,28 +1157,90 @@ export function SceneEditor({
         </div>
 
         {scene.transition !== 'none' && (
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="scene-trans-dur" className="text-xs font-semibold text-[#9AA5BA]">
-                Geçiş Süresi
-              </label>
-              <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
-                {(scene.transitionDuration ?? 0.55).toFixed(2)} sn
-              </span>
+          <div className="space-y-3.5">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="scene-trans-dur" className="text-xs font-semibold text-[#9AA5BA]">
+                  Geçiş Süresi
+                </label>
+                <span className="text-xs font-mono tabular-nums text-[#E2E8F0]">
+                  {(scene.transitionDuration ?? 0.55).toFixed(2)} sn
+                </span>
+              </div>
+              <input
+                id="scene-trans-dur"
+                type="range"
+                min={0.2}
+                max={1.8}
+                step={0.05}
+                value={scene.transitionDuration ?? 0.55}
+                onChange={(e) =>
+                  updateBase(
+                    'transitionDuration',
+                    Math.max(0.2, Math.min(1.8, Number(e.target.value)))
+                  )
+                }
+                className="studio-slider w-full"
+              />
             </div>
-            <input
-              id="scene-trans-dur"
-              type="range"
-              min={0.2}
-              max={1.2}
-              step={0.05}
-              value={scene.transitionDuration ?? 0.55}
-              onChange={(e) =>
-                updateBase('transitionDuration', Math.max(0.2, Math.min(1.2, Number(e.target.value))))
-              }
-              className="studio-slider w-full"
-            />
+
+            {DIRECTIONAL_TRANSITIONS.has(scene.transition) && (
+              <div>
+                <span className={labelCls}>Geçiş Yönü</span>
+                <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+                  {(['left', 'right', 'up', 'down'] as TransitionDirection[]).map((dir) => {
+                    const active = (scene.transitionDirection || 'left') === dir;
+                    return (
+                      <button
+                        key={dir}
+                        type="button"
+                        onClick={() => updateBase('transitionDirection', dir)}
+                        className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#222B3C] text-[#F4F6FA] ring-1 ring-[#3B82F6]/45'
+                            : 'text-[#8792A8] hover:text-[#F4F6FA]'
+                        }`}
+                      >
+                        {TRANSITION_DIRECTION_LABELS[dir]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
+        )}
+
+        {onApplyTransitionToAll && (
+          <button
+            type="button"
+            onClick={() => {
+              onApplyTransitionToAll(
+                scene.transition,
+                scene.transitionDuration ?? 0.55,
+                scene.transitionDirection
+              );
+              setAppliedAllFeedback(true);
+              window.setTimeout(() => setAppliedAllFeedback(false), 1800);
+            }}
+            className={`w-full min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              appliedAllFeedback
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#171B24] border-white/[0.1] hover:border-[#3B82F6]/50 hover:bg-[#1C2332] text-[#DCE2EE]'
+            }`}
+          >
+            {appliedAllFeedback ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                Tüm sahnelere uygulandı
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                Bu geçişi tüm sahnelere uygula
+              </>
+            )}
+          </button>
         )}
       </AccordionSection>
 

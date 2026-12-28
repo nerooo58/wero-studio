@@ -6,6 +6,8 @@ import {
   ProjectSettings,
   Scene,
   SceneType,
+  TransitionDirection,
+  TransitionType,
 } from './types';
 import { createId, createSceneByType } from './presets';
 import { buildSceneTimings, getTotalDuration, resolveSceneAtTime } from './engine/timeline';
@@ -20,6 +22,26 @@ import {
   getResolvedMediaSlots,
   updateMediaSlot,
 } from './scenes/mediaSlots';
+import {
+  hydrateTitleSceneDefaults,
+  isMultiFieldTitleTemplate,
+} from './scenes/titleTemplateFields';
+import {
+  hydrateMediaSceneDefaults,
+  isMultiFieldMediaTemplate,
+} from './scenes/mediaTemplateFields';
+import {
+  hydrateCardsSceneDefaults,
+  isMultiFieldCardsTemplate,
+} from './scenes/cardsTemplateFields';
+import {
+  hydrateListSceneDefaults,
+  isMultiFieldListTemplate,
+} from './scenes/listTemplateFields';
+import {
+  hydrateStatSceneDefaults,
+  isMultiFieldStatTemplate,
+} from './scenes/statTemplateFields';
 import { Header, InspectorTab } from './components/Header';
 import { PreviewPlayer } from './components/PreviewPlayer';
 import { Timeline } from './components/Timeline';
@@ -605,6 +627,24 @@ export default function App() {
     [commitScenesMutation]
   );
 
+  const handleApplyTransitionToAll = useCallback(
+    (
+      transition: TransitionType,
+      transitionDuration: number,
+      transitionDirection?: TransitionDirection
+    ) => {
+      commitScenesMutation((prev) =>
+        prev.map((s) => ({
+          ...s,
+          transition,
+          transitionDuration: Math.max(0.2, Math.min(1.8, transitionDuration)),
+          transitionDirection,
+        }))
+      );
+    },
+    [commitScenesMutation]
+  );
+
   const handleOpenAddSceneModal = useCallback(() => {
     setTemplateModal({ open: true, mode: 'add', initialType: 'title' });
   }, []);
@@ -620,9 +660,20 @@ export default function App() {
 
   const handleAddScene = useCallback(
     (type: SceneType, templateId = 1) => {
-      const next = createSceneByType(type, templateId);
+      let next = createSceneByType(type, templateId);
       if (next.type === 'media') {
         next.layout = templateId === 1 ? 'fullscreen' : 'framed';
+        if (isMultiFieldMediaTemplate(templateId)) {
+          next = hydrateMediaSceneDefaults(next, templateId);
+        }
+      } else if (next.type === 'title' && isMultiFieldTitleTemplate(templateId)) {
+        next = hydrateTitleSceneDefaults(next, templateId);
+      } else if (next.type === 'cards' && isMultiFieldCardsTemplate(templateId)) {
+        next = hydrateCardsSceneDefaults(next, templateId);
+      } else if (next.type === 'list' && isMultiFieldListTemplate(templateId)) {
+        next = hydrateListSceneDefaults(next, templateId);
+      } else if (next.type === 'stat' && isMultiFieldStatTemplate(templateId)) {
+        next = hydrateStatSceneDefaults(next, templateId);
       }
       const newStart = getTotalDuration(latestRef.current.scenes);
       commitScenesMutation((prev) => [...prev, next]);
@@ -642,11 +693,24 @@ export default function App() {
     (templateId: number) => {
       if (!selectedScene) return;
       if (selectedScene.type === 'media') {
-        handleUpdateScene({
+        const updated = {
           ...selectedScene,
           templateId,
-          layout: templateId === 1 ? 'fullscreen' : 'framed',
-        });
+          layout: (templateId === 1 ? 'fullscreen' : 'framed') as 'fullscreen' | 'framed',
+        };
+        handleUpdateScene(
+          isMultiFieldMediaTemplate(templateId)
+            ? hydrateMediaSceneDefaults(updated, templateId)
+            : updated
+        );
+      } else if (selectedScene.type === 'title' && isMultiFieldTitleTemplate(templateId)) {
+        handleUpdateScene(hydrateTitleSceneDefaults(selectedScene, templateId));
+      } else if (selectedScene.type === 'cards' && isMultiFieldCardsTemplate(templateId)) {
+        handleUpdateScene(hydrateCardsSceneDefaults(selectedScene, templateId));
+      } else if (selectedScene.type === 'list' && isMultiFieldListTemplate(templateId)) {
+        handleUpdateScene(hydrateListSceneDefaults(selectedScene, templateId));
+      } else if (selectedScene.type === 'stat' && isMultiFieldStatTemplate(templateId)) {
+        handleUpdateScene(hydrateStatSceneDefaults(selectedScene, templateId));
       } else {
         handleUpdateScene({ ...selectedScene, templateId });
       }
@@ -1731,6 +1795,7 @@ export default function App() {
               }}
               onOpenAddSceneModal={handleOpenAddSceneModal}
               onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
+              onApplyTransitionToAll={handleApplyTransitionToAll}
             />
           )}
 
@@ -1826,6 +1891,7 @@ export default function App() {
                 onOpenMediaTab={() => setActiveTab('media')}
                 onOpenAddSceneModal={handleOpenAddSceneModal}
                 onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
+                onApplyTransitionToAll={handleApplyTransitionToAll}
               />
             )}
 

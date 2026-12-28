@@ -40,7 +40,7 @@ export function resolveSceneAtTime(timings: SceneTiming[], time: number): Active
   const current = timings[activeIdx];
   const previous = activeIdx > 0 ? timings[activeIdx - 1] : null;
   const localTime = Math.max(0, safeTime - current.start);
-  const rawTransDur = Math.max(0.2, Math.min(1.2, current.scene.transitionDuration ?? 0.55));
+  const rawTransDur = Math.max(0.2, Math.min(1.8, current.scene.transitionDuration ?? 0.55));
   const transitionDuration =
     previous && current.scene.transition !== 'none'
       ? Math.min(rawTransDur, current.scene.duration * 0.45)

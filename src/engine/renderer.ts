@@ -8,6 +8,10 @@ import { renderStatScene } from '../scenes/statScene';
 import { renderTitleScene } from '../scenes/titleScene';
 import { drawAnimatedTextLines, getScenePhase, renderTransitionFrame } from './animations';
 import {
+  computeTemplateChoreography,
+  drawChoreographyPerimeterCue,
+} from './templateChoreography';
+import {
   drawRoundedRect,
   getLuminance,
   hexToRgba,
@@ -115,38 +119,38 @@ function drawSceneWithPhase(scene: Scene, sctx: SceneRenderContext): void {
   }
   sCtx.restore();
 
-  // Fill backdrop behind scaled/floating scene frame
+  // Fill backdrop behind scaled/rotated/floating scene frame
   ctx.save();
   ctx.fillStyle = palette.background;
   ctx.fillRect(0, 0, width, height);
 
-  if (scene.type === 'media') {
-    // STRICT RULE: Media pixels are NEVER tinted, filtered, shimmered, or distorted.
-    // Only gentle outer entrance/exit settle transform and opacity.
-    const enterScale = 0.97 + 0.03 * Math.min(1.02, phase.enterEased);
-    const exitScale = 1 - phase.exitEased * 0.035;
-    const scale = enterScale * exitScale;
-    const alpha = Math.min(1, 0.2 + phase.enterRaw * 0.95) * (1 - phase.exitEased * 0.45);
+  const choreo = computeTemplateChoreography(scene, phase, sctx.localTime, width, height);
 
-    ctx.globalAlpha = alpha;
-    ctx.filter = 'none';
-    ctx.translate(width / 2, height / 2);
-    ctx.scale(scale, scale);
-    ctx.drawImage(scratchPhase, -width / 2, -height / 2);
-  } else {
-    // Non-media scenes: lively deterministic breathe + micro-float during Hold & clean Exit pull
-    const exitLiftY = -phase.exitEased * 44;
-    const exitScale = 1 - phase.exitEased * 0.045;
-    const holdScale = phase.breatheScale;
-    const floatY = phase.floatY * 0.55;
-    const scale = holdScale * exitScale;
-    const alpha = 1 - phase.exitEased * 0.55;
-
-    ctx.globalAlpha = Math.max(0.05, alpha);
-    ctx.translate(width / 2, height / 2 + floatY + exitLiftY);
-    ctx.scale(scale, scale);
-    ctx.drawImage(scratchPhase, -width / 2, -height / 2);
+  ctx.save();
+  ctx.globalAlpha = choreo.alpha;
+  // STRICT RULE: Media pixels are NEVER tinted, filtered, blurred, or distorted.
+  ctx.filter = 'none';
+  ctx.translate(width / 2 + choreo.offsetX, height / 2 + choreo.offsetY);
+  if (choreo.rotation !== 0) {
+    ctx.rotate(choreo.rotation);
   }
+  ctx.scale(choreo.scaleX, choreo.scaleY);
+  ctx.drawImage(scratchPhase, -width / 2, -height / 2);
+  ctx.restore();
+
+  // Subtle subject-matched perimeter cue strictly along outer frame edges/corners
+  drawChoreographyPerimeterCue(
+    ctx,
+    scene,
+    choreo,
+    phase,
+    sctx.localTime,
+    width,
+    height,
+    palette.accent,
+    sctx.isPortrait
+  );
+
   ctx.restore();
 }
 
@@ -285,7 +289,8 @@ export function renderFrame(opts: RenderFrameOptions): void {
         height,
         currScene.transition,
         active.transitionProgress,
-        settings.palette
+        settings.palette,
+        currScene.transitionDirection || 'left'
       );
     } else {
       drawSceneWithPhase(

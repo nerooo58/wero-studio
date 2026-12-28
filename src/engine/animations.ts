@@ -3,9 +3,17 @@ import {
   MotionStyle,
   TextAnimation,
   ThemePalette,
-  TransitionType,
 } from '../types';
 import { getLuminance, hexToRgba, wrapTextLines } from './canvasHelpers';
+export {
+  ALL_TRANSITIONS,
+  DIRECTIONAL_TRANSITIONS,
+  renderTransitionFrame,
+  TRANSITION_CATEGORY_LABELS,
+  TRANSITION_CATEGORY_MAP,
+  TRANSITION_DIRECTION_LABELS,
+  TRANSITION_LABELS_FULL,
+} from './transitions';
 
 export const MOTION_STYLE_LABELS: Record<MotionStyle, string> = {
   smooth: 'Yumuşak',
@@ -31,37 +39,6 @@ export const BACKGROUND_MOTION_LABELS: Record<BackgroundMotion, string> = {
   diagonalLines: 'Çapraz İnce Çizgi Akışı',
 };
 
-export const TRANSITION_LABELS_FULL: Record<TransitionType, string> = {
-  fade: 'Solma (Fade)',
-  slideLeft: 'Sola Kayma',
-  slideRight: 'Sağa Kayma',
-  zoomIn: 'Yakınlaşma (Zoom In)',
-  zoomOut: 'Uzaklaşma (Zoom Out)',
-  whipPan: 'Hızlı Savurma (Whip Pan)',
-  irisCircle: 'Daire Açılış (Iris)',
-  diagonalWipe: 'Çapraz Silme',
-  splitCurtain: 'Perde Açılış',
-  verticalFlip: 'Dikey Çevirme',
-  blinds: 'Panjur (Blinds)',
-  flash: 'Flaş (Flash)',
-  none: 'Yok',
-};
-
-export const ALL_TRANSITIONS: TransitionType[] = [
-  'fade',
-  'slideLeft',
-  'slideRight',
-  'zoomIn',
-  'zoomOut',
-  'whipPan',
-  'irisCircle',
-  'diagonalWipe',
-  'splitCurtain',
-  'verticalFlip',
-  'blinds',
-  'flash',
-  'none',
-];
 
 export function clamp01(value: number): number {
   return Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
@@ -446,195 +423,4 @@ export function drawBackgroundMotionLayer(
   ctx.restore();
 }
 
-/**
- * Renders any of the 12 scene transitions deterministically between two offscreen canvases.
- */
-export function renderTransitionFrame(
-  ctx: CanvasRenderingContext2D,
-  prevCanvas: HTMLCanvasElement,
-  currCanvas: HTMLCanvasElement,
-  width: number,
-  height: number,
-  transition: TransitionType,
-  rawProgress: number,
-  palette: ThemePalette
-): void {
-  const tp = easeInOutCubic(rawProgress);
 
-  if (transition === 'none') {
-    ctx.drawImage(currCanvas, 0, 0);
-    return;
-  }
-
-  ctx.fillStyle = palette.background;
-  ctx.fillRect(0, 0, width, height);
-
-  switch (transition) {
-    case 'fade': {
-      ctx.save();
-      ctx.globalAlpha = 1 - tp;
-      ctx.drawImage(prevCanvas, 0, 0);
-      ctx.globalAlpha = tp;
-      ctx.drawImage(currCanvas, 0, 0);
-      ctx.restore();
-      break;
-    }
-    case 'slideLeft': {
-      const shift = width * tp;
-      ctx.drawImage(prevCanvas, -shift, 0);
-      ctx.drawImage(currCanvas, width - shift, 0);
-      break;
-    }
-    case 'slideRight': {
-      const shift = width * tp;
-      ctx.drawImage(prevCanvas, shift, 0);
-      ctx.drawImage(currCanvas, -width + shift, 0);
-      break;
-    }
-    case 'zoomIn': {
-      ctx.save();
-      ctx.globalAlpha = 1 - tp;
-      ctx.translate(width / 2, height / 2);
-      const ps = 1 + 0.18 * tp;
-      ctx.scale(ps, ps);
-      ctx.drawImage(prevCanvas, -width / 2, -height / 2);
-      ctx.restore();
-
-      ctx.save();
-      ctx.globalAlpha = tp;
-      ctx.translate(width / 2, height / 2);
-      const cs = 0.84 + 0.16 * tp;
-      ctx.scale(cs, cs);
-      ctx.drawImage(currCanvas, -width / 2, -height / 2);
-      ctx.restore();
-      break;
-    }
-    case 'zoomOut': {
-      ctx.save();
-      ctx.globalAlpha = 1 - tp;
-      ctx.translate(width / 2, height / 2);
-      const ps = 1 - 0.18 * tp;
-      ctx.scale(ps, ps);
-      ctx.drawImage(prevCanvas, -width / 2, -height / 2);
-      ctx.restore();
-
-      ctx.save();
-      ctx.globalAlpha = tp;
-      ctx.translate(width / 2, height / 2);
-      const cs = 1.18 - 0.18 * tp;
-      ctx.scale(cs, cs);
-      ctx.drawImage(currCanvas, -width / 2, -height / 2);
-      ctx.restore();
-      break;
-    }
-    case 'whipPan': {
-      const wp = easeOutExpo(rawProgress);
-      const shift = width * wp;
-      ctx.save();
-      ctx.drawImage(prevCanvas, -shift, 0);
-      ctx.drawImage(currCanvas, width - shift, 0);
-      // Subtle horizontal motion streak bar at peak velocity
-      const vel = Math.sin(rawProgress * Math.PI);
-      if (vel > 0.25) {
-        ctx.fillStyle = hexToRgba(palette.accent, vel * 0.22);
-        ctx.fillRect(0, 0, width, height);
-      }
-      ctx.restore();
-      break;
-    }
-    case 'irisCircle': {
-      ctx.drawImage(prevCanvas, 0, 0);
-      const maxR = Math.hypot(width, height) * 0.52;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(width / 2, height / 2, maxR * tp, 0, Math.PI * 2);
-      ctx.clip();
-      ctx.drawImage(currCanvas, 0, 0);
-      ctx.restore();
-
-      ctx.save();
-      ctx.strokeStyle = hexToRgba(palette.accent, (1 - tp) * 0.7);
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.arc(width / 2, height / 2, maxR * tp, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-      break;
-    }
-    case 'diagonalWipe': {
-      ctx.drawImage(prevCanvas, 0, 0);
-      const edge = (width + height * 0.5) * tp;
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(edge, 0);
-      ctx.lineTo(edge - height * 0.45, height);
-      ctx.lineTo(0, height);
-      ctx.closePath();
-      ctx.clip();
-      ctx.drawImage(currCanvas, 0, 0);
-      ctx.restore();
-
-      ctx.strokeStyle = palette.accent;
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.moveTo(edge, 0);
-      ctx.lineTo(edge - height * 0.45, height);
-      ctx.stroke();
-      break;
-    }
-    case 'splitCurtain': {
-      ctx.drawImage(currCanvas, 0, 0);
-      const half = width / 2;
-      const open = half * tp;
-      ctx.save();
-      ctx.drawImage(prevCanvas, 0, 0, half, height, -open, 0, half, height);
-      ctx.drawImage(prevCanvas, half, 0, half, height, half + open, 0, half, height);
-      ctx.fillStyle = palette.accent;
-      ctx.fillRect(half - open - 4, 0, 4, height);
-      ctx.fillRect(half + open, 0, 4, height);
-      ctx.restore();
-      break;
-    }
-    case 'verticalFlip': {
-      ctx.save();
-      ctx.translate(width / 2, height / 2);
-      if (tp < 0.5) {
-        const sy = Math.max(0.02, 1 - tp * 2);
-        ctx.scale(1, sy);
-        ctx.drawImage(prevCanvas, -width / 2, -height / 2);
-      } else {
-        const sy = Math.max(0.02, (tp - 0.5) * 2);
-        ctx.scale(1, sy);
-        ctx.drawImage(currCanvas, -width / 2, -height / 2);
-      }
-      ctx.restore();
-      break;
-    }
-    case 'blinds': {
-      ctx.drawImage(prevCanvas, 0, 0);
-      const slats = 8;
-      const slatH = height / slats;
-      ctx.save();
-      for (let i = 0; i < slats; i++) {
-        const lp = easeInOutCubic(clamp01((rawProgress - i * 0.04) / 0.72));
-        const h = slatH * lp;
-        const sy = i * slatH;
-        ctx.drawImage(currCanvas, 0, sy, width, Math.max(0.5, h), 0, sy, width, Math.max(0.5, h));
-      }
-      ctx.restore();
-      break;
-    }
-    case 'flash': {
-      if (tp < 0.5) {
-        ctx.drawImage(prevCanvas, 0, 0);
-      } else {
-        ctx.drawImage(currCanvas, 0, 0);
-      }
-      const flashAlpha = Math.sin(rawProgress * Math.PI);
-      ctx.fillStyle = hexToRgba('#FFFFFF', flashAlpha * 0.92);
-      ctx.fillRect(0, 0, width, height);
-      break;
-    }
-  }
-}

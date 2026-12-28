@@ -23,6 +23,8 @@ import {
   getWaveformSafeBottom,
   SceneRenderContext,
 } from '../common';
+import { renderListProTemplate } from './listProTemplates';
+import { renderListStudioTemplate } from './listStudioTemplates';
 
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to Madde / Sıralama / Liste)
@@ -638,7 +640,15 @@ function extractPercentRatio(value: string, index: number, total: number): numbe
  * ========================================================================== */
 
 export function renderListTemplate(scene: ListScene, sctx: SceneRenderContext): void {
-  const id = Math.max(1, Math.min(20, scene.templateId || 1));
+  const id = Math.max(1, Math.min(40, scene.templateId || 1));
+  if (id >= 31) {
+    renderListStudioTemplate(id, scene, sctx);
+    return;
+  }
+  if (id >= 21) {
+    renderListProTemplate(id, scene, sctx);
+    return;
+  }
   switch (id) {
     case 1:
       listBigNumbered(scene, sctx);

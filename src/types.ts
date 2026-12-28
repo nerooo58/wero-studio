@@ -1,6 +1,9 @@
 export type VideoFormat = '16:9' | '9:16';
 
+export type TransitionDirection = 'left' | 'right' | 'up' | 'down';
+
 export type TransitionType =
+  // Klasik (Yükseltilmiş)
   | 'fade'
   | 'slideLeft'
   | 'slideRight'
@@ -13,6 +16,30 @@ export type TransitionType =
   | 'verticalFlip'
   | 'blinds'
   | 'flash'
+  // Sinematik
+  | 'lightLeak'
+  | 'dipToBlack'
+  | 'dipToWhite'
+  | 'letterboxShutter'
+  | 'focusShift'
+  // Dinamik / YouTube & Shorts
+  | 'zoomPunch'
+  | 'spinWhip'
+  | 'wedgeWipe'
+  | 'staggeredStrips'
+  | 'clockSweep'
+  | 'dualCrossSlide'
+  // Modern Geometrik & Maske
+  | 'diamondReveal'
+  | 'hexMosaic'
+  | 'lineCurtain'
+  | 'mosaicGrid'
+  | 'pageFlip'
+  | 'waveWipe'
+  // Vurgu & Flaş
+  | 'shutterFlash'
+  | 'colorScanline'
+  | 'neonSweep'
   | 'none';
 
 export type MotionStyle = 'smooth' | 'bouncy' | 'elastic' | 'sharp';
@@ -86,6 +113,7 @@ export interface SceneBase {
   duration: number;
   transition: TransitionType;
   transitionDuration: number;
+  transitionDirection?: TransitionDirection;
   motionStyle: MotionStyle;
   textAnimation: TextAnimation;
   mediaId?: string;
@@ -94,6 +122,7 @@ export interface SceneBase {
 export interface TitleScene extends SceneBase {
   type: 'title';
   kicker: string;
+  extraFields?: Record<string, string>;
 }
 
 export interface MediaSlot {
@@ -110,17 +139,20 @@ export interface MediaScene extends SceneBase {
   muteVideo: boolean;
   mediaStartOffset: number;
   mediaSlots?: MediaSlot[];
+  extraFields?: Record<string, string>;
 }
 
 export interface CardsScene extends SceneBase {
   type: 'cards';
   cards: CardItem[];
+  extraFields?: Record<string, string>;
 }
 
 export interface ListScene extends SceneBase {
   type: 'list';
   style: ListStyle;
   items: ListItem[];
+  extraFields?: Record<string, string>;
 }
 
 export interface StatScene extends SceneBase {
@@ -132,6 +164,7 @@ export interface StatScene extends SceneBase {
   barProgress: number;
   showBar: boolean;
   unitLabel: string;
+  extraFields?: Record<string, string>;
 }
 
 export interface CtaScene extends SceneBase {

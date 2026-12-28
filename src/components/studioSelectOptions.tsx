@@ -1,23 +1,34 @@
 import {
+  Aperture,
   ArrowLeft,
   ArrowRight,
   Ban,
+  BookOpen,
   CircleDot,
+  Clock,
   Columns2,
+  Diamond,
   Film,
   FlipVertical2,
+  Focus,
   Grid3x3,
+  Hexagon,
   Image as ImageIcon,
   Keyboard,
   Layers,
   Maximize2,
   Minimize2,
+  Moon,
   Music,
+  RotateCw,
   Rows3,
+  ScanLine,
   Slash,
   Sparkles,
+  Sun,
   Type,
   VolumeX,
+  Waves,
   Wind,
   Zap,
 } from 'lucide-react';
@@ -25,6 +36,8 @@ import {
   ALL_TRANSITIONS,
   BACKGROUND_MOTION_LABELS,
   TEXT_ANIMATION_LABELS,
+  TRANSITION_CATEGORY_LABELS,
+  TRANSITION_CATEGORY_MAP,
 } from '../engine/animations';
 import { formatTime } from '../engine/easing';
 import { TRANSITION_LABELS } from '../presets';
@@ -32,19 +45,44 @@ import { BackgroundMotion, MediaItem, TextAnimation, TransitionType } from '../t
 import { StudioSelectOption } from './StudioSelect';
 
 const TRANSITION_HINTS: Record<TransitionType, string> = {
-  fade: 'Ekranlar arası akıcı saydamlık',
-  slideLeft: 'Yeni sahne sağdan kayarak gelir',
-  slideRight: 'Yeni sahne soldan kayarak gelir',
-  zoomIn: 'Merkezden büyüyerek açılır',
-  zoomOut: 'Geri çekilerek sahneyi açar',
-  whipPan: 'Hızlı sinematik yan geçiş',
-  irisCircle: 'Ortadan dairesel genişleyen perde',
-  diagonalWipe: 'Köşeden diyagonal süpürme',
-  splitCurtain: 'Ortadan iki yana açılarak geçer',
-  verticalFlip: 'Yukarıdan aşağı dikey geçiş',
-  blinds: 'Paralel şeritlerle açılır',
-  flash: 'Kısa beyaz ışık parlaması',
-  none: 'Efektsiz doğrudan kesme',
+  // Klasik
+  fade: 'Mikro ölçekli akıcı çapraz çözülme',
+  slideLeft: 'Paralaks ve kenar gölgeli sola kayma',
+  slideRight: 'Paralaks ve kenar gölgeli sağa kayma',
+  zoomIn: 'Derinlikli merkezden yakınlaşarak açılış',
+  zoomOut: 'Yumuşak geri çekilerek sahne değişimi',
+  whipPan: 'Hız çizgili enerjik savurma geçişi',
+  irisCircle: 'Parlak halkalı dairesel perde açılışı',
+  diagonalWipe: 'Tema çizgili diyagonal kesme süpürme',
+  splitCurtain: 'Ortadan iki yana açılan sahne perdesi',
+  verticalFlip: '3B gölge derinlikli dikey çevirme',
+  blinds: 'Sıralı panjur şeritleriyle açılış',
+  flash: 'Kamera flaşı eğrisiyle parlak kesim',
+  none: 'Efektsiz doğrudan temiz kesme',
+  // Sinematik
+  lightLeak: 'Sıcak film ışık sızması geçişi',
+  dipToBlack: 'Sinematik siyaha yumuşak kararma',
+  dipToWhite: 'Ferah beyaza açılıp sönme',
+  letterboxShutter: 'Sinema bantları kapanıp açılarak geçiş',
+  focusShift: 'Optik odak kayması ve yumuşak çözülme',
+  // Dinamik
+  zoomPunch: 'Elastik hızlı kamera sıçrama darbesi',
+  spinWhip: 'Enerjik dönerek savurma geçişi',
+  wedgeWipe: 'Keskin açılı üçgen kama süpürmesi',
+  staggeredStrips: 'Ters yönlü hızlı şerit akışı',
+  clockSweep: 'Işıklı ibreli saat yönü taraması',
+  dualCrossSlide: 'İki yarının ters yönde kayarak buluşması',
+  // Geometrik & Maske
+  diamondReveal: 'Merkezden büyüyen elmas maske açılışı',
+  hexMosaic: 'Petek altıgen dalga açılışı',
+  lineCurtain: 'Kalem çizgi süpürmesiyle sahne değişimi',
+  mosaicGrid: 'Sıralı kutu ızgara açılış dalgası',
+  pageFlip: 'Gölge kıvrımlı kitap sayfası çevirme',
+  waveWipe: 'Akıcı sinüs dalgalı perde geçişi',
+  // Vurgu & Flaş
+  shutterFlash: 'Mekanik deklanşör ve flaş kesimi',
+  colorScanline: 'Üç şeritli hızlı renk taraması',
+  neonSweep: 'Tema renginde parlak neon süpürme',
 };
 
 function getTransitionIcon(tr: TransitionType) {
@@ -64,15 +102,50 @@ function getTransitionIcon(tr: TransitionType) {
     case 'irisCircle':
       return <CircleDot className="w-4 h-4" />;
     case 'diagonalWipe':
+    case 'wedgeWipe':
       return <Slash className="w-4 h-4" />;
     case 'splitCurtain':
+    case 'dualCrossSlide':
       return <Columns2 className="w-4 h-4" />;
     case 'verticalFlip':
       return <FlipVertical2 className="w-4 h-4" />;
     case 'blinds':
+    case 'staggeredStrips':
       return <Rows3 className="w-4 h-4" />;
     case 'flash':
+    case 'neonSweep':
       return <Zap className="w-4 h-4" />;
+    case 'lightLeak':
+      return <Sparkles className="w-4 h-4" />;
+    case 'dipToBlack':
+      return <Moon className="w-4 h-4" />;
+    case 'dipToWhite':
+      return <Sun className="w-4 h-4" />;
+    case 'letterboxShutter':
+      return <Film className="w-4 h-4" />;
+    case 'focusShift':
+      return <Focus className="w-4 h-4" />;
+    case 'zoomPunch':
+      return <Maximize2 className="w-4 h-4" />;
+    case 'spinWhip':
+      return <RotateCw className="w-4 h-4" />;
+    case 'clockSweep':
+      return <Clock className="w-4 h-4" />;
+    case 'diamondReveal':
+      return <Diamond className="w-4 h-4" />;
+    case 'hexMosaic':
+      return <Hexagon className="w-4 h-4" />;
+    case 'lineCurtain':
+    case 'colorScanline':
+      return <ScanLine className="w-4 h-4" />;
+    case 'mosaicGrid':
+      return <Grid3x3 className="w-4 h-4" />;
+    case 'pageFlip':
+      return <BookOpen className="w-4 h-4" />;
+    case 'waveWipe':
+      return <Waves className="w-4 h-4" />;
+    case 'shutterFlash':
+      return <Aperture className="w-4 h-4" />;
     case 'none':
       return <Ban className="w-4 h-4" />;
   }
@@ -83,6 +156,7 @@ export function buildTransitionOptions(): StudioSelectOption[] {
     value: tr,
     label: TRANSITION_LABELS[tr],
     description: TRANSITION_HINTS[tr],
+    group: TRANSITION_CATEGORY_LABELS[TRANSITION_CATEGORY_MAP[tr]],
     icon: getTransitionIcon(tr),
   }));
 }

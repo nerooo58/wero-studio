@@ -23,6 +23,8 @@ import {
   getWaveformSafeBottom,
   SceneRenderContext,
 } from '../common';
+import { renderCardsProTemplate } from './cardsProTemplates';
+import { renderCardsStudioTemplate } from './cardsStudioTemplates';
 
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to Kartlar / Vurgu)
@@ -902,7 +904,15 @@ function getSafeCards(scene: CardsScene): CardItem[] {
  * ========================================================================== */
 
 export function renderCardsTemplate(scene: CardsScene, sctx: SceneRenderContext): void {
-  const id = Math.max(1, Math.min(20, scene.templateId || 1));
+  const id = Math.max(1, Math.min(40, scene.templateId || 1));
+  if (id >= 31) {
+    renderCardsStudioTemplate(id, scene, sctx);
+    return;
+  }
+  if (id >= 21) {
+    renderCardsProTemplate(id, scene, sctx);
+    return;
+  }
   switch (id) {
     case 1:
       cardsFolderDrop(scene, sctx);

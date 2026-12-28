@@ -7,6 +7,7 @@ export interface StudioSelectOption {
   description?: string;
   badge?: string;
   icon?: ReactNode;
+  group?: string;
 }
 
 interface StudioSelectProps {
@@ -35,12 +36,22 @@ export function StudioSelect({
   disabled = false,
 }: StudioSelectProps) {
   const [open, setOpen] = useState(false);
+  const [activeGroup, setActiveGroup] = useState<string>('all');
   const headingId = useId();
 
   const selectedOption = options.find((o) => o.value === value);
+  const groups = Array.from(
+    new Set(options.map((o) => o.group).filter((g): g is string => Boolean(g)))
+  );
+  const hasGroups = groups.length > 1;
+  const visibleOptions =
+    hasGroups && activeGroup !== 'all'
+      ? options.filter((o) => o.group === activeGroup)
+      : options;
 
   useEffect(() => {
     if (!open) return;
+    setActiveGroup('all');
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
@@ -122,75 +133,197 @@ export function StudioSelect({
               </button>
             </div>
 
-            {/* Options Grid / List */}
-            <div className="p-4 overflow-y-auto flex-1 min-h-0">
-              <div
-                className={
-                  columns === 2
-                    ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
-                    : 'space-y-2'
-                }
-              >
-                {options.map((opt) => {
-                  const active = opt.value === value;
+            {/* Optional Group Filter Bar */}
+            {hasGroups && (
+              <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 bg-[#0D1016]/70">
+                <button
+                  type="button"
+                  onClick={() => setActiveGroup('all')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    activeGroup === 'all'
+                      ? 'bg-[#3B82F6] text-white'
+                      : 'bg-[#171B24] text-[#9AA5BA] hover:text-white border border-white/[0.07]'
+                  }`}
+                >
+                  Tümü ({options.length})
+                </button>
+                {groups.map((grp) => {
+                  const count = options.filter((o) => o.group === grp).length;
+                  const isAct = activeGroup === grp;
                   return (
                     <button
-                      key={opt.value}
+                      key={grp}
                       type="button"
-                      onClick={() => {
-                        onChange(opt.value);
-                        setOpen(false);
-                      }}
-                      className={`w-full min-h-[52px] px-3.5 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
-                        active
-                          ? 'bg-[#1A2438] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
-                          : 'bg-[#171B24] border-white/[0.08] hover:border-white/[0.2] hover:bg-[#1C2230]'
+                      onClick={() => setActiveGroup(grp)}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                        isAct
+                          ? 'bg-[#3B82F6] text-white'
+                          : 'bg-[#171B24] text-[#9AA5BA] hover:text-white border border-white/[0.07]'
                       }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        {opt.icon && (
-                          <span
-                            className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
-                              active
-                                ? 'bg-[#3B82F6]/20 border-[#3B82F6]/40 text-[#93C5FD]'
-                                : 'bg-[#0D1016] border-white/[0.08] text-[#8792A8]'
-                            }`}
-                          >
-                            {opt.icon}
-                          </span>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`text-xs sm:text-sm font-semibold truncate ${
-                                active ? 'text-[#F4F6FA]' : 'text-[#DCE2EE]'
-                              }`}
-                            >
-                              {opt.label}
-                            </span>
-                            {opt.badge && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#0D1016] text-[10px] font-mono text-[#8792A8] shrink-0">
-                                {opt.badge}
-                              </span>
-                            )}
-                          </div>
-                          {opt.description && (
-                            <div className="mt-0.5 text-[11px] text-[#78839B] leading-snug">
-                              {opt.description}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {active && (
-                        <span className="w-5 h-5 rounded-full bg-[#3B82F6] inline-flex items-center justify-center shrink-0">
-                          <Check className="w-3 h-3 text-white" />
-                        </span>
-                      )}
+                      {grp} ({count})
                     </button>
                   );
                 })}
               </div>
+            )}
+
+            {/* Options Grid / List */}
+            <div className="p-4 overflow-y-auto flex-1 min-h-0">
+              {hasGroups && activeGroup === 'all' ? (
+                <div className="space-y-5">
+                  {groups.map((grp) => {
+                    const groupItems = options.filter((o) => o.group === grp);
+                    return (
+                      <div key={grp} className="space-y-2">
+                        <div className="flex items-center justify-between px-1">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[#78839B]">
+                            {grp}
+                          </span>
+                          <span className="text-[10px] font-mono text-[#5F6A80]">
+                            {groupItems.length}
+                          </span>
+                        </div>
+                        <div
+                          className={
+                            columns === 2
+                              ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
+                              : 'space-y-2'
+                          }
+                        >
+                          {groupItems.map((opt) => {
+                            const active = opt.value === value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => {
+                                  onChange(opt.value);
+                                  setOpen(false);
+                                }}
+                                className={`w-full min-h-[52px] px-3.5 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
+                                  active
+                                    ? 'bg-[#1A2438] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
+                                    : 'bg-[#171B24] border-white/[0.08] hover:border-white/[0.2] hover:bg-[#1C2230]'
+                                }`}
+                              >
+                                <div className="flex items-center gap-3 min-w-0 flex-1">
+                                  {opt.icon && (
+                                    <span
+                                      className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                                        active
+                                          ? 'bg-[#3B82F6]/20 border-[#3B82F6]/40 text-[#93C5FD]'
+                                          : 'bg-[#0D1016] border-white/[0.08] text-[#8792A8]'
+                                      }`}
+                                    >
+                                      {opt.icon}
+                                    </span>
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`text-xs sm:text-sm font-semibold truncate ${
+                                          active ? 'text-[#F4F6FA]' : 'text-[#DCE2EE]'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </span>
+                                      {opt.badge && (
+                                        <span className="px-1.5 py-0.5 rounded bg-[#0D1016] text-[10px] font-mono text-[#8792A8] shrink-0">
+                                          {opt.badge}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {opt.description && (
+                                      <div className="mt-0.5 text-[11px] text-[#78839B] leading-snug">
+                                        {opt.description}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {active && (
+                                  <span className="w-5 h-5 rounded-full bg-[#3B82F6] inline-flex items-center justify-center shrink-0">
+                                    <Check className="w-3 h-3 text-white" />
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  className={
+                    columns === 2
+                      ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
+                      : 'space-y-2'
+                  }
+                >
+                  {visibleOptions.map((opt) => {
+                    const active = opt.value === value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          onChange(opt.value);
+                          setOpen(false);
+                        }}
+                        className={`w-full min-h-[52px] px-3.5 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
+                          active
+                            ? 'bg-[#1A2438] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
+                            : 'bg-[#171B24] border-white/[0.08] hover:border-white/[0.2] hover:bg-[#1C2230]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          {opt.icon && (
+                            <span
+                              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                                active
+                                  ? 'bg-[#3B82F6]/20 border-[#3B82F6]/40 text-[#93C5FD]'
+                                  : 'bg-[#0D1016] border-white/[0.08] text-[#8792A8]'
+                              }`}
+                            >
+                              {opt.icon}
+                            </span>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`text-xs sm:text-sm font-semibold truncate ${
+                                  active ? 'text-[#F4F6FA]' : 'text-[#DCE2EE]'
+                                }`}
+                              >
+                                {opt.label}
+                              </span>
+                              {opt.badge && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#0D1016] text-[10px] font-mono text-[#8792A8] shrink-0">
+                                  {opt.badge}
+                                </span>
+                              )}
+                            </div>
+                            {opt.description && (
+                              <div className="mt-0.5 text-[11px] text-[#78839B] leading-snug">
+                                {opt.description}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {active && (
+                          <span className="w-5 h-5 rounded-full bg-[#3B82F6] inline-flex items-center justify-center shrink-0">
+                            <Check className="w-3 h-3 text-white" />
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>

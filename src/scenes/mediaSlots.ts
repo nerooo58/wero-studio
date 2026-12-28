@@ -29,6 +29,26 @@ export const MEDIA_SLOT_COUNTS: Record<number, number> = {
   18: 4,
   19: 1,
   20: 4,
+  21: 2,
+  22: 2,
+  23: 3,
+  24: 4,
+  25: 2,
+  26: 1,
+  27: 3,
+  28: 3,
+  29: 1,
+  30: 1,
+  31: 2,
+  32: 2,
+  33: 4,
+  34: 1,
+  35: 2,
+  36: 3,
+  37: 1,
+  38: 2,
+  39: 3,
+  40: 4,
 };
 
 export const MEDIA_SLOT_LABELS: Record<number, string[]> = {
@@ -39,21 +59,41 @@ export const MEDIA_SLOT_LABELS: Record<number, string[]> = {
   17: ['Ana Sahne', 'Detay 1', 'Detay 2'],
   18: ['Kare 1', 'Kare 2', 'Kare 3', 'Kare 4'],
   20: ['An 01', 'An 02', 'An 03', 'An 04'],
+  21: ['Kanıt 1 (Sol)', 'Kanıt 2 (Sağ)'],
+  22: ['Oyun 1', 'Oyun 2'],
+  23: ['Ana Vitrin', 'Mini Vitrin 1', 'Mini Vitrin 2'],
+  24: ['Kutu 1', 'Kutu 2', 'Kutu 3', 'Kutu 4'],
+  25: ['Oyun Ekranı', 'Kamera / Konuşmacı'],
+  26: ['Ana Haber Ekranı'],
+  27: ['Kart 1', 'Kart 2', 'Kart 3'],
+  28: ['Önce', 'Süreç', 'Sonuç'],
+  29: ['Eğitim Ekranı'],
+  30: ['Gönderi Medyası'],
+  31: ['Sol Telefon', 'Sağ Telefon'],
+  32: ['Ana Büyük Medya', 'Alt Detay Medya'],
+  33: ['#1 (Vurgulu)', '#2', '#3', '#4'],
+  34: ['Kanıt Ekranı'],
+  35: ['Tamamlanan An', 'Sıradaki Hedef'],
+  36: ['Ana Klip', 'Kanıt 1', 'Kanıt 2'],
+  37: ['Sinema Ekranı'],
+  38: ['Eski Hal', 'Yeni Hal'],
+  39: ['Fotoğraf 1', 'Fotoğraf 2', 'Fotoğraf 3'],
+  40: ['Sol Üst', 'Sağ Üst', 'Sol Alt', 'Sağ Alt'],
 };
 
 export function getMediaSlotCount(templateId: number): number {
-  const id = Math.max(1, Math.min(20, templateId || 1));
+  const id = Math.max(1, Math.min(40, templateId || 1));
   return MEDIA_SLOT_COUNTS[id] ?? 1;
 }
 
 export function getMediaSlotLabel(templateId: number, slotIndex: number): string {
-  const id = Math.max(1, Math.min(20, templateId || 1));
+  const id = Math.max(1, Math.min(40, templateId || 1));
   const custom = MEDIA_SLOT_LABELS[id]?.[slotIndex];
   return custom ? `Medya ${slotIndex + 1} · ${custom}` : `Medya ${slotIndex + 1}`;
 }
 
 export function getMediaSlotShortTag(templateId: number, slotIndex: number): string {
-  const id = Math.max(1, Math.min(20, templateId || 1));
+  const id = Math.max(1, Math.min(40, templateId || 1));
   return MEDIA_SLOT_LABELS[id]?.[slotIndex] ?? `Medya ${slotIndex + 1}`;
 }
 

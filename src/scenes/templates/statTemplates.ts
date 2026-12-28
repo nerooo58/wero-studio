@@ -21,6 +21,8 @@ import {
   getWaveformSafeBottom,
   SceneRenderContext,
 } from '../common';
+import { renderStatProTemplate } from './statProTemplates';
+import { renderStatStudioTemplate } from './statStudioTemplates';
 
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to İstatistik / Büyük Sayı / Sayaç)
@@ -682,11 +684,19 @@ function drawCornerTicks(
 }
 
 /* ============================================================================
- *  DISPATCHER — All 20 Stat Templates
+ *  DISPATCHER — All 40 Stat Templates (1–20 Classic/Gaming, 21–30 Pro, 31–40 Studio)
  * ========================================================================== */
 
 export function renderStatTemplate(scene: StatScene, sctx: SceneRenderContext): void {
-  const id = Math.max(1, Math.min(20, scene.templateId || 1));
+  const id = Math.max(1, Math.min(40, scene.templateId || 1));
+  if (id >= 31) {
+    renderStatStudioTemplate(id, scene, sctx);
+    return;
+  }
+  if (id >= 21) {
+    renderStatProTemplate(id, scene, sctx);
+    return;
+  }
   switch (id) {
     case 1:
       statRollingCounter(scene, sctx);

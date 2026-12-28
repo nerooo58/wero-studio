@@ -1,5 +1,10 @@
+import { useEffect, useMemo, useState } from 'react';
 import { SceneType } from '../types';
 import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
+import {
+  filterTemplatesBySubCategory,
+  getSubCategoriesForType,
+} from '../scenes/templates/subCategories';
 
 interface TemplatePickerProps {
   sceneType: SceneType;
@@ -188,13 +193,231 @@ export function TemplateThumbnail({
               <rect x="29" y="12" width="12" height="3.5" rx="1" fill={line} />
             </>
           );
-        case 20:
-        default: // En İyi 5 Vitrini
+        case 20: // En İyi 5 Vitrini
           return (
             <>
               <polygon points="10,6 15,6 17,11 12.5,14 8,11" fill={accent} />
               <rect x="20" y="7" width="20" height="4.5" rx="1" fill={line} />
               <rect x="8" y="17" width="32" height="5" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+            </>
+          );
+        case 21: // Belgesel / Dosya Kapağı
+          return (
+            <>
+              <rect x="7" y="4" width="13" height="4" rx="1" fill={accent} opacity="0.8" />
+              <rect x="6" y="7" width="36" height="17" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="6" y="7" width="3" height="17" rx="1" fill={accent} />
+              <rect x="12" y="10" width="16" height="2.2" rx="0.8" fill={accent} opacity="0.7" />
+              <rect x="12" y="14" width="24" height="3.2" rx="0.8" fill={line} />
+              <rect x="12" y="19" width="20" height="2" rx="0.8" fill={line} opacity="0.55" />
+            </>
+          );
+        case 22: // İkili Karşılaştırma Girişi (Sol vs Sağ)
+          return (
+            <>
+              <rect x="10" y="3" width="28" height="3.2" rx="1" fill={line} />
+              <rect x="4" y="8.5" width="17" height="13" rx="2" fill={fill} stroke={line} strokeWidth="0.8" />
+              <rect x="27" y="8.5" width="17" height="13" rx="2" fill={accent} opacity="0.24" stroke={accent} strokeWidth="0.9" />
+              <polygon points="24,10.5 28.5,15 24,19.5 19.5,15" fill={accent} />
+              <rect x="12" y="23" width="24" height="2.2" rx="1" fill={line} opacity="0.55" />
+            </>
+          );
+        case 23: // Oyun Modu / Paket Tanıtım Vitrini
+          return (
+            <>
+              <rect x="5" y="3" width="16" height="3.5" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="31" y="3" width="12" height="3.5" rx="1" fill={accent} />
+              <polygon points="8,8 40,8 43,11 43,16 40,19 8,19 5,16 5,11" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="12" y="12" width="24" height="3.5" rx="1" fill={line} />
+              <rect x="5" y="21" width="11.5" height="4" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="18.25" y="21" width="11.5" height="4" rx="1" fill={accent} opacity="0.45" />
+              <rect x="31.5" y="21" width="11.5" height="4" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+            </>
+          );
+        case 24: // Dizi / Bölüm Açılış Jeneriği
+          return (
+            <>
+              <rect x="0" y="0" width="48" height="3.5" fill="#05070C" />
+              <rect x="0" y="24.5" width="48" height="3.5" fill="#05070C" />
+              <rect x="13" y="6.5" width="22" height="1.8" rx="0.9" fill={accent} />
+              <line x1="8" y1="10.5" x2="40" y2="10.5" stroke={accent} strokeWidth="0.8" opacity="0.6" />
+              <rect x="8" y="12.5" width="32" height="4.8" rx="1" fill={line} />
+              <rect x="15" y="19.5" width="18" height="2" rx="1" fill={line} opacity="0.55" />
+            </>
+          );
+        case 25: // Acil Haber / Son Dakika Bandı
+          return (
+            <>
+              <polygon points="4,4 21,4 19,9 4,9" fill="#DC2626" />
+              <rect x="33" y="4.5" width="11" height="4" rx="1" fill={fill} stroke="#EF4444" strokeWidth="0.7" />
+              <rect x="4" y="11" width="40" height="9.5" rx="1.5" fill={fill} stroke="#EF4444" strokeWidth="0.8" />
+              <rect x="4" y="11" width="2.5" height="9.5" rx="1" fill="#DC2626" />
+              <rect x="9" y="13.5" width="29" height="3" rx="0.8" fill={line} />
+              <rect x="9" y="17.5" width="20" height="1.6" rx="0.6" fill={line} opacity="0.55" />
+              <rect x="0" y="22.5" width="48" height="4" fill="#DC2626" />
+            </>
+          );
+        case 26: // Üçlü Vurgu / Vaat Açılışı ("Bu Videoda")
+          return (
+            <>
+              <rect x="10" y="3.5" width="28" height="3.8" rx="1" fill={line} />
+              <rect x="4" y="10" width="12" height="14" rx="2" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="18" y="9" width="12" height="15" rx="2" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="32" y="10" width="12" height="14" rx="2" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="18" y="9" width="12" height="2" rx="1" fill={accent} />
+            </>
+          );
+        case 27: // Skor / İddia / Meydan Okuma Kartı
+          return (
+            <>
+              <rect x="6" y="3" width="36" height="4.5" rx="1" fill={accent} />
+              <rect x="5" y="9.5" width="17" height="9.5" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="26" y="9.5" width="17" height="9.5" rx="2" fill={fill} stroke="#F59E0B" strokeWidth="0.9" />
+              <rect x="6" y="20.8" width="36" height="4" rx="1" fill="#0D1322" stroke="#F59E0B" strokeWidth="0.8" />
+            </>
+          );
+        case 28: // Soru – Şık Kancası (Shorts Açılışı)
+          return (
+            <>
+              <rect x="6" y="3" width="36" height="6" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="6" y="11" width="17" height="7.5" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="8" y="12.5" width="4.5" height="4.5" rx="1" fill={accent} />
+              <rect x="25" y="11" width="17" height="7.5" rx="2" fill={fill} stroke="#38BDF8" strokeWidth="0.9" />
+              <rect x="27" y="12.5" width="4.5" height="4.5" rx="1" fill="#38BDF8" />
+              <rect x="12" y="21" width="24" height="3.8" rx="1.2" fill={accent} opacity="0.3" stroke={accent} strokeWidth="0.8" />
+            </>
+          );
+        case 29: // Alıntı / Çarpıcı Söz Açılışı
+          return (
+            <>
+              <text x="5" y="14" fontSize="14" fontWeight="900" fill={accent} opacity="0.55">“</text>
+              <rect x="16" y="5" width="16" height="1.8" rx="0.8" fill={accent} opacity="0.7" />
+              <rect x="10" y="9" width="28" height="3.5" rx="1" fill={line} />
+              <rect x="8" y="15" width="32" height="4" rx="1" fill={accent} opacity="0.35" />
+              <rect x="10" y="14.5" width="28" height="3" rx="1" fill={accent} />
+              <rect x="17" y="21" width="14" height="2" rx="1" fill={line} opacity="0.7" />
+            </>
+          );
+        case 30: // Zaman Çizelgesi Köprüsü
+          return (
+            <>
+              <rect x="11" y="3.5" width="26" height="3.5" rx="1" fill={line} />
+              <rect x="4" y="10" width="13" height="11" rx="2" fill={fill} stroke={line} strokeWidth="0.8" />
+              <rect x="31" y="10" width="13" height="11" rx="2" fill={fill} stroke={accent} strokeWidth="1" />
+              <line x1="17" y1="15.5" x2="31" y2="15.5" stroke={accent} strokeWidth="1.6" />
+              <rect x="19" y="10" width="10" height="3.5" rx="1" fill={accent} />
+              <rect x="10" y="23" width="28" height="2.2" rx="1" fill={line} opacity="0.55" />
+            </>
+          );
+        case 31: // Hızlı İstatistikli Kanca
+          return (
+            <>
+              <rect x="5" y="3.5" width="14" height="3.2" rx="1" fill={accent} />
+              <rect x="5" y="8.5" width="32" height="4.2" rx="1" fill={line} />
+              <rect x="5" y="15" width="18" height="9.5" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="8" y="21.5" width="10" height="1.5" rx="0.6" fill={accent} />
+              <rect x="25" y="15" width="18" height="9.5" rx="2" fill={fill} stroke="#10B981" strokeWidth="0.9" />
+              <rect x="28" y="21.5" width="10" height="1.5" rx="0.6" fill="#10B981" />
+            </>
+          );
+        case 32: // Dergi Kapağı Açılışı
+          return (
+            <>
+              <rect x="6" y="2.5" width="36" height="23" rx="1.5" fill={fill} stroke={line} strokeWidth="0.9" />
+              <rect x="10" y="5" width="28" height="3.8" rx="0.8" fill={line} />
+              <line x1="9" y1="10.2" x2="39" y2="10.2" stroke={accent} strokeWidth="1.2" />
+              <rect x="30" y="11.5" width="9" height="3" rx="0.8" fill={accent} />
+              <rect x="9" y="13.5" width="19" height="4.2" rx="0.8" fill={line} />
+              <rect x="9" y="21" width="13" height="2" rx="0.6" fill={line} opacity="0.6" />
+              <rect x="26" y="21" width="13" height="2" rx="0.6" fill={line} opacity="0.6" />
+            </>
+          );
+        case 33: // Kural / Şart Tablosu
+          return (
+            <>
+              <rect x="13" y="2.5" width="22" height="3.2" rx="1" fill={line} />
+              <rect x="5" y="7.5" width="38" height="3.8" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="5" y="12.5" width="38" height="3.8" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="5" y="17.5" width="38" height="3.8" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="5" y="22.8" width="38" height="3" rx="1" fill="#F59E0B" opacity="0.35" stroke="#F59E0B" strokeWidth="0.7" />
+            </>
+          );
+        case 34: // Sır / Gizem Dosyası
+          return (
+            <>
+              <rect x="12" y="3.5" width="24" height="4" rx="1" fill="#05080F" stroke={accent} strokeWidth="0.9" />
+              <rect x="5" y="10.5" width="34" height="2.8" rx="0.7" fill={line} />
+              <rect x="9" y="13.6" width="34" height="2.8" rx="0.7" fill={line} />
+              <line x1="6" y1="13.4" x2="42" y2="13.4" stroke={accent} strokeWidth="0.9" />
+              <rect x="11" y="18.2" width="26" height="2" rx="0.6" fill={line} opacity="0.6" />
+              <rect x="27" y="22" width="16" height="3" rx="0.8" fill={fill} stroke={accent} strokeWidth="0.7" />
+            </>
+          );
+        case 35: // Üçlü Seviye / Zorluk
+          return (
+            <>
+              <rect x="10" y="3.5" width="28" height="3.5" rx="1" fill={line} />
+              <rect x="5" y="10" width="11.5" height="9" rx="1.8" fill={fill} stroke="#10B981" strokeWidth="0.8" />
+              <rect x="18.25" y="10" width="11.5" height="9" rx="1.8" fill={fill} stroke="#F59E0B" strokeWidth="0.8" />
+              <rect x="31.5" y="9" width="11.5" height="10" rx="1.8" fill="#EF4444" />
+              <rect x="11" y="22" width="26" height="2.2" rx="1" fill={line} opacity="0.55" />
+            </>
+          );
+        case 36: // Geliştirici Günlüğü (Devlog)
+          return (
+            <>
+              <rect x="5" y="3" width="38" height="21.5" rx="2.2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="5" y="3" width="38" height="4.2" rx="1.2" fill={line} opacity="0.2" />
+              <circle cx="8.5" cy="5.1" r="1" fill="#EF4444" />
+              <circle cx="11.8" cy="5.1" r="1" fill="#F59E0B" />
+              <circle cx="15.1" cy="5.1" r="1" fill="#10B981" />
+              <rect x="9" y="9.5" width="12" height="3" rx="0.8" fill={accent} />
+              <rect x="9" y="14.2" width="27" height="3.8" rx="0.8" fill={line} />
+              <rect x="9" y="19.8" width="30" height="3" rx="0.8" fill={accent} opacity="0.25" />
+            </>
+          );
+        case 37: // Sıfırdan Zirveye Yolculuk
+          return (
+            <>
+              <rect x="10" y="2.8" width="28" height="3.2" rx="1" fill={line} />
+              <rect x="4.5" y="15.5" width="14" height="9" rx="1.8" fill={fill} stroke={line} strokeWidth="0.8" />
+              <rect x="29.5" y="8" width="14" height="9" rx="1.8" fill={accent} />
+              <path d="M 18.5 18.5 Q 24 18 29.5 13" fill="none" stroke={accent} strokeWidth="1.5" />
+              <rect x="18" y="8.5" width="10" height="3" rx="0.8" fill="#0F172A" stroke={accent} strokeWidth="0.7" />
+            </>
+          );
+        case 38: // Yayın / Etkinlik Afişi
+          return (
+            <>
+              <rect x="6" y="2.5" width="36" height="23" rx="2.5" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="14" y="5" width="20" height="1.8" rx="0.7" fill={accent} />
+              <rect x="10" y="9" width="28" height="4.8" rx="1" fill={line} />
+              <rect x="9" y="16" width="30" height="5.5" rx="1.2" fill={accent} />
+              <rect x="14" y="23" width="20" height="1.4" rx="0.7" fill={line} opacity="0.55" />
+            </>
+          );
+        case 39: // Bölünmüş Başlık + Alt Etiketler
+          return (
+            <>
+              <rect x="4.5" y="7" width="2.2" height="14" rx="1" fill={accent} />
+              <rect x="8.5" y="8" width="14" height="4.5" rx="0.9" fill={line} />
+              <rect x="8.5" y="14" width="12" height="4.5" rx="0.9" fill={line} />
+              <rect x="26" y="6" width="17.5" height="4" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="26" y="11.5" width="17.5" height="4" rx="1" fill={accent} />
+              <rect x="26" y="17" width="17.5" height="4" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="33" y="23" width="10.5" height="1.8" rx="0.6" fill={line} opacity="0.6" />
+            </>
+          );
+        case 40: // Hızlı Uyarı Kancası
+        default:
+          return (
+            <>
+              <rect x="0" y="2" width="48" height="2" fill="#F59E0B" opacity="0.55" />
+              <rect x="14" y="6" width="20" height="3.2" rx="0.8" fill="#EF4444" />
+              <rect x="7" y="11" width="34" height="5" rx="1" fill={line} />
+              <rect x="9" y="17.5" width="30" height="4" rx="1" fill={fill} stroke="#10B981" strokeWidth="0.8" />
+              <rect x="16" y="22.8" width="16" height="2" rx="0.7" fill="#F59E0B" />
+              <rect x="0" y="25.5" width="48" height="1.8" fill="#F59E0B" opacity="0.55" />
             </>
           );
       }
@@ -342,13 +565,226 @@ export function TemplateThumbnail({
               <polygon points="10,4 13,9 7,9" fill={accent} />
             </>
           );
-        case 20:
-        default: // Odak Halkası & Ok
+        case 20: // Odak Halkası & Ok
           return (
             <>
               <rect x="5" y="5" width="38" height="18" rx="2" fill={fill} />
               <circle cx="34" cy="11" r="4.5" fill="none" stroke={accent} strokeWidth="1.4" />
               <line x1="25" y1="19" x2="30" y2="14" stroke={accent} strokeWidth="1.6" strokeLinecap="round" />
+            </>
+          );
+        case 21: // Belgesel Kanıt Dosyası (2 Medya)
+          return (
+            <>
+              <rect x="5" y="2.5" width="16" height="3.2" rx="0.8" fill={accent} />
+              <rect x="5" y="7" width="18" height="14" rx="1.6" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="25" y="7" width="18" height="14" rx="1.6" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="7" y="17.5" width="14" height="2" rx="0.6" fill={line} opacity="0.7" />
+              <rect x="27" y="17.5" width="14" height="2" rx="0.6" fill={line} opacity="0.7" />
+              <rect x="5" y="22.8" width="38" height="2.8" rx="0.8" fill={fill} stroke={line} strokeWidth="0.6" />
+            </>
+          );
+        case 22: // İki Oyunlu Canlı Kıyaslama (2 Medya)
+          return (
+            <>
+              <rect x="11" y="2.5" width="26" height="3" rx="0.8" fill={line} />
+              <rect x="4" y="7" width="17.5" height="14.5" rx="1.6" fill={fill} stroke="#38BDF8" strokeWidth="0.9" />
+              <rect x="26.5" y="7" width="17.5" height="14.5" rx="1.6" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <polygon points="24,10.5 27.5,14 24,17.5 20.5,14" fill={accent} />
+              <rect x="6" y="23" width="36" height="2.6" rx="0.8" fill={fill} stroke={accent} strokeWidth="0.6" />
+            </>
+          );
+        case 23: // 3'lü Vitrin Galerisi (3 Medya)
+          return (
+            <>
+              <rect x="5" y="2.5" width="22" height="3" rx="0.8" fill={line} />
+              <rect x="5" y="7" width="24" height="14" rx="1.8" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="31" y="7" width="12" height="6.2" rx="1.3" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="31" y="14.8" width="12" height="6.2" rx="1.3" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="5" y="22.6" width="18" height="3" rx="0.8" fill={fill} stroke={accent} strokeWidth="0.6" />
+              <rect x="25" y="22.6" width="18" height="3" rx="0.8" fill={fill} stroke={accent} strokeWidth="0.6" />
+            </>
+          );
+        case 24: // 4'lü Turnuva / En İyi Anlar (4 Medya)
+          return (
+            <>
+              <rect x="11" y="2.5" width="26" height="2.6" rx="0.7" fill={line} />
+              <rect x="5" y="6.5" width="18" height="7" rx="1.3" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="25" y="6.5" width="18" height="7" rx="1.3" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="5" y="14.8" width="18" height="7" rx="1.3" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="25" y="14.8" width="18" height="7" rx="1.3" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="5" y="23" width="38" height="2.8" rx="0.8" fill={accent} />
+            </>
+          );
+        case 25: // Canlı Yayın Çerçevesi (2 Medya)
+          return (
+            <>
+              <rect x="4" y="2.5" width="11" height="3.5" rx="0.8" fill="#EF4444" />
+              <rect x="17" y="3" width="26" height="2.5" rx="0.7" fill={line} />
+              <rect x="4" y="7.5" width="27" height="17.5" rx="1.8" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="32.5" y="7.5" width="11.5" height="9.5" rx="1.5" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="32.5" y="18.5" width="11.5" height="6.5" rx="1.3" fill={fill} stroke={line} strokeWidth="0.6" />
+            </>
+          );
+        case 26: // Haber Stüdyosu Yayını (1 Medya)
+          return (
+            <>
+              <rect x="4" y="2.5" width="14" height="3.5" rx="0.8" fill="#DC2626" />
+              <rect x="31" y="2.8" width="13" height="3" rx="0.7" fill="#0F172A" stroke="#EF4444" strokeWidth="0.6" />
+              <rect x="4" y="7.5" width="40" height="9.5" rx="1.3" fill={fill} stroke="#EF4444" strokeWidth="0.8" />
+              <rect x="4" y="18.2" width="40" height="4.2" rx="0.8" fill="#0B101B" stroke="#EF4444" strokeWidth="0.6" />
+              <rect x="0" y="23.5" width="48" height="3" fill="#DC2626" />
+            </>
+          );
+        case 27: // Mobil İnceleme Masası (3 Medya)
+          return (
+            <>
+              <rect x="5" y="2.5" width="24" height="3" rx="0.8" fill={line} />
+              <rect x="33" y="2.2" width="10" height="4.2" rx="1" fill={accent} />
+              <rect x="5" y="9" width="11" height="15" rx="1.8" transform="rotate(-4 10 16)" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="18.5" y="8" width="11" height="16" rx="1.8" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="32" y="9" width="11" height="15" rx="1.8" transform="rotate(4 37 16)" fill={fill} stroke={line} strokeWidth="0.7" />
+            </>
+          );
+        case 28: // Önce -> Süreç -> Sonuç (3 Medya)
+          return (
+            <>
+              <rect x="11" y="2.5" width="26" height="3" rx="0.8" fill={line} />
+              <rect x="4" y="8" width="11.5" height="15" rx="1.6" fill={fill} stroke={line} strokeWidth="0.7" />
+              <polygon points="16.2,15.5 18,14 18,17" fill={accent} />
+              <rect x="18.25" y="8" width="11.5" height="15" rx="1.6" fill={fill} stroke={line} strokeWidth="0.7" />
+              <polygon points="30.2,15.5 32,14 32,17" fill={accent} />
+              <rect x="32.5" y="8" width="11.5" height="15" rx="1.6" fill={fill} stroke={accent} strokeWidth="1" />
+            </>
+          );
+        case 29: // Eğitim / Adım Kartı (1 Medya)
+          return (
+            <>
+              <rect x="4" y="4.5" width="24" height="19" rx="1.8" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="30" y="4.5" width="14" height="19" rx="1.8" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="32" y="6.8" width="8" height="2.8" rx="0.7" fill={accent} />
+              <rect x="32" y="11" width="10" height="2.4" rx="0.6" fill={line} />
+              <rect x="32" y="15" width="10" height="2.4" rx="0.6" fill={accent} opacity="0.35" />
+              <rect x="32" y="18.8" width="10" height="2.4" rx="0.6" fill={accent} opacity="0.35" />
+            </>
+          );
+        case 30: // Sosyal Medya Gönderisi (1 Medya)
+          return (
+            <>
+              <rect x="9" y="2.5" width="30" height="23" rx="2.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <circle cx="13.5" cy="6.2" r="2" fill={accent} />
+              <rect x="17" y="5" width="12" height="2.2" rx="0.6" fill={line} />
+              <rect x="11.5" y="10" width="25" height="10.5" rx="1.4" fill={line} opacity="0.22" />
+              <rect x="11.5" y="22" width="11.5" height="2" rx="0.6" fill={accent} opacity="0.6" />
+              <rect x="25" y="22" width="11.5" height="2" rx="0.6" fill={line} opacity="0.5" />
+            </>
+          );
+        case 31: // Çift Telefon Ekranı Kıyaslaması (2 Medya)
+          return (
+            <>
+              <rect x="13" y="2" width="22" height="2.5" rx="0.8" fill={line} />
+              <rect x="7" y="6.5" width="12.5" height="19" rx="2.4" fill={fill} stroke={line} strokeWidth="0.9" />
+              <rect x="11" y="7.8" width="4.5" height="1.1" rx="0.5" fill={line} opacity="0.6" />
+              <rect x="28.5" y="6.5" width="12.5" height="19" rx="2.4" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="32.5" y="7.8" width="4.5" height="1.1" rx="0.5" fill={accent} opacity="0.7" />
+              <polygon points="24,12.5 27.5,16 24,19.5 20.5,16" fill={accent} />
+            </>
+          );
+        case 32: // Dergi / Makale Sayfası (2 Medya)
+          return (
+            <>
+              <rect x="4" y="2.5" width="14" height="2.2" rx="0.6" fill={accent} />
+              <rect x="4" y="6" width="17" height="3.2" rx="0.7" fill={line} />
+              <rect x="4" y="10.4" width="15" height="1.8" rx="0.5" fill={line} opacity="0.5" />
+              <rect x="4" y="14" width="17" height="11" rx="1.4" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="24" y="6" width="20" height="19" rx="1.6" fill={fill} stroke={line} strokeWidth="0.9" />
+            </>
+          );
+        case 33: // Top 4 Hızlı Özet Vitrini (4 Medya)
+          return (
+            <>
+              <rect x="4" y="2.2" width="20" height="2.6" rx="0.7" fill={line} />
+              <rect x="4" y="6.5" width="19" height="19" rx="1.8" fill={fill} stroke={accent} strokeWidth="1.1" />
+              <rect x="6" y="21.5" width="4.5" height="3" rx="0.7" fill={accent} />
+              <rect x="25.5" y="6.5" width="18.5" height="5.4" rx="1.1" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="25.5" y="13.3" width="18.5" height="5.4" rx="1.1" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="25.5" y="20.1" width="18.5" height="5.4" rx="1.1" fill={fill} stroke={line} strokeWidth="0.7" />
+            </>
+          );
+        case 34: // Soru - Cevap & Kanıt Ekranı (1 Medya)
+          return (
+            <>
+              <rect x="6" y="2.5" width="36" height="6.2" rx="1.6" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="8.5" y="4.4" width="12" height="2.2" rx="0.6" fill={accent} />
+              <rect x="6" y="10.8" width="36" height="8.6" rx="1.4" fill={fill} stroke={line} strokeWidth="0.8" />
+              <rect x="6" y="21" width="36" height="4.8" rx="1.2" fill={fill} stroke={accent} strokeWidth="0.8" />
+            </>
+          );
+        case 35: // Bölüm Özeti & Sonraki Hedef (2 Medya)
+          return (
+            <>
+              <rect x="11" y="2.2" width="26" height="2.6" rx="0.7" fill={line} />
+              <rect x="4" y="6.5" width="17" height="18.5" rx="1.6" fill={fill} stroke="#10B981" strokeWidth="1" />
+              <rect x="6" y="8" width="7" height="2.2" rx="0.7" fill="#10B981" />
+              <circle cx="24" cy="15.8" r="2.6" fill={accent} />
+              <rect x="27" y="6.5" width="17" height="18.5" rx="1.6" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="29" y="8" width="7" height="2.2" rx="0.7" fill={accent} />
+            </>
+          );
+        case 36: // Tepki Penceresi + 2 Detay Kartı (3 Medya)
+          return (
+            <>
+              <rect x="4" y="2.2" width="22" height="2.6" rx="0.7" fill={line} />
+              <rect x="4" y="6.8" width="25" height="18.4" rx="1.6" fill={fill} stroke={accent} strokeWidth="1" />
+              <circle cx="6.8" cy="9.2" r="1" fill="#EF4444" />
+              <rect x="31" y="6.8" width="13" height="8.4" rx="1.3" fill={fill} stroke={line} strokeWidth="0.8" />
+              <rect x="31" y="16.8" width="13" height="8.4" rx="1.3" fill={fill} stroke={line} strokeWidth="0.8" />
+            </>
+          );
+        case 37: // Sinemaskop Şerit + Bilgi Paneli (1 Medya)
+          return (
+            <>
+              <rect x="0" y="1.5" width="48" height="4.2" fill="#06090F" />
+              <rect x="3" y="2.6" width="9" height="2" rx="0.6" fill={accent} />
+              <rect x="3" y="7" width="42" height="12.5" rx="1.2" fill={fill} stroke={line} strokeWidth="0.8" />
+              <rect x="0" y="21" width="48" height="5.5" fill="#06090F" />
+              <rect x="4" y="22.8" width="11" height="2" rx="0.5" fill={accent} />
+              <rect x="18.5" y="22.8" width="11" height="2" rx="0.5" fill={line} opacity="0.7" />
+              <rect x="33" y="22.8" width="11" height="2" rx="0.5" fill={line} opacity="0.7" />
+            </>
+          );
+        case 38: // Yama / Güncelleme İnceleme Ekranı (2 Medya)
+          return (
+            <>
+              <rect x="11" y="2" width="26" height="2.4" rx="0.6" fill={line} />
+              <rect x="4" y="6" width="18.5" height="14.2" rx="1.4" fill={fill} stroke="#F59E0B" strokeWidth="0.9" />
+              <rect x="25.5" y="6" width="18.5" height="14.2" rx="1.4" fill={fill} stroke="#10B981" strokeWidth="0.9" />
+              <rect x="4" y="21.8" width="40" height="3.8" rx="1" fill={accent} />
+            </>
+          );
+        case 39: // 3'lü Hareketli Albüm Masası (3 Medya)
+          return (
+            <>
+              <rect x="12" y="2" width="24" height="2.4" rx="0.7" fill={line} />
+              <rect x="4.5" y="6.8" width="12.5" height="14.5" rx="0.9" transform="rotate(-7 10 14)" fill="#F8FAFC" />
+              <rect x="6" y="8" width="9.5" height="9.2" rx="0.4" transform="rotate(-7 10 14)" fill={fill} />
+              <rect x="17.8" y="6" width="12.8" height="15" rx="0.9" fill="#F8FAFC" stroke={accent} strokeWidth="0.6" />
+              <rect x="19.3" y="7.2" width="9.8" height="9.5" rx="0.4" fill={fill} />
+              <rect x="31" y="6.8" width="12.5" height="14.5" rx="0.9" transform="rotate(7 37 14)" fill="#F8FAFC" />
+              <rect x="32.5" y="8" width="9.5" height="9.2" rx="0.4" transform="rotate(7 37 14)" fill={fill} />
+              <rect x="14" y="23" width="20" height="2.4" rx="1.2" fill={accent} opacity="0.75" />
+            </>
+          );
+        case 40: // Büyük Final Kolajı (4 Medya + Merkez Başlık)
+        default:
+          return (
+            <>
+              <rect x="3.5" y="3" width="19.5" height="10" rx="1.3" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="25" y="3" width="19.5" height="10" rx="1.3" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="3.5" y="15" width="19.5" height="10" rx="1.3" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="25" y="15" width="19.5" height="10" rx="1.3" fill={fill} stroke={accent} strokeWidth="0.7" />
+              <rect x="12" y="9.5" width="24" height="9" rx="2" fill="#0F172A" stroke={accent} strokeWidth="1.2" />
+              <rect x="16" y="12.6" width="16" height="2.8" rx="0.7" fill={accent} />
             </>
           );
       }
@@ -516,14 +952,224 @@ export function TemplateThumbnail({
               <rect x="6" y="14" width="16" height="5" rx="1.5" fill={line} opacity="0.7" />
             </>
           );
-        case 20:
-        default: // Hızlı Özet Bandı
+        case 20: // Hızlı Özet Bandı
           return (
             <>
               <rect x="4" y="9" width="40" height="10" rx="2" fill={fill} stroke={accent} strokeWidth="1" />
               <rect x="7" y="12" width="9" height="4" rx="1" fill={accent} />
               <rect x="19" y="12" width="9" height="4" rx="1" fill={line} />
               <rect x="31" y="12" width="9" height="4" rx="1" fill={line} opacity="0.7" />
+            </>
+          );
+        case 21: // Detaylı Oyun Künyesi
+          return (
+            <>
+              <rect x="4" y="4" width="40" height="20" rx="2.2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="7" y="7" width="11" height="2.6" rx="0.8" fill={accent} />
+              <rect x="7" y="11.5" width="18" height="3.2" rx="0.7" fill={line} />
+              <rect x="7" y="16.8" width="15" height="2" rx="0.6" fill={line} opacity="0.55" />
+              <rect x="30" y="6.8" width="11" height="14.4" rx="1.8" fill={accent} />
+            </>
+          );
+        case 22: // İki Seçenekli Karar
+          return (
+            <>
+              <rect x="12" y="2.2" width="24" height="2.6" rx="0.7" fill={line} />
+              <rect x="4" y="6.8" width="17" height="15" rx="1.8" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="27" y="6.8" width="17" height="15" rx="1.8" fill={fill} stroke="#38BDF8" strokeWidth="0.9" />
+              <polygon points="24,10.8 27.5,14.3 24,17.8 20.5,14.3" fill={accent} />
+              <rect x="8" y="23.5" width="32" height="2.5" rx="0.8" fill={line} opacity="0.5" />
+            </>
+          );
+        case 23: // 3'lü Yol Haritası
+          return (
+            <>
+              <line x1="10" y1="6.5" x2="38" y2="6.5" stroke={accent} strokeWidth="1.2" />
+              <circle cx="10" cy="6.5" r="2.2" fill={accent} />
+              <circle cx="24" cy="6.5" r="2.2" fill={accent} />
+              <circle cx="38" cy="6.5" r="2.2" fill={accent} />
+              <rect x="4.5" y="10.5" width="11" height="11" rx="1.4" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="18.5" y="10.5" width="11" height="11" rx="1.4" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="32.5" y="10.5" width="11" height="11" rx="1.4" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="6" y="23.2" width="36" height="2.8" rx="0.9" fill={accent} />
+            </>
+          );
+        case 24: // Hata -> Doğru Yöntem
+          return (
+            <>
+              <rect x="4" y="6" width="17" height="18" rx="1.8" fill={fill} stroke="#EF4444" strokeWidth="1" />
+              <rect x="6.5" y="8.5" width="8" height="2.5" rx="0.7" fill="#EF4444" />
+              <circle cx="24" cy="15" r="2.6" fill="#10B981" />
+              <rect x="27" y="6" width="17" height="18" rx="1.8" fill={fill} stroke="#10B981" strokeWidth="1" />
+              <rect x="29.5" y="8.5" width="8" height="2.5" rx="0.7" fill="#10B981" />
+            </>
+          );
+        case 25: // Kazanan Vitrin Kartı
+          return (
+            <>
+              <rect x="6" y="5" width="36" height="19.5" rx="2.5" fill={fill} stroke="#F59E0B" strokeWidth="1.1" />
+              <rect x="17" y="2.8" width="14" height="4" rx="2" fill="#F59E0B" />
+              <rect x="13" y="9.5" width="22" height="3.5" rx="0.8" fill={line} />
+              <rect x="9" y="14.6" width="9" height="2.6" rx="1" fill="#F59E0B" opacity="0.55" />
+              <rect x="19.5" y="14.6" width="9" height="2.6" rx="1" fill="#F59E0B" opacity="0.55" />
+              <rect x="30" y="14.6" width="9" height="2.6" rx="1" fill="#F59E0B" opacity="0.55" />
+              <rect x="18" y="19.2" width="12" height="3.5" rx="1" fill="#F59E0B" />
+            </>
+          );
+        case 26: // 4'lü Bilgi Matrisi (2x2)
+          return (
+            <>
+              <rect x="12" y="2" width="24" height="2.5" rx="0.7" fill={line} />
+              <rect x="5" y="6.5" width="18" height="9" rx="1.5" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="25" y="6.5" width="18" height="9" rx="1.5" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="5" y="17" width="18" height="9" rx="1.5" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="25" y="17" width="18" height="9" rx="1.5" fill={accent} />
+            </>
+          );
+        case 27: // Sürüm / Yama Dosyası
+          return (
+            <>
+              <rect x="5" y="2.4" width="11" height="2.4" rx="0.7" fill={accent} />
+              <rect x="5" y="5.8" width="20" height="2.4" rx="0.7" fill={line} />
+              <rect x="5" y="10" width="11.5" height="15" rx="1.4" fill={fill} stroke="#10B981" strokeWidth="0.9" />
+              <rect x="18.25" y="10" width="11.5" height="15" rx="1.4" fill={fill} stroke="#F59E0B" strokeWidth="0.9" />
+              <rect x="31.5" y="10" width="11.5" height="15" rx="1.4" fill={fill} stroke={accent} strokeWidth="0.9" />
+            </>
+          );
+        case 28: // Mit vs Gerçek Kartı
+          return (
+            <>
+              <rect x="12" y="2.2" width="24" height="2.4" rx="0.6" fill={line} />
+              <rect x="4.5" y="6.5" width="18" height="15" rx="1.6" fill={fill} stroke="#94A3B8" strokeWidth="0.8" />
+              <line x1="7.5" y1="12.5" x2="19.5" y2="12.5" stroke="#EF4444" strokeWidth="1.2" />
+              <rect x="25.5" y="6.5" width="18" height="15" rx="1.6" fill={fill} stroke="#10B981" strokeWidth="1.1" />
+              <rect x="14" y="23.2" width="20" height="2.6" rx="1.1" fill={fill} stroke={line} strokeWidth="0.6" />
+            </>
+          );
+        case 29: // Ayar Tavsiye Kartları
+          return (
+            <>
+              <rect x="13" y="2.2" width="22" height="2.5" rx="0.7" fill={line} />
+              <rect x="4.5" y="7" width="11.5" height="18" rx="1.6" fill={fill} stroke={line} strokeWidth="0.7" />
+              <line x1="6.8" y1="17" x2="13.8" y2="17" stroke={accent} strokeWidth="1.5" />
+              <rect x="18.25" y="7" width="11.5" height="18" rx="1.6" fill={fill} stroke={accent} strokeWidth="1" />
+              <line x1="20.5" y1="17" x2="27.5" y2="17" stroke={accent} strokeWidth="1.5" />
+              <rect x="32" y="7" width="11.5" height="18" rx="1.6" fill={fill} stroke={line} strokeWidth="0.7" />
+              <line x1="34.2" y1="17" x2="41.2" y2="17" stroke={accent} strokeWidth="1.5" />
+            </>
+          );
+        case 30: // Alıntı + Bağlam Kartı
+          return (
+            <>
+              <rect x="16" y="2" width="16" height="2.8" rx="1.2" fill={accent} />
+              <rect x="5" y="6.2" width="38" height="12.6" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="8.5" y="9" width="1.8" height="7" rx="0.6" fill={accent} />
+              <rect x="13" y="10" width="24" height="2.4" rx="0.6" fill={line} />
+              <rect x="13" y="14" width="18" height="2" rx="0.6" fill={line} opacity="0.6" />
+              <rect x="5" y="20.8" width="18" height="5" rx="1.2" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="25" y="20.8" width="18" height="5" rx="1.2" fill={fill} stroke={line} strokeWidth="0.6" />
+            </>
+          );
+        case 31: // İzleyici Yorumu Vurgu
+          return (
+            <>
+              <rect x="15" y="1.8" width="18" height="2.6" rx="1.2" fill={accent} />
+              <rect x="5" y="5.8" width="38" height="13.2" rx="2.2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <circle cx="10.5" cy="10" r="2.6" fill={accent} />
+              <rect x="15" y="8.8" width="18" height="2.2" rx="0.6" fill={line} />
+              <rect x="8.5" y="14" width="28" height="2" rx="0.5" fill={line} opacity="0.6" />
+              <rect x="12" y="20.8" width="31" height="5.2" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.8" />
+            </>
+          );
+        case 32: // Risk / Ödül Terazisi
+          return (
+            <>
+              <rect x="13" y="2" width="22" height="2.4" rx="0.6" fill={line} />
+              <rect x="4" y="6.2" width="17" height="14.2" rx="1.6" fill={fill} stroke="#EF4444" strokeWidth="1" />
+              <line x1="21" y1="13.3" x2="27" y2="13.3" stroke={accent} strokeWidth="1.2" />
+              <polygon points="24,10.8 26.5,14.8 21.5,14.8" fill={accent} />
+              <rect x="27" y="7.8" width="17" height="14.2" rx="1.6" fill={fill} stroke="#10B981" strokeWidth="1" />
+              <rect x="6" y="23.2" width="36" height="2.6" rx="0.9" fill={accent} />
+            </>
+          );
+        case 33: // 3'lü Paket / Tier Kartları
+          return (
+            <>
+              <rect x="13" y="2" width="22" height="2.4" rx="0.6" fill={line} />
+              <rect x="4" y="8" width="11.8" height="17" rx="1.5" fill={fill} stroke="#CD7F32" strokeWidth="0.8" />
+              <rect x="18.1" y="8" width="11.8" height="17" rx="1.5" fill={fill} stroke="#94A3B8" strokeWidth="0.8" />
+              <rect x="32.2" y="5.8" width="11.8" height="19.2" rx="1.6" fill={fill} stroke="#F59E0B" strokeWidth="1.2" />
+            </>
+          );
+        case 34: // Süreç Dosyası
+          return (
+            <>
+              <rect x="4" y="2.2" width="22" height="2.5" rx="0.6" fill={line} />
+              <rect x="4" y="6.8" width="40" height="5.2" rx="1.2" fill={fill} stroke="#38BDF8" strokeWidth="0.9" />
+              <rect x="4" y="13.6" width="40" height="5.2" rx="1.2" fill={fill} stroke="#F59E0B" strokeWidth="0.9" />
+              <rect x="4" y="20.4" width="40" height="5.2" rx="1.2" fill={fill} stroke="#10B981" strokeWidth="0.9" />
+            </>
+          );
+        case 35: // Pro İpucu Kartı
+          return (
+            <>
+              <rect x="5" y="4" width="38" height="20" rx="2.4" fill={fill} stroke={accent} strokeWidth="1" />
+              <rect x="8" y="6.6" width="11" height="2.8" rx="1" fill={accent} />
+              <rect x="29" y="6.6" width="11" height="2.8" rx="1" fill="#10B981" />
+              <rect x="8" y="11.6" width="26" height="3.4" rx="0.7" fill={line} />
+              <rect x="8" y="17.2" width="32" height="4.4" rx="1" fill={accent} opacity="0.28" />
+            </>
+          );
+        case 36: // Haber Bülteni İkilisi
+          return (
+            <>
+              <rect x="4" y="2.2" width="22" height="2.6" rx="0.6" fill={line} />
+              <rect x="31" y="2.2" width="13" height="2.6" rx="0.8" fill={fill} />
+              <line x1="4" y1="6.4" x2="44" y2="6.4" stroke={accent} strokeWidth="1.2" />
+              <rect x="4" y="8.6" width="18.8" height="16.4" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="25.2" y="8.6" width="18.8" height="16.4" rx="1.5" fill={fill} stroke="#EF4444" strokeWidth="0.9" />
+            </>
+          );
+        case 37: // Klasör + 3 Alt Dosya
+          return (
+            <>
+              <rect x="6" y="3.2" width="14" height="3.2" rx="1" fill={accent} />
+              <rect x="4" y="5.6" width="40" height="19.8" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="7.5" y="13.5" width="9.8" height="9" rx="1.1" fill="#0B101B" stroke={accent} strokeWidth="0.7" />
+              <rect x="19.1" y="13.5" width="9.8" height="9" rx="1.1" fill="#0B101B" stroke={line} strokeWidth="0.6" />
+              <rect x="30.7" y="13.5" width="9.8" height="9" rx="1.1" fill="#0B101B" stroke={line} strokeWidth="0.6" />
+            </>
+          );
+        case 38: // Kim / Nerede / Ne Zaman
+          return (
+            <>
+              <rect x="12" y="2" width="24" height="2.4" rx="0.6" fill={line} />
+              <rect x="4" y="6.8" width="12" height="13.8" rx="1.5" fill={fill} stroke="#38BDF8" strokeWidth="0.9" />
+              <rect x="18" y="6.8" width="12" height="13.8" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="32" y="6.8" width="12" height="13.8" rx="1.5" fill={fill} stroke="#10B981" strokeWidth="0.9" />
+              <rect x="6" y="22.8" width="36" height="2.8" rx="0.9" fill={accent} />
+            </>
+          );
+        case 39: // Mini Karşılaştırma Şeritleri
+          return (
+            <>
+              <rect x="13" y="2" width="22" height="2.4" rx="0.6" fill={line} />
+              <rect x="20" y="6" width="10" height="2.4" rx="0.9" fill={fill} />
+              <rect x="32" y="6" width="10" height="2.4" rx="0.9" fill={accent} />
+              <rect x="4" y="10" width="40" height="4" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="4" y="15.4" width="40" height="4" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="4" y="20.8" width="40" height="4" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+            </>
+          );
+        case 40: // Altın Kural / Uyarı Vitrini
+        default:
+          return (
+            <>
+              <rect x="5" y="4.8" width="38" height="19" rx="2.6" fill={fill} stroke="#F59E0B" strokeWidth="1.2" />
+              <rect x="16" y="2.6" width="16" height="4" rx="2" fill="#F59E0B" />
+              <rect x="11" y="10.2" width="26" height="3.6" rx="0.7" fill={line} />
+              <rect x="14" y="15.2" width="20" height="2" rx="0.5" fill={line} opacity="0.6" />
+              <rect x="17" y="18.8" width="14" height="3.2" rx="1.2" fill="#F59E0B" opacity="0.7" />
             </>
           );
       }
@@ -715,8 +1361,7 @@ export function TemplateThumbnail({
               <rect x="6" y="20" width="36" height="4" rx="1.5" fill={fill} opacity="0.6" />
             </>
           );
-        case 20:
-        default: // Sürüm Yama Listesi
+        case 20: // Sürüm Yama Listesi
           return (
             <>
               <rect x="6" y="6" width="10" height="4" rx="1" fill={accent} />
@@ -725,6 +1370,260 @@ export function TemplateThumbnail({
               <rect x="18" y="13.5" width="22" height="3" rx="1" fill={line} />
               <rect x="6" y="20" width="10" height="4" rx="1" fill="#F59E0B" />
               <rect x="18" y="20.5" width="19" height="3" rx="1" fill={line} />
+            </>
+          );
+        case 21: // Detaylı Top 5 Podyum
+          return (
+            <>
+              <rect x="5" y="5" width="15" height="20" rx="2" fill={fill} stroke="#F59E0B" strokeWidth="1.2" />
+              <rect x="8" y="8" width="6" height="3" rx="1" fill="#F59E0B" />
+              <rect x="8" y="13" width="9" height="2.5" rx="1" fill={line} />
+              <rect x="8" y="18" width="9" height="4" rx="1" fill="#F59E0B" opacity="0.35" />
+              <rect x="22" y="5" width="21" height="4" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="22" y="10.5" width="21" height="4" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="22" y="16" width="21" height="4" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="22" y="21.5" width="21" height="3.5" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+            </>
+          );
+        case 22: // Genişletilmiş Tier List
+          return (
+            <>
+              <rect x="5" y="4.5" width="6" height="3.5" rx="0.8" fill="#EF4444" />
+              <rect x="12.5" y="4.5" width="30.5" height="3.5" rx="0.8" fill={fill} />
+              <rect x="5" y="9" width="6" height="3.5" rx="0.8" fill="#F59E0B" />
+              <rect x="12.5" y="9" width="30.5" height="3.5" rx="0.8" fill={fill} />
+              <rect x="5" y="13.5" width="6" height="3.5" rx="0.8" fill="#EAB308" />
+              <rect x="12.5" y="13.5" width="30.5" height="3.5" rx="0.8" fill={fill} />
+              <rect x="5" y="18" width="6" height="3.5" rx="0.8" fill="#10B981" />
+              <rect x="12.5" y="18" width="30.5" height="3.5" rx="0.8" fill={fill} />
+              <rect x="5" y="22.5" width="6" height="3.5" rx="0.8" fill="#38BDF8" />
+              <rect x="12.5" y="22.5" width="30.5" height="3.5" rx="0.8" fill={fill} />
+            </>
+          );
+        case 23: // Kurulum Rehberi Akışı
+          return (
+            <>
+              <rect x="5" y="4" width="16" height="2.5" rx="1" fill={accent} opacity="0.6" />
+              <rect x="5" y="8" width="17" height="7.5" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="26" y="8" width="17" height="7.5" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="5" y="18" width="17" height="7.5" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="26" y="18" width="17" height="7.5" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <line x1="22" y1="11.8" x2="26" y2="11.8" stroke={accent} strokeWidth="1.2" />
+              <line x1="22" y1="21.8" x2="26" y2="21.8" stroke={accent} strokeWidth="1.2" />
+            </>
+          );
+        case 24: // Artı / Eksi Kıyaslama
+          return (
+            <>
+              <rect x="5" y="5" width="17" height="16" rx="2" fill={fill} stroke="#10B981" strokeWidth="1.1" />
+              <rect x="8" y="8" width="11" height="2" rx="0.8" fill="#10B981" />
+              <rect x="8" y="12" width="11" height="2" rx="0.8" fill="#10B981" opacity="0.55" />
+              <rect x="8" y="16" width="9" height="2" rx="0.8" fill="#10B981" opacity="0.55" />
+              <rect x="26" y="5" width="17" height="16" rx="2" fill={fill} stroke="#EF4444" strokeWidth="1.1" />
+              <rect x="29" y="8" width="11" height="2" rx="0.8" fill="#EF4444" />
+              <rect x="29" y="12" width="11" height="2" rx="0.8" fill="#EF4444" opacity="0.55" />
+              <rect x="29" y="16" width="9" height="2" rx="0.8" fill="#EF4444" opacity="0.55" />
+              <rect x="5" y="23" width="38" height="3" rx="1" fill={accent} opacity="0.45" />
+            </>
+          );
+        case 25: // Kriter İnceleme Karnesi
+          return (
+            <>
+              <rect x="5" y="5" width="23" height="3.5" rx="1" fill={fill} />
+              <rect x="6" y="6.5" width="18" height="1.5" rx="0.7" fill="#10B981" />
+              <rect x="5" y="10.2" width="23" height="3.5" rx="1" fill={fill} />
+              <rect x="6" y="11.7" width="15" height="1.5" rx="0.7" fill={accent} />
+              <rect x="5" y="15.4" width="23" height="3.5" rx="1" fill={fill} />
+              <rect x="6" y="16.9" width="12" height="1.5" rx="0.7" fill="#F59E0B" />
+              <rect x="5" y="20.6" width="23" height="3.5" rx="1" fill={fill} />
+              <rect x="6" y="22.1" width="16" height="1.5" rx="0.7" fill="#10B981" />
+              <rect x="30" y="5" width="13" height="19" rx="2" fill={fill} stroke={accent} strokeWidth="1.2" />
+              <circle cx="36.5" cy="13" r="4" fill="none" stroke="#10B981" strokeWidth="1.6" />
+              <rect x="32.5" y="20" width="8" height="2" rx="0.8" fill={line} />
+            </>
+          );
+        case 26: // Zaman Damgası Tablosu
+          return (
+            <>
+              <line x1="8" y1="6" x2="8" y2="24" stroke={accent} strokeWidth="1.2" />
+              {[6, 11, 16, 21].map((y, idx) => (
+                <g key={y}>
+                  <circle cx="8" cy={y + 1.5} r="1.7" fill={idx === 1 ? accent : line} />
+                  <rect x="12" y={y} width="7" height="3" rx="0.8" fill={idx === 1 ? accent : fill} />
+                  <rect x="21" y={y + 0.5} width="22" height="2" rx="0.8" fill={line} opacity={idx === 1 ? 1 : 0.6} />
+                </g>
+              ))}
+            </>
+          );
+        case 27: // Sık Sorulan Sorular (S.S.S.)
+          return (
+            <>
+              <rect x="5" y="5" width="35" height="3.5" rx="1" fill={accent} opacity="0.75" />
+              <rect x="10" y="9.5" width="33" height="2.8" rx="0.8" fill={fill} />
+              <rect x="5" y="14" width="35" height="3.5" rx="1" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="10" y="18.5" width="33" height="2.8" rx="0.8" fill={fill} />
+              <rect x="5" y="22.8" width="35" height="2.5" rx="0.8" fill={fill} />
+            </>
+          );
+        case 28: // Görev Kontrol Panosu
+          return (
+            <>
+              <rect x="5" y="4" width="38" height="2" rx="1" fill="#10B981" />
+              <rect x="5" y="8" width="17.5" height="8" rx="1.5" fill={fill} stroke="#10B981" strokeWidth="1" />
+              <rect x="25.5" y="8" width="17.5" height="8" rx="1.5" fill={fill} stroke="#10B981" strokeWidth="1" />
+              <rect x="5" y="18" width="17.5" height="8" rx="1.5" fill={fill} stroke="#F59E0B" strokeWidth="1" />
+              <rect x="25.5" y="18" width="17.5" height="8" rx="1.5" fill={fill} stroke={line} strokeWidth="0.8" />
+            </>
+          );
+        case 29: // Kısa Sözlük / Terimler
+          return (
+            <>
+              <rect x="5" y="5" width="17.5" height="9.5" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="7.5" y="7.5" width="8" height="2" rx="0.7" fill={accent} />
+              <rect x="7.5" y="11" width="12" height="1.5" rx="0.6" fill={line} />
+              <rect x="25.5" y="5" width="17.5" height="9.5" rx="1.5" fill={fill} stroke="#38BDF8" strokeWidth="0.9" />
+              <rect x="28" y="7.5" width="8" height="2" rx="0.7" fill="#38BDF8" />
+              <rect x="28" y="11" width="12" height="1.5" rx="0.6" fill={line} />
+              <rect x="5" y="16.5" width="17.5" height="9.5" rx="1.5" fill={fill} stroke="#A78BFA" strokeWidth="0.9" />
+              <rect x="25.5" y="16.5" width="17.5" height="9.5" rx="1.5" fill={fill} stroke="#10B981" strokeWidth="0.9" />
+            </>
+          );
+        case 30: // Güncelleme Notları (Öncesi / Sonrası)
+          return (
+            <>
+              {[6, 12.5, 19].map((y) => (
+                <g key={y}>
+                  <rect x="5" y={y} width="12" height="3.8" rx="0.8" fill={line} opacity="0.65" />
+                  <rect x="19" y={y} width="9" height="3.8" rx="0.8" fill={fill} stroke={line} strokeWidth="0.6" />
+                  <text x="30" y={y + 3.2} fontSize="4.2" fill="#10B981" textAnchor="middle">→</text>
+                  <rect x="32.5" y={y} width="10.5" height="3.8" rx="0.8" fill="#10B981" opacity="0.75" />
+                </g>
+              ))}
+            </>
+          );
+        case 31: // Haftalık Yayın Takvimi
+          return (
+            <>
+              {[5, 10.5, 16, 21.5].map((y, i) => (
+                <g key={y}>
+                  <rect x="5" y={y} width="9" height="4" rx="0.8" fill={fill} stroke={i === 1 ? accent : line} strokeWidth="0.7" />
+                  <rect x="5" y={y} width="9" height="1.3" rx="0.5" fill={i === 1 ? accent : '#38BDF8'} />
+                  <rect x="16" y={y + 0.8} width="16" height="2.4" rx="0.8" fill={line} opacity={i === 1 ? 1 : 0.65} />
+                  <rect x="34" y={y + 0.5} width="9" height="3" rx="0.8" fill={i === 1 ? accent : fill} />
+                </g>
+              ))}
+            </>
+          );
+        case 32: // En İyi 3 Seçim (Podyum)
+          return (
+            <>
+              <rect x="5" y="10" width="11" height="12" rx="1.5" fill={fill} stroke="#CBD5E1" strokeWidth="1" />
+              <rect x="6" y="22.5" width="9" height="3" rx="0.8" fill="#CBD5E1" opacity="0.5" />
+              <rect x="18.5" y="4.5" width="11" height="15" rx="1.5" fill={fill} stroke="#F59E0B" strokeWidth="1.2" />
+              <rect x="19.5" y="20" width="9" height="5.5" rx="0.8" fill="#F59E0B" opacity="0.65" />
+              <rect x="32" y="12.5" width="11" height="10.5" rx="1.5" fill={fill} stroke="#D97706" strokeWidth="1" />
+              <rect x="33" y="23.5" width="9" height="2" rx="0.7" fill="#D97706" opacity="0.5" />
+            </>
+          );
+        case 33: // Eski vs Yeni Tablosu
+          return (
+            <>
+              <rect x="5" y="5" width="38" height="3.5" rx="1" fill={fill} />
+              <rect x="30" y="5" width="13" height="3.5" rx="1" fill="#10B981" opacity="0.55" />
+              {[10, 15.5, 21].map((y) => (
+                <g key={y}>
+                  <rect x="5" y={y} width="10" height="4" rx="0.8" fill={fill} />
+                  <rect x="16.5" y={y} width="12" height="4" rx="0.8" fill={fill} opacity="0.6" />
+                  <rect x="30" y={y} width="13" height="4" rx="0.8" fill="#10B981" opacity="0.3" stroke="#10B981" strokeWidth="0.6" />
+                </g>
+              ))}
+            </>
+          );
+        case 34: // Hızlı Kontrol Listesi
+          return (
+            <>
+              {[5.5, 12, 18.5].map((y) => (
+                <g key={y}>
+                  <rect x="5" y={y} width="17.5" height="5" rx="1" fill={fill} stroke="#10B981" strokeWidth="0.8" />
+                  <rect x="7" y={y + 1.3} width="2.5" height="2.5" rx="0.5" fill="#10B981" />
+                </g>
+              ))}
+              <rect x="25.5" y="5.5" width="17.5" height="5" rx="1" fill={fill} stroke="#10B981" strokeWidth="0.8" />
+              <rect x="25.5" y="12" width="17.5" height="5" rx="1" fill={fill} stroke="#10B981" strokeWidth="0.8" />
+              <rect x="25.5" y="18.5" width="17.5" height="5" rx="1" fill="#10B981" opacity="0.28" stroke="#10B981" strokeWidth="1" />
+            </>
+          );
+        case 35: // Karakter Özellikleri (Radar)
+          return (
+            <>
+              <rect x="5" y="5" width="14" height="19" rx="2" fill={fill} stroke={accent} strokeWidth="1" />
+              <polygon points="12,9 16,14.5 12,19.5 8,14.5" fill={accent} opacity="0.45" stroke={accent} strokeWidth="0.9" />
+              {[6, 11, 16, 21].map((y, idx) => (
+                <g key={y}>
+                  <rect x="21.5" y={y} width="21.5" height="3.2" rx="0.8" fill={fill} />
+                  <rect x="22" y={y + 0.8} width={16 - idx * 2.5} height="1.6" rx="0.5" fill={idx === 1 ? '#EF4444' : idx === 2 ? '#10B981' : accent} />
+                </g>
+              ))}
+            </>
+          );
+        case 36: // Sebep – Sonuç Zinciri
+          return (
+            <>
+              {[6, 13, 20].map((y) => (
+                <g key={y}>
+                  <rect x="5" y={y} width="15" height="4.8" rx="1" fill={fill} stroke="#F59E0B" strokeWidth="0.9" />
+                  <text x="24" y={y + 3.8} fontSize="4.6" fill="#10B981" textAnchor="middle">→</text>
+                  <rect x="28" y={y} width="15" height="4.8" rx="1" fill={fill} stroke="#10B981" strokeWidth="0.9" />
+                </g>
+              ))}
+            </>
+          );
+        case 37: // Kategoriye Göre Öneriler (3 Grup)
+          return (
+            <>
+              <rect x="5" y="5" width="11.5" height="19" rx="1.6" fill={fill} stroke="#38BDF8" strokeWidth="1" />
+              <rect x="5" y="5" width="11.5" height="2.4" rx="0.8" fill="#38BDF8" />
+              <rect x="18.3" y="5" width="11.5" height="19" rx="1.6" fill={fill} stroke="#A78BFA" strokeWidth="1" />
+              <rect x="18.3" y="5" width="11.5" height="2.4" rx="0.8" fill="#A78BFA" />
+              <rect x="31.5" y="5" width="11.5" height="19" rx="1.6" fill={fill} stroke="#10B981" strokeWidth="1" />
+              <rect x="31.5" y="5" width="11.5" height="2.4" rx="0.8" fill="#10B981" />
+            </>
+          );
+        case 38: // Zamanla Değişim / Evrim
+          return (
+            <>
+              <line x1="6" y1="15" x2="42" y2="15" stroke={accent} strokeWidth="1.2" />
+              <rect x="5" y="5" width="9" height="7" rx="1" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="15" y="18" width="9" height="7" rx="1" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="25" y="5" width="9" height="7" rx="1" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="34" y="18" width="9" height="7" rx="1" fill={fill} stroke={accent} strokeWidth="0.8" />
+              {[9.5, 19.5, 29.5, 38.5].map((cx) => (
+                <circle key={cx} cx={cx} cy="15" r="1.5" fill={accent} />
+              ))}
+            </>
+          );
+        case 39: // Doğru Hamle vs Hata
+          return (
+            <>
+              {[5, 12.5, 20].map((y) => (
+                <g key={y}>
+                  <rect x="5" y={y} width="38" height="5.8" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+                  <rect x="7" y={y + 2.4} width="16" height="2.5" rx="0.6" fill="#10B981" opacity="0.6" />
+                  <rect x="25" y={y + 2.4} width="16" height="2.5" rx="0.6" fill="#EF4444" opacity="0.6" />
+                </g>
+              ))}
+            </>
+          );
+        case 40:
+        default: // Anahtar Kelime Bulutu
+          return (
+            <>
+              <rect x="6" y="6" width="11" height="4" rx="2" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="31" y="6" width="11" height="4" rx="2" fill={fill} stroke="#38BDF8" strokeWidth="0.8" />
+              <rect x="17" y="11" width="14" height="4.8" rx="2.4" fill={accent} />
+              <rect x="7" y="16" width="10" height="4" rx="2" fill={fill} stroke="#10B981" strokeWidth="0.8" />
+              <rect x="31" y="16" width="10" height="4" rx="2" fill={fill} stroke="#F59E0B" strokeWidth="0.8" />
+              <rect x="5" y="21.8" width="38" height="3.8" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
             </>
           );
       }
@@ -879,13 +1778,227 @@ export function TemplateThumbnail({
               <path d="M24 5.5 A8.5 8.5 0 1 1 16 17" fill="none" stroke="#22C55E" strokeWidth="3.5" />
             </>
           );
-        case 20:
-        default: // Bedava / Tasarruf
+        case 20: // Bedava / Tasarruf
           return (
             <>
               <rect x="7" y="6" width="34" height="16" rx="3" fill={fill} stroke="#22C55E" strokeWidth="1.2" />
               <rect x="15" y="4" width="18" height="4" rx="2" fill="#22C55E" />
               <rect x="14" y="12.5" width="20" height="4.5" rx="1" fill={line} />
+            </>
+          );
+        case 21: // Çift Metrik Karşılaştırma Paneli
+          return (
+            <>
+              <rect x="4" y="4" width="17" height="20" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="27" y="4" width="17" height="20" rx="2" fill={fill} stroke="#38BDF8" strokeWidth="0.9" />
+              <rect x="7" y="9" width="11" height="5" rx="1" fill={accent} />
+              <rect x="30" y="9" width="11" height="5" rx="1" fill="#38BDF8" />
+              <rect x="7" y="17" width="9" height="2" rx="0.8" fill={line} />
+              <rect x="30" y="17" width="9" height="2" rx="0.8" fill={line} />
+              <circle cx="24" cy="14" r="3" fill="#0F172A" stroke={line} strokeWidth="0.8" />
+            </>
+          );
+        case 22: // 4'lü KPI Gösterge Paneli
+          return (
+            <>
+              <rect x="4" y="3.5" width="18.5" height="9.5" rx="1.8" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="25.5" y="3.5" width="18.5" height="9.5" rx="1.8" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="4" y="15" width="18.5" height="9.5" rx="1.8" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="25.5" y="15" width="18.5" height="9.5" rx="1.8" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="7" y="6.5" width="8" height="3" rx="0.8" fill={accent} />
+              <rect x="28.5" y="6.5" width="8" height="3" rx="0.8" fill="#22C55E" />
+              <rect x="7" y="18" width="8" height="3" rx="0.8" fill="#38BDF8" />
+              <rect x="28.5" y="18" width="8" height="3" rx="0.8" fill="#F59E0B" />
+            </>
+          );
+        case 23: // Detaylı FPS & Cihaz Performans Ekranı
+          return (
+            <>
+              <rect x="4" y="3.5" width="40" height="21" rx="2.5" fill={fill} stroke={accent} strokeWidth="0.9" />
+              <rect x="8" y="6.5" width="16" height="7" rx="1" fill={accent} />
+              <rect x="27" y="7" width="13" height="2.2" rx="0.8" fill="#22C55E" />
+              <rect x="27" y="11" width="10" height="2" rx="0.8" fill={line} />
+              <rect x="8" y="18.5" width="9" height="3" rx="0.8" fill="#38BDF8" />
+              <rect x="19.5" y="18.5" width="9" height="3" rx="0.8" fill="#22C55E" />
+              <rect x="31" y="18.5" width="9" height="3" rx="0.8" fill="#F59E0B" />
+            </>
+          );
+        case 24: // Halka İçinde Yüzde + 3 Alt Detay
+          return (
+            <>
+              <circle cx="14.5" cy="14" r="8.2" fill="none" stroke={line} strokeOpacity="0.3" strokeWidth="2.8" />
+              <path d="M14.5 5.8 A8.2 8.2 0 1 1 7.2 17.8" fill="none" stroke={accent} strokeWidth="2.8" strokeLinecap="round" />
+              <rect x="10.5" y="12.3" width="8" height="3.2" rx="0.8" fill={line} />
+              <rect x="27" y="6" width="16" height="4" rx="1.2" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="27" y="12" width="16" height="4" rx="1.2" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="27" y="18" width="16" height="4" rx="1.2" fill={fill} stroke={line} strokeWidth="0.6" />
+            </>
+          );
+        case 25: // Büyüme Grafiği (Çizgi + Dönüm Noktaları)
+          return (
+            <>
+              <line x1="5" y1="22.5" x2="43" y2="22.5" stroke={line} strokeOpacity="0.45" strokeWidth="0.9" />
+              <polyline points="6,20 17,15 28,12 41,6" fill="none" stroke={accent} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx="6" cy="20" r="2" fill={accent} />
+              <circle cx="17" cy="15" r="2" fill={accent} />
+              <circle cx="28" cy="12" r="2" fill={accent} />
+              <circle cx="41" cy="6" r="2.5" fill="#22C55E" />
+            </>
+          );
+        case 26: // Sütun Grafiği Yarışı (4 Seçenek)
+          return (
+            <>
+              <line x1="5" y1="23" x2="43" y2="23" stroke={line} strokeOpacity="0.4" strokeWidth="0.9" />
+              <rect x="7" y="13" width="6.5" height="10" rx="1" fill={line} fillOpacity="0.6" />
+              <rect x="16" y="9" width="6.5" height="14" rx="1" fill="#38BDF8" />
+              <rect x="25" y="5" width="6.5" height="18" rx="1" fill={accent} />
+              <rect x="34" y="15" width="6.5" height="8" rx="1" fill="#22C55E" />
+            </>
+          );
+        case 27: // Yatay Bar Karşılaştırma (Eski vs Yeni)
+          return (
+            <>
+              <rect x="5" y="5" width="14" height="3.2" rx="1" fill={line} fillOpacity="0.55" />
+              <rect x="5" y="9" width="34" height="3.6" rx="1" fill={accent} />
+              <rect x="5" y="15.5" width="18" height="3.2" rx="1" fill={line} fillOpacity="0.55" />
+              <rect x="5" y="19.5" width="29" height="3.6" rx="1" fill="#22C55E" />
+            </>
+          );
+        case 28: // Skor Tabelası / Maç Sonucu Kartı
+          return (
+            <>
+              <rect x="4" y="5" width="40" height="18" rx="2.5" fill={fill} stroke={line} strokeWidth="0.9" />
+              <rect x="7" y="9" width="11" height="9" rx="1.5" fill={accent} />
+              <rect x="30" y="9" width="11" height="9" rx="1.5" fill="#EF4444" />
+              <rect x="21" y="10.5" width="6" height="6" rx="1" fill={line} fillOpacity="0.35" />
+            </>
+          );
+        case 29: // Hedef İlerleme Panosu (Yolculuk)
+          return (
+            <>
+              <rect x="5" y="11" width="38" height="5" rx="2.5" fill={fill} stroke={line} strokeWidth="0.7" />
+              <rect x="5" y="11" width="26" height="5" rx="2.5" fill={accent} />
+              <circle cx="9" cy="13.5" r="2.6" fill="#22C55E" />
+              <circle cx="20" cy="13.5" r="2.6" fill="#22C55E" />
+              <circle cx="31" cy="13.5" r="2.8" fill="#F59E0B" />
+              <circle cx="40" cy="13.5" r="2.4" fill={line} fillOpacity="0.5" />
+              <rect x="10" y="4.5" width="14" height="3.5" rx="1" fill={line} />
+            </>
+          );
+        case 30: // Önce / Sonra Fark Vurgusu
+          return (
+            <>
+              <rect x="4" y="7" width="14" height="14" rx="2" fill={fill} stroke={line} strokeOpacity="0.6" strokeWidth="0.8" />
+              <rect x="30" y="7" width="14" height="14" rx="2" fill={fill} stroke="#22C55E" strokeWidth="1" />
+              <path d="M20 14 H28 M25.5 11.5 L28 14 L25.5 16.5" fill="none" stroke={accent} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              <rect x="7" y="12.5" width="8" height="3" rx="0.8" fill={line} fillOpacity="0.6" />
+              <rect x="33" y="12.5" width="8" height="3" rx="0.8" fill="#22C55E" />
+            </>
+          );
+        case 31: // Oyun Puanı / 5 Kriterli Radar Özeti
+          return (
+            <>
+              <polygon points="15,4.5 23.5,10.5 20.5,20.5 9.5,20.5 6.5,10.5" fill="none" stroke={line} strokeOpacity="0.35" strokeWidth="0.9" />
+              <polygon points="15,7 21.5,11.5 19,18.8 11,17.8 8.5,11" fill={accent} fillOpacity="0.45" stroke={accent} strokeWidth="1.1" />
+              <rect x="28" y="6" width="15" height="9" rx="1.8" fill={accent} />
+              <rect x="28" y="18" width="15" height="3" rx="0.8" fill={line} />
+            </>
+          );
+        case 32: // Kronometre & Tur Süresi Kartı
+          return (
+            <>
+              <circle cx="14.5" cy="14.8" r="8" fill={fill} stroke={accent} strokeWidth="1.4" />
+              <rect x="12.5" y="4.5" width="4" height="2" rx="0.8" fill={accent} />
+              <line x1="14.5" y1="14.8" x2="18.2" y2="11.2" stroke={line} strokeWidth="1.4" strokeLinecap="round" />
+              <rect x="26.5" y="6" width="17" height="3.8" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="26.5" y="12" width="17" height="3.8" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="26.5" y="18" width="17" height="3.8" rx="1" fill={fill} stroke="#22C55E" strokeWidth="0.7" />
+            </>
+          );
+        case 33: // Maliyet / Bütçe Dağılım Halkası
+          return (
+            <>
+              <circle cx="14.5" cy="14" r="7.8" fill="none" stroke="#38BDF8" strokeWidth="3.6" />
+              <path d="M14.5 6.2 A7.8 7.8 0 0 1 22 16" fill="none" stroke={accent} strokeWidth="3.6" />
+              <path d="M22 16 A7.8 7.8 0 0 1 11 21" fill="none" stroke="#22C55E" strokeWidth="3.6" />
+              <rect x="27" y="6.5" width="15" height="3" rx="0.8" fill={accent} />
+              <rect x="27" y="12.5" width="12" height="3" rx="0.8" fill="#38BDF8" />
+              <rect x="27" y="18.5" width="14" height="3" rx="0.8" fill="#22C55E" />
+            </>
+          );
+        case 34: // Canlı Kanal İstatistik Özeti
+          return (
+            <>
+              <rect x="5" y="4" width="14" height="4.8" rx="2" fill="#EF4444" />
+              <rect x="5" y="11.5" width="11.5" height="12" rx="1.6" fill={fill} stroke={accent} strokeWidth="0.8" />
+              <rect x="18.2" y="11.5" width="11.5" height="12" rx="1.6" fill={fill} stroke="#38BDF8" strokeWidth="0.8" />
+              <rect x="31.5" y="11.5" width="11.5" height="12" rx="1.6" fill={fill} stroke="#22C55E" strokeWidth="0.8" />
+            </>
+          );
+        case 35: // Seviye / XP & Başarı Rozeti
+          return (
+            <>
+              <polygon points="12.5,5 19.5,9 19.5,18.5 12.5,22.5 5.5,18.5 5.5,9" fill={accent} fillOpacity="0.3" stroke={accent} strokeWidth="1.2" />
+              <rect x="9.5" y="11.8" width="6" height="4" rx="0.8" fill={accent} />
+              <rect x="23" y="8" width="20" height="3" rx="1" fill={line} />
+              <rect x="23" y="13.5" width="20" height="4.5" rx="2" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="23" y="13.5" width="14" height="4.5" rx="2" fill="#22C55E" />
+            </>
+          );
+        case 36: // Kazanma / Beraberlik / Kaybetme Dağılımı
+          return (
+            <>
+              <rect x="5" y="6" width="21" height="5" rx="1.2" fill="#22C55E" />
+              <rect x="27" y="6" width="7" height="5" rx="1.2" fill="#F59E0B" />
+              <rect x="35" y="6" width="8" height="5" rx="1.2" fill="#EF4444" />
+              <rect x="5" y="14" width="11.5" height="9" rx="1.5" fill={fill} stroke="#22C55E" strokeWidth="0.8" />
+              <rect x="18.2" y="14" width="11.5" height="9" rx="1.5" fill={fill} stroke="#F59E0B" strokeWidth="0.8" />
+              <rect x="31.5" y="14" width="11.5" height="9" rx="1.5" fill={fill} stroke="#EF4444" strokeWidth="0.8" />
+            </>
+          );
+        case 37: // İndirim / Değer / Fiyat Etiketi Sayacı
+          return (
+            <>
+              <rect x="5" y="5" width="38" height="18" rx="2.5" fill={fill} stroke="#22C55E" strokeWidth="1" />
+              <rect x="8.5" y="11" width="10" height="2.4" rx="0.8" fill={line} fillOpacity="0.5" />
+              <line x1="8" y1="12.2" x2="19" y2="12.2" stroke="#EF4444" strokeWidth="1.2" />
+              <rect x="21" y="9" width="13" height="6" rx="1" fill="#22C55E" />
+              <rect x="36" y="8" width="5" height="5" rx="1" fill="#F59E0B" />
+            </>
+          );
+        case 38: // Zaman Çizelgesi Milestone Sayacı
+          return (
+            <>
+              <line x1="6" y1="14" x2="42" y2="14" stroke={accent} strokeWidth="1.4" />
+              <circle cx="9" cy="14" r="2.8" fill={accent} />
+              <circle cx="19" cy="14" r="2.8" fill={accent} />
+              <circle cx="29" cy="14" r="2.8" fill={accent} />
+              <circle cx="39" cy="14" r="3.2" fill="#22C55E" />
+              <rect x="6" y="6" width="6" height="4" rx="0.8" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="16" y="18.5" width="6" height="4" rx="0.8" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="26" y="6" width="6" height="4" rx="0.8" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="36" y="18.5" width="6" height="4" rx="0.8" fill="#22C55E" />
+            </>
+          );
+        case 39: // Hız / Sıralama / Derece Rozeti
+          return (
+            <>
+              <path d="M8 20 A16 16 0 0 1 40 20" fill="none" stroke={line} strokeOpacity="0.3" strokeWidth="3.2" strokeLinecap="round" />
+              <path d="M8 20 A16 16 0 0 1 35 10" fill="none" stroke={accent} strokeWidth="3.2" strokeLinecap="round" />
+              <line x1="24" y1="20" x2="33" y2="11" stroke="#F59E0B" strokeWidth="1.8" strokeLinecap="round" />
+              <circle cx="24" cy="20" r="2.4" fill={line} />
+            </>
+          );
+        case 40:
+        default: // 3'lü İlerleme Çubuğu Özeti
+          return (
+            <>
+              <rect x="5" y="4.5" width="38" height="4.5" rx="2" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="5" y="4.5" width="31" height="4.5" rx="2" fill={accent} />
+              <rect x="5" y="11.8" width="38" height="4.5" rx="2" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="5" y="11.8" width="24" height="4.5" rx="2" fill="#38BDF8" />
+              <rect x="5" y="19" width="38" height="4.5" rx="2" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="5" y="19" width="35" height="4.5" rx="2" fill="#22C55E" />
             </>
           );
       }
@@ -1072,16 +2185,31 @@ export function TemplateThumbnail({
 }
 
 export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePickerProps) {
+  const [activeSub, setActiveSub] = useState<string>('all');
+
+  useEffect(() => {
+    setActiveSub('all');
+  }, [sceneType]);
+
   const templates = TEMPLATE_CATALOG[sceneType];
+  const subCategories = useMemo(() => getSubCategoriesForType(sceneType), [sceneType]);
+  const safeSubId = subCategories.some((s) => s.id === activeSub) ? activeSub : 'all';
+  const filteredTemplates = useMemo(
+    () => filterTemplatesBySubCategory(sceneType, safeSubId),
+    [sceneType, safeSubId]
+  );
+
   const classicTemplates = templates.filter((t) => t.group === 'classic');
   const gamingTemplates = templates.filter((t) => t.group === 'gaming');
+  const proTemplates = templates.filter((t) => t.group === 'pro');
+  const studioTemplates = templates.filter((t) => t.group === 'studio');
   const current = templates.find((t) => t.id === selectedId) ?? templates[0];
 
   const renderGroup = (label: string, items: typeof templates, isNewGroup = false) => (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8C98AB]">
-          {label}
+          {label} ({items.length})
         </span>
         {isNewGroup && (
           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#3B82F6]/15 text-[#60A5FA]">
@@ -1139,8 +2267,72 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
         </span>
       </div>
 
-      {renderGroup('Klasik Şablonlar (01–10)', classicTemplates)}
-      {renderGroup('Oyun & İçerik Şablonları (11–20)', gamingTemplates, true)}
+      {/* Sub-category filter tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {subCategories.map((sub) => {
+          const active = safeSubId === sub.id;
+          return (
+            <button
+              key={sub.id}
+              type="button"
+              onClick={() => setActiveSub(sub.id)}
+              title={sub.description}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer flex items-center gap-1 ${
+                active
+                  ? 'bg-[#3B82F6]/18 text-[#93C5FD] border-[#3B82F6]/60'
+                  : 'bg-[#12161F] text-[#8C98AB] border-white/[0.06] hover:text-[#E2E8F0] hover:border-white/[0.14]'
+              }`}
+            >
+              <span>{sub.label}</span>
+              <span className="text-[10px] font-mono tabular-nums opacity-75">{sub.count}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {safeSubId === 'all' ? (
+        <>
+          {studioTemplates.length > 0 &&
+            renderGroup(
+              sceneType === 'media'
+                ? 'Stüdyo Özel Çoklu Medya (31–40)'
+                : sceneType === 'cards'
+                  ? 'Stüdyo Özel Çoklu Kartlar (31–40)'
+                  : sceneType === 'list'
+                    ? 'Stüdyo Özel Çoklu Listeler (31–40)'
+                    : sceneType === 'stat'
+                      ? 'Stüdyo Özel Çoklu İstatistik (31–40)'
+                      : 'Stüdyo Özel Açılışlar (31–40)',
+              studioTemplates,
+              true
+            )}
+          {proTemplates.length > 0 &&
+            renderGroup(
+              sceneType === 'media'
+                ? 'Pro Çoklu Medya (21–30)'
+                : sceneType === 'cards'
+                  ? 'Pro Çoklu Kartlar (21–30)'
+                  : sceneType === 'list'
+                    ? 'Pro Çoklu Listeler (21–30)'
+                    : sceneType === 'stat'
+                      ? 'Pro Çoklu İstatistik (21–30)'
+                      : 'Pro Çoklu Alanlı (21–30)',
+              proTemplates,
+              studioTemplates.length === 0
+            )}
+          {renderGroup(
+            'Oyun & İçerik (11–20)',
+            gamingTemplates,
+            proTemplates.length === 0 && studioTemplates.length === 0
+          )}
+          {renderGroup('Klasik (01–10)', classicTemplates)}
+        </>
+      ) : (
+        renderGroup(
+          subCategories.find((s) => s.id === safeSubId)?.label ?? 'Sonuçlar',
+          filteredTemplates
+        )
+      )}
 
       <p className="text-[11px] text-[#8C98AB] leading-snug">{current.shortDesc}</p>
     </div>

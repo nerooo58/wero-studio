@@ -26,6 +26,8 @@ import {
   getMediaSlotShortTag,
   getResolvedMediaSlots,
 } from '../mediaSlots';
+import { renderMediaProTemplate } from './mediaProTemplates';
+import { renderMediaStudioTemplate } from './mediaStudioTemplates';
 
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (frames, badges & backgrounds ONLY — never on media!)
@@ -451,7 +453,15 @@ function drawCornerBadgeTag(
 }
 
 export function renderMediaTemplate(scene: MediaScene, sctx: SceneRenderContext): void {
-  const id = Math.max(1, Math.min(20, scene.templateId || 1));
+  const id = Math.max(1, Math.min(40, scene.templateId || 1));
+  if (id >= 31) {
+    renderMediaStudioTemplate(id, scene, sctx);
+    return;
+  }
+  if (id >= 21) {
+    renderMediaProTemplate(id, scene, sctx);
+    return;
+  }
   switch (id) {
     case 1:
       mediaFullscreen(scene, sctx);

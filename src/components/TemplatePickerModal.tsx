@@ -1,8 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, X } from 'lucide-react';
 import { SceneType } from '../types';
 import { SCENE_TYPE_META } from '../presets';
 import { TEMPLATE_CATALOG, TemplateMeta } from '../scenes/templates/catalog';
+import {
+  filterTemplatesBySubCategory,
+  getSubCategoriesForType,
+} from '../scenes/templates/subCategories';
 import { getMediaSlotCount } from '../scenes/mediaSlots';
 import { TemplateThumbnail } from './TemplatePicker';
 
@@ -27,6 +31,8 @@ export function TemplatePickerModal({
   onChangeTemplate,
 }: TemplatePickerModalProps) {
   const [activeType, setActiveType] = useState<SceneType>('title');
+  const [activeSub, setActiveSub] = useState<string>('all');
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!state.open) return;
@@ -35,6 +41,7 @@ export function TemplatePickerModal({
     } else {
       setActiveType(state.sceneType);
     }
+    setActiveSub('all');
   }, [state]);
 
   useEffect(() => {
@@ -46,23 +53,78 @@ export function TemplatePickerModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [state.open, onClose]);
 
+  const isChangeMode = state.open && state.mode === 'change';
+  const currentType: SceneType = state.open
+    ? state.mode === 'change'
+      ? state.sceneType
+      : activeType
+    : 'title';
+
+  const subCategories = useMemo(
+    () => getSubCategoriesForType(currentType),
+    [currentType]
+  );
+
+  const safeSubId = subCategories.some((s) => s.id === activeSub) ? activeSub : 'all';
+  const activeSubMeta = subCategories.find((s) => s.id === safeSubId) ?? subCategories[0];
+
+  const allTemplates = TEMPLATE_CATALOG[currentType];
+  const filteredTemplates = useMemo(
+    () => filterTemplatesBySubCategory(currentType, safeSubId),
+    [currentType, safeSubId]
+  );
+
+  const hasStudioGroup = allTemplates.some((t) => t.group === 'studio');
+  const hasProGroup = allTemplates.some((t) => t.group === 'pro');
+  const isNewTemplate = (tpl: TemplateMeta) =>
+    hasStudioGroup
+      ? tpl.group === 'studio'
+      : hasProGroup
+        ? tpl.group === 'pro'
+        : tpl.group === 'gaming';
+
+  const handleSelectType = (type: SceneType) => {
+    setActiveType(type);
+    setActiveSub('all');
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  };
+
+  const handleSelectSub = (subId: string) => {
+    setActiveSub(subId);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  };
+
   if (!state.open) return null;
 
-  const isChangeMode = state.mode === 'change';
-  const currentType = isChangeMode ? state.sceneType : activeType;
-  const templates = TEMPLATE_CATALOG[currentType];
-  const classicTemplates = templates.filter((t) => t.group === 'classic');
-  const gamingTemplates = templates.filter((t) => t.group === 'gaming');
+  const classicTemplates = allTemplates.filter((t) => t.group === 'classic');
+  const gamingTemplates = allTemplates.filter((t) => t.group === 'gaming');
+  const proTemplates = allTemplates.filter((t) => t.group === 'pro');
+  const studioTemplates = allTemplates.filter((t) => t.group === 'studio');
   const categoryMeta = SCENE_TYPE_META[currentType];
 
-  const renderSection = (title: string, items: TemplateMeta[], isNewSection: boolean) => (
+  const renderSection = (
+    title: string,
+    items: TemplateMeta[],
+    isNewSection: boolean,
+    subtitle?: string
+  ) => (
     <section className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-[#9AA5BA]">
-          {title}
-        </h3>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#9AA5BA]">
+              {title}
+            </h3>
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tabular-nums bg-white/[0.06] text-[#B8C2D6]">
+              {items.length}
+            </span>
+          </div>
+          {subtitle && (
+            <p className="mt-0.5 text-[11px] text-[#7D889E]">{subtitle}</p>
+          )}
+        </div>
         {isNewSection && (
-          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide bg-[#3B82F6]/15 text-[#60A5FA] border border-[#3B82F6]/30">
+          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide bg-[#3B82F6]/15 text-[#60A5FA] border border-[#3B82F6]/30 shrink-0">
             10 YENİ ŞABLON
           </span>
         )}
@@ -71,6 +133,7 @@ export function TemplatePickerModal({
         {items.map((tpl) => {
           const isSelected = isChangeMode && tpl.id === state.currentTemplateId;
           const slotCount = currentType === 'media' ? getMediaSlotCount(tpl.id) : 1;
+          const showNewBadge = (isNewSection || (safeSubId !== 'all' && isNewTemplate(tpl))) && !isSelected && slotCount <= 1;
           return (
             <button
               key={tpl.id}
@@ -104,7 +167,7 @@ export function TemplatePickerModal({
                       {slotCount} Medya
                     </span>
                   )}
-                  {isNewSection && !isSelected && slotCount <= 1 && (
+                  {showNewBadge && (
                     <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#3B82F6]/15 text-[#60A5FA]">
                       YENİ
                     </span>
@@ -156,8 +219,8 @@ export function TemplatePickerModal({
             </h2>
             <p className="mt-0.5 text-xs text-[#8792A8] truncate">
               {isChangeMode
-                ? `Bu sahne için ${templates.length} şablondan birini seçin`
-                : `Kategori seçip ${templates.length} şablondan birine dokunarak sahneyi ekleyin`}
+                ? `Alt sekme seçerek ${allTemplates.length} şablon arasından hızlıca bulun`
+                : `Kategori ve alt sekme seçerek ${allTemplates.length} şablondan birine dokunun`}
             </p>
           </div>
           <button
@@ -170,7 +233,7 @@ export function TemplatePickerModal({
           </button>
         </div>
 
-        {/* Category Tabs (add mode) */}
+        {/* Main Category Tabs (add mode) */}
         {!isChangeMode && (
           <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#0D1016] overflow-x-auto shrink-0">
             <div className="flex items-center gap-2 min-w-max">
@@ -180,14 +243,21 @@ export function TemplatePickerModal({
                   <button
                     key={type}
                     type="button"
-                    onClick={() => setActiveType(type)}
-                    className={`min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    onClick={() => handleSelectType(type)}
+                    className={`min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
                       active
                         ? 'bg-[#3B82F6] text-white shadow-[0_2px_10px_rgba(59,130,246,0.3)]'
                         : 'bg-[#171B24] text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#1F2532] border border-white/[0.06]'
                     }`}
                   >
-                    {SCENE_TYPE_META[type].shortLabel}
+                    <span>{SCENE_TYPE_META[type].shortLabel}</span>
+                    <span
+                      className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                        active ? 'bg-white/20 text-white' : 'bg-white/[0.06] text-[#7D889E]'
+                      }`}
+                    >
+                      {TEMPLATE_CATALOG[type].length}
+                    </span>
                   </button>
                 );
               })}
@@ -195,10 +265,84 @@ export function TemplatePickerModal({
           </div>
         )}
 
-        {/* 20 Template Grid grouped cleanly */}
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0 space-y-6">
-          {renderSection('Oyun & İçerik Şablonları (11–20)', gamingTemplates, true)}
-          {renderSection('Klasik Şablonlar (01–10)', classicTemplates, false)}
+        {/* Sub-category Filter Tabs (always visible for quick filtering) */}
+        <div className="px-4 sm:px-5 py-2.5 border-b border-white/[0.07] bg-[#131720] overflow-x-auto shrink-0">
+          <div className="flex items-center gap-1.5 min-w-max">
+            {subCategories.map((sub) => {
+              const active = safeSubId === sub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => handleSelectSub(sub.id)}
+                  title={sub.description}
+                  className={`min-h-[34px] px-3 rounded-lg text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 border ${
+                    active
+                      ? 'bg-[#3B82F6]/18 text-[#93C5FD] border-[#3B82F6]/60 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.18)]'
+                      : 'bg-[#181D28] text-[#9AA5BA] border-white/[0.06] hover:text-[#E2E8F0] hover:bg-[#1F2635] hover:border-white/[0.14]'
+                  }`}
+                >
+                  <span>{sub.label}</span>
+                  <span
+                    className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
+                      active ? 'bg-[#3B82F6]/30 text-[#DBEAFE]' : 'bg-white/[0.05] text-[#6F7B91]'
+                    }`}
+                  >
+                    {sub.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Template Grid (grouped on 'Tümü', flat focused grid on specific sub-tab) */}
+        <div ref={scrollRef} className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0 space-y-6">
+          {safeSubId === 'all' ? (
+            <>
+              {studioTemplates.length > 0 &&
+                renderSection(
+                  currentType === 'media'
+                    ? 'Stüdyo Özel Çoklu Medya Sahneleri (31–40)'
+                    : currentType === 'cards'
+                      ? 'Stüdyo Özel Çoklu Kartlar (31–40)'
+                      : currentType === 'list'
+                        ? 'Stüdyo Özel Çoklu Listeler (31–40)'
+                        : currentType === 'stat'
+                          ? 'Stüdyo Özel Çoklu İstatistik (31–40)'
+                          : 'Stüdyo Özel Çoklu Alanlı Açılışlar (31–40)',
+                  studioTemplates,
+                  true
+                )}
+              {proTemplates.length > 0 &&
+                renderSection(
+                  currentType === 'media'
+                    ? 'Çoklu Medya & Yazı Alanlı Pro Sahneler (21–30)'
+                    : currentType === 'cards'
+                      ? 'Çoklu Yazı Alanlı Pro Kartlar (21–30)'
+                      : currentType === 'list'
+                        ? 'Çoklu Yazı Alanlı Pro Listeler (21–30)'
+                        : currentType === 'stat'
+                          ? 'Çoklu Yazı Alanlı Pro İstatistik (21–30)'
+                          : 'Çoklu Yazı Alanlı Pro Açılışlar (21–30)',
+                  proTemplates,
+                  studioTemplates.length === 0
+                )}
+              {renderSection(
+                'Oyun & İçerik Şablonları (11–20)',
+                gamingTemplates,
+                proTemplates.length === 0 && studioTemplates.length === 0
+              )}
+              {renderSection('Klasik Şablonlar (01–10)', classicTemplates, false)}
+            </>
+          ) : (
+            renderSection(
+              activeSubMeta.label,
+              filteredTemplates,
+              false,
+              activeSubMeta.description
+            )
+          )}
         </div>
       </div>
     </div>

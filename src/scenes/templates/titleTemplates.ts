@@ -22,9 +22,19 @@ import {
   getWaveformSafeBottom,
   SceneRenderContext,
 } from '../common';
+import { renderTitleProTemplate } from './titleProTemplates';
+import { renderTitleStudioTemplate } from './titleStudioTemplates';
 
 export function renderTitleTemplate(scene: TitleScene, sctx: SceneRenderContext): void {
-  const id = Math.max(1, Math.min(20, scene.templateId || 1));
+  const id = Math.max(1, Math.min(40, scene.templateId || 1));
+  if (id >= 31) {
+    renderTitleStudioTemplate(id, scene, sctx);
+    return;
+  }
+  if (id >= 21) {
+    renderTitleProTemplate(id, scene, sctx);
+    return;
+  }
   switch (id) {
     case 1:
       titleKineticBurst(scene, sctx);
