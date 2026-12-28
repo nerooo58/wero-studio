@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 @CapacitorPlugin(name = "Updater")
 class UpdaterPlugin : Plugin() {
 
-    private val executor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newFixedThreadPool(4)
 
     @PluginMethod
     fun fetchManifest(call: PluginCall) {
@@ -44,6 +44,11 @@ class UpdaterPlugin : Plugin() {
 
         executor.execute {
             var lastError = "Güncelleme sunucusuna ulaşılamadı."
+            var bestBody: String? = null
+            var bestSourceUrl: String? = null
+            var bestVersionCode = -1
+            var bestHasSha = false
+
             for (url in urls) {
                 var connection: HttpURLConnection? = null
                 try {
@@ -60,15 +65,21 @@ class UpdaterPlugin : Plugin() {
                         continue
                     }
 
-                    // Validate JSON syntax cleanly before returning to WebView
-                    JSONObject(body)
+                    val json = JSONObject(body)
+                    val candidateCode = json.optInt("versionCode", -1)
+                    val sha = json.optString("sha256", "").trim()
+                    val hasSha = sha.length == 64 && sha.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
-                    val ret = JSObject().apply {
-                        put("jsonText", body)
-                        put("sourceUrl", url)
+                    val isBetter = bestBody == null ||
+                        candidateCode > bestVersionCode ||
+                        (candidateCode == bestVersionCode && hasSha && !bestHasSha)
+
+                    if (isBetter) {
+                        bestBody = body
+                        bestSourceUrl = url
+                        bestVersionCode = candidateCode
+                        bestHasSha = hasSha
                     }
-                    call.resolve(ret)
-                    return@execute
                 } catch (e: Exception) {
                     val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
                     lastError = "Bağlantı hatası: $detail"
@@ -76,7 +87,16 @@ class UpdaterPlugin : Plugin() {
                     connection?.disconnect()
                 }
             }
-            call.reject(lastError)
+
+            if (bestBody != null && bestSourceUrl != null) {
+                val ret = JSObject().apply {
+                    put("jsonText", bestBody)
+                    put("sourceUrl", bestSourceUrl)
+                }
+                call.resolve(ret)
+            } else {
+                call.reject(lastError)
+            }
         }
     }
 

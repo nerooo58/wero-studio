@@ -1,6 +1,11 @@
 import { App } from '@capacitor/app';
 import { Capacitor, PluginListenerHandle } from '@capacitor/core';
-import { APP_PACKAGE_NAME, MANIFEST_CANDIDATE_URLS } from './config';
+import {
+  APP_PACKAGE_NAME,
+  GITHUB_LATEST_RELEASE_API,
+  MANIFEST_CANDIDATE_URLS,
+  WEB_CORS_MANIFEST_URLS,
+} from './config';
 import { DownloadProgressEvent, UpdaterPlugin } from './nativeUpdater';
 
 export interface InstalledVersionInfo {
@@ -25,8 +30,7 @@ export interface UpdateCheckResult {
   remote: RemoteReleaseManifest;
 }
 
-const GITHUB_LATEST_RELEASE_API =
-  'https://api.github.com/repos/nerooo58/wero-studio/releases/latest';
+const SHA256_REGEX = /^[a-f0-9]{64}$/i;
 
 export async function getInstalledVersionInfo(): Promise<InstalledVersionInfo> {
   const isNativeAndroid =
@@ -91,6 +95,39 @@ function validateRemoteManifest(raw: unknown): RemoteReleaseManifest {
   };
 }
 
+export function pickBestManifest(candidates: RemoteReleaseManifest[]): RemoteReleaseManifest {
+  if (candidates.length === 0) {
+    throw new Error(
+      'Güncelleme sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.'
+    );
+  }
+
+  const sorted = [...candidates].sort((a, b) => {
+    if (b.versionCode !== a.versionCode) {
+      return b.versionCode - a.versionCode;
+    }
+    const aHasSha = SHA256_REGEX.test(a.sha256) ? 1 : 0;
+    const bHasSha = SHA256_REGEX.test(b.sha256) ? 1 : 0;
+    if (bHasSha !== aHasSha) {
+      return bHasSha - aHasSha;
+    }
+    const aHasNotes = a.releaseNotes.length > 0 ? 1 : 0;
+    const bHasNotes = b.releaseNotes.length > 0 ? 1 : 0;
+    return bHasNotes - aHasNotes;
+  });
+
+  const best = sorted[0];
+  if (!SHA256_REGEX.test(best.sha256)) {
+    const sameVersionWithSha = sorted.find(
+      (item) => item.versionCode === best.versionCode && SHA256_REGEX.test(item.sha256)
+    );
+    if (sameVersionWithSha) {
+      return sameVersionWithSha;
+    }
+  }
+  return best;
+}
+
 export function formatUpdaterErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   const normalized = raw.trim();
@@ -118,49 +155,12 @@ function withCacheBust(baseUrl: string): string {
   return `${baseUrl}${separator}t=${Date.now()}`;
 }
 
-async function fetchManifestViaSimpleCorsGet(urls: string[]): Promise<RemoteReleaseManifest> {
-  let lastError: Error | null = null;
-
-  for (const requestUrl of urls) {
-    try {
-      // Custom headers (e.g. Cache-Control / Pragma) force CORS OPTIONS preflight and trigger
-      // "Failed to fetch" in Android WebView & browsers. Keep this a simple CORS GET request.
-      const response = await fetch(requestUrl, {
-        method: 'GET',
-        cache: 'no-store',
-      });
-
-      if (!response.ok) {
-        lastError = new Error(`Güncelleme sunucusu yanıt vermedi (HTTP ${response.status}).`);
-        continue;
-      }
-
-      const json: unknown = await response.json();
-      return validateRemoteManifest(json);
-    } catch (err) {
-      lastError = new Error(formatUpdaterErrorMessage(err));
-    }
+export function parseGitHubReleasePayload(raw: unknown): RemoteReleaseManifest {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('GitHub sürüm verisi okunamadı.');
   }
 
-  throw (
-    lastError ??
-    new Error(
-      'Güncelleme sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.'
-    )
-  );
-}
-
-async function fetchManifestFromGitHubApiFallback(): Promise<RemoteReleaseManifest> {
-  const response = await fetch(GITHUB_LATEST_RELEASE_API, {
-    method: 'GET',
-    cache: 'no-store',
-  });
-
-  if (!response.ok) {
-    throw new Error(`Sürüm API yanıt vermedi (HTTP ${response.status}).`);
-  }
-
-  const release = (await response.json()) as {
+  const release = raw as {
     tag_name?: string;
     name?: string;
     body?: string;
@@ -201,55 +201,116 @@ async function fetchManifestFromGitHubApiFallback(): Promise<RemoteReleaseManife
   });
 }
 
-export async function checkForUpdates(): Promise<UpdateCheckResult> {
-  const current = await getInstalledVersionInfo();
-  const bustedUrls = MANIFEST_CANDIDATE_URLS.map(withCacheBust);
+async function fetchSingleManifestViaSimpleCorsGet(url: string): Promise<RemoteReleaseManifest> {
+  // Custom headers (e.g. Cache-Control / Pragma) force CORS OPTIONS preflight and trigger
+  // "Failed to fetch" in Android WebView & browsers. Keep this a simple CORS GET request.
+  const response = await fetch(url, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    throw new Error(`Güncelleme sunucusu yanıt vermedi (HTTP ${response.status}).`);
+  }
+
+  const json: unknown = await response.json();
+  return validateRemoteManifest(json);
+}
+
+async function fetchManifestFromGitHubApiFallback(): Promise<RemoteReleaseManifest> {
+  const response = await fetch(withCacheBust(GITHUB_LATEST_RELEASE_API), {
+    method: 'GET',
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    throw new Error(`Sürüm API yanıt vermedi (HTTP ${response.status}).`);
+  }
+
+  const json: unknown = await response.json();
+  return parseGitHubReleasePayload(json);
+}
+
+function collectSettledManifests(
+  results: PromiseSettledResult<RemoteReleaseManifest>[]
+): { manifests: RemoteReleaseManifest[]; lastError: Error | null } {
+  const manifests: RemoteReleaseManifest[] = [];
   let lastError: Error | null = null;
 
-  // On native Android, fetch manifests natively via HttpURLConnection to bypass WebView CORS
+  for (const result of results) {
+    if (result.status === 'fulfilled') {
+      manifests.push(result.value);
+    } else {
+      lastError = new Error(formatUpdaterErrorMessage(result.reason));
+    }
+  }
+
+  return { manifests, lastError };
+}
+
+async function fetchSingleNativeManifest(
+  url: string,
+  parser: (json: unknown) => RemoteReleaseManifest
+): Promise<RemoteReleaseManifest> {
+  // Call the native plugin with one URL per invocation so even older installed APKs
+  // (whose native loop stops at the first HTTP 200) cannot mask a newer release behind a CDN cache.
+  const nativeRes = await UpdaterPlugin.fetchManifest({ urls: [url] });
+  const parsed: unknown = JSON.parse(nativeRes.jsonText);
+  return parser(parsed);
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  const current = await getInstalledVersionInfo();
+  let lastError: Error | null = null;
+
+  // On native Android, query all sources natively via HttpURLConnection to bypass WebView CORS
+  // and prevent stale raw/jsDelivr caches from hiding a newer GitHub Release.
   if (current.isNativeAndroid) {
-    try {
-      const nativeRes = await UpdaterPlugin.fetchManifest({ urls: bustedUrls });
-      const parsed: unknown = JSON.parse(nativeRes.jsonText);
-      const remote = validateRemoteManifest(parsed);
+    const nativeTasks = [
+      ...MANIFEST_CANDIDATE_URLS.map((url) =>
+        fetchSingleNativeManifest(withCacheBust(url), validateRemoteManifest)
+      ),
+      fetchSingleNativeManifest(withCacheBust(GITHUB_LATEST_RELEASE_API), parseGitHubReleasePayload),
+    ];
+    const settled = await Promise.allSettled(nativeTasks);
+    const { manifests, lastError: nativeError } = collectSettledManifests(settled);
+    if (manifests.length > 0) {
+      const remote = pickBestManifest(manifests);
       return {
         hasUpdate: remote.versionCode > current.versionCode,
         current,
         remote,
       };
-    } catch (err) {
-      lastError = new Error(formatUpdaterErrorMessage(err));
     }
+    lastError = nativeError;
   }
 
-  // Fallback / Web path: simple CORS GET without custom preflight headers
-  try {
-    const remote = await fetchManifestViaSimpleCorsGet(bustedUrls);
+  // Fallback / Web path: simple CORS GET across CORS-compatible manifests + GitHub Releases API
+  const webTasks = [
+    ...WEB_CORS_MANIFEST_URLS.map((url) =>
+      fetchSingleManifestViaSimpleCorsGet(withCacheBust(url))
+    ),
+    fetchManifestFromGitHubApiFallback(),
+  ];
+  const webSettled = await Promise.allSettled(webTasks);
+  const { manifests: webManifests, lastError: webError } = collectSettledManifests(webSettled);
+
+  if (webManifests.length > 0) {
+    const remote = pickBestManifest(webManifests);
     return {
       hasUpdate: remote.versionCode > current.versionCode,
       current,
       remote,
     };
-  } catch (err) {
-    lastError = new Error(formatUpdaterErrorMessage(err));
   }
 
-  // Final resilient fallback: GitHub Releases API
-  try {
-    const remote = await fetchManifestFromGitHubApiFallback();
-    return {
-      hasUpdate: remote.versionCode > current.versionCode,
-      current,
-      remote,
-    };
-  } catch {
-    throw (
-      lastError ??
-      new Error(
-        'Güncelleme sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.'
-      )
-    );
-  }
+  throw (
+    webError ??
+    lastError ??
+    new Error(
+      'Güncelleme sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.'
+    )
+  );
 }
 
 export async function computeWebSha256(data: ArrayBuffer): Promise<string> {
