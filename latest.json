@@ -3,6 +3,6 @@
   "version": "1.0.12",
   "versionCode": 13,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.12+13/wero-studio-1.0.12-13.apk",
-  "sha256": "002360f3709fc4c3c542b402ad4b6fd20538735f7c4fc69c2c440ebeb10f88cc",
-  "releaseNotes": "feat(editor): add multi-field template support and transition controls"
+  "sha256": "3193cc2c53e5d4423b9936eb37ec700046cf103dbee0a7f00af419c9a4f55184",
+  "releaseNotes": "feat(updater): improve manifest fetching and version selection"
 }
