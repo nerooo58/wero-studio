@@ -7,15 +7,19 @@ import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, SceneType, VideoFormat } from '../types';
 import {
   AgentSessionContext,
+  MultimodalFrame,
   computeSafeVideoAudioEnergy,
+  extractFramesAtTimestamps,
   extractJsonObjectLoose,
   extractSafeVideoSpeechSummary,
   extractVideoTimelineFrames,
   formatProviderError,
   formatSecTimestamp,
+  getRotatedHealthyCredentials,
   invokeAgentLLM,
   isKeyExhaustedInSession,
   markKeyExhaustedIfFatal,
+  markKeyWorkingInSession,
   renderImageUrlToJpegBase64,
   resolveAudioDurationSafe,
   round3,
@@ -28,6 +32,7 @@ import {
   getTemplateMultiFieldSchema,
 } from './catalogSummary';
 import {
+  applyMinorInPlacePolishes,
   auditAssembledProjectPlan,
   isIssueCriticalBlocking,
   mergeDesignerScenePatches,
@@ -40,6 +45,7 @@ import {
 } from './settings';
 import {
   AgentConfigsMap,
+  ApiPoolKeyEntry,
   AudioTranscriptEntry,
   DIRECTOR_VIDEO_STYLES,
   DirectorDesignerPatchRaw,
@@ -134,6 +140,7 @@ export async function runTranscriberAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  apiPool?: ApiPoolKeyEntry[];
   format?: VideoFormat;
   rulebook?: PromptRulebook;
   existingSubtitles?: SubtitleSegment[];
@@ -166,7 +173,8 @@ export async function runTranscriberAgent(params: {
     'transcriber',
     params.configs,
     false,
-    params.legacyKeys
+    params.legacyKeys,
+    params.apiPool
   );
 
   // Helper to preserve all uploaded audio clips on the timeline even when transcription is skipped
@@ -214,41 +222,67 @@ export async function runTranscriberAgent(params: {
     };
   }
 
-  let timelineCursor = 0;
-  let borrowedNote: string | undefined;
-  let failedCount = 0;
-  let lastFailReason = '';
-  let activePoolIdx = 0;
+  // Precompute durations & timeline offsets sequentially (memory-safe, deterministic order)
+  const preparedItems: Array<{
+    index: number;
+    item: MediaItem;
+    dispName: string;
+    note?: string;
+    durationSec: number;
+    cacheKey: string;
+    clipId: string;
+    clipStart: number;
+  }> = [];
 
+  let timelineCursor = 0;
   for (let i = 0; i < params.audioItems.length; i++) {
     throwIfAborted(params.signal);
     const item = params.audioItems[i];
     const meta = params.mediaNotes[item.id];
     const dispName = meta?.displayName?.trim() || item.name;
     const durationSec = round3(await resolveAudioDurationSafe(item));
-    const cacheKey = `${item.id}:${durationSec}:${item.size}`;
-    const cached = params.cachedTranscripts?.get(cacheKey);
-
-    const clipId = createId('clip');
     const clipStart = round3(timelineCursor);
-
-    params.onItemProgress?.({
-      index: i + 1,
-      total: params.audioItems.length,
-      displayName: dispName,
-      detail: cached ? `${dispName} (önbellekten alındı)` : dispName,
-      fraction: i / Math.max(1, params.audioItems.length),
+    preparedItems.push({
+      index: i,
+      item,
+      dispName,
+      note: meta?.note,
+      durationSec,
+      cacheKey: `${item.id}:${durationSec}:${item.size}`,
+      clipId: createId('clip'),
+      clipStart,
     });
+    timelineCursor = round3(clipStart + durationSec);
+  }
+
+  const perItemResults = new Array<{
+    entry: AudioTranscriptEntry | null;
+    segments: SubtitleSegment[];
+    ok: boolean;
+    failReason?: string;
+    borrowedNote?: string;
+  }>(preparedItems.length);
+
+  let completedCount = 0;
+  const maxWordsPerSeg = params.format === '9:16' ? 4 : 6;
+  const maxCharsPerSeg = params.format === '9:16' ? 26 : 40;
+  const domainTerms = params.rulebook?.domainTerms ?? [];
+
+  const processSingleAudio = async (job: (typeof preparedItems)[number]) => {
+    throwIfAborted(params.signal);
+    const cached = params.cachedTranscripts?.get(job.cacheKey);
 
     let segments: SubtitleSegment[] = [];
     let transcribedOk = false;
+    let itemBorrowedNote: string | undefined;
+    let itemFailReason = '';
 
     if (cached && cached.segments.length > 0) {
-      const shift = round3(clipStart - cached.timelineStartSec);
+      const shift = round3(job.clipStart - cached.timelineStartSec);
       segments = cached.segments.map((seg) => ({
         ...seg,
         id: createId('sub'),
-        clipId,
+        clipId: job.clipId,
         startSec: round3(Math.max(0, seg.startSec + shift)),
         endSec: round3(Math.max(0.1, seg.endSec + shift)),
         words: seg.words.map((w) => ({
@@ -259,16 +293,13 @@ export async function runTranscriberAgent(params: {
       }));
       transcribedOk = true;
     } else {
-      // Try distinct non-exhausted Groq keys in order starting from last working index
-      const orderedPool = [
-        ...groqPool.slice(activePoolIdx),
-        ...groqPool.slice(0, activePoolIdx),
-      ].filter((c) => !isKeyExhaustedInSession(params.session, 'groq', c.apiKey));
-      const attemptOrder = orderedPool.length > 0 ? orderedPool : [];
-      const maxWordsPerSeg = params.format === '9:16' ? 4 : 6;
-      const maxCharsPerSeg = params.format === '9:16' ? 26 : 40;
-      const domainTerms = params.rulebook?.domainTerms ?? [];
-      const customNote = meta?.note?.trim() || '';
+      // Rotate across ALL healthy Groq keys in the pool (zero sleeping, max 1 attempt per key)
+      const attemptOrder = getRotatedHealthyCredentials(
+        groqPool,
+        params.session,
+        `transcriber:${job.index}`
+      );
+      const customNote = job.note?.trim() || '';
       const vocabPrompt = [
         'Türkçe konuşma ve video anlatımı. Noktalama işaretleri, oyun/proje isimleri ve teknik terimler doğru yazılsın.',
         domainTerms.length > 0 ? `Özel terimler: ${domainTerms.join(', ')}.` : '',
@@ -279,48 +310,57 @@ export async function runTranscriberAgent(params: {
         .slice(0, 460);
 
       for (const cred of attemptOrder) {
+        if (isKeyExhaustedInSession(params.session, 'groq', cred.apiKey)) continue;
         throwIfAborted(params.signal);
+        const keyLabel = cred.label || getAgentSourceShortName(cred.sourceAgentId);
+        markKeyWorkingInSession(params.session, 'groq', cred.apiKey, true);
         try {
           segments = await transcribeWithGroqWhisper({
             apiKey: cred.apiKey,
-            mediaId: item.id,
-            mediaUrl: item.url,
-            fileName: item.name,
+            mediaId: job.item.id,
+            mediaUrl: job.item.url,
+            fileName: job.item.name,
             language: 'tr',
             prompt: vocabPrompt,
-            clipId,
-            timelineOffsetSec: clipStart,
+            clipId: job.clipId,
+            timelineOffsetSec: job.clipStart,
             maxWordsPerSegment: maxWordsPerSeg,
             maxCharsPerSegment: maxCharsPerSeg,
             signal: params.signal,
             onProgress: ({ chunkIndex, totalChunks }) => {
               if (totalChunks > 1) {
                 params.onItemProgress?.({
-                  index: i + 1,
-                  total: params.audioItems.length,
-                  displayName: dispName,
-                  detail: `${dispName} · parça ${chunkIndex}/${totalChunks}`,
+                  index: Math.min(preparedItems.length, completedCount + 1),
+                  total: preparedItems.length,
+                  displayName: job.dispName,
+                  detail: `${job.dispName} · parça ${chunkIndex}/${totalChunks} (${keyLabel})`,
                   fraction:
-                    (i + (chunkIndex - 1) / totalChunks) / Math.max(1, params.audioItems.length),
+                    (completedCount + (chunkIndex - 1) / totalChunks) /
+                    Math.max(1, preparedItems.length),
                 });
               }
             },
           });
 
-          activePoolIdx = groqPool.indexOf(cred);
+          markKeyWorkingInSession(params.session, 'groq', cred.apiKey, false);
           if (cred.isFallbackKey) {
-            borrowedNote = `Yedek Groq anahtarı kullanıldı: ${getAgentSourceShortName(
-              cred.sourceAgentId
-            )}`;
+            itemBorrowedNote = `Yedek Groq anahtarı kullanıldı: ${keyLabel}`;
           }
           transcribedOk = true;
           break;
         } catch (err) {
           if (params.signal?.aborted) {
+            markKeyWorkingInSession(params.session, 'groq', cred.apiKey, false);
             throw new Error('İşlem iptal edildi.');
           }
-          markKeyExhaustedIfFatal(params.session, 'groq', cred.apiKey, err);
-          lastFailReason = formatProviderError('groq', err, 'transcriber');
+          const marked = markKeyExhaustedIfFatal(params.session, 'groq', cred.apiKey, err, {
+            keyId: cred.keyId,
+            label: keyLabel,
+          });
+          if (!marked) {
+            markKeyWorkingInSession(params.session, 'groq', cred.apiKey, false);
+          }
+          itemFailReason = formatProviderError('groq', err, 'transcriber');
           if (!isRetryableGroqWhisperError(err)) {
             break;
           }
@@ -338,39 +378,91 @@ export async function runTranscriberAgent(params: {
       const pauses = detectSpeechPauseMarkers(sanitized);
 
       const entry: AudioTranscriptEntry = {
-        mediaId: item.id,
-        fileName: item.name,
-        displayName: dispName,
-        note: meta?.note,
-        clipId,
-        timelineStartSec: clipStart,
-        durationSec,
+        mediaId: job.item.id,
+        fileName: job.item.name,
+        displayName: job.dispName,
+        note: job.note,
+        clipId: job.clipId,
+        timelineStartSec: job.clipStart,
+        durationSec: job.durationSec,
         segments: sanitized,
         fullText,
         wordCount,
         pauses,
       };
-
-      params.cachedTranscripts?.set(cacheKey, entry);
-      transcripts.push(entry);
-      allSubtitles.push(...sanitized);
+      params.cachedTranscripts?.set(job.cacheKey, entry);
+      perItemResults[job.index] = {
+        entry,
+        segments: sanitized,
+        ok: true,
+        borrowedNote: itemBorrowedNote,
+      };
     } else {
-      failedCount += 1;
+      perItemResults[job.index] = {
+        entry: null,
+        segments: [],
+        ok: false,
+        failReason: itemFailReason,
+      };
     }
 
+    completedCount += 1;
+    params.onItemProgress?.({
+      index: completedCount,
+      total: preparedItems.length,
+      displayName: job.dispName,
+      detail: cached ? `${job.dispName} (önbellekten alındı)` : `${job.dispName} tamamlandı`,
+      fraction: completedCount / Math.max(1, preparedItems.length),
+    });
+  };
+
+  // Controlled swarm concurrency: distribute multi-audio jobs across healthy Groq keys (max 3 for tablet RAM safety)
+  const healthyGroqCount = groqPool.filter(
+    (c) => !isKeyExhaustedInSession(params.session, 'groq', c.apiKey)
+  ).length;
+  const concurrency = Math.max(1, Math.min(3, healthyGroqCount, preparedItems.length));
+
+  if (concurrency === 1) {
+    for (const job of preparedItems) {
+      await processSingleAudio(job);
+    }
+  } else {
+    let nextJobIdx = 0;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (nextJobIdx < preparedItems.length) {
+        const current = nextJobIdx++;
+        await processSingleAudio(preparedItems[current]);
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  let borrowedNote: string | undefined;
+  let failedCount = 0;
+  let lastFailReason = '';
+
+  for (let i = 0; i < preparedItems.length; i++) {
+    const job = preparedItems[i];
+    const res = perItemResults[i];
+    if (res?.ok && res.entry) {
+      transcripts.push(res.entry);
+      allSubtitles.push(...res.segments);
+      if (res.borrowedNote && !borrowedNote) borrowedNote = res.borrowedNote;
+    } else {
+      failedCount += 1;
+      if (res?.failReason) lastFailReason = res.failReason;
+    }
     speechClips.push({
-      id: clipId,
-      mediaId: item.id,
-      name: dispName,
-      timelineStartSec: clipStart,
+      id: job.clipId,
+      mediaId: job.item.id,
+      name: job.dispName,
+      timelineStartSec: job.clipStart,
       sourceStartSec: 0,
-      durationSec,
-      sourceDurationSec: durationSec,
+      durationSec: job.durationSec,
+      sourceDurationSec: job.durationSec,
       volume: 1,
       muted: false,
     });
-
-    timelineCursor = round3(clipStart + durationSec);
   }
 
   const totalWords = transcripts.reduce((s, t) => s + t.wordCount, 0);
@@ -545,6 +637,7 @@ export async function runClipExtractorAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  apiPool?: ApiPoolKeyEntry[];
   session?: AgentSessionContext;
   signal?: AbortSignal;
   onVideoProgress?: (info: {
@@ -575,13 +668,14 @@ export async function runClipExtractorAgent(params: {
           .slice(0, 900)
       : '';
 
-  // Strictly collect distinct Groq keys only for optional video speech snippet extraction
-  const groqApiKeys = buildAgentCredentialPool(
+  // Strictly collect distinct Groq keys from Central Pool only for optional video speech snippet extraction
+  const groqCredentials = buildAgentCredentialPool(
     'transcriber',
     params.configs,
     false,
-    params.legacyKeys
-  ).map((c) => c.apiKey);
+    params.legacyKeys,
+    params.apiPool
+  ).map((c) => ({ apiKey: c.apiKey, keyId: c.keyId, label: c.label }));
 
   const allVirtualClips: VirtualVideoClip[] = [];
   const allContentCards: MediaContentCard[] = [];
@@ -641,7 +735,7 @@ export async function runClipExtractorAgent(params: {
     const speechInfo = await extractSafeVideoSpeechSummary({
       item: videoItem,
       durationSec,
-      groqApiKeys,
+      groqCredentials,
       session: params.session,
       signal: params.signal,
     });
@@ -732,6 +826,8 @@ export async function runClipExtractorAgent(params: {
         configs: params.configs,
         allowFallback: params.allowFallback,
         legacyKeys: params.legacyKeys,
+        apiPool: params.apiPool,
+        rotationKey: `clipExtractor:video:${i}`,
         systemInstruction,
         userPrompt,
         compactUserPrompt: userPrompt,
@@ -900,6 +996,8 @@ export async function runClipExtractorAgent(params: {
         configs: params.configs,
         allowFallback: params.allowFallback,
         legacyKeys: params.legacyKeys,
+        apiPool: params.apiPool,
+        rotationKey: 'clipExtractor:images',
         systemInstruction: [
           'Sen Wero Studio Görsel Etiketleyici Ajanısın.',
           'Verilen her görselin içinde gerçekten ne olduğunu inceleyip kısa, net bir Türkçe içerik etiketi (`contentTag`: örn. "menü/lobi", "AI/geliştirme", "oynanış", "komik tepki", "bomba anı", "arayüz/ekran", "kapanış") ve 1 cümlelik özet çıkar.',
@@ -1034,6 +1132,7 @@ export async function runDesignerAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  apiPool?: ApiPoolKeyEntry[];
   session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<{
@@ -1182,6 +1281,8 @@ export async function runDesignerAgent(params: {
       configs: params.configs,
       allowFallback: params.allowFallback,
       legacyKeys: params.legacyKeys,
+      apiPool: params.apiPool,
+      rotationKey: 'designer:patch',
       systemInstruction: patchSystemInstruction,
       userPrompt: patchUserPrompt,
       compactUserPrompt: patchUserPrompt,
@@ -1290,6 +1391,8 @@ export async function runDesignerAgent(params: {
     configs: params.configs,
     allowFallback: params.allowFallback,
     legacyKeys: params.legacyKeys,
+    apiPool: params.apiPool,
+    rotationKey: 'designer:plan',
     systemInstruction,
     userPrompt,
     compactUserPrompt,
@@ -1344,6 +1447,7 @@ export async function runCopywriterAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  apiPool?: ApiPoolKeyEntry[];
   session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<{ draft: DirectorPlanRaw; summaryText: string; borrowedNote?: string }> {
@@ -1439,6 +1543,8 @@ export async function runCopywriterAgent(params: {
     configs: params.configs,
     allowFallback: params.allowFallback,
     legacyKeys: params.legacyKeys,
+    apiPool: params.apiPool,
+    rotationKey: 'copywriter',
     systemInstruction,
     userPrompt,
     compactUserPrompt: userPrompt,
@@ -1573,6 +1679,7 @@ export async function runQAInspectorAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  apiPool?: ApiPoolKeyEntry[];
   session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<QAInspectorResult> {
@@ -1679,6 +1786,8 @@ export async function runQAInspectorAgent(params: {
       configs: params.configs,
       allowFallback: params.allowFallback,
       legacyKeys: params.legacyKeys,
+      apiPool: params.apiPool,
+      rotationKey: `qaInspector:${params.round}`,
       systemInstruction,
       userPrompt,
       compactUserPrompt: userPrompt,
@@ -1789,4 +1898,481 @@ export async function runQAInspectorAgent(params: {
     borrowedNote,
     delegatedNote,
   };
+}
+
+interface HybridClipEnrichPayload {
+  clips?: Array<{
+    clipId?: string;
+    contentTag?: string;
+    summary?: string;
+    keywords?: string[];
+    emotion?: string;
+    hasSpeech?: boolean;
+  }>;
+  images?: Array<{
+    mediaId?: string;
+    contentTag?: string;
+    summary?: string;
+    keywords?: string[];
+    emotion?: string;
+  }>;
+}
+
+/**
+ * Hybrid Co-Agent (Clip Extractor + Visual Tagging):
+ * Local analyzer already scanned raw videos sequentially and chose crisp clips.
+ * AI inspects ONLY 1 tiny 240px JPEG thumbnail per already-selected short clip
+ * plus any low-confidence images, sharpening semantic tags without touching clip cuts.
+ */
+export async function runHybridClipEnricherAgent(params: {
+  virtualClips: VirtualVideoClip[];
+  contentCards: MediaContentCard[];
+  videoItems: MediaItem[];
+  imageItems: MediaItem[];
+  mediaNotes: Record<string, DirectorMediaNote>;
+  userPrompt: string;
+  transcripts: AudioTranscriptEntry[];
+  rulebook?: PromptRulebook;
+  configs: AgentConfigsMap;
+  allowFallback: boolean;
+  legacyKeys: { groqApiKey: string; geminiApiKey: string };
+  apiPool?: ApiPoolKeyEntry[];
+  session: AgentSessionContext;
+  signal?: AbortSignal;
+}): Promise<{
+  virtualClips: VirtualVideoClip[];
+  contentCards: MediaContentCard[];
+  enrichedCount: number;
+  summaryText: string;
+  borrowedNote?: string;
+  fallbackNote?: string;
+}> {
+  const nextClips = params.virtualClips.map((c) => ({ ...c }));
+  const nextCards = params.contentCards.map((c) => ({ ...c }));
+
+  const prioritizedClips = [...nextClips]
+    .sort((a, b) => {
+      const aUnc = a.confidenceLevel === 'uncertain' ? 1 : 0;
+      const bUnc = b.confidenceLevel === 'uncertain' ? 1 : 0;
+      if (aUnc !== bUnc) return bUnc - aUnc;
+      return (b.energyScore ?? 0.5) - (a.energyScore ?? 0.5);
+    })
+    .slice(0, 8);
+
+  const uncertainImageCards = nextCards
+    .filter((c) => c.kind === 'image' && c.confidenceLevel === 'uncertain')
+    .slice(0, 6);
+  const imageTargets =
+    uncertainImageCards.length > 0
+      ? uncertainImageCards
+      : nextCards.filter((c) => c.kind === 'image').slice(0, 4);
+
+  if (prioritizedClips.length === 0 && imageTargets.length === 0) {
+    return {
+      virtualClips: nextClips,
+      contentCards: nextCards,
+      enrichedCount: 0,
+      summaryText: 'Yerel medya etiketleri doğrudan kullanıldı.',
+    };
+  }
+
+  const frames: MultimodalFrame[] = [];
+  const clipsByMedia = new Map<string, VirtualVideoClip[]>();
+  for (const clip of prioritizedClips) {
+    const arr = clipsByMedia.get(clip.mediaId) ?? [];
+    arr.push(clip);
+    clipsByMedia.set(clip.mediaId, arr);
+  }
+
+  for (const [mediaId, mediaClips] of clipsByMedia.entries()) {
+    throwIfAborted(params.signal);
+    const vid = params.videoItems.find((v) => v.id === mediaId);
+    if (!vid) continue;
+    const grabbed = await extractFramesAtTimestamps({
+      url: vid.url,
+      timestampsSec: mediaClips.map((c) => ({
+        clipId: c.id,
+        timeSec:
+          typeof c.peakTimeSec === 'number' && Number.isFinite(c.peakTimeSec)
+            ? c.peakTimeSec
+            : round3((c.startSec + c.endSec) / 2),
+        label: `[VideoKesit clipId="${c.id}" mediaId="${c.mediaId}" ${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s] ${c.displayName}`,
+      })),
+      maxDim: 240,
+      signal: params.signal,
+    });
+    for (const f of grabbed) {
+      frames.push({
+        label: f.label,
+        base64Jpeg: f.base64Jpeg,
+        timeSec: f.timeSec,
+      });
+    }
+  }
+
+  for (const imgCard of imageTargets) {
+    throwIfAborted(params.signal);
+    const imgItem = params.imageItems.find((i) => i.id === imgCard.mediaId);
+    if (!imgItem) continue;
+    try {
+      const b64 = await renderImageUrlToJpegBase64(imgItem.url, 240);
+      if (b64) {
+        frames.push({
+          label: `[Görsel mediaId="${imgCard.mediaId}"] ${imgCard.displayName}`,
+          base64Jpeg: b64,
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  const clipLines = prioritizedClips
+    .map(
+      (c) =>
+        `- clipId="${c.id}" | mediaId="${c.mediaId}" | aralık=${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s | yerelEtiket="${c.contentTag ?? 'oynanış'}" | enerji=${c.energyLevel ?? 'medium'} | ad="${c.displayName}"`
+    )
+    .join('\n');
+
+  const imgLines = imageTargets
+    .map(
+      (c) =>
+        `- mediaId="${c.mediaId}" | ad="${c.displayName}" | yerelEtiket="${c.contentTag}" | özet="${c.summary}"`
+    )
+    .join('\n');
+
+  const speechPreview =
+    params.transcripts.length > 0
+      ? params.transcripts
+          .map((t) => `- ${t.displayName}: "${t.fullText.slice(0, 220)}"`)
+          .join('\n')
+      : '';
+
+  const systemInstruction = [
+    'Sen Wero Studio Hibrit Görsel/Kesit Etiketleyici Ajanısın.',
+    'Yerel motor ham videoları zaten tarayıp en iyi kesit saniyelerini çıkardı; KESİT SÜRELERİNE DOKUNMA!',
+    'Sadece sana verilen seçilmiş kesit küçük karelerini ve belirsiz görselleri inceleyip her biri için daha keskin Türkçe `contentTag` (örn. "menü/lobi", "AI/geliştirme", "oynanış", "komik tepki", "bomba anı", "ekran görüntüsü", "kapanış"), kısa 1 cümle `summary`, `keywords` (2-4 kelime) ve `emotion` döndür.',
+    'SADECE geçerli JSON nesnesi döndür:',
+    `{
+  "clips": [
+    { "clipId": "...", "contentTag": "oynanış", "summary": "...", "keywords": ["..."], "emotion": "heyecanlı", "hasSpeech": false }
+  ],
+  "images": [
+    { "mediaId": "...", "contentTag": "AI/geliştirme", "summary": "...", "keywords": ["..."], "emotion": "bilgilendirici" }
+  ]
+}`,
+  ].join('\n');
+
+  const userPrompt = [
+    params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
+    params.userPrompt.trim() ? `KONU/PROMPT: ${params.userPrompt.trim().slice(0, 320)}` : '',
+    speechPreview ? `KONUŞMA ÖZETİ:\n${speechPreview}` : '',
+    clipLines ? `SEÇİLMİŞ KISA KESİTLER (${prioritizedClips.length}):\n${clipLines}` : '',
+    imgLines ? `BELİRSİZ GÖRSELLER (${imageTargets.length}):\n${imgLines}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  try {
+    const llmRes = await invokeAgentLLM({
+      agentId: 'clipExtractor',
+      configs: params.configs,
+      allowFallback: params.allowFallback,
+      legacyKeys: params.legacyKeys,
+      apiPool: params.apiPool,
+      rotationKey: 'clipExtractor:hybrid',
+      systemInstruction,
+      userPrompt,
+      compactUserPrompt: userPrompt,
+      frames,
+      frameIntro: 'Seçili kesitlerden 1’er adet küçük referans kare aşağıdadır.',
+      temperature: 0.2,
+      session: params.session,
+      signal: params.signal,
+    });
+
+    const parsed = extractJsonObjectLoose<HybridClipEnrichPayload>(llmRes.text);
+    let enrichedCount = 0;
+
+    if (parsed && Array.isArray(parsed.clips)) {
+      for (const item of parsed.clips) {
+        if (!item?.clipId) continue;
+        const clip = nextClips.find((c) => c.id === item.clipId);
+        if (!clip) continue;
+        const tag = typeof item.contentTag === 'string' ? item.contentTag.trim().slice(0, 32) : '';
+        const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 140) : '';
+        const keywords = Array.isArray(item.keywords)
+          ? item.keywords
+              .filter((k): k is string => typeof k === 'string' && k.trim().length > 1)
+              .slice(0, 5)
+          : [];
+        const emotion = typeof item.emotion === 'string' ? item.emotion.trim().slice(0, 24) : '';
+
+        if (tag) clip.contentTag = tag;
+        if (summary) clip.description = summary;
+        if (keywords.length > 0) clip.keywords = keywords;
+        if (emotion) clip.emotion = emotion;
+        if (typeof item.hasSpeech === 'boolean') clip.hasSpeech = item.hasSpeech;
+        clip.confidenceLevel = 'high';
+        clip.confidenceScore = Math.max(clip.confidenceScore ?? 0.8, 0.9);
+
+        const matchingCard = nextCards.find(
+          (card) =>
+            card.mediaId === clip.mediaId &&
+            (card.startSec === undefined || Math.abs(card.startSec - clip.startSec) < 0.25)
+        );
+        if (matchingCard) {
+          if (tag) matchingCard.contentTag = tag;
+          if (summary) matchingCard.summary = summary;
+          if (keywords.length > 0) matchingCard.keywords = keywords;
+          if (emotion) matchingCard.emotion = emotion;
+          if (typeof item.hasSpeech === 'boolean') matchingCard.hasSpeech = item.hasSpeech;
+          matchingCard.confidenceLevel = 'high';
+          matchingCard.confidenceScore = Math.max(matchingCard.confidenceScore ?? 0.8, 0.9);
+        }
+        enrichedCount += 1;
+      }
+    }
+
+    if (parsed && Array.isArray(parsed.images)) {
+      for (const item of parsed.images) {
+        if (!item?.mediaId) continue;
+        const imgCard = nextCards.find((c) => c.mediaId === item.mediaId && c.kind === 'image');
+        if (!imgCard) continue;
+        const tag = typeof item.contentTag === 'string' ? item.contentTag.trim().slice(0, 32) : '';
+        const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 140) : '';
+        const keywords = Array.isArray(item.keywords)
+          ? item.keywords
+              .filter((k): k is string => typeof k === 'string' && k.trim().length > 1)
+              .slice(0, 5)
+          : [];
+        const emotion = typeof item.emotion === 'string' ? item.emotion.trim().slice(0, 24) : '';
+
+        if (tag) imgCard.contentTag = tag;
+        if (summary) imgCard.summary = summary;
+        if (keywords.length > 0) imgCard.keywords = keywords;
+        if (emotion) imgCard.emotion = emotion;
+        imgCard.confidenceLevel = 'high';
+        imgCard.confidenceScore = Math.max(imgCard.confidenceScore ?? 0.8, 0.9);
+        enrichedCount += 1;
+      }
+    }
+
+    return {
+      virtualClips: nextClips,
+      contentCards: nextCards,
+      enrichedCount,
+      summaryText:
+        enrichedCount > 0
+          ? `Hibrit: yerel tarama + ${enrichedCount} seçili kesit/görsel AI ile netleştirildi.`
+          : 'Yerel medya etiketleri doğrulandı.',
+      borrowedNote: llmRes.borrowedNote,
+    };
+  } catch (err) {
+    if (params.signal?.aborted) {
+      throw new Error('İşlem iptal edildi.');
+    }
+    return {
+      virtualClips: nextClips,
+      contentCards: nextCards,
+      enrichedCount: 0,
+      summaryText: 'Yerel kesit ve medya kartları korundu.',
+      fallbackNote: 'API havuzu yanıt vermedi; yerel medya etiketleri güvenle kullanıldı.',
+    };
+  }
+}
+
+/**
+ * Hybrid Co-Agent (Kurgu Tasarımcısı İnce Ayar):
+ * Local designer already created the complete pacing, pauses, transitions, templates and music balance.
+ * AI performs ONE lightweight pass returning only surgical `scenePatches` to tighten speech-to-visual topic matching.
+ */
+export async function runHybridDesignerRefinerAgent(params: {
+  localPlan: DirectorPlanRaw;
+  contentCards: MediaContentCard[];
+  transcripts: AudioTranscriptEntry[];
+  speechClips: SpeechClip[];
+  visualItems: MediaItem[];
+  mediaNotes: Record<string, DirectorMediaNote>;
+  userPrompt: string;
+  format: VideoFormat;
+  rulebook?: PromptRulebook;
+  configs: AgentConfigsMap;
+  allowFallback: boolean;
+  legacyKeys: { groqApiKey: string; geminiApiKey: string };
+  apiPool?: ApiPoolKeyEntry[];
+  session: AgentSessionContext;
+  signal?: AbortSignal;
+}): Promise<{
+  plan: DirectorPlanRaw;
+  providerUsed?: DirectorProvider;
+  modelUsed?: string;
+  patchedCount: number;
+  summaryText: string;
+  borrowedNote?: string;
+  fallbackNote?: string;
+}> {
+  const localScenes = Array.isArray(params.localPlan.scenes) ? params.localPlan.scenes : [];
+  if (localScenes.length === 0) {
+    return {
+      plan: params.localPlan,
+      patchedCount: 0,
+      summaryText: 'Yerel plan korundu.',
+    };
+  }
+
+  const cardLines =
+    params.contentCards.length > 0
+      ? params.contentCards
+          .slice(0, 28)
+          .map(
+            (c, idx) =>
+              `- [Kart ${idx + 1}] mediaId="${c.mediaId}" | tür=${c.kind} | etiket="${c.contentTag}" | ad="${c.displayName}"${
+                c.startSec !== undefined ? ` | startOffset=${c.startSec.toFixed(1)}` : ''
+              } | özet="${c.summary}"`
+          )
+          .join('\n')
+      : 'Görsel kartı yok.';
+
+  const speechLines =
+    params.speechClips.length > 0
+      ? params.speechClips
+          .map((clip, idx) => {
+            const tr = params.transcripts.find((t) => t.clipId === clip.id);
+            const placement = params.localPlan.audioPlacements?.find(
+              (p) => (p.clipId && p.clipId === clip.id) || (p.mediaId && p.mediaId === clip.mediaId)
+            );
+            const start = placement?.timelineStartSec ?? clip.timelineStartSec;
+            return `- [Ses ${idx + 1}] clipId="${clip.id}" | başlangıç=${start.toFixed(1)}s | süre=${clip.durationSec.toFixed(1)}s | metin="${
+              tr ? tr.fullText.slice(0, 280) : clip.name
+            }"`;
+          })
+          .join('\n')
+      : 'Konuşma sesi yok.';
+
+  const sceneSummary = localScenes.map((s, idx) => ({
+    sceneIndex: idx,
+    type: s.type,
+    templateId: s.templateId,
+    duration: s.duration,
+    topicTag: s.topicTag,
+    speechMatch: s.speechMatch,
+    title: s.title,
+    subtitle: s.subtitle,
+    mediaSlots: (s.mediaSlots ?? []).map((sl) => ({
+      mediaId: sl.mediaId,
+      muteVideo: sl.muteVideo,
+      startOffset: sl.startOffset,
+    })),
+  }));
+
+  const systemInstruction = [
+    'Sen Wero Studio Hibrit Kurgu Tasarımcısı (Hızlı Senkron İnce Ayar) Ajanısın.',
+    'Yerel tasarımcı tüm zaman çizelgesini, nefes boşluklarını, şablonları, geçişleri ve müzik dengesini ZATEN kurdu.',
+    'Sadece konuşma konusu ile ekrandaki görsel/kesit eşleşmesini daha isabetli hale getirmek için GEREKLİ SAHNELERE küçük `scenePatches` döndür. Her sahneyi yeniden yazma!',
+    'KURALLAR:',
+    '1. SADECE `scenePatches` içinde değiştirmek istediğin `sceneIndex` için `mediaSlots` (geçerli mediaId + startOffset), `topicTag`, `speechMatch` veya kısa `title`/`subtitle` uyarlaması ver.',
+    '2. `type`, `templateId`, `duration`, `transition` değerlerini DEĞİŞTİRME; boş slot bırakma; ses yerleşimi zaten iyi ise `audioPlacements` gönderme.',
+    '3. SADECE geçerli JSON döndür:',
+    `{
+  "scenePatches": [
+    {
+      "sceneIndex": 1,
+      "topicTag": "AI/geliştirme",
+      "speechMatch": "AI altyapısından bahsedilen cümle",
+      "mediaSlots": [{ "mediaId": "...", "muteVideo": true, "startOffset": 4.2 }]
+    }
+  ]
+}`,
+  ].join('\n');
+
+  const userPrompt = [
+    params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
+    `FORMAT: ${params.format} | PROMPT: ${params.userPrompt.trim().slice(0, 320) || 'Doğal ve senkronlu kurgu'}`,
+    `KONUŞMA & ZAMAN ÇİZELGESİ:\n${speechLines}`,
+    `ELDEKİ MEDYA KARTLARI:\n${cardLines}`,
+    `YEREL PLAN SAHNELERİ:\n${JSON.stringify(sceneSummary)}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  try {
+    const llmRes = await invokeAgentLLM({
+      agentId: 'designer',
+      configs: params.configs,
+      allowFallback: params.allowFallback,
+      legacyKeys: params.legacyKeys,
+      apiPool: params.apiPool,
+      rotationKey: 'designer:hybrid',
+      systemInstruction,
+      userPrompt,
+      compactUserPrompt: userPrompt,
+      temperature: 0.2,
+      session: params.session,
+      signal: params.signal,
+    });
+
+    const parsedPatch = extractJsonObjectLoose<DirectorDesignerPatchRaw>(llmRes.text);
+    if (!parsedPatch || !Array.isArray(parsedPatch.scenePatches) || parsedPatch.scenePatches.length === 0) {
+      return {
+        plan: params.localPlan,
+        providerUsed: llmRes.providerUsed,
+        modelUsed: llmRes.modelUsed,
+        patchedCount: 0,
+        summaryText: 'Yerel kurgu iskeleti zaten dengeli bulundu.',
+        borrowedNote: llmRes.borrowedNote,
+      };
+    }
+
+    const validMediaIds = new Set(params.visualItems.map((v) => v.id));
+    const safePatches = parsedPatch.scenePatches
+      .filter((p) => p && typeof p.sceneIndex === 'number' && p.sceneIndex >= 0 && p.sceneIndex < localScenes.length)
+      .map((p) => {
+        const orig = localScenes[Math.round(p.sceneIndex)];
+        const safeMediaSlots =
+          Array.isArray(p.mediaSlots) && p.mediaSlots.length > 0 && validMediaIds.size > 0
+            ? p.mediaSlots.filter((sl) => sl?.mediaId && validMediaIds.has(sl.mediaId))
+            : undefined;
+        return {
+          ...p,
+          type: orig.type,
+          templateId: orig.templateId,
+          duration: orig.duration,
+          transition: orig.transition,
+          transitionDuration: orig.transitionDuration,
+          transitionDirection: orig.transitionDirection,
+          motionStyle: orig.motionStyle,
+          textAnimation: orig.textAnimation,
+          mediaSlots:
+            safeMediaSlots && safeMediaSlots.length > 0 ? safeMediaSlots : orig.mediaSlots,
+        };
+      });
+
+    const { merged, patchedSceneCount } = mergeDesignerScenePatches(params.localPlan, {
+      scenePatches: safePatches,
+    });
+    const polished = applyMinorInPlacePolishes(merged, params.rulebook).draft;
+
+    return {
+      plan: polished,
+      providerUsed: llmRes.providerUsed,
+      modelUsed: llmRes.modelUsed,
+      patchedCount: patchedSceneCount,
+      summaryText:
+        patchedSceneCount > 0
+          ? `Yerel iskelet üzerine ${patchedSceneCount} sahnede AI konu-görüntü ince ayarı uygulandı.`
+          : 'Yerel kurgu planı onaylandı.',
+      borrowedNote: llmRes.borrowedNote,
+    };
+  } catch (err) {
+    if (params.signal?.aborted) {
+      throw new Error('İşlem iptal edildi.');
+    }
+    return {
+      plan: params.localPlan,
+      patchedCount: 0,
+      summaryText: 'Yerel kurgu planı korundu.',
+      fallbackNote: 'API havuzu yoğun olduğu için yerel kurgu iskeleti doğrudan kullanıldı.',
+    };
+  }
 }

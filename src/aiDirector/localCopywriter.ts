@@ -1,0 +1,396 @@
+import { SubtitleSegment } from '../subtitles/types';
+import {
+  DirectorPlanSceneRaw,
+  DirectorVideoStyle,
+  MediaContentCard,
+  PromptRulebook,
+  VirtualVideoClip,
+} from './types';
+
+export interface LocalCopyInsights {
+  keywords: string[];
+  stats: Array<{ value: number; suffix: string; label: string }>;
+  actionPoints: string[];
+  shortHeadline: string;
+  subHeadline: string;
+  ctaTitle: string;
+  ctaSubtitle: string;
+  ctaButton: string;
+}
+
+const TR_STOP_WORDS = new Set([
+  've', 'ile', 'bir', 'bu', 'da', 'de', 'için', 'olan', 'gibi', 'çok', 'daha', 'en',
+  'ama', 'fakat', 'ancak', 'veya', 'ya', 'ki', 'mi', 'mı', 'mu', 'mü', 'ne', 'nasıl',
+  'neden', 'kadar', 'sonra', 'önce', 'bunu', 'şunu', 'ben', 'sen', 'biz', 'siz', 'onlar',
+  'olan', 'olarak', 'olsun', 'yap', 'edelim', 'video', 'videoda', 'klip', 'sahne',
+  'mp4', 'png', 'jpg', 'jpeg', 'webp', 'mov', 'wav', 'mp3',
+]);
+
+function normalizeWord(word: string): string {
+  return word.toLocaleLowerCase('tr-TR').replace(/[^\p{L}\p{N}%]+/gu, '');
+}
+
+function capitalizeTr(text: string): string {
+  if (!text) return '';
+  return text[0].toLocaleUpperCase('tr-TR') + text.slice(1);
+}
+
+/**
+ * Strips any forbidden prompt words from text cleanly without leaving awkward spacing.
+ */
+export function sanitizeForbiddenWords(text: string, rulebook?: PromptRulebook): string {
+  if (!text || !rulebook?.forbiddenWords || rulebook.forbiddenWords.length === 0) return text;
+  let out = text;
+  for (const fw of rulebook.forbiddenWords) {
+    const cleanFw = fw.trim();
+    if (!cleanFw) continue;
+    const escaped = cleanFw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`\\b${escaped}\\b`, 'giu'), '');
+  }
+  return out.replace(/\s{2,}/g, ' ').replace(/\s+([,.!?:;])/g, '$1').trim();
+}
+
+/**
+ * Clamps headline length cleanly so text never overflows 9:16 or 16:9 canvas templates.
+ */
+export function compactDisplayText(text: string, maxChars: number): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  const sliced = cleaned.slice(0, maxChars);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cut = lastSpace >= maxChars * 0.55 ? sliced.slice(0, lastSpace) : sliced;
+  return cut.replace(/[.,;:\-–—]+$/g, '').trim();
+}
+
+/**
+ * Extracts crisp Turkish keywords from any text blob (prompt, subtitles, notes, tags).
+ */
+export function extractTopKeywords(texts: string[], maxCount = 8): string[] {
+  const freq = new Map<string, { display: string; count: number }>();
+  for (const blob of texts) {
+    const tokens = blob
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3);
+    for (const tok of tokens) {
+      const norm = normalizeWord(tok);
+      if (norm.length < 3 || TR_STOP_WORDS.has(norm) || /^\d+$/.test(norm)) continue;
+      const existing = freq.get(norm);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        freq.set(norm, { display: tok, count: 1 });
+      }
+    }
+  }
+  return Array.from(freq.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, maxCount)
+    .map((x) => x.display);
+}
+
+/**
+ * Extracts concrete numeric stats (percentages, multipliers, FPS, durations, counts)
+ * from prompt and existing subtitles for stat templates without fabricating data.
+ */
+export function extractNumericStats(
+  texts: string[],
+  rulebook?: PromptRulebook
+): Array<{ value: number; suffix: string; label: string }> {
+  const found: Array<{ value: number; suffix: string; label: string }> = [];
+  const joined = texts.join(' • ');
+  const regex = /(\d{1,4}(?:[.,]\d+)?)\s*(%|fps|sn|saniye|dk|dakika|kat|x|kez|seviye|saat|adet|kişi|puan)?\s*([\p{L}]{0,16})/giu;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(joined)) !== null) {
+    const val = Number(match[1].replace(',', '.'));
+    if (!Number.isFinite(val) || val <= 0 || val > 9999) continue;
+    const rawUnit = (match[2] || '').toLocaleLowerCase('tr-TR');
+    const suffix =
+      rawUnit === 'saniye'
+        ? ' sn'
+        : rawUnit === 'dakika'
+          ? ' dk'
+          : rawUnit === '%'
+            ? '%'
+            : rawUnit === 'x' || rawUnit === 'kat'
+              ? 'x'
+              : rawUnit
+                ? ` ${rawUnit.toUpperCase()}`
+                : '';
+    const rawLabel = sanitizeForbiddenWords(capitalizeTr(match[3] || ''), rulebook);
+    const label = rawLabel.length >= 3 && !TR_STOP_WORDS.has(normalizeWord(rawLabel))
+      ? rawLabel
+      : rawUnit === '%'
+        ? 'Oran Vurgusu'
+        : rawUnit === 'fps'
+          ? 'Akıcılık'
+          : rawUnit === 'sn' || rawUnit === 'saniye'
+            ? 'Kritik Süre'
+            : 'Öne Çıkan Değer';
+    if (!found.some((f) => f.value === val && f.suffix === suffix)) {
+      found.push({ value: val, suffix, label });
+    }
+    if (found.length >= 3) break;
+  }
+  return found;
+}
+
+/**
+ * Generates compact, non-subtitle-dump punchy headlines & CTA copy offline (0 API)
+ * from prompt, existing subtitles, video style, and media tags.
+ */
+export function buildLocalCopyInsights(params: {
+  userPrompt: string;
+  subtitles: SubtitleSegment[];
+  contentCards: MediaContentCard[];
+  virtualClips: VirtualVideoClip[];
+  videoStyle: DirectorVideoStyle;
+  rulebook: PromptRulebook;
+  isShort: boolean;
+}): LocalCopyInsights {
+  const { userPrompt, subtitles, contentCards, virtualClips, videoStyle, rulebook, isShort } = params;
+
+  const subtitleLines = subtitles.map((s) => s.words.map((w) => w.text).join(' ').trim()).filter(Boolean);
+  const tagTexts = contentCards.map((c) => `${c.contentTag} ${c.summary}`).filter(Boolean);
+  const keywords = extractTopKeywords([userPrompt, ...subtitleLines.slice(0, 24), ...tagTexts], 10);
+  const stats = extractNumericStats([userPrompt, ...subtitleLines.slice(0, 24)], rulebook);
+
+  const actionPoints: string[] = [];
+  const promptSentences = userPrompt
+    .split(/[.!?\n;]+/)
+    .map((s) => sanitizeForbiddenWords(s.trim(), rulebook))
+    .filter((s) => s.length >= 8);
+
+  for (const ps of promptSentences) {
+    // Strip meta-instructions like "16:9 olsun" or "9:16 yap"
+    if (/^\d+:\d+|süre|kelime\s*yasak|yasak\s*kelime/i.test(ps)) continue;
+    actionPoints.push(compactDisplayText(ps, isShort ? 34 : 44));
+    if (actionPoints.length >= 4) break;
+  }
+
+  for (const vc of virtualClips) {
+    if (actionPoints.length >= 5) break;
+    if (vc.energyLevel === 'high' && vc.contentTag) {
+      const label = capitalizeTr(vc.contentTag);
+      if (!actionPoints.some((a) => a.toLocaleLowerCase('tr-TR').includes(label.toLocaleLowerCase('tr-TR')))) {
+        actionPoints.push(`${label} — Yüksek Enerji`);
+      }
+    }
+  }
+
+  if (actionPoints.length < 2 && keywords.length > 0) {
+    for (const kw of keywords) {
+      if (actionPoints.length >= 4) break;
+      actionPoints.push(capitalizeTr(kw));
+    }
+  }
+
+  // Short, punchy opening headline (never raw multi-sentence prompt dump)
+  let shortHeadline = '';
+  if (actionPoints.length > 0) {
+    const firstWords = actionPoints[0].split(/\s+/).slice(0, isShort ? 4 : 6).join(' ');
+    shortHeadline = compactDisplayText(firstWords, isShort ? 28 : 40);
+  } else if (keywords.length >= 2) {
+    shortHeadline = capitalizeTr(keywords.slice(0, 3).join(' '));
+  } else {
+    shortHeadline =
+      videoStyle === 'shorts_fast'
+        ? 'Kaçırmaman Gereken An'
+        : videoStyle === 'tutorial'
+          ? 'Adım Adım Özet'
+          : videoStyle === 'documentary'
+            ? 'Öne Çıkan Dosya'
+            : 'En İyi Anlar';
+  }
+  shortHeadline = sanitizeForbiddenWords(shortHeadline, rulebook) || 'Öne Çıkan Anlar';
+
+  // Crisp sub-headline honoring required prompt words
+  let subHeadline = '';
+  if (rulebook.requiredWords.length > 0) {
+    subHeadline = rulebook.requiredWords.slice(0, 3).join(' • ');
+  } else if (stats.length > 0) {
+    subHeadline = `${stats[0].value}${stats[0].suffix} • ${compactDisplayText(stats[0].label, 24)}`;
+  } else if (keywords.length >= 2) {
+    subHeadline = keywords.slice(0, 3).map(capitalizeTr).join(' • ');
+  } else {
+    subHeadline = isShort ? 'Hızlı ve net kurgu' : 'Akıcı hikâye akışı';
+  }
+  subHeadline = sanitizeForbiddenWords(compactDisplayText(subHeadline, 56), rulebook);
+
+  // Prompt-aware CTA
+  const wantsSubscribe = /abone|subscribe/i.test(userPrompt);
+  const wantsComment = /yorum|comment/i.test(userPrompt);
+  const wantsFollow = /takip|follow/i.test(userPrompt);
+  const wantsLike = /beğen|like/i.test(userPrompt);
+
+  const ctaTitle = sanitizeForbiddenWords(
+    wantsComment
+      ? 'Sence En İyisi Hangisi?'
+      : wantsSubscribe
+        ? 'Devamı İçin Abone Ol'
+        : wantsFollow
+          ? 'Yeni İçerikler İçin Takip Et'
+          : 'İzlediğin İçin Teşekkürler',
+    rulebook
+  );
+  const ctaSubtitle = sanitizeForbiddenWords(
+    wantsComment
+      ? 'Düşünceni yorumlara yaz, sıradaki bölümü belirle'
+      : wantsLike && wantsSubscribe
+        ? 'Beğenmeyi ve yeni videolar için abone olmayı unutma'
+        : 'Beğendiysen destek ol ve sıradaki bölümü kaçırma',
+    rulebook
+  );
+  const ctaButton = wantsSubscribe
+    ? 'Abone Ol'
+    : wantsComment
+      ? 'Yorum Yaz'
+      : wantsFollow
+        ? 'Takip Et'
+        : 'Beğen';
+
+  return {
+    keywords,
+    stats,
+    actionPoints,
+    shortHeadline,
+    subHeadline,
+    ctaTitle,
+    ctaSubtitle,
+    ctaButton,
+  };
+}
+
+/**
+ * Extracts a short, punchy highlight caption (3–6 words max) from an existing subtitle window
+ * without copying long raw sentences onto visual cards.
+ */
+export function summarizeSubtitleWindowForScene(
+  subtitles: SubtitleSegment[],
+  startSec: number,
+  endSec: number,
+  rulebook?: PromptRulebook,
+  maxChars = 38
+): string | null {
+  const overlapping = subtitles.filter((s) => s.endSec > startSec && s.startSec < endSec);
+  if (overlapping.length === 0) return null;
+
+  const text = overlapping
+    .map((s) => s.words.map((w) => w.text).join(' '))
+    .join(' ');
+  const cleaned = sanitizeForbiddenWords(text, rulebook);
+  if (!cleaned) return null;
+
+  const words = cleaned
+    .split(/\s+/)
+    .filter((w) => w.length >= 2)
+    .filter((w) => !TR_STOP_WORDS.has(normalizeWord(w)));
+  const pick = (words.length >= 2 ? words : cleaned.split(/\s+/)).slice(0, 5).join(' ');
+  const compact = compactDisplayText(capitalizeTr(pick), maxChars);
+  return compact.length >= 3 ? compact : null;
+}
+
+/**
+ * Final pass over generated local scenes ensuring NO template text field is empty,
+ * all titles stay readable, forbidden words are stripped, required words are present,
+ * and creative hook/title/CTA spots are tagged `aiEnhanceCandidate: true` for Hybrid mode.
+ */
+export function enrichLocalSceneCopy(params: {
+  scenes: DirectorPlanSceneRaw[];
+  insights: LocalCopyInsights;
+  rulebook: PromptRulebook;
+  isShort: boolean;
+}): DirectorPlanSceneRaw[] {
+  const { scenes, insights, rulebook, isShort } = params;
+  const maxTitle = isShort ? 30 : 42;
+  const maxSub = isShort ? 54 : 74;
+
+  const enriched = scenes.map((raw, idx) => {
+    const sc: DirectorPlanSceneRaw = { ...raw };
+
+    if (sc.title) {
+      sc.title = sanitizeForbiddenWords(compactDisplayText(sc.title, maxTitle), rulebook);
+    }
+    if (sc.subtitle) {
+      sc.subtitle = sanitizeForbiddenWords(compactDisplayText(sc.subtitle, maxSub), rulebook);
+    }
+    if (sc.kicker) {
+      sc.kicker = sanitizeForbiddenWords(compactDisplayText(sc.kicker, 20), rulebook);
+    }
+
+    if (sc.type === 'title') {
+      if (!sc.title) sc.title = insights.shortHeadline;
+      if (!sc.subtitle) sc.subtitle = insights.subHeadline;
+      if (!sc.kicker) sc.kicker = idx === 0 ? 'BAŞLIYORUZ' : 'BÖLÜM';
+      sc.aiEnhanceCandidate = true;
+    } else if (sc.type === 'cta') {
+      if (!sc.title) sc.title = insights.ctaTitle;
+      if (!sc.subtitle) sc.subtitle = insights.ctaSubtitle;
+      if (!sc.buttonText) sc.buttonText = insights.ctaButton;
+      if (!sc.channelName) sc.channelName = rulebook.channelHandle || 'Wero Studio';
+      sc.aiEnhanceCandidate = true;
+    } else if (sc.type === 'cards') {
+      if (!sc.title) sc.title = 'Öne Çıkan Noktalar';
+      if (!sc.subtitle) sc.subtitle = insights.subHeadline;
+      if (!Array.isArray(sc.cards) || sc.cards.length === 0) {
+        const pts = insights.actionPoints.length >= 2
+          ? insights.actionPoints.slice(0, 3)
+          : ['Ana Kanca', 'Öne Çıkan Anlar', 'Sonuç'];
+        sc.cards = pts.map((p, i) => ({
+          label: `0${i + 1}`,
+          title: compactDisplayText(p, 28),
+          description: compactDisplayText(insights.keywords[i] ? `${capitalizeTr(insights.keywords[i])} vurgusu` : 'Temel detay', 56),
+        }));
+      }
+      sc.aiEnhanceCandidate = true;
+    } else if (sc.type === 'list') {
+      if (!sc.title) sc.title = 'Öne Çıkanlar';
+      if (!sc.subtitle) sc.subtitle = insights.subHeadline;
+      if (!Array.isArray(sc.items) || sc.items.length === 0) {
+        const pts = insights.actionPoints.length >= 2
+          ? insights.actionPoints.slice(0, 4)
+          : ['Hızlı giriş', 'Kritik sahneler', 'Temiz kapanış'];
+        sc.items = pts.map((p, i) => ({
+          title: compactDisplayText(p, 34),
+          value: `#${i + 1}`,
+        }));
+      }
+    } else if (sc.type === 'stat') {
+      if (!sc.title) sc.title = insights.stats[0]?.label || 'Öne Çıkan Değer';
+      if (!sc.subtitle) sc.subtitle = insights.subHeadline;
+      if (typeof sc.value !== 'number' || !Number.isFinite(sc.value)) {
+        sc.value = insights.stats[0]?.value ?? scenes.length;
+      }
+      if (!sc.unitLabel) sc.unitLabel = insights.stats[0]?.label || 'Sahne';
+      if (!sc.suffix && insights.stats[0]?.suffix) sc.suffix = insights.stats[0].suffix;
+    } else if (sc.type === 'media') {
+      if (!sc.title) sc.title = capitalizeTr(sc.topicTag || 'Öne Çıkan Kesit');
+      if (!sc.subtitle) sc.subtitle = compactDisplayText(sc.speechMatch || insights.subHeadline, maxSub);
+      if (sc.matchConfidence === 'uncertain') {
+        sc.aiEnhanceCandidate = true;
+      }
+    }
+
+    return sc;
+  });
+
+  // Guarantee all requiredWords appear naturally in at least one visible field
+  if (rulebook.requiredWords.length > 0 && enriched.length > 0) {
+    const joined = enriched
+      .map((s) => `${s.kicker ?? ''} ${s.title ?? ''} ${s.subtitle ?? ''}`)
+      .join(' ')
+      .toLocaleLowerCase('tr-TR');
+    const missing = rulebook.requiredWords.filter(
+      (rw) => !joined.includes(rw.toLocaleLowerCase('tr-TR'))
+    );
+    if (missing.length > 0) {
+      const opener = enriched[0];
+      opener.subtitle = compactDisplayText(
+        [opener.subtitle, ...missing].filter(Boolean).join(' • '),
+        maxSub + 20
+      );
+    }
+  }
+
+  return enriched;
+}

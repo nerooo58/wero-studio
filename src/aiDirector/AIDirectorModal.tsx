@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Cpu,
   Eye,
   EyeOff,
   Info,
@@ -14,45 +15,58 @@ import {
   Lock,
   Music,
   Play,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
   Wand2,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { formatTime } from '../engine/easing';
 import { MediaItem, VideoFormat } from '../types';
+import { AgentOrchestrationScreen } from './AgentOrchestrationScreen';
+import { testApiPoolKey } from './agentProviders';
 import { getTotalCatalogTemplateCount } from './catalogSummary';
 import { runAIDirectorPipeline } from './directorEngine';
 import { SubtitleSegment } from '../subtitles/types';
 import {
+  addOrUpdatePoolKey,
   buildAgentCredentialPool,
-  clearAgentKey,
+  detectApiKeyProvider,
   getAgentKeyBadgeInfo,
   hasAnyConfiguredKey,
   isAgentEnabled,
   loadAgentConfigs,
+  loadApiPool,
   loadDirectorMediaNotes,
   loadDirectorPrefs,
+  maskApiKey,
+  removePoolKey,
   resolveAgentCredential,
   saveAllAgentConfigs,
   saveDirectorMediaNotes,
   saveDirectorPrefs,
+  setPoolKeyPin,
+  togglePoolKeyEnabled,
+  updatePoolKeyTestResult,
 } from './settings';
 import {
   AGENT_DEFINITIONS,
   AgentConfigsMap,
   AgentId,
-  AgentRunStatus,
+  ApiPoolKeyEntry,
   AudioTranscriptEntry,
+  DIRECTOR_RUN_MODES,
   DIRECTOR_VIDEO_STYLES,
   DirectorMediaNote,
   DirectorPhase,
   DirectorPlanResult,
   DirectorProgressUpdate,
   DirectorProvider,
+  DirectorRunMode,
   DirectorVideoStyle,
 } from './types';
 
@@ -106,13 +120,17 @@ export function AIDirectorModal({
   const [finishEarlyTriggered, setFinishEarlyTriggered] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  // Per-agent device-only API keys & providers (never embedded in source/APK)
+  // Centralized device-only API Pool + per-agent toggles/providers (never embedded in source/APK)
+  const [apiPool, setApiPool] = useState<ApiPoolKeyEntry[]>(() => loadApiPool());
+  const [newPoolLabel, setNewPoolLabel] = useState<string>('');
+  const [newPoolKey, setNewPoolKey] = useState<string>('');
+  const [newPoolProvider, setNewPoolProvider] = useState<DirectorProvider | 'auto'>('auto');
+  const [revealNewPoolKey, setRevealNewPoolKey] = useState<boolean>(false);
+  const [poolFormError, setPoolFormError] = useState<string>('');
+  const [testingPoolKeyIds, setTestingPoolKeyIds] = useState<Record<string, boolean>>({});
   const [agentConfigs, setAgentConfigs] = useState<AgentConfigsMap>(() => loadAgentConfigs());
   const [agentDraftConfigs, setAgentDraftConfigs] = useState<AgentConfigsMap>(() =>
     loadAgentConfigs()
-  );
-  const [revealedAgentKeys, setRevealedAgentKeys] = useState<Partial<Record<AgentId, boolean>>>(
-    {}
   );
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string>('');
 
@@ -120,6 +138,7 @@ export function AIDirectorModal({
   const initialPrefs = useMemo(() => loadDirectorPrefs(), []);
   const [prompt, setPrompt] = useState<string>(initialPrefs.prompt);
   const [videoStyle, setVideoStyle] = useState<DirectorVideoStyle>(initialPrefs.videoStyle);
+  const [runMode, setRunMode] = useState<DirectorRunMode>(initialPrefs.runMode ?? 'hybrid');
   const [primaryProvider, setPrimaryProvider] = useState<DirectorProvider>(
     initialPrefs.primaryProvider
   );
@@ -225,15 +244,18 @@ export function AIDirectorModal({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, previewMediaId, previewOrderedItems, previewIndex]);
 
-  // Sync format & reload saved 6-agent configs when modal opens
+  // Sync format & reload saved 6-agent configs + migrated centralized API pool when modal opens
   useEffect(() => {
     if (open) {
       setTargetFormat(currentFormat);
+      const loadedPool = loadApiPool();
+      setApiPool(loadedPool);
       const loadedAgents = loadAgentConfigs();
       setAgentConfigs(loadedAgents);
       setAgentDraftConfigs(loadedAgents);
       setPrimaryProvider(loadedAgents.director.provider);
       setSettingsSavedMsg('');
+      setPoolFormError('');
       if (phase === 'ready' || phase === 'error') {
         setPhase('idle');
         setProgress(null);
@@ -307,10 +329,11 @@ export function AIDirectorModal({
     saveDirectorPrefs({
       prompt,
       videoStyle,
+      runMode,
       primaryProvider,
       allowFallback,
     });
-  }, [prompt, videoStyle, primaryProvider, allowFallback]);
+  }, [prompt, videoStyle, runMode, primaryProvider, allowFallback]);
 
   // Persist media notes automatically
   useEffect(() => {
@@ -322,17 +345,17 @@ export function AIDirectorModal({
   const designerEnabled = isAgentEnabled('designer', agentConfigs);
   const copywriterEnabled = isAgentEnabled('copywriter', agentConfigs);
   const qaInspectorEnabled = isAgentEnabled('qaInspector', agentConfigs);
-  const transcriberCred = resolveAgentCredential('transcriber', agentConfigs, false);
-  const directorPool = buildAgentCredentialPool('director', agentConfigs, allowFallback);
+  const transcriberCred = resolveAgentCredential('transcriber', agentConfigs, false, undefined, apiPool);
+  const directorPool = buildAgentCredentialPool('director', agentConfigs, allowFallback, undefined, apiPool);
   const directorCred = directorPool[0] ?? null;
-  const hasAnyDirectorKey = Boolean(directorCred) || hasAnyConfiguredKey(agentConfigs);
+  const hasAnyDirectorKey = Boolean(directorCred) || hasAnyConfiguredKey(agentConfigs, apiPool);
   const needsGroqInfo = transcriberEnabled && selectedAudioIds.length > 0 && !transcriberCred;
-  const configuredOwnKeyCount = AGENT_DEFINITIONS.filter(
-    (d) => agentConfigs[d.id]?.apiKey?.trim().length > 0
-  ).length;
+  const enabledGeminiCount = apiPool.filter((e) => e.enabled && e.provider === 'gemini').length;
+  const enabledGroqCount = apiPool.filter((e) => e.enabled && e.provider === 'groq').length;
   const activeAgentCount = AGENT_DEFINITIONS.filter((d) =>
     isAgentEnabled(d.id, agentConfigs)
   ).length;
+  const detectedNewProvider = detectApiKeyProvider(newPoolKey);
 
   if (!open) return null;
 
@@ -407,21 +430,58 @@ export function AIDirectorModal({
     setAgentDraftConfigs(synced);
     setPrimaryProvider(synced.director.provider);
     setSettingsSavedMsg(
-      '6 ajanın açma/kapatma, sağlayıcı ve API anahtarı ayarları yalnızca bu cihaza kaydedildi.'
+      'API havuzu ve ajan tercihleri yalnızca bu cihaza güvenle kaydedildi.'
     );
     window.setTimeout(() => setSettingsSavedMsg(''), 3400);
   };
 
-  const handleClearSingleAgentKey = (agentId: AgentId) => {
-    const next = clearAgentKey(agentId, agentConfigs);
-    setAgentConfigs(next);
-    setAgentDraftConfigs((prev) => ({
-      ...prev,
-      [agentId]: {
-        ...prev[agentId],
-        apiKey: '',
-      },
-    }));
+  const handleAddPoolKey = () => {
+    setPoolFormError('');
+    const result = addOrUpdatePoolKey(apiPool, {
+      label: newPoolLabel,
+      provider: newPoolProvider,
+      apiKey: newPoolKey,
+    });
+    if (result.error) {
+      setPoolFormError(result.error);
+      return;
+    }
+    setApiPool(result.pool);
+    setNewPoolLabel('');
+    setNewPoolKey('');
+    setNewPoolProvider('auto');
+    setRevealNewPoolKey(false);
+    if (result.addedEntry) {
+      setSettingsSavedMsg(
+        `"${result.addedEntry.label}" (${result.addedEntry.provider === 'gemini' ? 'Gemini' : 'Groq'}) havuza eklendi.`
+      );
+      window.setTimeout(() => setSettingsSavedMsg(''), 3000);
+    }
+  };
+
+  const handleRemovePoolKey = (keyId: string) => {
+    setApiPool(removePoolKey(apiPool, keyId));
+  };
+
+  const handleTogglePoolKey = (keyId: string) => {
+    setApiPool(togglePoolKeyEnabled(apiPool, keyId));
+  };
+
+  const handleChangePoolKeyPin = (keyId: string, pinnedAgentId?: AgentId) => {
+    setApiPool(setPoolKeyPin(apiPool, keyId, pinnedAgentId));
+  };
+
+  const handleTestPoolKey = async (entry: ApiPoolKeyEntry) => {
+    setTestingPoolKeyIds((prev) => ({ ...prev, [entry.id]: true }));
+    try {
+      const res = await testApiPoolKey({
+        provider: entry.provider,
+        apiKey: entry.apiKey,
+      });
+      setApiPool((curr) => updatePoolKeyTestResult(curr, entry.id, res));
+    } finally {
+      setTestingPoolKeyIds((prev) => ({ ...prev, [entry.id]: false }));
+    }
   };
 
   const handleStartGenerate = async () => {
@@ -436,10 +496,10 @@ export function AIDirectorModal({
       return;
     }
 
-    if (!hasAnyDirectorKey) {
+    if (runMode === 'full_ai' && !hasAnyDirectorKey) {
       setView('settings');
       setSettingsSavedMsg(
-        '6 ajanlı kurguyu başlatmak için AI Ayarları bölümünden ücretsiz Gemini veya Groq API anahtarı girin.'
+        'Tam AI modunu başlatmak için AI Ayarları bölümünden ücretsiz Gemini veya Groq API anahtarı girin. İsterseniz “Sadece Yerel (API’siz)” modunu seçerek anahtar olmadan da devam edebilirsiniz.'
       );
       return;
     }
@@ -457,49 +517,60 @@ export function AIDirectorModal({
     setView('studio');
     setErrorMessage('');
 
-    const runTranscriber = selectedAudioIds.length > 0 && transcriberEnabled;
-    const runClipExtractor = selectedVisualIds.length > 0 && clipExtractorEnabled;
+    const isLocalOnly = runMode === 'local_only';
+    const activeRunModeLabel =
+      DIRECTOR_RUN_MODES.find((m) => m.id === runMode)?.label ?? 'Hibrit (Kod + AI)';
+    const runTranscriber =
+      selectedAudioIds.length > 0 && (isLocalOnly || transcriberEnabled);
+    const runClipExtractor =
+      selectedVisualIds.length > 0 && (isLocalOnly || clipExtractorEnabled);
     const initialPhase = runTranscriber
       ? 'transcribing'
       : runClipExtractor
         ? 'clip_extracting'
-        : designerEnabled
+        : isLocalOnly || designerEnabled
           ? 'designing'
           : 'planning';
     const initialAgent: AgentId = runTranscriber
       ? 'transcriber'
       : runClipExtractor
         ? 'clipExtractor'
-        : designerEnabled
+        : isLocalOnly || designerEnabled
           ? 'designer'
           : 'director';
 
     const initAgentNotes: Partial<Record<AgentId, string>> = {};
     const initHandoffNotes: string[] = [];
-    if (selectedAudioIds.length > 0 && !transcriberEnabled) {
-      const m = 'Kapalı — mevcut ses/altyazı verisiyle devam edildi.';
-      initAgentNotes.transcriber = m;
-      initHandoffNotes.push(`Ses Çözümleyici: ${m}`);
-    }
-    if (selectedVisualIds.length > 0 && !clipExtractorEnabled) {
-      const m = 'Kapalı — görsel ve video içerik analizi Ana Kurgu Yönetmenine devredildi.';
-      initAgentNotes.clipExtractor = m;
-      initHandoffNotes.push(`Kesit & İçerik Etiketleyici: ${m}`);
-    }
-    if (!designerEnabled) {
-      const m = 'Kapalı — zaman çizelgesi planını Ana Yönetmen doğrudan kuracak.';
-      initAgentNotes.designer = m;
-      initHandoffNotes.push(`Kurgu Tasarımcısı: ${m}`);
-    }
-    if (!copywriterEnabled) {
-      const m = 'Kapalı — başlık ve yazılar Ana Yönetmen tarafından yazılacak.';
-      initAgentNotes.copywriter = m;
-      initHandoffNotes.push(`Metin & Kanca Yazarı: ${m}`);
-    }
-    if (!qaInspectorEnabled) {
-      const m = 'Kapalı — kurgu bitince doğrudan stüdyoda açılacak.';
-      initAgentNotes.qaInspector = m;
-      initHandoffNotes.push(`Kalite Kontrol: ${m}`);
+    if (isLocalOnly) {
+      initHandoffNotes.push(
+        'Sadece Yerel (API’siz) mod aktif — tüm analiz, planlama ve denetim cihaz içinde çevrimdışı yürütülecek.'
+      );
+    } else {
+      if (selectedAudioIds.length > 0 && !transcriberEnabled) {
+        const m = 'Kapalı — mevcut ses/altyazı verisiyle devam edildi.';
+        initAgentNotes.transcriber = m;
+        initHandoffNotes.push(`Ses Çözümleyici: ${m}`);
+      }
+      if (selectedVisualIds.length > 0 && !clipExtractorEnabled) {
+        const m = 'Kapalı — görsel ve video içerik analizi Ana Kurgu Yönetmenine devredildi.';
+        initAgentNotes.clipExtractor = m;
+        initHandoffNotes.push(`Kesit & İçerik Etiketleyici: ${m}`);
+      }
+      if (!designerEnabled) {
+        const m = 'Kapalı — zaman çizelgesi planını Ana Yönetmen doğrudan kuracak.';
+        initAgentNotes.designer = m;
+        initHandoffNotes.push(`Kurgu Tasarımcısı: ${m}`);
+      }
+      if (!copywriterEnabled) {
+        const m = 'Kapalı — başlık ve yazılar Ana Yönetmen tarafından yazılacak.';
+        initAgentNotes.copywriter = m;
+        initHandoffNotes.push(`Metin & Kanca Yazarı: ${m}`);
+      }
+      if (!qaInspectorEnabled) {
+        const m = 'Kapalı — kurgu bitince doğrudan stüdyoda açılacak.';
+        initAgentNotes.qaInspector = m;
+        initHandoffNotes.push(`Kalite Kontrol: ${m}`);
+      }
     }
 
     setPhase(initialPhase);
@@ -507,66 +578,71 @@ export function AIDirectorModal({
     setProgress({
       phase: initialPhase,
       activeAgent: initialAgent,
+      runMode,
+      runModeLabel: activeRunModeLabel,
+      activePoolProviderLabel: isLocalOnly ? '0 API — Çevrimdışı' : undefined,
       agentStatuses: {
         transcriber:
           selectedAudioIds.length === 0
             ? 'skipped'
-            : transcriberEnabled
+            : runTranscriber
               ? 'active'
               : 'delegated',
         clipExtractor:
           selectedVisualIds.length === 0
             ? 'skipped'
-            : !clipExtractorEnabled
+            : !runClipExtractor
               ? 'delegated'
               : runTranscriber
                 ? 'waiting'
                 : 'active',
-        designer: !designerEnabled
+        designer: !isLocalOnly && !designerEnabled
           ? 'delegated'
           : !runTranscriber && !runClipExtractor
             ? 'active'
             : 'waiting',
-        qaInspector: qaInspectorEnabled ? 'waiting' : 'delegated',
-        copywriter: copywriterEnabled ? 'waiting' : 'delegated',
+        qaInspector: isLocalOnly || qaInspectorEnabled ? 'waiting' : 'delegated',
+        copywriter: isLocalOnly || copywriterEnabled ? 'waiting' : 'delegated',
         director:
-          !runTranscriber && !runClipExtractor && !designerEnabled
+          !runTranscriber && !runClipExtractor && (isLocalOnly || !designerEnabled)
             ? 'active'
             : 'waiting',
       },
       agentNotes: initAgentNotes,
       handoffNotes: initHandoffNotes,
-      message: runTranscriber
-        ? 'Ses Çözümleyici başlatılıyor...'
-        : runClipExtractor
-          ? 'Kesit & İçerik Etiketleyici başlatılıyor...'
-          : designerEnabled
-            ? 'Kurgu Tasarımcısı başlatılıyor...'
-            : 'Ana Kurgu Yönetmeni başlatılıyor...',
+      message: isLocalOnly
+        ? 'Yerel çevrimdışı kurgu başlatılıyor...'
+        : runTranscriber
+          ? 'Ses Çözümleyici başlatılıyor...'
+          : runClipExtractor
+            ? 'Kesit & İçerik Etiketleyici başlatılıyor...'
+            : designerEnabled
+              ? 'Kurgu Tasarımcısı başlatılıyor...'
+              : 'Ana Kurgu Yönetmeni başlatılıyor...',
       percent: 4,
     });
 
     let lastProgressSnapshot: DirectorProgressUpdate | null = null;
 
     try {
-      const effectiveGroqFallback =
-        resolveAgentCredential('transcriber', agentConfigs, false)?.apiKey || '';
-      const effectiveGeminiFallback =
-        agentConfigs.director.provider === 'gemini'
-          ? agentConfigs.director.apiKey
-          : agentConfigs.clipExtractor.provider === 'gemini'
-            ? agentConfigs.clipExtractor.apiKey
-            : '';
+      const effectiveGroqFallback = isLocalOnly
+        ? ''
+        : resolveAgentCredential('transcriber', agentConfigs, false, undefined, apiPool)?.apiKey || '';
+      const effectiveGeminiFallback = isLocalOnly
+        ? ''
+        : apiPool.find((e) => e.enabled && e.provider === 'gemini')?.apiKey || '';
 
       const result = await runAIDirectorPipeline(mediaItems, {
         prompt,
         videoStyle,
+        runMode,
         format: targetFormat,
         primaryProvider: agentConfigs.director.provider,
         allowFallback,
         groqApiKey: effectiveGroqFallback,
         geminiApiKey: effectiveGeminiFallback,
         agentConfigs,
+        apiPool,
         selectedAudioIds,
         selectedVisualIds,
         bgMusicMediaId: bgMusicMediaId || undefined,
@@ -596,15 +672,23 @@ export function AIDirectorModal({
       setProgress({
         phase: 'ready',
         activeAgent: 'director',
+        runMode: lastProgressSnapshot?.runMode ?? runMode,
+        runModeLabel: lastProgressSnapshot?.runModeLabel ?? activeRunModeLabel,
+        activePoolHealthyCount: lastProgressSnapshot?.activePoolHealthyCount,
+        activePoolTotalCount: lastProgressSnapshot?.activePoolTotalCount,
+        activePoolProviderLabel: lastProgressSnapshot?.activePoolProviderLabel,
+        disabledPoolKeys: lastProgressSnapshot?.disabledPoolKeys,
+        localWorkNote: lastProgressSnapshot?.localWorkNote,
+        aiSupportNote: lastProgressSnapshot?.aiSupportNote,
         agentStatuses: lastProgressSnapshot?.agentStatuses,
         agentNotes: lastProgressSnapshot?.agentNotes,
         handoffNotes: result.handoffNotes ?? lastProgressSnapshot?.handoffNotes,
-        message: 'Hazır',
-        detail: `${result.stats.sceneCount} sahne oluşturuldu, stüdyo açılıyor...`,
+        message: 'Hazır — Proje Tamamlandı',
+        detail: `${result.stats.sceneCount} sahne oluşturuldu, düzenlenebilir stüdyo açılıyor...`,
         percent: 100,
       });
 
-      // Brief 100% beat, then save to Önceki Videolarım and open directly in Studio editor (NO auto-export)
+      // Brief 100% completion effect, then save and open directly editable in Studio (NO auto-export)
       window.setTimeout(() => {
         if (controller.signal.aborted) return;
         onApplyPlan(result, { applyPalette: Boolean(result.recommendedPaletteId) });
@@ -613,7 +697,7 @@ export function AIDirectorModal({
         setDisplayPercent(0);
         setFinishEarlyTriggered(false);
         onClose();
-      }, 420);
+      }, 680);
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -821,14 +905,26 @@ export function AIDirectorModal({
     );
   };
 
+  const isFullscreenProgress = view === 'studio' && isBusy;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4"
+      className={`fixed inset-0 z-50 flex items-center justify-center ${
+        isFullscreenProgress
+          ? 'bg-[#080A0F] p-0'
+          : 'bg-black/80 backdrop-blur-sm p-2 sm:p-4'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="ai-director-title"
     >
-      <div className="w-full max-w-3xl max-h-[94dvh] flex flex-col rounded-2xl bg-[#11141B] border border-white/[0.1] shadow-[0_32px_96px_rgba(0,0,0,0.85)] overflow-hidden">
+      <div
+        className={`flex flex-col overflow-hidden ${
+          isFullscreenProgress
+            ? 'w-full h-full max-w-none max-h-none rounded-none border-0 bg-[#0A0D14]'
+            : 'w-full max-w-3xl max-h-[94dvh] rounded-2xl bg-[#11141B] border border-white/[0.1] shadow-[0_32px_96px_rgba(0,0,0,0.85)]'
+        }`}
+      >
         {/* Hidden multi-file uploader */}
         <input
           ref={fileInputRef}
@@ -840,7 +936,7 @@ export function AIDirectorModal({
         />
 
         {/* Header */}
-        <div className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-white/[0.08] bg-[#0D1016] flex items-center justify-between gap-3">
+        <div className="shrink-0 px-4 sm:px-6 py-3.5 border-b border-white/[0.08] bg-[#0D1016] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="w-9 h-9 rounded-xl bg-[#3B82F6]/15 border border-[#3B82F6]/30 flex items-center justify-center shrink-0 text-[#60A5FA]">
               <Sparkles className="w-4.5 h-4.5" />
@@ -867,10 +963,10 @@ export function AIDirectorModal({
               }`}
             >
               <KeyRound className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">AI Ayarları</span>
+              <span className="hidden sm:inline">API Havuzu</span>
               <span
                 className={`w-2 h-2 rounded-full ${
-                  configuredOwnKeyCount >= 6 || (Boolean(directorCred) && Boolean(transcriberCred))
+                  enabledGeminiCount > 0 && enabledGroqCount > 0
                     ? 'bg-[#22C55E]'
                     : hasAnyDirectorKey
                       ? 'bg-[#F59E0B]'
@@ -890,14 +986,26 @@ export function AIDirectorModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
-          {/* === 6-AGENT API SETTINGS VIEW === */}
+        <div
+          className={
+            isFullscreenProgress
+              ? 'flex-1 min-h-0 overflow-hidden'
+              : 'flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5'
+          }
+        >
+          {/* === CENTRALIZED API POOL + AGENT CONTROLS VIEW === */}
           {view === 'settings' && (
             <div className="space-y-4">
+              {/* Security & Quota Tip Banner */}
               <div className="rounded-xl bg-[#0D1016] border border-[#22C55E]/25 p-3.5 flex items-start gap-3">
                 <ShieldCheck className="w-5 h-5 text-[#4ADE80] shrink-0 mt-0.5" />
-                <div className="text-xs text-[#CBD5E1] leading-relaxed">
-                  Hiçbir API anahtarı kaynak koda veya APK içine gömülmez. Her ajan için <strong className="text-[#F4F6FA]">ayrı ücretsiz API anahtarı</strong> girip kotaları ayrı kullanabilirsin. İstersen yardımcı ajanları kapatabilirsin; kapalı ajanların görevi <strong className="text-[#F4F6FA]">Ana Kurgu Yönetmeni</strong>ne devredilir ve hata vermez.
+                <div className="text-xs text-[#CBD5E1] leading-relaxed space-y-1">
+                  <p>
+                    Tüm API anahtarları <strong className="text-[#F4F6FA]">yalnızca bu cihazda yerel saklanır</strong>, ekranda maskeli gösterilir ve kaynak koda/APK’ya asla gömülmez. Aktif olan her ajan havuzdaki tüm uyumlu ve sağlıklı anahtarları ortak kullanır.
+                  </p>
+                  <p className="text-[11px] text-[#94A3B8]">
+                    💡 Gerçek ek kota için anahtarların <strong className="text-[#CBD5E1]">farklı proje veya hesaplardan</strong> alınması gerekir.
+                  </p>
                 </div>
               </div>
 
@@ -908,51 +1016,362 @@ export function AIDirectorModal({
                 </div>
               )}
 
-              <div className="space-y-3">
-                {AGENT_DEFINITIONS.map((def) => {
-                  const draft = agentDraftConfigs[def.id];
-                  const isRequired = Boolean(def.required);
-                  const isEnabled = isRequired ? true : draft?.enabled !== false;
-                  const isRevealed = Boolean(revealedAgentKeys[def.id]);
-                  const badge = getAgentKeyBadgeInfo(def.id, agentDraftConfigs, allowFallback);
-                  const hasOwnDraftKey = (draft?.apiKey || '').trim().length > 0;
-                  const canSwitchProvider = def.supportedProviders.length > 1;
+              {/* Pool Summary & Add New Key Card */}
+              <div className="rounded-xl bg-[#141923] border border-white/[0.09] p-3.5 sm:p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-bold text-[#F4F6FA]">
+                      Merkezi API Havuzu
+                    </h3>
+                    <p className="text-[11px] text-[#8792A8]">
+                      Ses Çözümleyici yalnızca Groq, diğer aşamalar Gemini + uyumlu yedekleri otomatik paylaşır.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums shrink-0">
+                    <span className="px-2 py-0.5 rounded-md bg-[#3B82F6]/15 border border-[#3B82F6]/35 text-[#93C5FD]">
+                      Gemini: {enabledGeminiCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#10B981]/15 border border-[#10B981]/35 text-[#6EE7B7]">
+                      Groq: {enabledGroqCount}
+                    </span>
+                  </div>
+                </div>
 
-                  return (
-                    <div
-                      key={def.id}
-                      className={`rounded-xl border p-3.5 sm:p-4 space-y-2.5 transition-colors ${
-                        isEnabled
-                          ? 'bg-[#141923] border-white/[0.08]'
-                          : 'bg-[#0F131A] border-white/[0.05]'
-                      }`}
+                {/* Add Key Form */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    value={newPoolLabel}
+                    onChange={(e) => setNewPoolLabel(e.target.value)}
+                    placeholder="Etiket (ör. Hesap 1, Proje 2)"
+                    maxLength={32}
+                    className="sm:col-span-3 bg-[#0B0D12] border border-white/[0.1] focus:border-[#3B82F6] rounded-xl px-3 py-2 text-xs text-[#F4F6FA] placeholder:text-[#64748B] outline-none"
+                  />
+
+                  <select
+                    value={newPoolProvider}
+                    onChange={(e) =>
+                      setNewPoolProvider(e.target.value as DirectorProvider | 'auto')
+                    }
+                    aria-label="Sağlayıcı"
+                    className="sm:col-span-3 bg-[#0B0D12] border border-white/[0.1] focus:border-[#3B82F6] rounded-xl px-2.5 py-2 text-xs text-[#F4F6FA] outline-none cursor-pointer"
+                  >
+                    <option value="auto">
+                      {detectedNewProvider
+                        ? `Otomatik (${detectedNewProvider === 'gemini' ? 'Gemini' : 'Groq'})`
+                        : 'Otomatik Algıla'}
+                    </option>
+                    <option value="gemini">Gemini</option>
+                    <option value="groq">Groq</option>
+                  </select>
+
+                  <div className="sm:col-span-6 relative flex items-center gap-1.5">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type={revealNewPoolKey ? 'text' : 'password'}
+                        value={newPoolKey}
+                        onChange={(e) => {
+                          setNewPoolKey(e.target.value);
+                          if (poolFormError) setPoolFormError('');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddPoolKey();
+                          }
+                        }}
+                        placeholder="AIza... veya gsk_..."
+                        autoComplete="off"
+                        className="w-full bg-[#0B0D12] border border-white/[0.1] focus:border-[#3B82F6] rounded-xl px-3 py-2 pr-9 text-xs font-mono text-[#F4F6FA] placeholder:text-[#64748B] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setRevealNewPoolKey((v) => !v)}
+                        aria-label={revealNewPoolKey ? 'Anahtarı gizle' : 'Anahtarı göster'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8792A8] hover:text-white cursor-pointer"
+                      >
+                        {revealNewPoolKey ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddPoolKey}
+                      className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shrink-0 cursor-pointer"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2.5">
-                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                          <span
-                            className={`w-6 h-6 rounded-lg border text-[11px] font-bold font-mono flex items-center justify-center shrink-0 mt-0.5 ${
-                              isEnabled
-                                ? 'bg-[#3B82F6]/18 border-[#3B82F6]/35 text-[#93C5FD]'
-                                : 'bg-white/[0.04] border-white/[0.08] text-[#64748B]'
-                            }`}
-                          >
-                            {def.order}
-                          </span>
-                          <div className="min-w-0">
-                            <h3
-                              className={`text-xs sm:text-sm font-semibold ${
-                                isEnabled ? 'text-[#F4F6FA]' : 'text-[#94A3B8]'
-                              }`}
-                            >
-                              {def.name}
-                            </h3>
-                            <p className="text-[11px] text-[#8792A8] leading-snug mt-0.5">
-                              {def.roleDesc}
-                            </p>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Ekle</span>
+                    </button>
+                  </div>
+                </div>
+
+                {poolFormError && (
+                  <p className="text-[11px] text-[#FCA5A5] flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{poolFormError}</span>
+                  </p>
+                )}
+
+                {/* Pool Keys List */}
+                <div className="space-y-2 pt-1">
+                  {apiPool.length === 0 ? (
+                    <div className="rounded-xl bg-[#0B0D12] border border-dashed border-white/[0.12] px-4 py-5 text-center text-xs text-[#8792A8]">
+                      Havuzda henüz API anahtarı yok. Ücretsiz Gemini veya Groq anahtarınızı yukarıdan ekleyin.
+                    </div>
+                  ) : (
+                    apiPool.map((entry) => {
+                      const isTesting = Boolean(testingPoolKeyIds[entry.id]);
+                      const healthMeta = !entry.enabled
+                        ? { label: 'Pasif', cls: 'bg-white/[0.06] text-[#94A3B8] border-white/[0.1]' }
+                        : isTesting
+                          ? { label: 'Çalışıyor...', cls: 'bg-[#3B82F6]/15 text-[#93C5FD] border-[#3B82F6]/35' }
+                          : entry.lastTestStatus === 'invalid'
+                            ? { label: 'Hatalı', cls: 'bg-[#EF4444]/15 text-[#FCA5A5] border-[#EF4444]/35' }
+                            : entry.lastTestStatus === 'limited'
+                              ? { label: 'Limitte', cls: 'bg-[#F59E0B]/15 text-[#FDE68A] border-[#F59E0B]/35' }
+                              : { label: 'Hazır', cls: 'bg-[#22C55E]/15 text-[#4ADE80] border-[#22C55E]/30' };
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`rounded-xl border p-3 transition-colors space-y-2 ${
+                            entry.enabled
+                              ? 'bg-[#0D1016] border-white/[0.08]'
+                              : 'bg-[#0B0D12] border-white/[0.04] opacity-65'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="text-xs font-semibold text-[#F4F6FA] truncate max-w-[160px]">
+                                {entry.label}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide ${
+                                  entry.provider === 'gemini'
+                                    ? 'bg-[#3B82F6]/18 text-[#93C5FD]'
+                                    : 'bg-[#10B981]/18 text-[#6EE7B7]'
+                                }`}
+                              >
+                                {entry.provider === 'gemini' ? 'Gemini' : 'Groq'}
+                              </span>
+                              <span className="text-[11px] font-mono text-[#8792A8]">
+                                {maskApiKey(entry.apiKey)}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold ${healthMeta.cls}`}
+                              >
+                                {healthMeta.label}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isTesting}
+                                onClick={() => handleTestPoolKey(entry)}
+                                className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg bg-[#171B24] border border-white/[0.1] hover:border-[#3B82F6]/50 text-[11px] font-semibold text-[#CBD5E1] cursor-pointer disabled:opacity-50"
+                              >
+                                {isTesting ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="w-3 h-3" />
+                                )}
+                                <span>Test Et</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={entry.enabled}
+                                aria-label={`${entry.label} ${entry.enabled ? 'pasif yap' : 'etkinleştir'}`}
+                                onClick={() => handleTogglePoolKey(entry.id)}
+                                className={`relative w-10 h-5.5 rounded-full border transition-colors cursor-pointer shrink-0 ${
+                                  entry.enabled
+                                    ? 'bg-[#3B82F6] border-[#60A5FA]/60'
+                                    : 'bg-[#0B0D12] border-white/[0.18]'
+                                }`}
+                              >
+                                <span
+                                  className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                    entry.enabled ? 'left-[19px]' : 'left-0.5'
+                                  }`}
+                                />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePoolKey(entry.id)}
+                                aria-label={`${entry.label} sil`}
+                                className="w-7.5 h-7.5 inline-flex items-center justify-center rounded-lg border border-white/[0.08] bg-[#171B24] text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#F87171]/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <div className="flex items-center gap-1.5 text-[#8792A8]">
+                              <span>Kullanım:</span>
+                              <select
+                                value={entry.pinnedAgentId || ''}
+                                onChange={(e) =>
+                                  handleChangePoolKeyPin(
+                                    entry.id,
+                                    (e.target.value || undefined) as AgentId | undefined
+                                  )
+                                }
+                                aria-label={`${entry.label} ajan ataması`}
+                                className="bg-[#141923] border border-white/[0.09] rounded-lg px-2 py-1 text-[11px] text-[#CBD5E1] outline-none cursor-pointer"
+                              >
+                                <option value="">Otomatik Havuz (Önerilen)</option>
+                                {AGENT_DEFINITIONS.filter(
+                                  (def) => def.id !== 'transcriber' || entry.provider === 'groq'
+                                ).map((def) => (
+                                  <option key={def.id} value={def.id}>
+                                    Sabit Öncelik: {def.shortName}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            {entry.lastTestMessage && (
+                              <span
+                                className={`text-[10px] ${
+                                  entry.lastTestStatus === 'invalid'
+                                    ? 'text-[#FCA5A5]'
+                                    : entry.lastTestStatus === 'limited'
+                                      ? 'text-[#FDE68A]'
+                                      : 'text-[#6EE7B7]'
+                                }`}
+                              >
+                                {entry.lastTestMessage}
+                              </span>
+                            )}
                           </div>
                         </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+              {/* Compact 6-Agent Role Controls (Switches & Preferred Provider) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#94A3B8]">
+                    6 Ajan Görev & Sağlayıcı Ayarları
+                  </h3>
+                  <span className="text-[11px] text-[#8792A8]">
+                    {activeAgentCount}/6 ajan aktif
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {AGENT_DEFINITIONS.map((def) => {
+                    const draft = agentDraftConfigs[def.id];
+                    const isRequired = Boolean(def.required);
+                    const isEnabled = isRequired ? true : draft?.enabled !== false;
+                    const badge = getAgentKeyBadgeInfo(
+                      def.id,
+                      agentDraftConfigs,
+                      allowFallback,
+                      apiPool
+                    );
+                    const canSwitchProvider = def.supportedProviders.length > 1;
+
+                    return (
+                      <div
+                        key={def.id}
+                        className={`rounded-xl border p-3 space-y-2 transition-colors ${
+                          isEnabled
+                            ? 'bg-[#141923] border-white/[0.08]'
+                            : 'bg-[#0F131A] border-white/[0.05] opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <span
+                              className={`w-5.5 h-5.5 rounded-lg border text-[10px] font-bold font-mono flex items-center justify-center shrink-0 mt-0.5 ${
+                                isEnabled
+                                  ? 'bg-[#3B82F6]/18 border-[#3B82F6]/35 text-[#93C5FD]'
+                                  : 'bg-white/[0.04] border-white/[0.08] text-[#64748B]'
+                              }`}
+                            >
+                              {def.order}
+                            </span>
+                            <div className="min-w-0">
+                              <h4 className="text-xs font-semibold text-[#F4F6FA] truncate">
+                                {def.shortName}
+                              </h4>
+                              <p className="text-[10px] text-[#8792A8] leading-snug line-clamp-2">
+                                {def.roleDesc}
+                              </p>
+                            </div>
+                          </div>
+
+                          {isRequired ? (
+                            <span
+                              title="Ana Kurgu Yönetmeni zorunludur ve kapatılamaz"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-[#22C55E]/12 border border-[#22C55E]/30 text-[10px] font-semibold text-[#4ADE80] shrink-0"
+                            >
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>Zorunlu</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={isEnabled}
+                              aria-label={`${def.name} ${isEnabled ? 'kapat' : 'aç'}`}
+                              onClick={() =>
+                                handleUpdateAgentDraft(def.id, { enabled: !isEnabled })
+                              }
+                              className={`relative w-10 h-5.5 rounded-full border transition-colors cursor-pointer shrink-0 ${
+                                isEnabled
+                                  ? 'bg-[#3B82F6] border-[#60A5FA]/60'
+                                  : 'bg-[#0B0D12] border-white/[0.18]'
+                              }`}
+                            >
+                              <span
+                                className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                  isEnabled ? 'left-[19px]' : 'left-0.5'
+                                }`}
+                              />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {canSwitchProvider ? (
+                            <div className="flex items-center p-0.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] shrink-0">
+                              {def.supportedProviders.map((prov) => {
+                                const active = draft.provider === prov;
+                                return (
+                                  <button
+                                    key={prov}
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateAgentDraft(def.id, { provider: prov })
+                                    }
+                                    className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-[#1F2636] text-[#F4F6FA]'
+                                        : 'text-[#8792A8] hover:text-[#CBD5E1]'
+                                    }`}
+                                  >
+                                    {prov === 'gemini' ? 'Gemini' : 'Groq'}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="px-2 py-1 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-[10px] font-semibold text-[#6EE7B7] shrink-0">
+                              Groq Whisper
+                            </span>
+                          )}
+
                           <span
                             className={`text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 ${
                               badge.status === 'own'
@@ -966,118 +1385,11 @@ export function AIDirectorModal({
                           >
                             {badge.label}
                           </span>
-
-                          {isRequired ? (
-                            <span
-                              title="Ana Kurgu Yönetmeni zorunludur ve kapatılamaz"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#22C55E]/12 border border-[#22C55E]/30 text-[10px] font-semibold text-[#4ADE80] shrink-0"
-                            >
-                              <Lock className="w-3 h-3" />
-                              <span>Zorunlu</span>
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={isEnabled}
-                              aria-label={`${def.name} ${isEnabled ? 'kapat' : 'aç'}`}
-                              onClick={() =>
-                                handleUpdateAgentDraft(def.id, { enabled: !isEnabled })
-                              }
-                              className={`relative w-11 h-6 rounded-full border transition-colors cursor-pointer shrink-0 ${
-                                isEnabled
-                                  ? 'bg-[#3B82F6] border-[#60A5FA]/60'
-                                  : 'bg-[#0B0D12] border-white/[0.18]'
-                              }`}
-                            >
-                              <span
-                                className={`absolute top-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${
-                                  isEnabled ? 'left-[21px]' : 'left-0.5'
-                                }`}
-                              />
-                            </button>
-                          )}
                         </div>
                       </div>
-
-                      <div
-                        className={`flex flex-wrap items-center gap-2 transition-opacity ${
-                          isEnabled ? 'opacity-100' : 'opacity-55'
-                        }`}
-                      >
-                        {canSwitchProvider ? (
-                          <div className="flex items-center p-0.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] shrink-0">
-                            {def.supportedProviders.map((prov) => {
-                              const active = draft.provider === prov;
-                              return (
-                                <button
-                                  key={prov}
-                                  type="button"
-                                  onClick={() => handleUpdateAgentDraft(def.id, { provider: prov })}
-                                  className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                                    active
-                                      ? 'bg-[#1F2636] text-[#F4F6FA]'
-                                      : 'text-[#8792A8] hover:text-[#CBD5E1]'
-                                  }`}
-                                >
-                                  {prov === 'gemini' ? 'Gemini' : 'Groq'}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <span className="px-2.5 py-1.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-[11px] font-semibold text-[#93C5FD] shrink-0">
-                            Groq Whisper
-                          </span>
-                        )}
-
-                        <div className="relative flex-1 min-w-[180px]">
-                          <input
-                            type={isRevealed ? 'text' : 'password'}
-                            value={draft.apiKey}
-                            onChange={(e) =>
-                              handleUpdateAgentDraft(def.id, { apiKey: e.target.value })
-                            }
-                            placeholder={
-                              isEnabled
-                                ? def.keyPlaceholderByProvider[draft.provider]
-                                : 'Kapalı (isteğe bağlı yedek anahtar)'
-                            }
-                            autoComplete="off"
-                            className="w-full bg-[#0B0D12] border border-white/[0.1] focus:border-[#3B82F6] rounded-xl px-3 py-2 pr-9 text-xs font-mono text-[#F4F6FA] outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRevealedAgentKeys((prev) => ({
-                                ...prev,
-                                [def.id]: !prev[def.id],
-                              }))
-                            }
-                            aria-label={isRevealed ? 'Anahtarı gizle' : 'Anahtarı göster'}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8792A8] hover:text-white cursor-pointer"
-                          >
-                            {isRevealed ? (
-                              <EyeOff className="w-4 h-4" />
-                            ) : (
-                              <Eye className="w-4 h-4" />
-                            )}
-                          </button>
-                        </div>
-
-                        {hasOwnDraftKey && (
-                          <button
-                            type="button"
-                            onClick={() => handleClearSingleAgentKey(def.id)}
-                            className="min-h-[34px] px-2.5 rounded-xl border border-white/[0.1] bg-[#0B0D12] text-[11px] font-medium text-[#FCA5A5] hover:bg-[#F87171]/10 cursor-pointer shrink-0"
-                          >
-                            Sil
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="rounded-xl bg-[#141923] border border-white/[0.08] p-3.5">
@@ -1089,166 +1401,27 @@ export function AIDirectorModal({
                     className="w-4 h-4 accent-[#3B82F6] rounded mt-0.5 shrink-0"
                   />
                   <span>
-                    Bir ajanın anahtarı boşsa, kota sınırına takılırsa veya yanıt vermezse önce aynı sağlayıcıdaki diğer anahtarları, yoksa uyumlu diğer sağlayıcıyı otomatik dene
+                    Tercih edilen sağlayıcıdaki tüm anahtarlar limite girerse veya hata verirse (Whisper hariç) havuzdaki diğer uyumlu sağlayıcının sağlıklı anahtarlarına otomatik geç
                   </span>
                 </label>
               </div>
             </div>
           )}
 
-          {/* === 6-AGENT LIVE PROGRESS VIEW (0% -> 100%) === */}
+          {/* === 6-AGENT FULL-SCREEN LIVE PROGRESS BOARD (0% -> 100%) === */}
           {view === 'studio' && isBusy && (
-            <div className="py-7 sm:py-9 px-3 sm:px-4 flex flex-col items-center justify-center text-center space-y-5">
-              <div
-                className={`w-15 h-15 rounded-2xl border flex items-center justify-center ${
-                  phase === 'ready'
-                    ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#34D399]'
-                    : 'bg-[#3B82F6]/15 border-[#3B82F6]/30 text-[#60A5FA]'
-                }`}
-              >
-                {phase === 'ready' ? (
-                  <CheckCircle2 className="w-7 h-7" />
-                ) : (
-                  <Loader2 className="w-7 h-7 animate-spin" />
-                )}
-              </div>
-
-              <div className="space-y-2 max-w-lg">
-                <div className="text-4xl sm:text-5xl font-extrabold font-mono tabular-nums tracking-tight text-[#F4F6FA]">
-                  %{Math.max(0, Math.min(100, Math.round(displayPercent)))}
-                </div>
-                <h3 className="text-sm sm:text-base font-bold text-[#F4F6FA]">
-                  {progress?.message || 'Kurgu hazırlanıyor...'} — %{Math.round(displayPercent)}
-                </h3>
-                {progress?.detail && (
-                  <p className="text-xs text-[#94A3B8] leading-relaxed">{progress.detail}</p>
-                )}
-
-                {phase !== 'ready' && (
-                  <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1 text-[11px] font-mono tabular-nums">
-                    <span className="px-2 py-0.5 rounded-md bg-[#171B24] border border-white/[0.08] text-[#CBD5E1]">
-                      Geçen: {Math.floor(elapsedSec / 60)}:{String(elapsedSec % 60).padStart(2, '0')}
-                    </span>
-                    {progress?.qaRound !== undefined && (
-                      <span className="px-2 py-0.5 rounded-md bg-[#3B82F6]/15 border border-[#3B82F6]/35 text-[#93C5FD]">
-                        Denetim: Tur {Math.min(progress.qaRound, progress.maxQaRounds ?? 2)}/{progress.maxQaRounds ?? 2}
-                      </span>
-                    )}
-                    {progress?.criticalIssueCount !== undefined && (
-                      <span
-                        className={`px-2 py-0.5 rounded-md border ${
-                          progress.criticalIssueCount === 0
-                            ? 'bg-[#10B981]/15 border-[#10B981]/35 text-[#6EE7B7]'
-                            : 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#FDE68A]'
-                        }`}
-                      >
-                        Kritik Hata: {progress.criticalIssueCount}
-                      </span>
-                    )}
-                    {progress?.bestPlanScore !== undefined && (
-                      <span className="px-2 py-0.5 rounded-md bg-[#171B24] border border-white/[0.08] text-[#94A3B8]">
-                        Plan Skoru: {progress.bestPlanScore}/100
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="w-full max-w-lg space-y-4">
-                <div className="h-3 rounded-full bg-[#1E2433] overflow-hidden border border-white/[0.06]">
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-300 ${
-                      phase === 'ready' ? 'bg-[#10B981]' : 'bg-[#3B82F6]'
-                    }`}
-                    style={{ width: `${Math.max(4, Math.min(100, displayPercent))}%` }}
-                  />
-                </div>
-
-                {/* Live 6-Agent Team Board (Central Orchestration Flow) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left">
-                  {[
-                    { id: 'transcriber' as AgentId, step: '1. Ses Çözümleyici' },
-                    { id: 'clipExtractor' as AgentId, step: '2. Kesit & İçerik Etiketleyici' },
-                    { id: 'designer' as AgentId, step: '3. Kurgu Tasarımcısı' },
-                    { id: 'qaInspector' as AgentId, step: '4. Kalite Kontrol & Senkron' },
-                    { id: 'copywriter' as AgentId, step: '5. Metin & Kanca Yazarı' },
-                    { id: 'director' as AgentId, step: '6. Ana Kurgu Yönetmeni' },
-                  ].map((item) => {
-                    const st: AgentRunStatus = progress?.agentStatuses?.[item.id] ?? 'waiting';
-                    const agentNote = progress?.agentNotes?.[item.id];
-                    const isActive = st === 'active' || progress?.activeAgent === item.id;
-                    const isFinalDone =
-                      st === 'done' ||
-                      (phase === 'ready' && st !== 'skipped' && st !== 'delegated' && st !== 'error');
-                    const statusText = isFinalDone
-                      ? 'Tamam'
-                      : st === 'active'
-                        ? 'Çalışıyor...'
-                        : st === 'delegated'
-                          ? 'Devredildi'
-                          : st === 'skipped'
-                            ? 'Atlandı'
-                            : st === 'error'
-                              ? 'Hata'
-                              : 'Bekliyor';
-
-                    return (
-                      <div
-                        key={item.id}
-                        className={`px-3 py-2 rounded-xl border text-xs transition-colors ${
-                          isActive && phase !== 'ready'
-                            ? 'bg-[#3B82F6]/15 border-[#3B82F6]/60 text-white'
-                            : isFinalDone
-                              ? 'bg-[#10B981]/10 border-[#10B981]/30 text-[#D1FAE5]'
-                              : st === 'delegated'
-                                ? 'bg-[#F59E0B]/10 border-[#F59E0B]/30 text-[#FDE68A]'
-                                : st === 'error'
-                                  ? 'bg-[#EF4444]/10 border-[#EF4444]/35 text-[#FCA5A5]'
-                                  : 'bg-[#0D1016] border-white/[0.06] text-[#8792A8]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            {isActive && phase !== 'ready' ? (
-                              <Loader2 className="w-3.5 h-3.5 text-[#60A5FA] animate-spin shrink-0" />
-                            ) : isFinalDone ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
-                            ) : st === 'delegated' ? (
-                              <Info className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
-                            ) : st === 'error' ? (
-                              <AlertCircle className="w-3.5 h-3.5 text-[#FCA5A5] shrink-0" />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-white/20 shrink-0 ml-0.5 mr-1" />
-                            )}
-                            <span className="font-semibold truncate">{item.step}</span>
-                          </div>
-                          <span className="text-[10px] font-mono shrink-0">{statusText}</span>
-                        </div>
-                        {agentNote && (
-                          <p className="mt-1 pl-5 text-[10px] leading-snug opacity-85">
-                            {agentNote}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {progress?.handoffNotes && progress.handoffNotes.length > 0 && (
-                  <div className="rounded-xl bg-[#0D1016] border border-[#F59E0B]/25 p-3 text-left space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#FBBF24]">
-                      <Info className="w-3.5 h-3.5 shrink-0" />
-                      <span>Devir & Yedek Anahtar Bilgisi</span>
-                    </div>
-                    {progress.handoffNotes.slice(0, 5).map((note, idx) => (
-                      <p key={idx} className="text-[11px] text-[#CBD5E1] leading-snug">
-                        • {note}
-                      </p>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            <AgentOrchestrationScreen
+              phase={phase}
+              progress={progress}
+              displayPercent={displayPercent}
+              elapsedSec={elapsedSec}
+              runMode={runMode}
+              agentConfigs={agentConfigs}
+              apiPool={apiPool}
+              allowFallback={allowFallback}
+              selectedAudioCount={selectedAudioIds.length}
+              selectedVisualCount={selectedVisualIds.length}
+            />
           )}
 
           {/* === ERROR VIEW === */}
@@ -1294,11 +1467,84 @@ export function AIDirectorModal({
             </div>
           )}
 
-          {/* === MAIN SETUP VIEW (Step 1 & Step 2) === */}
+          {/* === MAIN SETUP VIEW (Mode + Step 1 & Step 2) === */}
           {view === 'studio' && phase === 'idle' && (
             <div className="space-y-5">
-              {/* Quick missing-key banner */}
-              {(!hasAnyDirectorKey || needsGroqInfo) && (
+              {/* Run Mode Selector (Persisted) */}
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-[#F4F6FA]">Kurgu Modu</h3>
+                  {runMode === 'local_only' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#10B981]/15 border border-[#10B981]/35 text-[11px] font-semibold text-[#6EE7B7]">
+                      <WifiOff className="w-3 h-3" />
+                      <span>API gerekmez · İnternetsiz çalışır</span>
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {DIRECTOR_RUN_MODES.map((mode) => {
+                    const selected = runMode === mode.id;
+                    const Icon =
+                      mode.id === 'hybrid'
+                        ? Cpu
+                        : mode.id === 'full_ai'
+                          ? Sparkles
+                          : WifiOff;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setRunMode(mode.id)}
+                        className={`text-left rounded-xl p-3 border transition-colors cursor-pointer space-y-1.5 ${
+                          selected
+                            ? mode.id === 'local_only'
+                              ? 'bg-[#10B981]/12 border-[#10B981]/60 text-white'
+                              : mode.id === 'full_ai'
+                                ? 'bg-[#8B5CF6]/12 border-[#8B5CF6]/60 text-white'
+                                : 'bg-[#3B82F6]/15 border-[#3B82F6]/65 text-white'
+                            : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.18]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Icon
+                              className={`w-4 h-4 shrink-0 ${
+                                selected
+                                  ? mode.id === 'local_only'
+                                    ? 'text-[#34D399]'
+                                    : mode.id === 'full_ai'
+                                      ? 'text-[#C4B5FD]'
+                                      : 'text-[#60A5FA]'
+                                  : 'text-[#8792A8]'
+                              }`}
+                            />
+                            <span className="text-xs font-bold truncate">{mode.label}</span>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                              selected
+                                ? mode.id === 'local_only'
+                                  ? 'bg-[#10B981]/25 text-[#6EE7B7]'
+                                  : mode.id === 'full_ai'
+                                    ? 'bg-[#8B5CF6]/25 text-[#DDD6FE]'
+                                    : 'bg-[#3B82F6]/25 text-[#93C5FD]'
+                                : 'bg-white/[0.06] text-[#94A3B8]'
+                            }`}
+                          >
+                            {mode.badge}
+                          </span>
+                        </div>
+                        <p className="text-[11px] leading-snug text-[#94A3B8]">
+                          {mode.shortDesc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Quick missing-key banner (hidden in local_only offline mode) */}
+              {runMode !== 'local_only' && (!hasAnyDirectorKey || needsGroqInfo) && (
                 <button
                   type="button"
                   onClick={() => setView('settings')}
@@ -1308,7 +1554,9 @@ export function AIDirectorModal({
                     <KeyRound className="w-4 h-4 text-[#FBBF24] shrink-0" />
                     <span className="text-xs text-[#FDE68A]">
                       {!hasAnyDirectorKey
-                        ? 'Başlamak için AI Ayarları bölümünden ücretsiz Gemini ve/veya Groq API anahtarı ekle.'
+                        ? runMode === 'hybrid'
+                          ? 'API anahtarı henüz eklenmemiş. Hibrit mod yerel ajanlarla başlayabilir; AI desteği için ücretsiz Gemini ve/veya Groq anahtarı ekle.'
+                          : 'Tam AI modu için AI Ayarları bölümünden ücretsiz Gemini ve/veya Groq API anahtarı ekle.'
                         : 'Groq anahtarı girilmediği için ses çözümleme adımı otomatik atlanır (istersen şimdi ekleyebilir veya Ses Çözümleyiciyi kapatabilirsin).'}
                     </span>
                   </div>
@@ -1555,26 +1803,26 @@ export function AIDirectorModal({
                 className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold cursor-pointer"
               >
                 <Check className="w-4 h-4" />
-                <span>Anahtarları Kaydet</span>
+                <span>Ayarları Kaydet</span>
               </button>
             </>
           ) : isBusy ? (
             <>
-              <span className="text-xs text-[#8792A8]">
+              <div className="min-w-0 flex-1 text-xs text-[#94A3B8] truncate">
                 {phase === 'ready'
-                  ? 'Kurgu projeye kaydedildi, stüdyo açılıyor...'
+                  ? 'Kurgu %100 tamamlandı — otomatik indirme olmadan düzenlenebilir stüdyo açılıyor...'
                   : finishEarlyTriggered
                     ? 'Mevcut en iyi plan Ana Kurgu Yönetmenine aktarılıyor...'
-                    : 'Tamamlanınca proje doğrudan Wero Studio düzenleme ekranında açılır.'}
-              </span>
+                    : `${progress?.message || 'Kurgu işleniyor'} · Tamamlanınca doğrudan Wero Studio düzenleme ekranında açılır.`}
+              </div>
               {phase !== 'ready' && (
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {progress?.canFinishEarly && (
                     <button
                       type="button"
                       disabled={finishEarlyTriggered}
                       onClick={handleFinishWithBestPlan}
-                      className="min-h-[40px] px-3.5 rounded-xl bg-[#10B981]/18 hover:bg-[#10B981]/28 border border-[#10B981]/45 text-xs sm:text-sm font-semibold text-[#6EE7B7] cursor-pointer disabled:opacity-60 transition-colors"
+                      className="min-h-[42px] px-4 rounded-xl bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#10B981]/50 text-xs sm:text-sm font-semibold text-[#6EE7B7] cursor-pointer disabled:opacity-60 transition-colors whitespace-nowrap"
                     >
                       {finishEarlyTriggered ? 'Yönetmene Geçiliyor...' : 'Mevcut En İyi Planla Bitir'}
                     </button>
@@ -1582,7 +1830,7 @@ export function AIDirectorModal({
                   <button
                     type="button"
                     onClick={handleCancel}
-                    className="min-h-[40px] px-4 rounded-xl bg-[#171B24] border border-white/[0.1] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] cursor-pointer"
+                    className="min-h-[42px] px-4 rounded-xl bg-[#171B24] border border-white/[0.1] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] cursor-pointer whitespace-nowrap"
                   >
                     İptal
                   </button>
@@ -1598,10 +1846,22 @@ export function AIDirectorModal({
               <button
                 type="button"
                 onClick={handleStartGenerate}
-                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold shadow-[0_2px_14px_rgba(59,130,246,0.35)] cursor-pointer"
+                className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl text-white text-xs sm:text-sm font-semibold cursor-pointer ${
+                  runMode === 'local_only'
+                    ? 'bg-[#10B981] hover:bg-[#059669] shadow-[0_2px_14px_rgba(16,185,129,0.35)]'
+                    : 'bg-[#3B82F6] hover:bg-[#2563EB] shadow-[0_2px_14px_rgba(59,130,246,0.35)]'
+                }`}
               >
-                <Wand2 className="w-4 h-4" />
-                <span>AI ile Kurguyu Oluştur</span>
+                {runMode === 'local_only' ? (
+                  <Cpu className="w-4 h-4" />
+                ) : (
+                  <Wand2 className="w-4 h-4" />
+                )}
+                <span>
+                  {runMode === 'local_only'
+                    ? 'Yerel Kurguyu Başlat'
+                    : 'AI ile Kurguyu Oluştur'}
+                </span>
               </button>
             </>
           )}

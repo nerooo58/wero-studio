@@ -2012,7 +2012,15 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     }
   }
 
-  // Check Designer audioPlacements for accidental overlaps or 0:00 back-to-back gluing
+  // Smart Audio Continuity Protection:
+  // - True overlaps between two speech clips are ALWAYS critical.
+  // - Do NOT break contiguous continuation narration or rapid montage edits requested by the user.
+  // - ONLY flag 0:00-glued stacking if NOT fast-tempo AND all clips pack >=92% of total video gapless from 0:00.
+  const hasFastTempoIntent =
+    params.rulebook?.tempo === 'fast' ||
+    /(?:hızlı|kesintisiz|tempolu|durmadan|peş\s*peşe|ard\s*arda|arka\s*arkaya|hızlı\s*montaj|shorts\s*hızlı)/i.test(
+      params.userPrompt || ''
+    );
   const placements = Array.isArray(params.raw?.audioPlacements)
     ? params.raw.audioPlacements
     : [];
@@ -2034,16 +2042,20 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
       .sort((a, b) => a.start - b.start);
 
     let hasGap = false;
-    for (let i = 1; i < resolved.length; i++) {
+    let totalSpeechSpan = 0;
+    for (let i = 0; i < resolved.length; i++) {
+      totalSpeechSpan += Math.max(0, resolved[i].end - resolved[i].start);
+      if (i === 0) continue;
       const prev = resolved[i - 1];
       const curr = resolved[i];
       if (curr.start < prev.end - 0.15) {
         issues.push({
           category: 'duration_sync',
           severity: 'high',
+          isCritical: true,
           timeRangeLabel: fmtShortRange(curr.start, prev.end),
-          message: `Ses yerleştirmede çakışma var: "${prev.name}" (${prev.end.toFixed(1)}s) bitmeden "${curr.name}" (${curr.start.toFixed(1)}s) başlıyor.`,
-          fixInstruction: `"${curr.name}" klibinin timelineStartSec değerini en az ${(prev.end + 0.6).toFixed(1)}s yap.`,
+          message: `İki konuşma sesi üst üste biniyor: "${prev.name}" (${prev.end.toFixed(1)}s) bitmeden "${curr.name}" (${curr.start.toFixed(1)}s) başlıyor.`,
+          fixInstruction: `"${curr.name}" klibinin timelineStartSec değerini en az ${(prev.end + 0.35).toFixed(1)}s yap.`,
         });
       } else if (curr.start - prev.end >= 0.45) {
         hasGap = true;
@@ -2051,14 +2063,23 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     }
 
     const hasGameplayVideo = params.visualItems.some((v) => v.kind === 'video');
-    if (hasGameplayVideo && !hasGap && resolved[0]?.start <= 0.1 && totalPlannedDur <= resolved[resolved.length - 1].end + 0.8) {
+    const lastEnd = resolved[resolved.length - 1]?.end ?? 0;
+    const fillRatio = totalPlannedDur > 0 ? totalSpeechSpan / totalPlannedDur : 0;
+    if (
+      !hasFastTempoIntent &&
+      hasGameplayVideo &&
+      !hasGap &&
+      resolved[0]?.start <= 0.1 &&
+      fillRatio >= 0.92 &&
+      totalPlannedDur <= lastEnd + 0.8
+    ) {
       issues.push({
         category: 'duration_sync',
         severity: 'high',
         isCritical: true,
-        timeRangeLabel: fmtShortRange(0, resolved[resolved.length - 1].end),
-        message: 'Tüm konuşma sesleri 0:00’dan itibaren hiç boşluk bırakmadan uç uca yapıştırılmış.',
-        fixInstruction: 'Açılış kancası ve konuşmalar arasına 0.6–2.0 sn nefes boşluğu veya konuşmasız oynanış anı ekle.',
+        timeRangeLabel: fmtShortRange(0, lastEnd),
+        message: 'Tüm konuşma sesleri 0:00’dan itibaren hiç nefes/oynanış boşluğu bırakmadan tüm videoyu tek blok gibi dolduruyor.',
+        fixInstruction: 'Açılış kancası ve konu geçişlerine kısa nefes/oynanış boşluğu (0.5–1.5 sn) bırak; bitişik devam cümlelerini bozma.',
       });
     }
   }
@@ -2487,7 +2508,7 @@ export function applyDeterministicCriticalRepairs(params: {
     }
   }
 
-  // 3. Fix overlapping or 0:00-glued audioPlacements
+  // 3. Smart Audio Continuity repair: fix true overlaps always; only open 0:00 block when NOT fast-tempo and fills whole video
   if (params.speechClips.length >= 2) {
     const existingPlacements = Array.isArray(nextDraft.audioPlacements) ? nextDraft.audioPlacements : [];
     const resolved = params.speechClips
@@ -2503,17 +2524,37 @@ export function applyDeterministicCriticalRepairs(params: {
       })
       .sort((a, b) => a.start - b.start);
 
+    const hasFastTempoIntent =
+      params.rulebook?.tempo === 'fast' ||
+      /(?:hızlı|kesintisiz|tempolu|durmadan|peş\s*peşe|ard\s*arda|arka\s*arkaya|hızlı\s*montaj|shorts\s*hızlı)/i.test(
+        params.userPrompt || ''
+      );
     const hasVideo = params.visualItems.some((v) => v.kind === 'video');
+    const totalSceneDur = nextDraft.scenes.reduce((s, sc) => s + clampDuration(sc.duration, 4), 0);
+    const speechSpan = resolved.reduce((s, r) => s + r.clip.durationSec, 0);
+    const lastEnd = resolved[resolved.length - 1].start + resolved[resolved.length - 1].clip.durationSec;
+    const fillRatio = totalSceneDur > 0 ? speechSpan / totalSceneDur : 0;
+
     let hasRealGap = false;
     let hasOverlap = false;
     for (let i = 1; i < resolved.length; i++) {
       const gap = resolved[i].start - (resolved[i - 1].start + resolved[i - 1].clip.durationSec);
-      if (gap < -0.1) hasOverlap = true;
+      if (gap < -0.15) hasOverlap = true;
       if (gap >= 0.45) hasRealGap = true;
     }
 
-    if (hasOverlap || (hasVideo && !hasRealGap && resolved[0].start <= 0.1)) {
-      let cursor = resolved[0].start <= 0.1 && hasVideo ? 0.9 : Math.max(0, resolved[0].start);
+    const isRigidFullVideoBlock =
+      !hasFastTempoIntent &&
+      hasVideo &&
+      !hasRealGap &&
+      resolved[0].start <= 0.1 &&
+      fillRatio >= 0.92 &&
+      totalSceneDur <= lastEnd + 0.8;
+
+    if (hasOverlap || isRigidFullVideoBlock) {
+      let cursor =
+        isRigidFullVideoBlock && resolved[0].start <= 0.1 ? 0.8 : Math.max(0, resolved[0].start);
+      const padAfterClip = isRigidFullVideoBlock ? 0.6 : 0.25;
       const repairedPlacements: PlannedAudioPlacement[] = [];
       for (let i = 0; i < resolved.length; i++) {
         const item = resolved[i];
@@ -2523,12 +2564,18 @@ export function applyDeterministicCriticalRepairs(params: {
           mediaId: item.clip.mediaId,
           displayName: item.clip.name,
           timelineStartSec: Math.round(startSec * 10) / 10,
-          reason: 'Çakışmasız ve nefes boşluklu yerleşim',
+          reason: hasOverlap
+            ? 'Ses çakışması giderildi'
+            : 'Nefes ve oynanış boşluğu eklendi',
         });
-        cursor = startSec + item.clip.durationSec + 0.7;
+        cursor = startSec + item.clip.durationSec + padAfterClip;
       }
       nextDraft.audioPlacements = repairedPlacements;
-      fixesApplied.push('Ses yerleşimlerindeki çakışma ve 0:00 yığılması otomatik açıldı.');
+      fixesApplied.push(
+        hasOverlap
+          ? 'Üst üste binen konuşma sesleri güvenli sıraya alındı.'
+          : 'Tüm videoyu tek blok kilitleyen seslere kısa nefes boşluğu eklendi.'
+      );
     }
   }
 

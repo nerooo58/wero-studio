@@ -407,7 +407,7 @@ export interface TranscribeWithGroqParams {
   onProgress?: (info: { chunkIndex: number; totalChunks: number }) => void;
 }
 
-const GROQ_WHISPER_TIMEOUT_MS = 45_000;
+const GROQ_WHISPER_TIMEOUT_MS = 40_000;
 
 async function sendGroqChunkRequest(options: {
   apiKey: string;

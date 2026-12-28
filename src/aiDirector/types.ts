@@ -18,6 +18,39 @@ export type DirectorVideoStyle =
 
 export type DirectorProvider = 'gemini' | 'groq';
 
+export type DirectorRunMode = 'hybrid' | 'full_ai' | 'local_only';
+
+export interface DirectorRunModeOption {
+  id: DirectorRunMode;
+  label: string;
+  badge: string;
+  shortDesc: string;
+}
+
+export const DIRECTOR_RUN_MODES: DirectorRunModeOption[] = [
+  {
+    id: 'hybrid',
+    label: 'Hibrit (Kod + AI)',
+    badge: 'Önerilen',
+    shortDesc:
+      'Yerel ajanlar temel kurguyu kurar; AI yalnızca belirsiz ve yaratıcılık gerektiren noktalarda havuzdan çağrılır.',
+  },
+  {
+    id: 'full_ai',
+    label: 'Tam AI',
+    badge: 'Havuz Gücü',
+    shortDesc:
+      'Tüm aktif analiz, etiketleme, planlama, metin ve denetim aşamaları API havuzuyla tam kapasite çalışır.',
+  },
+  {
+    id: 'local_only',
+    label: 'Sadece Yerel',
+    badge: 'API’siz',
+    shortDesc:
+      'Sıfır API ve sıfır kota ile internetsiz çalışır; tüm süreci cihaz içi yerel ajanlar yürütür.',
+  },
+];
+
 export type AgentId =
   | 'transcriber'
   | 'clipExtractor'
@@ -132,9 +165,36 @@ export interface AgentConfig {
   provider: DirectorProvider;
   apiKey: string;
   enabled: boolean;
+  pinnedPoolKeyId?: string;
 }
 
 export type AgentConfigsMap = Record<AgentId, AgentConfig>;
+
+export type ApiPoolKeyHealth = 'ready' | 'working' | 'cooldown' | 'daily_limit' | 'invalid';
+
+export interface ApiPoolKeyEntry {
+  id: string;
+  label: string;
+  provider: DirectorProvider;
+  apiKey: string;
+  enabled: boolean;
+  /** Optional pin to a specific agent; undefined means Automatic Pool sharing. */
+  pinnedAgentId?: AgentId;
+  lastTestStatus?: 'ready' | 'invalid' | 'limited';
+  lastTestMessage?: string;
+  lastTestedAt?: number;
+  createdAt: number;
+}
+
+export interface AgentSessionDisabledKeyNote {
+  keyId: string;
+  label: string;
+  maskedKey: string;
+  provider: DirectorProvider;
+  status: 'cooldown' | 'daily_limit' | 'invalid';
+  reason: string;
+  untilMs?: number;
+}
 
 export interface PromptRulebook {
   targetFormat: VideoFormat;
@@ -176,6 +236,11 @@ export interface MediaContentCard {
   energyLevel?: 'low' | 'medium' | 'high';
   emotion?: string;
   keepOriginalAudio?: boolean;
+  confidenceLevel?: 'high' | 'uncertain';
+  confidenceScore?: number;
+  motionScore?: number;
+  energyScore?: number;
+  visualKindHint?: 'action' | 'static_screen' | 'balanced';
 }
 
 export interface PlannedAudioPlacement {
@@ -202,6 +267,13 @@ export interface VirtualVideoClip {
   energyLevel?: 'low' | 'medium' | 'high';
   emotion?: string;
   keepOriginalAudio?: boolean;
+  confidenceLevel?: 'high' | 'uncertain';
+  confidenceScore?: number;
+  motionScore?: number;
+  energyScore?: number;
+  peakTimeSec?: number;
+  visualKindHint?: 'action' | 'static_screen' | 'balanced';
+  sceneBoundaryAligned?: boolean;
 }
 
 export type QAIssueSeverity = 'high' | 'medium' | 'low';
@@ -338,6 +410,9 @@ export interface DirectorPlanSceneRaw {
   channelName?: string;
   handle?: string;
   buttonText?: string;
+  matchConfidence?: 'high' | 'uncertain';
+  matchConfidenceScore?: number;
+  aiEnhanceCandidate?: boolean;
 }
 
 export interface DirectorPlanScenePatchRaw extends DirectorPlanSceneRaw {
@@ -403,17 +478,26 @@ export interface DirectorPlanResult {
   qaRoundsUsed?: number;
   agentsSummary?: Partial<Record<AgentId, string>>;
   handoffNotes?: string[];
+  confidenceSummary?: {
+    highMediaCount: number;
+    uncertainMediaCount: number;
+    highSceneCount: number;
+    uncertainSceneCount: number;
+    aiEnhanceSceneIndices: number[];
+  };
 }
 
 export interface DirectorGenerateOptions {
   prompt: string;
   videoStyle: DirectorVideoStyle;
+  runMode?: DirectorRunMode;
   format: VideoFormat;
   primaryProvider: DirectorProvider;
   allowFallback: boolean;
   groqApiKey: string;
   geminiApiKey: string;
   agentConfigs?: AgentConfigsMap;
+  apiPool?: ApiPoolKeyEntry[];
   selectedAudioIds: string[];
   selectedVisualIds: string[];
   bgMusicMediaId?: string;
@@ -457,6 +541,14 @@ export interface DirectorProgressUpdate {
   bestPlanScore?: number;
   elapsedSec?: number;
   canFinishEarly?: boolean;
+  activePoolHealthyCount?: number;
+  activePoolTotalCount?: number;
+  activePoolProviderLabel?: string;
+  disabledPoolKeys?: AgentSessionDisabledKeyNote[];
+  runMode?: DirectorRunMode;
+  runModeLabel?: string;
+  localWorkNote?: string;
+  aiSupportNote?: string;
 }
 
 export type ValidatedSceneMeta = {

@@ -7,7 +7,9 @@ import {
   MultimodalFrame,
   createAgentSessionContext,
   formatSecTimestamp,
+  getSessionDisabledKeyNotes,
   invokeAgentLLM,
+  isKeyExhaustedInSession,
   renderImageUrlToJpegBase64,
   resolveAudioDurationSafe,
   round3,
@@ -20,9 +22,18 @@ import {
   getTemplateMultiFieldSchema,
 } from './catalogSummary';
 import {
+  analyzeLocalMediaCardsAndClips,
+  buildLocalDirectorPlan,
+  prepareLocalAudioClips,
+  runLocalQAAuditAndRepair,
+} from './localDirectorEngine';
+import { compactDisplayText } from './localCopywriter';
+import {
   runClipExtractorAgent,
   runCopywriterAgent,
   runDesignerAgent,
+  runHybridClipEnricherAgent,
+  runHybridDesignerRefinerAgent,
   runQAInspectorAgent,
   runTranscriberAgent,
 } from './multiAgentOrchestrator';
@@ -47,18 +58,21 @@ import {
   buildAgentCredentialPool,
   buildDefaultAgentConfigs,
   isAgentEnabled,
+  loadApiPool,
 } from './settings';
 import {
   AgentConfigsMap,
   AgentId,
   AgentRunStatus,
   AudioTranscriptEntry,
+  DIRECTOR_RUN_MODES,
   DIRECTOR_VIDEO_STYLES,
   DirectorDesignerPatchRaw,
   DirectorGenerateOptions,
   DirectorPlanRaw,
   DirectorPlanResult,
   DirectorProvider,
+  DirectorRunMode,
   MediaContentCard,
   PromptRulebook,
   QAAuditReport,
@@ -443,10 +457,18 @@ export async function runAIDirectorPipeline(
   options: DirectorGenerateOptions
 ): Promise<DirectorPlanResult> {
   const configs = resolveEffectiveAgentConfigs(options);
-  const legacyKeys = {
-    groqApiKey: options.groqApiKey,
-    geminiApiKey: options.geminiApiKey,
-  };
+  const runMode: DirectorRunMode = options.runMode ?? 'hybrid';
+  const runModeLabel =
+    DIRECTOR_RUN_MODES.find((m) => m.id === runMode)?.label ?? 'Hibrit (Kod + AI)';
+  const isLocalOnly = runMode === 'local_only';
+  const isHybrid = runMode === 'hybrid';
+  const apiPool = isLocalOnly ? [] : options.apiPool ?? loadApiPool();
+  const legacyKeys = isLocalOnly
+    ? { groqApiKey: '', geminiApiKey: '' }
+    : {
+        groqApiKey: options.groqApiKey,
+        geminiApiKey: options.geminiApiKey,
+      };
 
   const transcriberEnabled = isAgentEnabled('transcriber', configs);
   const clipExtractorEnabled = isAgentEnabled('clipExtractor', configs);
@@ -525,7 +547,56 @@ export async function runAIDirectorPipeline(
   }
 
   const pipelineStartMs = Date.now();
-  const session: AgentSessionContext = createAgentSessionContext();
+  let lastProgressSnapshot: Parameters<NonNullable<DirectorGenerateOptions['onProgress']>>[0] | null =
+    null;
+
+  const getPoolTelemetry = (agentId?: AgentId) => {
+    if (isLocalOnly) {
+      return {
+        runMode,
+        runModeLabel,
+        activePoolHealthyCount: 0,
+        activePoolTotalCount: 0,
+        activePoolProviderLabel: '0 API — Çevrimdışı',
+        disabledPoolKeys: [],
+      };
+    }
+    const targetAgent: AgentId = agentId ?? 'director';
+    const allowFb = targetAgent === 'transcriber' ? false : options.allowFallback;
+    const rawCreds = buildAgentCredentialPool(targetAgent, configs, allowFb, legacyKeys, apiPool);
+    const healthyCount = rawCreds.filter(
+      (c) => !isKeyExhaustedInSession(session, c.provider, c.apiKey)
+    ).length;
+    const primaryProv: DirectorProvider =
+      targetAgent === 'transcriber' ? 'groq' : configs[targetAgent]?.provider ?? 'gemini';
+    const provLabel =
+      targetAgent === 'transcriber'
+        ? 'Groq'
+        : primaryProv === 'gemini'
+          ? 'Gemini'
+          : 'Groq';
+    return {
+      runMode,
+      runModeLabel,
+      activePoolHealthyCount: healthyCount,
+      activePoolTotalCount: rawCreds.length,
+      activePoolProviderLabel: provLabel,
+      disabledPoolKeys: getSessionDisabledKeyNotes(session),
+    };
+  };
+
+  const session: AgentSessionContext = createAgentSessionContext(() => {
+    if (!lastProgressSnapshot) return;
+    const tel = getPoolTelemetry(lastProgressSnapshot.activeAgent);
+    options.onProgress?.({
+      ...lastProgressSnapshot,
+      ...tel,
+      elapsedSec: Math.max(0, Math.round((Date.now() - pipelineStartMs) / 1000)),
+      agentStatuses: { ...agentStatuses },
+      agentNotes: { ...agentNotes },
+      handoffNotes: [...handoffNotes],
+    });
+  });
 
   let finishEarlyRequested = false;
   let resolveFinishEarly: (() => void) | null = null;
@@ -545,45 +616,74 @@ export async function runAIDirectorPipeline(
       'agentStatuses' | 'agentNotes' | 'handoffNotes' | 'elapsedSec'
     >
   ) => {
-    options.onProgress?.({
+    const tel = getPoolTelemetry(patch.activeAgent);
+    const payload: Parameters<NonNullable<DirectorGenerateOptions['onProgress']>>[0] = {
+      ...tel,
       ...patch,
       elapsedSec: Math.max(0, Math.round((Date.now() - pipelineStartMs) / 1000)),
       agentStatuses: { ...agentStatuses },
       agentNotes: { ...agentNotes },
       handoffNotes: [...handoffNotes],
-    });
+    };
+    lastProgressSnapshot = payload;
+    options.onProgress?.(payload);
   };
 
-  // Pre-validate ONLY Ana Kurgu Yönetmeni (mandatory center agent); disabled/optional agents never block start
-  const directorPool = buildAgentCredentialPool(
-    'director',
-    configs,
-    options.allowFallback,
-    legacyKeys
-  );
+  // Pre-validate API Pool ONLY for Full AI / Hybrid (Local-Only starts with ZERO keys!)
+  const directorPool = isLocalOnly
+    ? []
+    : buildAgentCredentialPool('director', configs, options.allowFallback, legacyKeys, apiPool);
   const directorCred = directorPool[0] ?? null;
-  if (!directorCred) {
-    throw new Error(
-      'Ana Kurgu Yönetmeni Ajan — Kurgu oluşturmak için AI Ayarları bölümünden ücretsiz Gemini veya Groq API anahtarı girin.'
-    );
+  if (!isLocalOnly && !directorCred) {
+    if (isHybrid) {
+      pushHandoffNote('API Havuzunda anahtar yok; Hibrit mod cihaz içi yerel ajanlarla devam etti.');
+    } else {
+      throw new Error(
+        'Ana Kurgu Yönetmeni Ajan — Tam AI kurgu oluşturmak için API Havuzuna ücretsiz Gemini veya Groq anahtarı ekleyin ya da "Sadece Yerel" modunu seçin.'
+      );
+    }
   }
 
   const bgMusicItem = options.bgMusicMediaId
     ? mediaItems.find((m) => m.id === options.bgMusicMediaId)
     : undefined;
 
-  // ===== STEP 1: Ses Çözümleyici Ajan (Groq Whisper — optional/toggleable) =====
+  // ===== STEP 1: Ses Çözümleyici (Groq Whisper in AI/Hybrid; local offline regions in Local-Only) =====
   let transcripts: AudioTranscriptEntry[] = [];
   let speechClips: SpeechClip[] = [];
   let allSubtitles: SubtitleSegment[] = [];
 
-  if (audioItems.length > 0 && transcriberEnabled) {
+  if (isLocalOnly && audioItems.length > 0) {
+    agentStatuses.transcriber = 'active';
+    emit({
+      phase: 'transcribing',
+      activeAgent: 'transcriber',
+      message: 'Yerel ses analizi çalışıyor (0 API)',
+      detail: 'Sessizlik algılama ve ses süreleri cihaz içinde hesaplanıyor',
+      localWorkNote: 'Yerel: Sessizlik algılama ve ses süreleri hesaplanıyor',
+      percent: 12,
+    });
+    const localAudio = await prepareLocalAudioClips({
+      audioItems,
+      mediaNotes: options.mediaNotes,
+      existingSubtitles: options.existingSubtitles,
+      rulebook,
+      signal: options.signal,
+    });
+    speechClips = localAudio.speechClips;
+    allSubtitles = localAudio.subtitles;
+    agentsSummary.transcriber = localAudio.summaryText;
+    agentStatuses.transcriber = 'done';
+    options.audioBuffersReadyCallback?.();
+  } else if (audioItems.length > 0 && transcriberEnabled) {
     agentStatuses.transcriber = 'active';
     emit({
       phase: 'transcribing',
       activeAgent: 'transcriber',
       message: `Ses Çözümleyici çalışıyor (0/${audioItems.length})...`,
       detail: 'Kelime kelime zaman damgalı Türkçe çözümleme başlatılıyor',
+      localWorkNote: 'Yerel: Ses klipleri hazırlanıyor ve zaman çizelgesi kilitleniyor',
+      aiSupportNote: 'AI Destek: Groq Whisper kelime bazlı altyazı çıkarıyor',
       percent: 6,
     });
 
@@ -594,6 +694,7 @@ export async function runAIDirectorPipeline(
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        apiPool,
         format: options.format,
         rulebook,
         existingSubtitles: options.existingSubtitles,
@@ -606,6 +707,8 @@ export async function runAIDirectorPipeline(
             activeAgent: 'transcriber',
             message: `Ses Çözümleyici (${index}/${total} ses çözümleniyor)`,
             detail,
+            localWorkNote: 'Yerel: Ses klibi başlangıç/kırpma milisaniye kilidi hazırlanıyor',
+            aiSupportNote: 'AI Destek: Groq Whisper havuz rotasyonuyla çözümlüyor',
             currentIndex: index,
             totalCount: total,
             percent: Math.round(6 + fraction * 18),
@@ -618,11 +721,22 @@ export async function runAIDirectorPipeline(
       agentsSummary.transcriber = trRes.summaryText;
 
       if (trRes.skipped) {
+        const localAudioFallback = await prepareLocalAudioClips({
+          audioItems,
+          mediaNotes: options.mediaNotes,
+          existingSubtitles: allSubtitles.length > 0 ? allSubtitles : options.existingSubtitles,
+          rulebook,
+          signal: options.signal,
+        });
+        speechClips = localAudioFallback.speechClips;
+        allSubtitles = localAudioFallback.subtitles;
         agentStatuses.transcriber = 'skipped';
-        if (trRes.note) {
-          agentNotes.transcriber = trRes.note;
-          pushHandoffNote(`Ses Çözümleyici: ${trRes.note}`);
-        }
+        const infoMsg =
+          trRes.note ||
+          'Groq anahtarı bulunamadı veya limite girdi — yerel sessizlik algılama ve mevcut altyazı ile devam edildi.';
+        agentNotes.transcriber = infoMsg;
+        pushHandoffNote(`Ses Çözümleyici: ${infoMsg}`);
+        agentsSummary.transcriber = `${localAudioFallback.summaryText} (Groq atlandı)`;
       } else {
         agentStatuses.transcriber = 'done';
         if (trRes.note) {
@@ -635,12 +749,22 @@ export async function runAIDirectorPipeline(
       if (options.signal?.aborted) {
         throw new Error('İşlem iptal edildi.');
       }
-      // Last-resort safety net so transcription never cancels user edit
+      const localAudioFallback = await prepareLocalAudioClips({
+        audioItems,
+        mediaNotes: options.mediaNotes,
+        existingSubtitles: options.existingSubtitles,
+        rulebook,
+        signal: options.signal,
+      });
+      speechClips = localAudioFallback.speechClips;
+      allSubtitles = localAudioFallback.subtitles;
       agentStatuses.transcriber = 'skipped';
-      const msg = 'Ses çözümleme atlandı; mevcut ses dosyaları korundu.';
+      const msg =
+        'Groq altyazı servisi yanıt vermedi — yerel sessizlik algılama ve mevcut altyazılarla devam edildi.';
       agentNotes.transcriber = msg;
       pushHandoffNote(`Ses Çözümleyici: ${msg}`);
       agentsSummary.transcriber = msg;
+      options.audioBuffersReadyCallback?.();
     }
   } else if (audioItems.length > 0 && !transcriberEnabled) {
     // Keep uploaded audio clips on the timeline + preserve any existing subtitle data
@@ -685,13 +809,144 @@ export async function runAIDirectorPipeline(
   let virtualClips: VirtualVideoClip[] = [];
   let contentCards: MediaContentCard[] = [];
 
-  if (visualItems.length > 0 && clipExtractorEnabled) {
+  const clipExtractorPoolHealthy =
+    !isLocalOnly &&
+    buildAgentCredentialPool('clipExtractor', configs, options.allowFallback, legacyKeys, apiPool).some(
+      (c) => !isKeyExhaustedInSession(session, c.provider, c.apiKey)
+    );
+
+  if (visualItems.length > 0 && isLocalOnly) {
+    agentStatuses.clipExtractor = 'active';
+    emit({
+      phase: 'clip_extracting',
+      activeAgent: 'clipExtractor',
+      message: 'Yerel video/görsel analizi çalışıyor (0 API)',
+      detail: `${videoItems.length} video (maks. 1 sa) + ${imageItems.length} görsel sırayla taranıyor`,
+      localWorkNote: 'Yerel: Sıralı tarama, enerji tepeleri, sahne kesimleri ve tekrar kare elemesi',
+      percent: 26,
+    });
+    const localAnalyzed = await analyzeLocalMediaCardsAndClips({
+      videoItems,
+      imageItems,
+      mediaNotes: options.mediaNotes,
+      signal: options.signal,
+      onItemProgress: ({ index, total, detail, fraction }) => {
+        emit({
+          phase: 'clip_extracting',
+          activeAgent: 'clipExtractor',
+          message: `Yerel Kesit & Analiz (${Math.min(index, total)}/${total})`,
+          detail,
+          localWorkNote: `Yerel: ${videoItems.length} video + ${imageItems.length} görsel bellek dostu taranıyor`,
+          currentIndex: index,
+          totalCount: total,
+          percent: Math.round(26 + fraction * 18),
+        });
+      },
+    });
+    virtualClips = localAnalyzed.virtualClips;
+    contentCards = localAnalyzed.contentCards;
+    agentsSummary.clipExtractor = localAnalyzed.summaryText;
+    if (localAnalyzed.removedDuplicateCount > 0) {
+      pushHandoffNote(
+        `Yerel analiz: ${localAnalyzed.removedDuplicateCount} tekrar/benzer kare elendi, ${localAnalyzed.highConfidenceCount} yüksek güvenli kart üretildi.`
+      );
+    }
+    agentStatuses.clipExtractor = 'done';
+  } else if (visualItems.length > 0 && isHybrid) {
+    // HYBRID PARTNERSHIP: Local sequential analyzer picks peak clips & removes dead silence/duplicates first;
+    // AI inspects ONLY 1 tiny 240px frame per selected clip + uncertain images (no full video scan!).
+    agentStatuses.clipExtractor = clipExtractorEnabled ? 'active' : 'delegated';
+    emit({
+      phase: 'clip_extracting',
+      activeAgent: 'clipExtractor',
+      message: 'Hibrit Kesit & Görsel Analizi (Yerel tarama + AI etiketleme)',
+      detail: `${videoItems.length} video sırayla taranıyor — enerji tepeleri ve sessiz anlar ayıklanıyor`,
+      localWorkNote: 'Yerel: En iyi kesit sınırları ve enerji tepeleri çıkarılıyor',
+      percent: 24,
+    });
+
+    const localAnalyzed = await analyzeLocalMediaCardsAndClips({
+      videoItems,
+      imageItems,
+      mediaNotes: options.mediaNotes,
+      signal: options.signal,
+      onItemProgress: ({ index, total, detail, fraction }) => {
+        emit({
+          phase: 'clip_extracting',
+          activeAgent: 'clipExtractor',
+          message: `Yerel Kesit Çıkarıcı (${Math.min(index, total)}/${total})`,
+          detail,
+          localWorkNote: `Yerel: ${videoItems.length} video + ${imageItems.length} görsel sırayla tarandı`,
+          currentIndex: index,
+          totalCount: total,
+          percent: Math.round(24 + fraction * 12),
+        });
+      },
+    });
+    virtualClips = localAnalyzed.virtualClips;
+    contentCards = localAnalyzed.contentCards;
+    if (localAnalyzed.removedDuplicateCount > 0) {
+      pushHandoffNote(
+        `Yerel tarama: ${localAnalyzed.removedDuplicateCount} tekrar kare elendi, ${localAnalyzed.virtualClips.length} kesit seçildi.`
+      );
+    }
+
+    if (clipExtractorEnabled && clipExtractorPoolHealthy) {
+      emit({
+        phase: 'clip_extracting',
+        activeAgent: 'clipExtractor',
+        message: 'Seçili kesitler AI ile netleştiriliyor (Hibrit)',
+        detail: `Yalnızca ${Math.min(8, virtualClips.length)} seçilmiş kısa kesit karesi havuza gönderiliyor`,
+        localWorkNote: `Yerel: ${virtualClips.length} kesit & ${localAnalyzed.removedDuplicateCount} tekrar temizliği tamam`,
+        aiSupportNote: 'AI Destek: Seçili kesit küçük kareleri ve belirsiz görseller etiketleniyor',
+        percent: 38,
+      });
+
+      const hybClipRes = await runHybridClipEnricherAgent({
+        virtualClips,
+        contentCards,
+        videoItems,
+        imageItems,
+        mediaNotes: options.mediaNotes,
+        userPrompt: options.prompt,
+        transcripts,
+        rulebook,
+        configs,
+        allowFallback: options.allowFallback,
+        legacyKeys,
+        apiPool,
+        session,
+        signal: options.signal,
+      });
+      virtualClips = hybClipRes.virtualClips;
+      contentCards = hybClipRes.contentCards;
+      agentsSummary.clipExtractor = hybClipRes.summaryText;
+      if (hybClipRes.borrowedNote) {
+        agentNotes.clipExtractor = hybClipRes.borrowedNote;
+        pushHandoffNote(`Kesit & Etiketleyici: ${hybClipRes.borrowedNote}`);
+      } else if (hybClipRes.fallbackNote) {
+        agentNotes.clipExtractor = hybClipRes.fallbackNote;
+        pushHandoffNote(`Kesit & Etiketleyici: ${hybClipRes.fallbackNote}`);
+      } else if (hybClipRes.enrichedCount > 0) {
+        agentNotes.clipExtractor = `Yerel kesitler korundu; ${hybClipRes.enrichedCount} kesit/görsel AI ile etiketlendi.`;
+      }
+      agentStatuses.clipExtractor = 'done';
+    } else if (!clipExtractorEnabled) {
+      agentsSummary.clipExtractor = `Kapalı — yerel motor ${virtualClips.length} kesit hazırladı.`;
+      agentStatuses.clipExtractor = 'delegated';
+    } else {
+      agentsSummary.clipExtractor = localAnalyzed.summaryText;
+      agentNotes.clipExtractor = 'API havuzu uygun değil; yerel kesit etiketleri kullanıldı.';
+      agentStatuses.clipExtractor = 'done';
+    }
+  } else if (visualItems.length > 0 && clipExtractorEnabled && Boolean(directorCred)) {
     agentStatuses.clipExtractor = 'active';
     emit({
       phase: 'clip_extracting',
       activeAgent: 'clipExtractor',
       message: `Kesit & Görsel Etiketleyici çalışıyor`,
       detail: `${videoItems.length} video + ${imageItems.length} görsel bir kez analiz edilip etiketleniyor`,
+      aiSupportNote: 'AI Destek: Tüm medyalar tam kapsamlı analiz ediliyor',
       percent: 24,
     });
 
@@ -707,6 +962,7 @@ export async function runAIDirectorPipeline(
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        apiPool,
         session,
         signal: options.signal,
         onVideoProgress: ({ index, total, detail, fraction }) => {
@@ -715,6 +971,7 @@ export async function runAIDirectorPipeline(
             activeAgent: 'clipExtractor',
             message: `Kesit & Görsel Etiketleyici (${Math.min(index, total)}/${total})`,
             detail,
+            aiSupportNote: 'AI Destek: Kesit sınırları ve sahne içerikleri çıkarılıyor',
             currentIndex: index,
             totalCount: total,
             percent: Math.round(24 + fraction * 18),
@@ -748,7 +1005,7 @@ export async function runAIDirectorPipeline(
   // ===== STEP 3 & 4: Kurgu Tasarımcısı (Designer) ⇄ Kalite Kontrol & Senkron Döngüsü =====
   throwIfAborted(options.signal);
   let parsedRaw: DirectorPlanRaw | null = null;
-  let providerUsed: DirectorProvider = directorCred.provider;
+  let providerUsed: DirectorProvider = directorCred?.provider ?? 'gemini';
   let modelUsed = '';
   let designerPlanSummary: string | undefined;
   let qaReport: QAAuditReport | undefined;
@@ -778,14 +1035,116 @@ export async function runAIDirectorPipeline(
   };
 
   const designerAndQaStartMs = Date.now();
+  const hasHealthyPoolForPlanning =
+    !isLocalOnly &&
+    Boolean(directorCred) &&
+    directorPool.some((c) => !isKeyExhaustedInSession(session, c.provider, c.apiKey));
 
-  if (designerEnabled) {
+  // Build local-first baseline plan immediately for Local-Only or Hybrid fallback safety
+  const buildBaselineLocalDraft = () =>
+    buildLocalDirectorPlan({
+      visualItems,
+      speechClips,
+      virtualClips,
+      contentCards,
+      mediaNotes: options.mediaNotes,
+      userPrompt: options.prompt,
+      videoStyle: options.videoStyle,
+      format: options.format,
+      rulebook,
+      existingSubtitles: allSubtitles,
+    });
+
+  if (isLocalOnly || !hasHealthyPoolForPlanning) {
+    agentStatuses.designer = 'active';
+    emit({
+      phase: 'designing',
+      activeAgent: 'designer',
+      message: isLocalOnly
+        ? 'Yerel Kurgu Tasarımcısı planı oluşturuyor (0 API)'
+        : 'API havuzu dolu olduğu için yerel plan kuruluyor',
+      detail: `${contentCards.length} içerik kartı · ${speechClips.length} ses yerel kurallarla diziliyor`,
+      localWorkNote: 'Yerel: Hikâye akışı, nefes boşlukları, şablon/geçiş çeşitliliği ve müzik dengesi kuruluyor',
+      percent: 52,
+    });
+    parsedRaw = buildBaselineLocalDraft();
+    providerUsed = 'gemini';
+    modelUsed = 'local-engine';
+    designerPlanSummary = parsedRaw.summary;
+    agentsSummary.designer = parsedRaw.summary;
+    agentStatuses.designer = 'done';
+  } else if (isHybrid) {
+    // HYBRID PARTNERSHIP: Local Designer creates the full rhythm/pauses/templates/music skeleton (0 API),
+    // then AI performs ONE lightweight topic-to-visual sync refinement pass via surgical scenePatches!
+    agentStatuses.designer = designerEnabled ? 'active' : 'delegated';
+    emit({
+      phase: 'designing',
+      activeAgent: 'designer',
+      message: 'Hibrit Kurgu Tasarımcısı iskeleti kuruyor',
+      detail: `${contentCards.length} kart · ${speechClips.length} ses yerel olarak diziliyor, ardından AI konu eşleşmesini netleştirecek`,
+      localWorkNote: 'Yerel: Hikâye ritmi, nefes boşlukları ve şablon/müzik iskeleti kuruluyor',
+      percent: 45,
+    });
+
+    const localBaselinePlan = buildBaselineLocalDraft();
+    parsedRaw = localBaselinePlan;
+    providerUsed = directorCred?.provider ?? 'gemini';
+    modelUsed = 'local-engine';
+    designerPlanSummary = localBaselinePlan.summary;
+    agentsSummary.designer = localBaselinePlan.summary;
+
+    if (designerEnabled) {
+      emit({
+        phase: 'designing',
+        activeAgent: 'designer',
+        message: 'AI Destek konu-görüntü senkronunu inceliyor (Hibrit)',
+        detail: `${localBaselinePlan.scenes?.length ?? 0} sahneli yerel iskelet üzerine yalnızca gerekli konu eşleşmesi yamaları isteniyor`,
+        localWorkNote: `Yerel: ${localBaselinePlan.scenes?.length ?? 0} sahneli tempo & şablon planı hazır`,
+        aiSupportNote: 'AI Destek: Konuşma cümleleriyle görsel eşleşmesi keskinleştiriliyor',
+        percent: 52,
+      });
+
+      const hybDesignRes = await runHybridDesignerRefinerAgent({
+        localPlan: localBaselinePlan,
+        contentCards,
+        transcripts,
+        speechClips,
+        visualItems,
+        mediaNotes: options.mediaNotes,
+        userPrompt: options.prompt,
+        format: options.format,
+        rulebook,
+        configs,
+        allowFallback: options.allowFallback,
+        legacyKeys,
+        apiPool,
+        session,
+        signal: options.signal,
+      });
+      parsedRaw = hybDesignRes.plan;
+      providerUsed = hybDesignRes.providerUsed ?? providerUsed;
+      modelUsed = hybDesignRes.modelUsed ?? 'local-hybrid';
+      designerPlanSummary = hybDesignRes.summaryText;
+      agentsSummary.designer = hybDesignRes.summaryText;
+      agentStatuses.designer = 'done';
+      if (hybDesignRes.borrowedNote) {
+        agentNotes.designer = hybDesignRes.borrowedNote;
+        pushHandoffNote(`Kurgu Tasarımcısı: ${hybDesignRes.borrowedNote}`);
+      } else if (hybDesignRes.fallbackNote) {
+        agentNotes.designer = hybDesignRes.fallbackNote;
+        pushHandoffNote(`Kurgu Tasarımcısı: ${hybDesignRes.fallbackNote}`);
+      } else if (hybDesignRes.patchedCount > 0) {
+        agentNotes.designer = `Yerel iskelet korundu; ${hybDesignRes.patchedCount} sahnede AI senkron ince ayarı yapıldı.`;
+      }
+    }
+  } else if (designerEnabled) {
     agentStatuses.designer = 'active';
     emit({
       phase: 'designing',
       activeAgent: 'designer',
       message: 'Kurgu Tasarımcısı zaman çizelgesini planlıyor',
       detail: `${contentCards.length} içerik kartı · ${speechClips.length} ses · konu senkronu ve doğal nefes boşlukları kuruluyor`,
+      aiSupportNote: 'AI Destek: Sıfırdan master zaman çizelgesi oluşturuluyor',
       percent: 45,
     });
 
@@ -801,10 +1160,11 @@ export async function runAIDirectorPipeline(
         format: options.format,
         bgMusicName: bgMusicItem?.name,
         rulebook,
-        catalogTier: directorCred.provider === 'groq' ? 'compact' : 'full',
+        catalogTier: directorCred?.provider === 'groq' ? 'compact' : 'full',
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        apiPool,
         session,
         signal: options.signal,
       });
@@ -830,8 +1190,8 @@ export async function runAIDirectorPipeline(
     }
   }
 
-  // Fallback to Ana Kurgu Yönetmeni LLM ONLY when Designer was disabled or delegated
-  if (!parsedRaw) {
+  // Fallback to Ana Kurgu Yönetmeni LLM ONLY when Designer was disabled/delegated and pool is healthy
+  if (!parsedRaw && hasHealthyPoolForPlanning) {
     throwIfAborted(options.signal);
     agentStatuses.director = 'active';
     emit({
@@ -852,7 +1212,7 @@ export async function runAIDirectorPipeline(
       transcripts,
       visualItems,
       virtualClips,
-      catalogTier: directorCred.provider === 'groq' ? 'compact' : 'full',
+      catalogTier: directorCred!.provider === 'groq' ? 'compact' : 'full',
       bgMusicName: bgMusicItem?.name,
       directorWritesCopy: !copywriterEnabled,
       rulebook,
@@ -874,6 +1234,8 @@ export async function runAIDirectorPipeline(
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        apiPool,
+        rotationKey: 'director:plan',
         systemInstruction: fullDirectorPrompts.systemInstruction,
         userPrompt: fullDirectorPrompts.userPrompt,
         compactUserPrompt: compactDirectorPrompts.userPrompt,
@@ -894,9 +1256,19 @@ export async function runAIDirectorPipeline(
       agentsSummary.director = `${Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes.length : 0} sahneli plan kuruldu`;
       agentStatuses.director = 'done';
     } catch (err) {
-      agentStatuses.director = 'error';
-      throw err;
+      if (isHybrid) {
+        parsedRaw = buildBaselineLocalDraft();
+        modelUsed = 'local-hybrid-fallback';
+        pushHandoffNote('AI planlama yanıt vermedi; Hibrit mod yerel planla devam etti.');
+        agentStatuses.director = 'done';
+      } else {
+        agentStatuses.director = 'error';
+        throw err;
+      }
     }
+  } else if (!parsedRaw) {
+    parsedRaw = buildBaselineLocalDraft();
+    modelUsed = 'local-engine';
   }
 
   // Automatic zero-cost minor polish before QA so trivial transition/template repeats never burn an LLM round
@@ -958,11 +1330,95 @@ export async function runAIDirectorPipeline(
       }
     : null;
 
-  // ===== STEP 4: Kalite Kontrol ⇄ Designer Plan Denetim Döngüsü (max 2 tur, akıllı koruma, 3 dk tavan) =====
-  if (qaInspectorEnabled && parsedRaw) {
+  // ===== STEP 4: Kalite Kontrol ⇄ Designer Plan Denetim Döngüsü (Yerel QA + max 1-2 AI turu) =====
+  if (parsedRaw && isHybrid && hasHealthyPoolForPlanning) {
+    // Hybrid first cleans ALL technical & structural issues at zero API cost
+    emit({
+      phase: 'qa_checking',
+      activeAgent: 'qaInspector',
+      qaRound: 1,
+      maxQaRounds: 1,
+      canFinishEarly: true,
+      message: 'Yerel Kalite & Senkron ön taraması yapılıyor (0 API)',
+      detail: 'Boş alan, yasaklı kelime, tekrar şablon ve ses çakışmaları anında temizleniyor',
+      localWorkNote: 'Yerel QA: Teknik hatalar ve altyazı satır kırılımları ücretsiz onarıldı',
+      percent: 58,
+    });
+    const preHybridQa = runLocalQAAuditAndRepair({
+      raw: parsedRaw,
+      visualItems,
+      mediaNotes: options.mediaNotes,
+      speechClips,
+      subtitles: allSubtitles,
+      virtualClips,
+      contentCards,
+      format: options.format,
+      videoStyle: options.videoStyle,
+      rulebook,
+      userPrompt: options.prompt,
+    });
+    parsedRaw = preHybridQa.draft;
+    allSubtitles = preHybridQa.subtitles;
+    qaReport = preHybridQa.qaReport;
+    if (preHybridQa.fixesApplied.length > 0) {
+      repairPassUsed = true;
+      pushHandoffNote(`Yerel QA ön temizlik: ${preHybridQa.fixesApplied.length} teknik madde düzeltildi.`);
+    }
+    if (bestSnapshot) {
+      bestSnapshot = {
+        plan: parsedRaw,
+        score: preHybridQa.qaReport.qualityScore ?? 85,
+        criticalCount: preHybridQa.qaReport.criticalCount ?? 0,
+        qaReport: preHybridQa.qaReport,
+        scoredOnce: true,
+      };
+    }
+  }
+
+  const effectiveMaxQaRounds = isHybrid ? 1 : MAX_QA_REPAIR_ROUNDS;
+
+  if (parsedRaw && (isLocalOnly || !hasHealthyPoolForPlanning)) {
+    agentStatuses.qaInspector = 'active';
+    emit({
+      phase: 'qa_checking',
+      activeAgent: 'qaInspector',
+      qaRound: 1,
+      maxQaRounds: 1,
+      canFinishEarly: true,
+      message: isLocalOnly
+        ? 'Yerel kalite ve senkron denetimi yapılıyor (0 API)'
+        : 'Yerel hızlı kalite denetimi yapılıyor',
+      detail: 'Boş alan, yasaklı kelime, tekrar şablon, altyazı okunurluğu ve ses sürekliliği onarılıyor',
+      localWorkNote: 'Yerel QA: Tüm teknik kurallar, yasaklı kelimeler ve altyazı senkronu denetlendi',
+      percent: 72,
+    });
+    const localQa = runLocalQAAuditAndRepair({
+      raw: parsedRaw,
+      visualItems,
+      mediaNotes: options.mediaNotes,
+      speechClips,
+      subtitles: allSubtitles,
+      virtualClips,
+      contentCards,
+      format: options.format,
+      videoStyle: options.videoStyle,
+      rulebook,
+      userPrompt: options.prompt,
+    });
+    parsedRaw = localQa.draft;
+    allSubtitles = localQa.subtitles;
+    qaReport = localQa.qaReport;
+    qaRoundsUsed = 1;
+    repairPassUsed = localQa.fixesApplied.length > 0;
+    agentStatuses.qaInspector = 'done';
+    agentsSummary.qaInspector = qaReport.summary;
+    if (localQa.fixesApplied.length > 0) {
+      agentNotes.qaInspector = `${localQa.fixesApplied.length} otomatik onarım uygulandı.`;
+    }
+  } else if (qaInspectorEnabled && parsedRaw) {
     let previousCriticalSignature = '';
 
-    for (let round = 1; round <= MAX_QA_REPAIR_ROUNDS + 1; round++) {
+    for (let round = 1; round <= effectiveMaxQaRounds + 1; round++) {
       throwIfAborted(options.signal);
       const remainingPhaseMs = QA_PHASE_TIMEOUT_MS - (Date.now() - designerAndQaStartMs);
       if (finishEarlyRequested) {
@@ -993,15 +1449,22 @@ export async function runAIDirectorPipeline(
         phase: 'qa_checking',
         activeAgent: 'qaInspector',
         qaRound: round,
-        maxQaRounds: MAX_QA_REPAIR_ROUNDS,
+        maxQaRounds: effectiveMaxQaRounds,
         criticalIssueCount: bestSnapshot?.scoredOnce ? bestSnapshot.criticalCount : undefined,
         bestPlanScore: bestSnapshot?.scoredOnce ? bestSnapshot.score : undefined,
         canFinishEarly: Boolean(bestSnapshot),
-        message:
-          round === 1
+        message: isHybrid
+          ? 'Kalite Kontrol izleyici gözüyle son bakış yapıyor (Hibrit)'
+          : round === 1
             ? 'Kalite Kontrol planı denetliyor'
-            : `Kalite Kontrol revize planı inceliyor (Tur ${Math.min(round - 1, MAX_QA_REPAIR_ROUNDS)}/${MAX_QA_REPAIR_ROUNDS})`,
-        detail: 'Kritik konu uyumu, 0:00 yığılması, boş sahne ve altyazı senkronu kontrol ediliyor',
+            : `Kalite Kontrol revize planı inceliyor (Tur ${Math.min(round - 1, effectiveMaxQaRounds)}/${effectiveMaxQaRounds})`,
+        detail: isHybrid
+          ? 'Teknik kontroller yerel motorda bitti; konuşma-görüntü konu akışı kontrol ediliyor'
+          : 'Kritik konu uyumu, 0:00 yığılması, boş sahne ve altyazı senkronu kontrol ediliyor',
+        localWorkNote: isHybrid ? 'Yerel QA: Teknik hatalar temizlendi' : undefined,
+        aiSupportNote: isHybrid
+          ? 'AI Destek: İzleyici gözüyle konu & duygu akışı denetleniyor'
+          : 'AI Destek: Kalite ve zaman çizelgesi denetleniyor',
         percent: qaPercent,
       });
 
@@ -1025,6 +1488,7 @@ export async function runAIDirectorPipeline(
             configs,
             allowFallback: options.allowFallback,
             legacyKeys,
+            apiPool,
             session,
             signal: stepSignal,
           }),
@@ -1090,7 +1554,7 @@ export async function runAIDirectorPipeline(
         : `${currCritCount} kritik hata bulundu (${currScore} puan)`;
 
       // Exit immediately when ZERO critical issues remain (minor notes never block!) or after max repair rounds
-      if (currReport.passed || currCritCount === 0 || round > MAX_QA_REPAIR_ROUNDS) {
+      if (currReport.passed || currCritCount === 0 || round > effectiveMaxQaRounds) {
         break;
       }
 
@@ -1176,15 +1640,16 @@ export async function runAIDirectorPipeline(
         phase: 'repairing',
         activeAgent: fixerAgent,
         qaRound: round,
-        maxQaRounds: MAX_QA_REPAIR_ROUNDS,
+        maxQaRounds: effectiveMaxQaRounds,
         criticalIssueCount: currCritCount,
         minorIssueCount: currReport.minorCount ?? 0,
         bestPlanScore: bestSnapshot?.score,
         canFinishEarly: true,
         message: fixWithDesigner
-          ? `Tasarımcı hatalı sahneleri düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`
-          : `Yönetmen hatalı sahneleri düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`,
+          ? `Tasarımcı hatalı sahneleri düzeltiyor (Tur ${round}/${effectiveMaxQaRounds})`
+          : `Yönetmen hatalı sahneleri düzeltiyor (Tur ${round}/${effectiveMaxQaRounds})`,
         detail: `${currCritCount} kritik hata yerinde yamalanıyor — sağlıklı sahneler korunuyor`,
+        aiSupportNote: 'AI Destek: Yalnızca hatalı sahneler yerinde yamalanıyor',
         percent: Math.min(80, qaPercent + 4),
       });
 
@@ -1209,6 +1674,7 @@ export async function runAIDirectorPipeline(
                 configs,
                 allowFallback: options.allowFallback,
                 legacyKeys,
+                apiPool,
                 session,
                 signal: stepSignal,
               });
@@ -1230,6 +1696,8 @@ export async function runAIDirectorPipeline(
                 configs,
                 allowFallback: options.allowFallback,
                 legacyKeys,
+                apiPool,
+                rotationKey: 'director:repair',
                 systemInstruction: repairPrompts.systemInstruction,
                 userPrompt: repairPrompts.userPrompt,
                 compactUserPrompt: repairPrompts.userPrompt,
@@ -1302,13 +1770,19 @@ export async function runAIDirectorPipeline(
 
   // ===== STEP 5: Metin & Kanca Yazarı Ajan (polishes copy WITHOUT altering plan order/durations/media) =====
   throwIfAborted(options.signal);
-  if (copywriterEnabled && parsedRaw) {
+  if (copywriterEnabled && parsedRaw && !isLocalOnly && hasHealthyPoolForPlanning) {
     agentStatuses.copywriter = 'active';
     emit({
       phase: 'copywriting',
       activeAgent: 'copywriter',
-      message: 'Metin & Kanca Yazarı başlık ve alanları güçlendiriyor',
+      message: isHybrid
+        ? 'Hibrit Metin & Kanca Yazarı başlık ve CTA alanlarını parlatıyor'
+        : 'Metin & Kanca Yazarı başlık ve alanları güçlendiriyor',
       detail: 'Onaylanan sahne sırası, süre ve medya eşleşmesi korunarak metinler parlatılıyor',
+      localWorkNote: isHybrid
+        ? 'Yerel: Tüm alanlar kural/uzunluk sınırlarıyla dolu ve hazır'
+        : undefined,
+      aiSupportNote: 'AI Destek: Kanca, başlık ve kapanış yazıları akıcı hale getiriliyor',
       percent: 84,
     });
 
@@ -1324,10 +1798,14 @@ export async function runAIDirectorPipeline(
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        apiPool,
         session,
         signal: options.signal,
       });
       // Faithfully lock Designer's approved scene order, durations, transitions, templates, media slots, and audio placements
+      // Plus enforce local canvas length guard so AI polish never overflows 9:16 or 16:9 screens
+      const titleCap = options.format === '9:16' ? 48 : 64;
+      const subCap = options.format === '9:16' ? 96 : 120;
       const approvedScenes = Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes : [];
       const polishedScenes = Array.isArray(copyRes.draft.scenes) ? copyRes.draft.scenes : [];
       const lockedScenes = approvedScenes.map((orig, idx) => {
@@ -1335,6 +1813,12 @@ export async function runAIDirectorPipeline(
         if (!pol) return orig;
         return {
           ...pol,
+          title: typeof pol.title === 'string' ? compactDisplayText(pol.title, titleCap) : orig.title,
+          subtitle:
+            typeof pol.subtitle === 'string'
+              ? compactDisplayText(pol.subtitle, subCap)
+              : orig.subtitle,
+          kicker: typeof pol.kicker === 'string' ? compactDisplayText(pol.kicker, 36) : orig.kicker,
           type: orig.type,
           templateId: orig.templateId,
           duration: orig.duration,
@@ -1371,16 +1855,23 @@ export async function runAIDirectorPipeline(
       }
       agentStatuses.copywriter = 'delegated';
       const msg =
-        'Uygun yedek anahtar çalışmadı; başlık ve yazılar plandan korundu.';
+        'Uygun yedek anahtar çalışmadı; yerel başlık ve yazılar korundu.';
       agentNotes.copywriter = msg;
       pushHandoffNote(`Metin & Kanca Yazarı: ${msg}`);
-      agentsSummary.copywriter = 'Onaylı plandaki metinler korundu.';
+      agentsSummary.copywriter = 'Onaylı plandaki yerel metinler korundu.';
     }
+  } else if (isLocalOnly) {
+    const aiEnhanceCount = Array.isArray(parsedRaw?.scenes)
+      ? parsedRaw!.scenes!.filter((s) => s.aiEnhanceCandidate).length
+      : 0;
+    agentStatuses.copywriter = 'done';
+    agentsSummary.copywriter = `Yerel başlık ve kanca motoru tüm alanları doldurdu (0 API${aiEnhanceCount > 0 ? `, ${aiEnhanceCount} sahne Hibrit AI ile güçlendirilebilir` : ''}).`;
+    agentNotes.copywriter = `Tüm şablon alanları dolduruldu${aiEnhanceCount > 0 ? ` · ${aiEnhanceCount} kanca/başlık AI’ye hazır` : ''}.`;
   } else {
     agentsSummary.copywriter = 'Kapalı — onaylı plandaki metinler korundu.';
   }
 
-  // Final deterministic safety sweep for explicit forbidden words (never alters media/timing)
+  // Final deterministic safety sweep for explicit forbidden words & local canvas integrity (never alters media/timing)
   const swept = enforceRulebookOnDraft(parsedRaw, rulebook);
   parsedRaw = swept.draft;
   if (swept.strippedCount > 0) {
@@ -1395,6 +1886,7 @@ export async function runAIDirectorPipeline(
     activeAgent: 'director',
     message: 'Ana Kurgu Yönetmeni onaylı planı projeye uyguluyor',
     detail: 'Ses yerleşimi, kelime kelime altyazı kilidi, kesit sınırları ve sahneler sabitleniyor',
+    localWorkNote: 'Yerel: Altyazılar ses klip başlangıcına milisaniye kilitleniyor, ham medyalar korunuyor',
     percent: 94,
   });
 
@@ -1433,6 +1925,15 @@ export async function runAIDirectorPipeline(
   agentStatuses.director = 'done';
   agentsSummary.director = `${result.stats.sceneCount} sahne, ${result.stats.totalDurationSec} sn proje uygulandı`;
 
+  const highMediaCount = contentCards.filter((c) => c.confidenceLevel === 'high').length;
+  const uncertainMediaCount = contentCards.filter((c) => c.confidenceLevel === 'uncertain').length;
+  const plannedScenesList = Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes : [];
+  const highSceneCount = plannedScenesList.filter((s) => s.matchConfidence === 'high').length;
+  const uncertainSceneCount = plannedScenesList.filter((s) => s.matchConfidence === 'uncertain').length;
+  const aiEnhanceSceneIndices = plannedScenesList
+    .map((s, idx) => (s.aiEnhanceCandidate ? idx : -1))
+    .filter((idx) => idx >= 0);
+
   const finalResult: DirectorPlanResult = {
     ...result,
     recommendedBgMusicAutoDuck: finalRecommendedAutoDuck,
@@ -1444,6 +1945,13 @@ export async function runAIDirectorPipeline(
     qaRoundsUsed,
     agentsSummary,
     handoffNotes,
+    confidenceSummary: {
+      highMediaCount,
+      uncertainMediaCount,
+      highSceneCount,
+      uncertainSceneCount,
+      aiEnhanceSceneIndices,
+    },
   };
 
   emit({
