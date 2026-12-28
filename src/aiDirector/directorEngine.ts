@@ -3,7 +3,9 @@ import { decodeMediaToAudioBuffer } from '../subtitles/audioAnalysis';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, SceneType } from '../types';
 import {
+  AgentSessionContext,
   MultimodalFrame,
+  createAgentSessionContext,
   formatSecTimestamp,
   invokeAgentLLM,
   renderImageUrlToJpegBase64,
@@ -26,9 +28,15 @@ import {
 } from './multiAgentOrchestrator';
 import {
   applyDesignerAudioPlacements,
+  applyDeterministicCriticalRepairs,
+  applyMinorInPlacePolishes,
+  auditAssembledProjectPlan,
   enforceRulebookOnDraft,
   extractJsonObjectFromText,
+  isIssueCriticalBlocking,
+  mergeDesignerScenePatches,
   parsePromptTargetTotalSec,
+  scoreDirectorPlan,
   validateAndBuildDirectorPlan,
 } from './planValidator';
 import {
@@ -46,6 +54,7 @@ import {
   AgentRunStatus,
   AudioTranscriptEntry,
   DIRECTOR_VIDEO_STYLES,
+  DirectorDesignerPatchRaw,
   DirectorGenerateOptions,
   DirectorPlanRaw,
   DirectorPlanResult,
@@ -56,7 +65,8 @@ import {
   VirtualVideoClip,
 } from './types';
 
-const MAX_QA_REPAIR_ROUNDS = 3;
+const MAX_QA_REPAIR_ROUNDS = 2;
+const QA_PHASE_TIMEOUT_MS = 180_000; // 3 dakika toplam Tasarımcı ⇄ Kalite Kontrol süre sınırı
 
 function formatSecShort(sec: number): string {
   const s = Math.max(0, sec);
@@ -295,10 +305,29 @@ function buildRepairPrompt(params: {
 }): { systemInstruction: string; userPrompt: string } {
   const promptTargetSec =
     params.totalAudioSec === 0 ? parsePromptTargetTotalSec(params.userPrompt) : null;
+  const criticalIssues = params.qaReport.issues.filter((it) => isIssueCriticalBlocking(it));
+  const issuesToFix = criticalIssues.length > 0 ? criticalIssues : params.qaReport.issues;
+
+  const draftScenes = Array.isArray(params.draft?.scenes) ? params.draft.scenes : [];
+  const flaggedIndices = new Set<number>();
+  for (const it of issuesToFix) {
+    if (typeof it.sceneIndex === 'number' && it.sceneIndex >= 0 && it.sceneIndex < draftScenes.length) {
+      flaggedIndices.add(it.sceneIndex);
+    }
+  }
+  if (flaggedIndices.size === 0 && draftScenes.length > 0) {
+    flaggedIndices.add(0);
+    if (draftScenes.length > 1) flaggedIndices.add(draftScenes.length - 1);
+  }
+
+  const targetedScenes = Array.from(flaggedIndices)
+    .sort((a, b) => a - b)
+    .map((idx) => ({ sceneIndex: idx, scene: draftScenes[idx] }));
+
   const usedMultiSchemas: string[] = [];
   const seenSchemaKeys = new Set<string>();
-  const draftScenes = Array.isArray(params.draft?.scenes) ? params.draft.scenes : [];
-  for (const sc of draftScenes) {
+  for (const item of targetedScenes) {
+    const sc = item.scene;
     if (!sc || typeof sc !== 'object') continue;
     const t = sc.type as SceneType;
     const id =
@@ -316,9 +345,9 @@ function buildRepairPrompt(params: {
   }
 
   const systemInstruction = [
-    'Sen Wero Studio ANA KURGU YÖNETMENİ ajanısın.',
-    'Kalite Kontrol & Senkron Ajanı sana bir Denetim Raporu gönderdi. Rapordaki TÜM eksik ve hataları tek seferde eksiksiz düzelt ve SADECE düzeltilmiş tam JSON kurgu planını döndür.',
-    'Özellikle: boş kalan yazı/extraFields/cards[]/items[] alanlarını doldur, boş veya yanlış medya yuvalarını düzelt, video süresi aşan startOffset değerlerini geçerli kesite çek, kayan altyazı veya ses süresi sapmasını dengele, tek tip geçiş/süre monotonluğunu kır ve promptta atlanan maddeleri ekle.',
+    'Sen Wero Studio ANA KURGU YÖNETMENİ ajanısın (Cerrahi Düzeltme Modu).',
+    'Kalite Kontrol YALNIZCA aşağıdaki kritik hataları bildirdi. Sağlıklı sahnelere dokunmadan SADECE belirtilen `sceneIndex` sahnelerini `scenePatches` içinde (ve gerekirse `audioPlacements` alanını) güncelle.',
+    'SADECE geçerli JSON döndür: { "audioPlacements"?: [...], "scenePatches": [ { "sceneIndex": 0, ...güncellenmişSahne } ] }',
   ].join('\n');
 
   const userPrompt = [
@@ -329,16 +358,26 @@ function buildRepairPrompt(params: {
         ? `HEDEF TOPLAM SÜRE (PROMPT İSTEĞİ): ${promptTargetSec} sn`
         : '',
     '',
-    `KALİTE KONTROL DENETİM RAPORU (Tur ${params.qaReport.round} — ${params.qaReport.statusLabel}):`,
-    ...params.qaReport.issues.map((it, i) => `${i + 1}. [${it.category}] ${it.message}`),
+    `KRİTİK DENETİM MADDELERİ (Tur ${params.qaReport.round}):`,
+    ...issuesToFix.map(
+      (it, i) =>
+        `${i + 1}. [${it.category}]${
+          it.sceneIndex !== undefined ? ` Sahne ${it.sceneIndex + 1} (sceneIndex=${it.sceneIndex})` : ''
+        }${it.timeRangeLabel ? ` (${it.timeRangeLabel})` : ''} ${it.message}${
+          it.fixInstruction ? ` → ÇÖZÜM: ${it.fixInstruction}` : ''
+        }`
+    ),
     ...(usedMultiSchemas.length > 0
-      ? ['', 'TASLAKTA KULLANILAN ÇOKLU ALANLI ŞABLON ANAHTARLARI:', ...usedMultiSchemas]
+      ? ['', 'HATALI SAHNELERDEKİ ÇOKLU ŞABLON ANAHTARLARI:', ...usedMultiSchemas]
       : []),
     '',
     buildVisualAssetsBlock(params.visualItems, params.mediaNotes, params.virtualClips),
     '',
-    'DÜZELTİLECEK TASLAK JSON:',
-    JSON.stringify(params.draft),
+    `YALNIZCA BU HATALI SAHNELERİ GÜNCELLE (${draftScenes.length - targetedScenes.length} sağlıklı sahne korunacak):`,
+    JSON.stringify(targetedScenes),
+    Array.isArray(params.draft?.audioPlacements) && params.draft.audioPlacements.length > 0
+      ? `\nMEVCUT SES YERLEŞİMLERİ:\n${JSON.stringify(params.draft.audioPlacements)}`
+      : '',
     '',
     params.ultraCompact
       ? buildUltraCompactCatalogPromptBlock()
@@ -485,14 +524,30 @@ export async function runAIDirectorPipeline(
     pushHandoffNote(`Kalite Kontrol: ${msg}`);
   }
 
+  const pipelineStartMs = Date.now();
+  const session: AgentSessionContext = createAgentSessionContext();
+
+  let finishEarlyRequested = false;
+  let resolveFinishEarly: (() => void) | null = null;
+  const finishEarlyPromise = new Promise<'FINISH_EARLY'>((resolve) => {
+    resolveFinishEarly = () => resolve('FINISH_EARLY');
+  });
+  options.onRegisterFinishEarly?.(() => {
+    if (!finishEarlyRequested) {
+      finishEarlyRequested = true;
+      resolveFinishEarly?.();
+    }
+  });
+
   const emit = (
     patch: Omit<
       Parameters<NonNullable<DirectorGenerateOptions['onProgress']>>[0],
-      'agentStatuses' | 'agentNotes' | 'handoffNotes'
+      'agentStatuses' | 'agentNotes' | 'handoffNotes' | 'elapsedSec'
     >
   ) => {
     options.onProgress?.({
       ...patch,
+      elapsedSec: Math.max(0, Math.round((Date.now() - pipelineStartMs) / 1000)),
       agentStatuses: { ...agentStatuses },
       agentNotes: { ...agentNotes },
       handoffNotes: [...handoffNotes],
@@ -543,6 +598,7 @@ export async function runAIDirectorPipeline(
         rulebook,
         existingSubtitles: options.existingSubtitles,
         cachedTranscripts: options.cachedTranscripts,
+        session,
         signal: options.signal,
         onItemProgress: ({ index, total, detail, fraction }) => {
           emit({
@@ -651,6 +707,7 @@ export async function runAIDirectorPipeline(
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        session,
         signal: options.signal,
         onVideoProgress: ({ index, total, detail, fraction }) => {
           emit({
@@ -720,6 +777,8 @@ export async function runAIDirectorPipeline(
     return 0;
   };
 
+  const designerAndQaStartMs = Date.now();
+
   if (designerEnabled) {
     agentStatuses.designer = 'active';
     emit({
@@ -746,6 +805,7 @@ export async function runAIDirectorPipeline(
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        session,
         signal: options.signal,
       });
       parsedRaw = designRes.plan;
@@ -821,6 +881,7 @@ export async function runAIDirectorPipeline(
         frameIntro:
           'Aşağıda yüklenen görsel önizlemeleri verilmiştir. Her görseli içeriğine uygun sahneye yerleştir, UI/ekran görüntülerini kesme (fit: "contain").',
         temperature: 0.45,
+        session,
         signal: options.signal,
       });
       providerUsed = dirRes.providerUsed;
@@ -838,10 +899,82 @@ export async function runAIDirectorPipeline(
     }
   }
 
-  // ===== STEP 4: Kalite Kontrol ⇄ Designer Plan Denetim Döngüsü (max 2 tur, kota dostu) =====
+  // Automatic zero-cost minor polish before QA so trivial transition/template repeats never burn an LLM round
+  if (parsedRaw) {
+    parsedRaw = applyMinorInPlacePolishes(parsedRaw, rulebook).draft;
+  }
+
+  // Helper to run an async QA / repair step while allowing instant "Mevcut En İyi Planla Bitir" or 3-min phase cap
+  const runCancellableQAStep = async <T>(
+    runTask: (stepSignal: AbortSignal) => Promise<T>,
+    remainingMs: number
+  ): Promise<{ status: 'ok'; value: T } | { status: 'early'; reason: 'user' | 'timeout' }> => {
+    if (finishEarlyRequested) return { status: 'early', reason: 'user' };
+    if (remainingMs <= 1500) return { status: 'early', reason: 'timeout' };
+
+    const stepController = new AbortController();
+    const onParentAbort = () => stepController.abort();
+    options.signal?.addEventListener('abort', onParentAbort, { once: true });
+
+    let phaseTimer: ReturnType<typeof setTimeout> | null = null;
+    const stepRace = Promise.race<
+      { status: 'ok'; value: T } | { status: 'early'; reason: 'user' | 'timeout' }
+    >([
+      runTask(stepController.signal).then((value) => ({ status: 'ok' as const, value })),
+      finishEarlyPromise.then(() => {
+        stepController.abort();
+        return { status: 'early' as const, reason: 'user' as const };
+      }),
+      new Promise<{ status: 'early'; reason: 'timeout' }>((resolve) => {
+        phaseTimer = globalThis.setTimeout(() => {
+          stepController.abort();
+          resolve({ status: 'early', reason: 'timeout' });
+        }, remainingMs);
+      }),
+    ]);
+
+    try {
+      return await stepRace;
+    } finally {
+      if (phaseTimer !== null) globalThis.clearTimeout(phaseTimer);
+      options.signal?.removeEventListener('abort', onParentAbort);
+    }
+  };
+
+  // Best-plan snapshot maintained throughout QA (starts with initial Designer/Director plan)
+  let bestSnapshot: {
+    plan: DirectorPlanRaw;
+    score: number;
+    criticalCount: number;
+    qaReport?: QAAuditReport;
+    scoredOnce: boolean;
+  } | null = parsedRaw
+    ? {
+        plan: parsedRaw,
+        score: 0,
+        criticalCount: Number.POSITIVE_INFINITY,
+        qaReport: undefined,
+        scoredOnce: false,
+      }
+    : null;
+
+  // ===== STEP 4: Kalite Kontrol ⇄ Designer Plan Denetim Döngüsü (max 2 tur, akıllı koruma, 3 dk tavan) =====
   if (qaInspectorEnabled && parsedRaw) {
+    let previousCriticalSignature = '';
+
     for (let round = 1; round <= MAX_QA_REPAIR_ROUNDS + 1; round++) {
       throwIfAborted(options.signal);
+      const remainingPhaseMs = QA_PHASE_TIMEOUT_MS - (Date.now() - designerAndQaStartMs);
+      if (finishEarlyRequested) {
+        pushHandoffNote('Kullanıcı isteğiyle mevcut en iyi planla yönetmen aşamasına geçildi.');
+        break;
+      }
+      if (remainingPhaseMs <= 1500) {
+        pushHandoffNote('Tasarım ve denetim süre sınırına (3 dk) ulaşıldı; mevcut en iyi plan seçildi.');
+        agentStatuses.qaInspector = 'done';
+        break;
+      }
+
       qaRoundsUsed = round;
       const plannedAudioEndSec = computeAudioEndFromPlan(parsedRaw);
       const previewPlaced = applyDesignerAudioPlacements(
@@ -855,42 +988,67 @@ export async function runAIDirectorPipeline(
           : 0;
 
       agentStatuses.qaInspector = 'active';
-      const qaPercent = Math.min(76, 60 + (round - 1) * 6);
+      const qaPercent = Math.min(76, 60 + (round - 1) * 7);
       emit({
         phase: 'qa_checking',
         activeAgent: 'qaInspector',
         qaRound: round,
         maxQaRounds: MAX_QA_REPAIR_ROUNDS,
+        criticalIssueCount: bestSnapshot?.scoredOnce ? bestSnapshot.criticalCount : undefined,
+        bestPlanScore: bestSnapshot?.scoredOnce ? bestSnapshot.score : undefined,
+        canFinishEarly: Boolean(bestSnapshot),
         message:
           round === 1
             ? 'Kalite Kontrol planı denetliyor'
-            : `Kalite Kontrol revize planı inceliyor (Tur ${round - 1}/${MAX_QA_REPAIR_ROUNDS})`,
-        detail: 'Konu senkronu, 0:00’dan yapışık ses, boşluk hataları ve altyazı kayması kontrol ediliyor',
+            : `Kalite Kontrol revize planı inceliyor (Tur ${Math.min(round - 1, MAX_QA_REPAIR_ROUNDS)}/${MAX_QA_REPAIR_ROUNDS})`,
+        detail: 'Kritik konu uyumu, 0:00 yığılması, boş sahne ve altyazı senkronu kontrol ediliyor',
         percent: qaPercent,
       });
 
-      const qaRes = await runQAInspectorAgent({
-        draft: parsedRaw,
-        visualItems,
-        mediaNotes: options.mediaNotes,
-        totalAudioSec: plannedAudioEndSec,
-        subtitleEndSec: previewSubEndSec,
-        virtualClips,
-        transcripts,
-        contentCards,
-        speechClips,
-        subtitles: previewPlaced.subtitles,
-        format: options.format,
-        rulebook,
-        userPrompt: options.prompt,
-        round,
-        configs,
-        allowFallback: options.allowFallback,
-        legacyKeys,
-        signal: options.signal,
-      });
+      const qaStepRes = await runCancellableQAStep(
+        (stepSignal) =>
+          runQAInspectorAgent({
+            draft: parsedRaw!,
+            visualItems,
+            mediaNotes: options.mediaNotes,
+            totalAudioSec: plannedAudioEndSec,
+            subtitleEndSec: previewSubEndSec,
+            virtualClips,
+            transcripts,
+            contentCards,
+            speechClips,
+            subtitles: previewPlaced.subtitles,
+            format: options.format,
+            rulebook,
+            userPrompt: options.prompt,
+            round,
+            configs,
+            allowFallback: options.allowFallback,
+            legacyKeys,
+            session,
+            signal: stepSignal,
+          }),
+        remainingPhaseMs
+      );
 
-      qaReport = qaRes.report;
+      if (qaStepRes.status === 'early') {
+        if (options.signal?.aborted) throw new Error('İşlem iptal edildi.');
+        agentStatuses.qaInspector = 'done';
+        pushHandoffNote(
+          qaStepRes.reason === 'user'
+            ? 'Kullanıcı isteğiyle mevcut en iyi planla devam edildi.'
+            : 'Denetim süre sınırına (3 dk) ulaşıldı; mevcut en iyi plan seçildi.'
+        );
+        break;
+      }
+
+      const qaRes = qaStepRes.value;
+      const currReport = qaRes.report;
+      const currCritCount =
+        currReport.criticalCount ??
+        currReport.issues.filter((it) => isIssueCriticalBlocking(it)).length;
+      const currScore = currReport.qualityScore ?? scoreDirectorPlan({ raw: parsedRaw, issues: currReport.issues }).qualityScore;
+
       if (qaRes.borrowedNote) {
         agentNotes.qaInspector = qaRes.borrowedNote;
         pushHandoffNote(`Kalite Kontrol: ${qaRes.borrowedNote}`);
@@ -899,16 +1057,117 @@ export async function runAIDirectorPipeline(
         pushHandoffNote(`Kalite Kontrol: ${qaRes.delegatedNote}`);
       }
 
-      agentStatuses.qaInspector = qaRes.delegatedNote ? 'delegated' : 'done';
-      agentsSummary.qaInspector = qaReport.passed
-        ? `Plan onaylandı (${round}. tur)`
-        : `${qaReport.issues.length} düzeltme istendi`;
+      // Compare against Best Plan Snapshot & roll back if revision degraded quality!
+      const isBetterThanBest =
+        !bestSnapshot ||
+        !bestSnapshot.scoredOnce ||
+        currCritCount < bestSnapshot.criticalCount ||
+        (currCritCount === bestSnapshot.criticalCount && currScore >= bestSnapshot.score);
 
-      if (qaReport.passed || round > MAX_QA_REPAIR_ROUNDS) {
+      if (isBetterThanBest) {
+        bestSnapshot = {
+          plan: parsedRaw,
+          score: currScore,
+          criticalCount: currCritCount,
+          qaReport: currReport,
+          scoredOnce: true,
+        };
+        qaReport = currReport;
+      } else if (bestSnapshot) {
+        parsedRaw = bestSnapshot.plan;
+        qaReport = bestSnapshot.qaReport ?? currReport;
+        pushHandoffNote(
+          `Kalite skoru artmadığı için önceki en iyi plan (${bestSnapshot.score} puan, ${bestSnapshot.criticalCount} kritik) korundu.`
+        );
+        agentStatuses.qaInspector = 'done';
+        agentsSummary.qaInspector = `En iyi plan korundu (${bestSnapshot.score} puan)`;
         break;
       }
 
-      // Send plan fixes back to Designer (or Director if Designer disabled/delegated)
+      agentStatuses.qaInspector = qaRes.delegatedNote ? 'delegated' : 'done';
+      agentsSummary.qaInspector = currReport.passed
+        ? `Plan onaylandı (${round}. tur · ${currScore} puan)`
+        : `${currCritCount} kritik hata bulundu (${currScore} puan)`;
+
+      // Exit immediately when ZERO critical issues remain (minor notes never block!) or after max repair rounds
+      if (currReport.passed || currCritCount === 0 || round > MAX_QA_REPAIR_ROUNDS) {
+        break;
+      }
+
+      // Repeat-error circuit breaker: if the exact same critical issue repeats consecutively,
+      // stop asking LLMs and repair deterministically in-place.
+      const criticalIssues = currReport.issues.filter((it) => isIssueCriticalBlocking(it));
+      const currSignature = criticalIssues
+        .map((it) => `${it.category}:${it.sceneIndex ?? 'g'}:${it.message.slice(0, 42)}`)
+        .sort()
+        .join('|');
+
+      if (previousCriticalSignature && currSignature === previousCriticalSignature) {
+        const autoRepaired = applyDeterministicCriticalRepairs({
+          raw: bestSnapshot!.plan,
+          visualItems,
+          mediaNotes: options.mediaNotes,
+          speechClips,
+          virtualClips,
+          rulebook,
+          userPrompt: options.prompt,
+        });
+        parsedRaw = autoRepaired.draft;
+        repairPassUsed = true;
+        const postIssues = auditAssembledProjectPlan({
+          raw: parsedRaw,
+          visualItems,
+          mediaNotes: options.mediaNotes,
+          totalAudioSec: computeAudioEndFromPlan(parsedRaw),
+          subtitleEndSec: previewSubEndSec,
+          virtualClips,
+          contentCards,
+          speechClips,
+          subtitles: previewPlaced.subtitles,
+          format: options.format,
+          rulebook,
+          allowSilentGaps: true,
+          userPrompt: options.prompt,
+        });
+        const postScored = scoreDirectorPlan({ raw: parsedRaw, issues: postIssues });
+        const postPassed = postScored.criticalCount === 0;
+        const postReport: QAAuditReport = {
+          passed: postPassed,
+          statusLabel: postPassed ? 'Geçti' : 'Düzeltme Gerekli',
+          round,
+          criticalCount: postScored.criticalCount,
+          minorCount: postScored.minorCount,
+          qualityScore: postScored.qualityScore,
+          summary: postPassed
+            ? 'Tekrarlanan hata otomatik akıllı onarımla giderildi.'
+            : `${postScored.criticalCount} kritik madde otomatik onarım sonrası azaltıldı.`,
+          issues: postIssues,
+        };
+        bestSnapshot = {
+          plan: parsedRaw,
+          score: postScored.qualityScore,
+          criticalCount: postScored.criticalCount,
+          qaReport: postReport,
+          scoredOnce: true,
+        };
+        qaReport = postReport;
+        pushHandoffNote('Tekrarlanan kritik hata için otomatik akıllı onarım uygulandı.');
+        break;
+      }
+      previousCriticalSignature = currSignature;
+
+      // Check phase cap & early finish before dispatching repair
+      const remainingBeforeRepairMs = QA_PHASE_TIMEOUT_MS - (Date.now() - designerAndQaStartMs);
+      if (finishEarlyRequested) {
+        pushHandoffNote('Kullanıcı isteğiyle mevcut en iyi planla devam edildi.');
+        break;
+      }
+      if (remainingBeforeRepairMs <= 1500) {
+        pushHandoffNote('Tasarım ve denetim süre sınırına (3 dk) ulaşıldı; mevcut en iyi plan seçildi.');
+        break;
+      }
+
+      // Send ONLY critical issues to Designer (or Director fallback) for surgical scene patching
       throwIfAborted(options.signal);
       const fixWithDesigner = designerEnabled && agentStatuses.designer !== 'delegated';
       const fixerAgent: AgentId = fixWithDesigner ? 'designer' : 'director';
@@ -918,74 +1177,123 @@ export async function runAIDirectorPipeline(
         activeAgent: fixerAgent,
         qaRound: round,
         maxQaRounds: MAX_QA_REPAIR_ROUNDS,
+        criticalIssueCount: currCritCount,
+        minorIssueCount: currReport.minorCount ?? 0,
+        bestPlanScore: bestSnapshot?.score,
+        canFinishEarly: true,
         message: fixWithDesigner
-          ? `Tasarımcı planı düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`
-          : `Yönetmen planı düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`,
-        detail: `${qaReport.issues.length} denetim maddesi gideriliyor`,
-        percent: Math.min(79, qaPercent + 3),
+          ? `Tasarımcı hatalı sahneleri düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`
+          : `Yönetmen hatalı sahneleri düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`,
+        detail: `${currCritCount} kritik hata yerinde yamalanıyor — sağlıklı sahneler korunuyor`,
+        percent: Math.min(80, qaPercent + 4),
       });
 
       try {
-        if (fixWithDesigner) {
-          const revRes = await runDesignerAgent({
-            contentCards,
-            visualItems,
-            transcripts,
-            speechClips,
-            mediaNotes: options.mediaNotes,
-            userPrompt: options.prompt,
-            videoStyle: options.videoStyle,
-            format: options.format,
-            bgMusicName: bgMusicItem?.name,
-            rulebook,
-            previousPlan: parsedRaw,
-            qaFeedback: qaReport,
-            catalogTier: providerUsed === 'groq' ? 'ultra' : 'compact',
-            configs,
-            allowFallback: options.allowFallback,
-            legacyKeys,
-            signal: options.signal,
-          });
-          parsedRaw = revRes.plan;
-          designerPlanSummary = revRes.summaryText;
-          repairPassUsed = true;
-          agentStatuses.designer = 'done';
-        } else {
-          const repairPrompts = buildRepairPrompt({
-            draft: parsedRaw,
-            qaReport,
-            visualItems,
-            mediaNotes: options.mediaNotes,
-            virtualClips,
-            userPrompt: options.prompt,
-            totalAudioSec: plannedAudioEndSec,
-            subtitleEndSec: previewSubEndSec,
-            ultraCompact: providerUsed === 'groq',
-          });
-          const repairedRes = await invokeAgentLLM({
-            agentId: 'director',
-            configs,
-            allowFallback: options.allowFallback,
-            legacyKeys,
-            systemInstruction: repairPrompts.systemInstruction,
-            userPrompt: repairPrompts.userPrompt,
-            compactUserPrompt: repairPrompts.userPrompt,
-            temperature: 0.3,
-            signal: options.signal,
-          });
-          const candidateRaw = extractJsonObjectFromText(repairedRes.text);
-          if (Array.isArray(candidateRaw.scenes) && candidateRaw.scenes.length > 0) {
-            parsedRaw = candidateRaw;
-            repairPassUsed = true;
-          }
-          agentStatuses.director = 'done';
+        const repairStepRes = await runCancellableQAStep(
+          async (stepSignal) => {
+            if (fixWithDesigner) {
+              const revRes = await runDesignerAgent({
+                contentCards,
+                visualItems,
+                transcripts,
+                speechClips,
+                mediaNotes: options.mediaNotes,
+                userPrompt: options.prompt,
+                videoStyle: options.videoStyle,
+                format: options.format,
+                bgMusicName: bgMusicItem?.name,
+                rulebook,
+                previousPlan: parsedRaw!,
+                qaFeedback: currReport,
+                catalogTier: providerUsed === 'groq' ? 'ultra' : 'compact',
+                configs,
+                allowFallback: options.allowFallback,
+                legacyKeys,
+                session,
+                signal: stepSignal,
+              });
+              return { plan: revRes.plan, summaryText: revRes.summaryText };
+            } else {
+              const repairPrompts = buildRepairPrompt({
+                draft: parsedRaw!,
+                qaReport: currReport,
+                visualItems,
+                mediaNotes: options.mediaNotes,
+                virtualClips,
+                userPrompt: options.prompt,
+                totalAudioSec: plannedAudioEndSec,
+                subtitleEndSec: previewSubEndSec,
+                ultraCompact: providerUsed === 'groq',
+              });
+              const repairedRes = await invokeAgentLLM({
+                agentId: 'director',
+                configs,
+                allowFallback: options.allowFallback,
+                legacyKeys,
+                systemInstruction: repairPrompts.systemInstruction,
+                userPrompt: repairPrompts.userPrompt,
+                compactUserPrompt: repairPrompts.userPrompt,
+                temperature: 0.25,
+                session,
+                signal: stepSignal,
+              });
+              const patchCandidate = extractJsonObjectFromText(
+                repairedRes.text
+              ) as DirectorDesignerPatchRaw;
+              const { merged } = mergeDesignerScenePatches(parsedRaw!, patchCandidate);
+              return { plan: merged, summaryText: undefined };
+            }
+          },
+          remainingBeforeRepairMs
+        );
+
+        if (repairStepRes.status === 'early') {
+          if (options.signal?.aborted) throw new Error('İşlem iptal edildi.');
+          agentStatuses[fixerAgent] = 'done';
+          pushHandoffNote(
+            repairStepRes.reason === 'user'
+              ? 'Kullanıcı isteğiyle mevcut en iyi planla devam edildi.'
+              : 'Denetim süre sınırına (3 dk) ulaşıldı; mevcut en iyi plan seçildi.'
+          );
+          break;
         }
+
+        const nextCandidate = applyMinorInPlacePolishes(repairStepRes.value.plan, rulebook).draft;
+        if (Array.isArray(nextCandidate.scenes) && nextCandidate.scenes.length > 0) {
+          parsedRaw = nextCandidate;
+          if (repairStepRes.value.summaryText) {
+            designerPlanSummary = repairStepRes.value.summaryText;
+          }
+          repairPassUsed = true;
+        }
+        agentStatuses[fixerAgent] = 'done';
       } catch {
         if (options.signal?.aborted) {
           throw new Error('İşlem iptal edildi.');
         }
         agentStatuses[fixerAgent] = 'done';
         break;
+      }
+    }
+
+    // Always restore best-scoring plan & apply final deterministic critical safety net if needed
+    if (bestSnapshot) {
+      parsedRaw = bestSnapshot.plan;
+      qaReport = bestSnapshot.qaReport ?? qaReport;
+      if (bestSnapshot.criticalCount > 0 && parsedRaw) {
+        const safetyFixed = applyDeterministicCriticalRepairs({
+          raw: parsedRaw,
+          visualItems,
+          mediaNotes: options.mediaNotes,
+          speechClips,
+          virtualClips,
+          rulebook,
+          userPrompt: options.prompt,
+        });
+        parsedRaw = safetyFixed.draft;
+        if (safetyFixed.fixesApplied.length > 0) {
+          repairPassUsed = true;
+        }
       }
     }
   } else {
@@ -1016,6 +1324,7 @@ export async function runAIDirectorPipeline(
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        session,
         signal: options.signal,
       });
       // Faithfully lock Designer's approved scene order, durations, transitions, templates, media slots, and audio placements

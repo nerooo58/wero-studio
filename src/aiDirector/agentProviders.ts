@@ -20,6 +20,137 @@ export const GROQ_MODELS_ENDPOINT = 'https://api.groq.com/openai/v1/models';
 /** Maximum per-video analysis window supported by Kesit Çıkarıcı (1 hour). */
 export const MAX_VIDEO_ANALYSIS_SEC = 3600;
 
+/** Hard timeout for any single LLM API request so hung sockets never lock the pipeline. */
+export const DEFAULT_LLM_REQUEST_TIMEOUT_MS = 40_000;
+
+/**
+ * Per-run credential health cache: once an API key hits quota/429 or 401/403,
+ * it is marked disabled for the rest of this pipeline run so subsequent agents
+ * and QA rounds skip it immediately instead of wasting time retrying dead keys.
+ */
+export interface AgentSessionContext {
+  exhaustedKeys: Map<string, string>;
+}
+
+export function createAgentSessionContext(): AgentSessionContext {
+  return {
+    exhaustedKeys: new Map<string, string>(),
+  };
+}
+
+export function getCredentialKeyId(provider: DirectorProvider, apiKey: string): string {
+  return `${provider}:${apiKey.trim()}`;
+}
+
+export function isKeyExhaustedInSession(
+  session: AgentSessionContext | undefined,
+  provider: DirectorProvider,
+  apiKey: string
+): boolean {
+  if (!session) return false;
+  return session.exhaustedKeys.has(getCredentialKeyId(provider, apiKey));
+}
+
+export function isFatalCredentialError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('rate_limit') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('sınır') ||
+    msg.includes('kota') ||
+    msg.includes('401') ||
+    msg.includes('403') ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('invalid api key') ||
+    msg.includes('yetkisiz') ||
+    msg.includes('geçersiz')
+  );
+}
+
+export function markKeyExhaustedIfFatal(
+  session: AgentSessionContext | undefined,
+  provider: DirectorProvider,
+  apiKey: string,
+  err: unknown
+): boolean {
+  if (!session || !isFatalCredentialError(err)) return false;
+  const reason = err instanceof Error ? err.message : String(err || 'Kota/yetki hatası');
+  session.exhaustedKeys.set(getCredentialKeyId(provider, apiKey), reason);
+  return true;
+}
+
+function createLinkedTimeoutController(
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number
+): {
+  signal: AbortSignal;
+  didTimeout: () => boolean;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(3000, timeoutMs));
+
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
+async function raceWithAbortAndTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutLabel: string,
+  parentSignal?: AbortSignal,
+  onTimeout?: () => void
+): Promise<T> {
+  if (parentSignal?.aborted) {
+    throw new Error('İşlem iptal edildi.');
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | null = null;
+
+  const guardPromise = new Promise<never>((_, reject) => {
+    timer = globalThis.setTimeout(() => {
+      onTimeout?.();
+      reject(new Error(`${timeoutLabel} zaman aşımına uğradı (${Math.round(timeoutMs / 1000)} sn).`));
+    }, Math.max(3000, timeoutMs));
+
+    if (parentSignal) {
+      onAbort = () => reject(new Error('İşlem iptal edildi.'));
+      parentSignal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+
+  try {
+    return await Promise.race([promise, guardPromise]);
+  } finally {
+    if (timer !== null) globalThis.clearTimeout(timer);
+    if (parentSignal && onAbort) {
+      parentSignal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 const GROQ_PREFERRED_MODELS = [
   'meta-llama/llama-4-scout-17b-16e-instruct',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
@@ -132,19 +263,23 @@ export async function discoverGroqDirectorModels(
   apiKey: string,
   signal?: AbortSignal
 ): Promise<string[]> {
+  const linked = createLinkedTimeoutController(signal, 10_000);
   try {
     const res = await fetch(GROQ_MODELS_ENDPOINT, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${apiKey.trim()}`,
       },
-      signal,
+      signal: linked.signal,
     });
     if (!res.ok) {
       if (res.status === 401 || res.status === 403) {
         throw new Error(
           'Groq API anahtarı geçersiz veya yetkisiz. Lütfen AI Ayarları bölümünden kontrol edin.'
         );
+      }
+      if (res.status === 429) {
+        throw new Error('Groq ücretsiz istek/kota sınırı doldu (429).');
       }
       return [...GROQ_FALLBACK_MODELS];
     }
@@ -178,11 +313,13 @@ export async function discoverGroqDirectorModels(
     }
     if (
       err instanceof Error &&
-      err.message.includes('Groq API anahtarı geçersiz')
+      (err.message.includes('Groq API anahtarı geçersiz') || err.message.includes('429'))
     ) {
       throw err;
     }
     return [...GROQ_FALLBACK_MODELS];
+  } finally {
+    linked.cleanup();
   }
 }
 
@@ -192,10 +329,25 @@ export async function callGeminiMultimodal(params: {
   userPrompt: string;
   frames?: MultimodalFrame[];
   frameIntro?: string;
+  timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ text: string; modelUsed: string }> {
   const cleanKey = params.apiKey.trim();
-  const models = await discoverGeminiGenerateModels(cleanKey, params.signal);
+  const requestTimeoutMs = params.timeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS;
+  let models: string[];
+  try {
+    models = await raceWithAbortAndTimeout(
+      discoverGeminiGenerateModels(cleanKey, params.signal),
+      12_000,
+      'Gemini model taraması',
+      params.signal
+    );
+  } catch (err) {
+    if (params.signal?.aborted) throw new Error('İşlem iptal edildi.');
+    if (isFatalCredentialError(err)) throw err;
+    models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  }
+
   const ai = new GoogleGenAI({ apiKey: cleanKey });
   let lastError: unknown = null;
 
@@ -215,22 +367,31 @@ export async function callGeminiMultimodal(params: {
       ]
     : params.userPrompt;
 
-  for (const model of models.slice(0, 6)) {
+  // Try at most 2 top models for this key; immediately abort model loop on quota/429/401/403/timeout
+  for (const model of models.slice(0, 2)) {
     throwIfAborted(params.signal);
     const contentModes = hasFrames ? [multimodalContents, params.userPrompt] : [params.userPrompt];
 
     for (const contents of contentModes) {
       let modelFatal = false;
       for (const useJsonMime of [true, false]) {
+        const linked = createLinkedTimeoutController(params.signal, requestTimeoutMs);
         try {
-          const response = await ai.models.generateContent({
-            model,
-            contents,
-            config: {
-              systemInstruction: params.systemInstruction,
-              ...(useJsonMime ? { responseMimeType: 'application/json' } : {}),
-            },
-          });
+          const response = await raceWithAbortAndTimeout(
+            ai.models.generateContent({
+              model,
+              contents,
+              config: {
+                systemInstruction: params.systemInstruction,
+                abortSignal: linked.signal,
+                ...(useJsonMime ? { responseMimeType: 'application/json' } : {}),
+              },
+            }),
+            requestTimeoutMs,
+            'Gemini AI',
+            params.signal,
+            () => linked.cleanup()
+          );
           const text = (response.text || '').trim();
           if (!text) {
             throw new Error('Gemini boş yanıt döndürdü.');
@@ -242,7 +403,11 @@ export async function callGeminiMultimodal(params: {
           }
           lastError = err;
           const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-          if (msg.includes('api_key_invalid') || msg.includes('401') || msg.includes('403')) {
+          if (
+            isFatalCredentialError(err) ||
+            linked.didTimeout() ||
+            msg.includes('zaman aşım')
+          ) {
             throw err;
           }
           const isMimeRejection =
@@ -263,6 +428,8 @@ export async function callGeminiMultimodal(params: {
             }
             break;
           }
+        } finally {
+          linked.cleanup();
         }
       }
       if (modelFatal) break;
@@ -343,12 +510,15 @@ export async function callGroqText(params: {
   userPrompt: string;
   ultraCompactUserPrompt?: string;
   temperature?: number;
+  timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ text: string; modelUsed: string }> {
+  const requestTimeoutMs = params.timeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS;
   const models = await discoverGroqDirectorModels(params.apiKey, params.signal);
   let lastError: unknown = null;
 
-  for (const model of models.slice(0, 6)) {
+  // Try at most 3 distinct Groq models per key; break immediately on quota/auth/timeout
+  for (const model of models.slice(0, 3)) {
     throwIfAborted(params.signal);
     const promptVariants = params.ultraCompactUserPrompt
       ? [params.userPrompt, params.ultraCompactUserPrompt]
@@ -357,7 +527,8 @@ export async function callGroqText(params: {
     let activePromptIdx = 0;
     let useJsonFormat = true;
 
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const linked = createLinkedTimeoutController(params.signal, requestTimeoutMs);
       try {
         const promptToUse = promptVariants[activePromptIdx] ?? params.userPrompt;
         const res = await sendGroqChatCompletion({
@@ -367,7 +538,7 @@ export async function callGroqText(params: {
           userPrompt: promptToUse,
           useJsonFormat,
           temperature: params.temperature,
-          signal: params.signal,
+          signal: linked.signal,
         });
 
         if ('text' in res) {
@@ -381,12 +552,15 @@ export async function callGroqText(params: {
         lastError = err;
 
         const lower = res.errText.toLowerCase();
-        if (
-          isGroqSizeOrTpmError(res.status, res.errText) &&
-          activePromptIdx + 1 < promptVariants.length
-        ) {
+        const isSizeError = isGroqSizeOrTpmError(res.status, res.errText);
+        if (isSizeError && activePromptIdx + 1 < promptVariants.length) {
           activePromptIdx += 1;
           continue;
+        }
+
+        // True rate-limit / daily quota exhaustion -> fail key immediately so pool advances
+        if (res.status === 429 || lower.includes('rate_limit') || lower.includes('quota')) {
+          throw err;
         }
 
         if (
@@ -405,12 +579,16 @@ export async function callGroqText(params: {
         if (params.signal?.aborted) {
           throw new Error('İşlem iptal edildi.');
         }
+        if (linked.didTimeout()) {
+          throw new Error(`Groq AI zaman aşımına uğradı (${Math.round(requestTimeoutMs / 1000)} sn).`);
+        }
         lastError = err;
-        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (msg.includes('401') || msg.includes('403') || msg.includes('geçersiz')) {
+        if (isFatalCredentialError(err)) {
           throw err;
         }
         break;
+      } finally {
+        linked.cleanup();
       }
     }
   }
@@ -428,7 +606,7 @@ export interface AgentLLMResult {
 /**
  * Invokes an agent using its full deduplicated credential borrowing pool:
  * own key -> all other agents' keys on the same provider -> alternate provider keys.
- * Never aborts early on quota/rate/auth failure when another working key exists.
+ * Skips keys already marked exhausted/invalid in `session` and tries each key at most once.
  */
 export async function invokeAgentLLM(params: {
   agentId: AgentId;
@@ -441,18 +619,30 @@ export async function invokeAgentLLM(params: {
   frames?: MultimodalFrame[];
   frameIntro?: string;
   temperature?: number;
+  timeoutMs?: number;
+  session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<AgentLLMResult> {
-  const attempts = buildAgentCredentialPool(
+  const rawPool = buildAgentCredentialPool(
     params.agentId,
     params.configs,
     params.allowFallback,
     params.legacyKeys
   );
 
-  if (attempts.length === 0) {
+  if (rawPool.length === 0) {
     throw new Error(
       `${getAgentLabel(params.agentId)} için geçerli bir API anahtarı bulunamadı. Lütfen AI Ayarları bölümünden anahtar girin.`
+    );
+  }
+
+  const attempts = rawPool.filter(
+    (c) => !isKeyExhaustedInSession(params.session, c.provider, c.apiKey)
+  );
+
+  if (attempts.length === 0) {
+    throw new Error(
+      `${getAgentLabel(params.agentId)} — Tüm tanımlı API anahtarlarının kotası bu oturumda tükendi veya geçersiz.`
     );
   }
 
@@ -474,6 +664,7 @@ export async function invokeAgentLLM(params: {
           userPrompt: params.userPrompt,
           frames: params.frames,
           frameIntro: params.frameIntro,
+          timeoutMs: params.timeoutMs,
           signal: params.signal,
         });
         return {
@@ -489,6 +680,7 @@ export async function invokeAgentLLM(params: {
           userPrompt: params.compactUserPrompt || params.userPrompt,
           ultraCompactUserPrompt: params.compactUserPrompt,
           temperature: params.temperature,
+          timeoutMs: params.timeoutMs,
           signal: params.signal,
         });
         return {
@@ -502,6 +694,7 @@ export async function invokeAgentLLM(params: {
       if (params.signal?.aborted) {
         throw new Error('İşlem iptal edildi.');
       }
+      markKeyExhaustedIfFatal(params.session, cred.provider, cred.apiKey, err);
       lastError = formatProviderError(cred.provider, err, params.agentId);
     }
   }
@@ -904,11 +1097,12 @@ export async function extractSafeVideoSpeechSummary(params: {
   item: MediaItem;
   durationSec: number;
   groqApiKeys?: string[];
+  session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<{ speechSummary: string; hasSpeech: boolean; skippedForMemory: boolean }> {
   const keys = Array.from(
     new Set((params.groqApiKeys ?? []).map((k) => k.trim()).filter(Boolean))
-  );
+  ).filter((k) => !isKeyExhaustedInSession(params.session, 'groq', k));
   if (keys.length === 0) {
     return { speechSummary: '', hasSpeech: false, skippedForMemory: false };
   }
@@ -939,6 +1133,7 @@ export async function extractSafeVideoSpeechSummary(params: {
         durationSec: Math.min(params.durationSec, 480),
         timelineOffsetSec: 0,
         maxWordsPerSegment: 7,
+        signal: params.signal,
       });
 
       if (segments.length === 0) {
@@ -956,16 +1151,13 @@ export async function extractSafeVideoSpeechSummary(params: {
       };
     } catch (err) {
       if (params.signal?.aborted) throw err;
+      markKeyExhaustedIfFatal(params.session, 'groq', groqKey, err);
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      // Retry next distinct Groq key if quota/rate/auth error; otherwise stop cleanly
+      // Retry next distinct Groq key if quota/rate/auth/timeout error; otherwise stop cleanly
       if (
-        msg.includes('429') ||
-        msg.includes('sınır') ||
-        msg.includes('kota') ||
-        msg.includes('401') ||
-        msg.includes('403') ||
-        msg.includes('geçersiz') ||
-        msg.includes('bağlanılamadı')
+        isFatalCredentialError(err) ||
+        msg.includes('bağlanılamadı') ||
+        msg.includes('zaman aşım')
       ) {
         continue;
       }

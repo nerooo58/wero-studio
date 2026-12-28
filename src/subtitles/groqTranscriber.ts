@@ -403,8 +403,11 @@ export interface TranscribeWithGroqParams {
   clipId?: string;
   maxWordsPerSegment?: number;
   maxCharsPerSegment?: number;
+  signal?: AbortSignal;
   onProgress?: (info: { chunkIndex: number; totalChunks: number }) => void;
 }
+
+const GROQ_WHISPER_TIMEOUT_MS = 45_000;
 
 async function sendGroqChunkRequest(options: {
   apiKey: string;
@@ -412,11 +415,16 @@ async function sendGroqChunkRequest(options: {
   fileName: string;
   language?: 'tr' | 'auto';
   prompt?: string;
+  signal?: AbortSignal;
 }): Promise<GroqVerboseResponse> {
   const models = ['whisper-large-v3-turbo', 'whisper-large-v3'];
   let lastError: Error | null = null;
 
   for (const model of models) {
+    if (options.signal?.aborted) {
+      throw new Error('İşlem iptal edildi.');
+    }
+
     const formData = new FormData();
     formData.append('file', options.blob, options.fileName);
     formData.append('model', model);
@@ -431,6 +439,15 @@ async function sendGroqChunkRequest(options: {
       formData.append('prompt', options.prompt.trim().slice(0, 480));
     }
 
+    const controller = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => controller.abort();
+    options.signal?.addEventListener('abort', onParentAbort, { once: true });
+    const timer = globalThis.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, GROQ_WHISPER_TIMEOUT_MS);
+
     let response: Response;
     try {
       response = await fetch(GROQ_TRANSCRIPTION_ENDPOINT, {
@@ -439,9 +456,21 @@ async function sendGroqChunkRequest(options: {
           Authorization: `Bearer ${options.apiKey}`,
         },
         body: formData,
+        signal: controller.signal,
       });
     } catch {
+      globalThis.clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onParentAbort);
+      if (options.signal?.aborted) {
+        throw new Error('İşlem iptal edildi.');
+      }
+      if (timedOut) {
+        throw new Error('Groq Whisper isteği zaman aşımına uğradı (timeout).');
+      }
       throw new Error('Groq sunucusuna bağlanılamadı. İnternet bağlantınızı kontrol edin.');
+    } finally {
+      globalThis.clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onParentAbort);
     }
 
     if (response.ok) {
@@ -523,6 +552,7 @@ export async function transcribeWithGroqWhisper(
       fileName: params.fileName || 'audio.mp3',
       language: params.language,
       prompt: basePrompt,
+      signal: params.signal,
     });
     const segments = buildSegmentsFromGroqResponse(payload, offsetSec, {
       clipId: params.clipId,
@@ -550,6 +580,9 @@ export async function transcribeWithGroqWhisper(
   let rollingTailContext = '';
 
   for (const chunk of chunks) {
+    if (params.signal?.aborted) {
+      throw new Error('İşlem iptal edildi.');
+    }
     params.onProgress?.({ chunkIndex: chunk.chunkIndex + 1, totalChunks: chunks.length });
     const chunkSourceStart = sliceStart + chunk.startOffsetSec;
     const wavSlice = sliceAudioBufferToWavWithMeta(
@@ -569,6 +602,7 @@ export async function transcribeWithGroqWhisper(
       fileName: chunks.length > 1 ? `clip-part-${chunk.chunkIndex + 1}.wav` : 'clip.wav',
       language: params.language,
       prompt: chunkPrompt,
+      signal: params.signal,
     });
 
     // Lock chunk offset strictly to the sample-exact WAV slice start so rounding never accumulates

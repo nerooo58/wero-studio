@@ -35,6 +35,7 @@ import {
 import { getTemplateMultiFieldSchema } from './catalogSummary';
 import {
   AudioTranscriptEntry,
+  DirectorDesignerPatchRaw,
   DirectorMediaNote,
   DirectorPlanRaw,
   DirectorPlanResult,
@@ -1798,20 +1799,51 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     const sceneIndex = sceneMatch ? Number.parseInt(sceneMatch[1], 10) - 1 : undefined;
     let category: QAAuditIssue['category'] = 'copy_quality';
     let severity: QAAuditIssue['severity'] = 'medium';
-    if (lower.includes('boş') || lower.includes('extrafields') || lower.includes('cards') || lower.includes('items')) {
+    let isCritical = false;
+
+    if (
+      lower.includes('sahne dizisi boş') ||
+      lower.includes('extrafields') ||
+      lower.includes('cards') ||
+      lower.includes('items') ||
+      lower.includes('boş kalmış') ||
+      lower.includes('geçerli bir nesne değil')
+    ) {
       category = 'empty_field';
       severity = 'high';
-    } else if (lower.includes('media') || lower.includes('yuva') || lower.includes('yerleştirilmemiş')) {
+      isCritical = true;
+    } else if (
+      lower.includes('yerleştirilmemiş') ||
+      lower.includes('medya sahnesi seçilmiş') ||
+      lower.includes('yuva istiyor')
+    ) {
       category = 'media_mismatch';
       severity = 'high';
-    } else if (lower.includes('süre') || lower.includes('dengele')) {
+      isCritical = true;
+    } else if (lower.includes('konuşmaların kesilmemesi') || lower.includes('kısa kalmış')) {
       category = 'duration_sync';
       severity = 'high';
+      isCritical = true;
+    } else if (lower.includes('neredeyse aynı süre') || lower.includes('süre')) {
+      category = 'duration_sync';
+      severity = 'low';
+      isCritical = false;
     } else if (lower.includes('geçiş')) {
       category = 'transition';
       severity = 'low';
+      isCritical = false;
+    } else if (lower.includes('kalıp/örnek') || lower.includes('ham dosya')) {
+      category = 'copy_quality';
+      severity = 'medium';
+      isCritical = false;
     }
-    issues.push({ category, severity, sceneIndex, message: msg });
+    issues.push({
+      category,
+      severity,
+      isCritical,
+      sceneIndex,
+      message: msg,
+    });
   }
 
   const rawScenes = Array.isArray(params.raw?.scenes) ? params.raw.scenes : [];
@@ -2022,7 +2054,9 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     if (hasGameplayVideo && !hasGap && resolved[0]?.start <= 0.1 && totalPlannedDur <= resolved[resolved.length - 1].end + 0.8) {
       issues.push({
         category: 'duration_sync',
-        severity: 'medium',
+        severity: 'high',
+        isCritical: true,
+        timeRangeLabel: fmtShortRange(0, resolved[resolved.length - 1].end),
         message: 'Tüm konuşma sesleri 0:00’dan itibaren hiç boşluk bırakmadan uç uca yapıştırılmış.',
         fixInstruction: 'Açılış kancası ve konuşmalar arasına 0.6–2.0 sn nefes boşluğu veya konuşmasız oynanış anı ekle.',
       });
@@ -2044,6 +2078,7 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
       issues.push({
         category: 'subtitle_sync',
         severity: 'high',
+        isCritical: true,
         timeRangeLabel: fmtShortRange(totalPlannedDur, maxPlacedEnd),
         message: `Yerleştirilen konuşma sesi ${maxPlacedEnd.toFixed(1)} sn’de bitiyor ancak toplam sahne süresi ${totalPlannedDur.toFixed(1)} sn.`,
         fixInstruction: `Sahnelerin toplam süresini en az ${maxPlacedEnd.toFixed(1)} sn seviyesine çıkar.`,
@@ -2051,7 +2086,7 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     }
   }
 
-  // Check unreadable oversized subtitle lines
+  // Check unreadable oversized subtitle lines (minor advisory only — handled automatically by subtitle style)
   if (params.subtitles && params.subtitles.length > 0) {
     const maxChars = params.format === '9:16' ? 36 : 56;
     const maxWords = params.format === '9:16' ? 6 : 9;
@@ -2068,6 +2103,7 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
       issues.push({
         category: 'subtitle_sync',
         severity: 'low',
+        isCritical: false,
         timeRangeLabel: firstOversizedLabel,
         message: `${oversizedCount} altyazı satırı ${params.format === '9:16' ? 'mobil 9:16' : 'YouTube 16:9'} ekran için biraz uzun görünüyor.`,
         fixInstruction: 'recommendedSubtitleWordsPerLine değerini 3-4 olarak tut.',
@@ -2080,12 +2116,471 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     issues.push({
       category: 'subtitle_sync',
       severity: 'high',
+      isCritical: true,
       timeRangeLabel: fmtShortRange(totalPlannedDur, params.subtitleEndSec),
       message: `Altyazılar ${params.subtitleEndSec.toFixed(1)} sn sürüyor ancak toplam sahne süresi ${totalPlannedDur.toFixed(1)} sn.`,
       fixInstruction: `Altyazıların kesilmemesi için sahne sürelerini toplam ~${params.subtitleEndSec.toFixed(1)} sn yap.`,
     });
   }
 
-  return issues.slice(0, 14);
+  // Normalize isCritical across all deterministic issues
+  const normalized = issues.map((issue) => ({
+    ...issue,
+    isCritical:
+      typeof issue.isCritical === 'boolean'
+        ? issue.isCritical
+        : issue.severity === 'high',
+  }));
+
+  // Put critical issues first so repairers focus on real blocking bugs
+  normalized.sort((a, b) => Number(Boolean(b.isCritical)) - Number(Boolean(a.isCritical)));
+  return normalized.slice(0, 14);
 }
+
+/**
+ * Classifies whether any QA issue (deterministic or AI-reported) is truly critical/blocking
+ * vs a minor/subjective polish remark that must NOT trigger a full plan rewrite.
+ */
+export function isIssueCriticalBlocking(issue: QAAuditIssue): boolean {
+  if (typeof issue.isCritical === 'boolean') return issue.isCritical;
+  if (issue.severity === 'high') return true;
+  if (issue.category === 'transition' || issue.category === 'copy_quality') {
+    return false;
+  }
+  const lower = `${issue.message} ${issue.fixInstruction || ''}`.toLocaleLowerCase('tr-TR');
+  return (
+    lower.includes('0:00') ||
+    lower.includes('uyuşm') ||
+    lower.includes('boş') ||
+    lower.includes('siyah') ||
+    lower.includes('yasak') ||
+    lower.includes('zorunlu') ||
+    lower.includes('altyazı kay')
+  );
+}
+
+/**
+ * Scores a draft plan on a 0-100 scale based on critical/minor issue counts and structural completeness.
+ * Used to always preserve the highest-quality plan seen so far across QA rounds.
+ */
+export function scoreDirectorPlan(params: {
+  raw: DirectorPlanRaw | null | undefined;
+  issues: QAAuditIssue[];
+}): { qualityScore: number; criticalCount: number; minorCount: number } {
+  const scenes = Array.isArray(params.raw?.scenes) ? params.raw!.scenes! : [];
+  if (scenes.length === 0) {
+    return { qualityScore: 0, criticalCount: Math.max(1, params.issues.length), minorCount: 0 };
+  }
+
+  let criticalCount = 0;
+  let minorCount = 0;
+  for (const it of params.issues) {
+    if (isIssueCriticalBlocking(it)) {
+      criticalCount += 1;
+    } else {
+      minorCount += 1;
+    }
+  }
+
+  let score = 100 - criticalCount * 22 - minorCount * 4;
+  if (scenes.length < 3) score -= 8;
+  return {
+    qualityScore: Math.max(0, Math.min(100, score)),
+    criticalCount,
+    minorCount,
+  };
+}
+
+/**
+ * Fixes trivial/minor deterministic glitches directly in-place (consecutive duplicate templates,
+ * >70% monotonous transitions, forbidden words) without wasting an LLM repair round.
+ */
+export function applyMinorInPlacePolishes(
+  raw: DirectorPlanRaw,
+  rulebook?: PromptRulebook
+): { draft: DirectorPlanRaw; polishedCount: number } {
+  let polishedCount = 0;
+  const swept = enforceRulebookOnDraft(raw, rulebook);
+  let nextDraft = swept.draft;
+  polishedCount += swept.strippedCount;
+
+  const origScenes = Array.isArray(nextDraft.scenes) ? nextDraft.scenes : [];
+  if (origScenes.length <= 1) {
+    return { draft: nextDraft, polishedCount };
+  }
+
+  const nextScenes = origScenes.map((s) => ({ ...s }));
+
+  // Break consecutive identical (type, templateId) pairs for safe classic/same-slot templates
+  for (let i = 1; i < nextScenes.length; i++) {
+    const prev = nextScenes[i - 1];
+    const curr = nextScenes[i];
+    if (prev.type === curr.type && Number(prev.templateId) === Number(curr.templateId)) {
+      const currId = Number(curr.templateId) || 1;
+      // Do not swap multi-field 21-40 templates that hold explicit extraFields schema data
+      if (currId > 20 && curr.extraFields && Object.keys(curr.extraFields).length > 0) {
+        continue;
+      }
+      const type = (VALID_SCENE_TYPES.includes(curr.type as SceneType) ? curr.type : 'title') as SceneType;
+      const desiredSlots = type === 'media' ? getMediaSlotCount(currId) : 0;
+      const alt = TEMPLATE_CATALOG[type].find((m) => {
+        if (m.id === currId || m.id > 20) return false;
+        if (type === 'media') return getMediaSlotCount(m.id) === desiredSlots;
+        return true;
+      });
+      if (alt) {
+        curr.templateId = alt.id;
+        polishedCount += 1;
+      }
+    }
+  }
+
+  // Break >70% monotonous transition repetition automatically
+  if (nextScenes.length >= 4) {
+    const counts = new Map<string, number>();
+    nextScenes.forEach((s) => {
+      const tr = typeof s.transition === 'string' ? s.transition.trim() : '';
+      if (tr) counts.set(tr, (counts.get(tr) ?? 0) + 1);
+    });
+    const dominant = Array.from(counts.entries()).find(([, c]) => c / nextScenes.length > 0.7)?.[0];
+    if (dominant) {
+      const cycle: TransitionType[] = ['fade', 'slideLeft', 'zoomIn', 'irisCircle', 'diagonalWipe', 'lightLeak']
+        .filter((t) => t !== dominant) as TransitionType[];
+      for (let i = 1; i < nextScenes.length; i += 2) {
+        if (nextScenes[i].transition === dominant && cycle.length > 0) {
+          nextScenes[i].transition = cycle[i % cycle.length];
+          polishedCount += 1;
+        }
+      }
+    }
+  }
+
+  if (polishedCount > 0) {
+    nextDraft = { ...nextDraft, scenes: nextScenes };
+  }
+  return { draft: nextDraft, polishedCount };
+}
+
+/**
+ * Merges Designer's surgical `scenePatches` onto `basePlan` without mutating healthy approved scenes.
+ * Falls back cleanly if the model returned a full `scenes` array instead.
+ */
+export function mergeDesignerScenePatches(
+  basePlan: DirectorPlanRaw,
+  patchPayload: DirectorDesignerPatchRaw
+): { merged: DirectorPlanRaw; patchedSceneCount: number } {
+  const baseScenes = Array.isArray(basePlan.scenes) ? basePlan.scenes.map((s) => ({ ...s })) : [];
+  let patchedSceneCount = 0;
+
+  if (Array.isArray(patchPayload.scenePatches) && patchPayload.scenePatches.length > 0) {
+    for (const patch of patchPayload.scenePatches) {
+      if (!patch || typeof patch !== 'object') continue;
+      const idx =
+        typeof patch.sceneIndex === 'number' && Number.isFinite(patch.sceneIndex)
+          ? Math.round(patch.sceneIndex)
+          : -1;
+      if (idx < 0 || idx >= baseScenes.length) continue;
+
+      const { sceneIndex: _ignore, ...sceneFields } = patch;
+      baseScenes[idx] = {
+        ...baseScenes[idx],
+        ...sceneFields,
+      };
+      patchedSceneCount += 1;
+    }
+
+    return {
+      merged: {
+        ...basePlan,
+        ...(typeof patchPayload.summary === 'string' && patchPayload.summary.trim()
+          ? { summary: patchPayload.summary.trim() }
+          : {}),
+        ...(typeof patchPayload.targetTotalDurationSec === 'number' &&
+        Number.isFinite(patchPayload.targetTotalDurationSec)
+          ? { targetTotalDurationSec: patchPayload.targetTotalDurationSec }
+          : {}),
+        ...(Array.isArray(patchPayload.audioPlacements) && patchPayload.audioPlacements.length > 0
+          ? { audioPlacements: patchPayload.audioPlacements }
+          : {}),
+        scenes: baseScenes,
+      },
+      patchedSceneCount,
+    };
+  }
+
+  if (Array.isArray(patchPayload.scenes) && patchPayload.scenes.length > 0) {
+    return {
+      merged: {
+        ...basePlan,
+        ...patchPayload,
+        scenes: patchPayload.scenes,
+      },
+      patchedSceneCount: patchPayload.scenes.length,
+    };
+  }
+
+  return { merged: basePlan, patchedSceneCount: 0 };
+}
+
+/**
+ * Deterministic critical-error circuit breaker: fixes repeating or remaining critical defects
+ * (0:00 back-to-back audio stacking, overlapping audio, negative/overflow video offsets,
+ * missing media slots, empty titles/cards/lists, forbidden/required prompt rules, short timeline)
+ * cleanly without spinning another LLM loop.
+ */
+export function applyDeterministicCriticalRepairs(params: {
+  raw: DirectorPlanRaw;
+  visualItems: MediaItem[];
+  mediaNotes: Record<string, DirectorMediaNote>;
+  speechClips: SpeechClip[];
+  virtualClips: VirtualVideoClip[];
+  rulebook?: PromptRulebook;
+  userPrompt?: string;
+}): { draft: DirectorPlanRaw; fixesApplied: string[] } {
+  const fixesApplied: string[] = [];
+  const polished = applyMinorInPlacePolishes(params.raw, params.rulebook);
+  let nextDraft = {
+    ...polished.draft,
+    scenes: Array.isArray(polished.draft.scenes)
+      ? polished.draft.scenes.map((s) => ({ ...s }))
+      : [],
+  };
+  if (polished.polishedCount > 0) {
+    fixesApplied.push(`${polished.polishedCount} küçük akış/tekrar pürüzü yerinde düzeltildi.`);
+  }
+
+  if (nextDraft.scenes.length === 0) {
+    const fallbackScenes: DirectorPlanSceneRaw[] = [
+      {
+        type: 'title',
+        templateId: 1,
+        title: 'Öne Çıkan Anlar',
+        subtitle: params.userPrompt?.trim().slice(0, 90) || 'Hızlı kurgu özeti',
+        duration: 3.5,
+        transition: 'fade',
+      },
+    ];
+    if (params.visualItems.length > 0 && !params.rulebook?.skipAllVisuals) {
+      const firstVis = params.visualItems[0];
+      fallbackScenes.push({
+        type: 'media',
+        templateId: 1,
+        duration: 6,
+        transition: 'slideLeft',
+        mediaSlots: [{ mediaId: firstVis.id, fileName: firstVis.name, startOffset: 0, muteVideo: params.speechClips.length > 0 }],
+      });
+    }
+    nextDraft.scenes = fallbackScenes;
+    fixesApplied.push('Boş sahne dizisi temel sahnelerle onarıldı.');
+  }
+
+  const matchVisual = buildVisualMediaMatcher(params.visualItems, params.mediaNotes);
+  const usedVisualIds = new Set<string>();
+
+  // 1. Repair invalid media/title scenes, video offsets, empty slots, and empty titles
+  nextDraft.scenes = nextDraft.scenes.map((sc, idx) => {
+    const next = { ...sc };
+    if (!VALID_SCENE_TYPES.includes(next.type as SceneType)) {
+      next.type = 'title';
+      fixesApplied.push(`Sahne ${idx + 1} geçersiz türü düzeltildi.`);
+    }
+
+    if ((params.rulebook?.skipAllVisuals || params.visualItems.length === 0) && next.type === 'media') {
+      next.type = 'title';
+      delete next.mediaSlots;
+      fixesApplied.push(`Sahne ${idx + 1} görsel kullanılmadığı için başlık sahnesine çevrildi.`);
+    }
+
+    if (next.type === 'media' && params.visualItems.length > 0) {
+      const tplId =
+        typeof next.templateId === 'number' && Number.isFinite(next.templateId)
+          ? Math.round(next.templateId)
+          : 1;
+      const reqSlots = Math.min(params.visualItems.length, Math.max(1, getMediaSlotCount(tplId)));
+      if (getMediaSlotCount(tplId) > params.visualItems.length) {
+        next.templateId = getClassicMediaTemplateForSlots(params.visualItems.length);
+      }
+      const existingSlots = Array.isArray(next.mediaSlots) ? [...next.mediaSlots] : [];
+      const fixedSlots = [];
+      for (let si = 0; si < reqSlots; si++) {
+        const rawSlot = existingSlots[si];
+        let matched = rawSlot ? matchVisual(rawSlot.mediaId, rawSlot.fileName) : undefined;
+        if (!matched) {
+          matched =
+            params.visualItems.find((v) => !usedVisualIds.has(v.id)) ||
+            params.visualItems[(idx + si) % params.visualItems.length];
+          fixesApplied.push(`Sahne ${idx + 1} boş medya yuvası (${matched.name}) ile dolduruldu.`);
+        }
+        usedVisualIds.add(matched.id);
+
+        let startOffset =
+          typeof rawSlot?.startOffset === 'number' && Number.isFinite(rawSlot.startOffset)
+            ? rawSlot.startOffset
+            : 0;
+        if (matched.kind === 'video') {
+          const maxStart = Math.max(0, (matched.duration || 8) - 2.5);
+          if (startOffset < 0 || (matched.duration && startOffset >= matched.duration - 0.5)) {
+            const vclip = params.virtualClips.find((vc) => vc.mediaId === matched!.id);
+            startOffset = vclip ? Math.min(maxStart, Math.max(0, vclip.startSec)) : 0;
+            fixesApplied.push(`Sahne ${idx + 1} video startOffset (${startOffset.toFixed(1)}s) güvenli aralığa çekildi.`);
+          }
+        } else {
+          startOffset = 0;
+        }
+
+        fixedSlots.push({
+          ...rawSlot,
+          mediaId: matched.id,
+          fileName: params.mediaNotes[matched.id]?.displayName?.trim() || matched.name,
+          startOffset: Math.round(startOffset * 10) / 10,
+          muteVideo: rawSlot?.muteVideo ?? (params.speechClips.length > 0 && !next.isSilentGameplay),
+        });
+      }
+      next.mediaSlots = fixedSlots;
+    }
+
+    if (next.type !== 'media' && !safeStr(next.title, 120)) {
+      next.title =
+        safeStr(next.topicTag, 60) ||
+        safeStr(next.subtitle, 60) ||
+        (idx === 0 ? 'Öne Çıkan Detay' : `Bölüm ${idx + 1}`);
+      fixesApplied.push(`Sahne ${idx + 1} boş başlığı dolduruldu.`);
+    }
+
+    if (next.type === 'cards' && (!Array.isArray(next.cards) || next.cards.length === 0)) {
+      next.cards = deriveCardsFromRawScene(next, next.title || 'Öne Çıkanlar', next.subtitle || 'Ana noktalar');
+      fixesApplied.push(`Sahne ${idx + 1} boş kart dizisi dolduruldu.`);
+    }
+    if (next.type === 'list' && (!Array.isArray(next.items) || next.items.length === 0)) {
+      next.items = deriveListItemsFromRawScene(next, next.title || 'Adımlar', next.subtitle || 'Sıralı özet');
+      fixesApplied.push(`Sahne ${idx + 1} boş liste maddeleri dolduruldu.`);
+    }
+
+    return next;
+  });
+
+  // 2. Ensure unplaced visuals are included if user uploaded media
+  if (params.visualItems.length > 0 && !params.rulebook?.skipAllVisuals) {
+    const missing = params.visualItems.filter((v) => !usedVisualIds.has(v.id));
+    if (missing.length > 0) {
+      const insertAt = Math.max(1, nextDraft.scenes.length - 1);
+      const extraMediaScenes: DirectorPlanSceneRaw[] = missing.slice(0, 4).map((v) => {
+        const vclip = params.virtualClips.find((vc) => vc.mediaId === v.id);
+        return {
+          type: 'media',
+          templateId: 1,
+          title: resolveCleanVisualCaption(v, params.mediaNotes[v.id]).title,
+          duration: v.kind === 'video' ? Math.max(4, Math.min(8, vclip?.durationSec || v.duration || 5)) : 4.2,
+          transition: 'slideLeft',
+          mediaSlots: [
+            {
+              mediaId: v.id,
+              fileName: params.mediaNotes[v.id]?.displayName?.trim() || v.name,
+              startOffset: vclip ? vclip.startSec : 0,
+              muteVideo: params.speechClips.length > 0,
+            },
+          ],
+        };
+      });
+      nextDraft.scenes.splice(insertAt, 0, ...extraMediaScenes);
+      fixesApplied.push(`${extraMediaScenes.length} eksik medya sahneye eklendi.`);
+    }
+  }
+
+  // 3. Fix overlapping or 0:00-glued audioPlacements
+  if (params.speechClips.length >= 2) {
+    const existingPlacements = Array.isArray(nextDraft.audioPlacements) ? nextDraft.audioPlacements : [];
+    const resolved = params.speechClips
+      .map((clip, i) => {
+        const found = existingPlacements.find(
+          (p) => (p?.clipId && p.clipId === clip.id) || (p?.mediaId && p.mediaId === clip.mediaId)
+        );
+        const start =
+          found && Number.isFinite(Number(found.timelineStartSec)) && Number(found.timelineStartSec) >= 0
+            ? Number(found.timelineStartSec)
+            : clip.timelineStartSec;
+        return { clip, index: i, start };
+      })
+      .sort((a, b) => a.start - b.start);
+
+    const hasVideo = params.visualItems.some((v) => v.kind === 'video');
+    let hasRealGap = false;
+    let hasOverlap = false;
+    for (let i = 1; i < resolved.length; i++) {
+      const gap = resolved[i].start - (resolved[i - 1].start + resolved[i - 1].clip.durationSec);
+      if (gap < -0.1) hasOverlap = true;
+      if (gap >= 0.45) hasRealGap = true;
+    }
+
+    if (hasOverlap || (hasVideo && !hasRealGap && resolved[0].start <= 0.1)) {
+      let cursor = resolved[0].start <= 0.1 && hasVideo ? 0.9 : Math.max(0, resolved[0].start);
+      const repairedPlacements: PlannedAudioPlacement[] = [];
+      for (let i = 0; i < resolved.length; i++) {
+        const item = resolved[i];
+        const startSec = i === 0 ? cursor : Math.max(item.start, cursor);
+        repairedPlacements.push({
+          clipId: item.clip.id,
+          mediaId: item.clip.mediaId,
+          displayName: item.clip.name,
+          timelineStartSec: Math.round(startSec * 10) / 10,
+          reason: 'Çakışmasız ve nefes boşluklu yerleşim',
+        });
+        cursor = startSec + item.clip.durationSec + 0.7;
+      }
+      nextDraft.audioPlacements = repairedPlacements;
+      fixesApplied.push('Ses yerleşimlerindeki çakışma ve 0:00 yığılması otomatik açıldı.');
+    }
+  }
+
+  // 4. Ensure total scene duration covers placed audio end
+  if (params.speechClips.length > 0) {
+    const placements = Array.isArray(nextDraft.audioPlacements) ? nextDraft.audioPlacements : [];
+    const maxAudioEnd = params.speechClips.reduce((mx, clip) => {
+      const p = placements.find(
+        (pl) => (pl?.clipId && pl.clipId === clip.id) || (pl?.mediaId && pl.mediaId === clip.mediaId)
+      );
+      const st = p && Number.isFinite(Number(p.timelineStartSec)) ? Number(p.timelineStartSec) : clip.timelineStartSec;
+      return Math.max(mx, st + clip.durationSec);
+    }, 0);
+    const totalSceneDur = nextDraft.scenes.reduce(
+      (sum, s) => sum + clampDuration(s.duration, 4),
+      0
+    );
+    if (maxAudioEnd > totalSceneDur + 0.4 && nextDraft.scenes.length > 0) {
+      const diff = maxAudioEnd + 0.5 - totalSceneDur;
+      const last = nextDraft.scenes[nextDraft.scenes.length - 1];
+      const curLast = clampDuration(last.duration, 4);
+      const newLast = Math.min(30, Math.round((curLast + diff) * 10) / 10);
+      last.duration = newLast;
+      if (newLast - curLast < diff - 0.5) {
+        nextDraft.scenes.push({
+          type: 'title',
+          templateId: 6,
+          title: 'Özet ve Devam',
+          subtitle: 'Anlatım akışı tamamlanıyor',
+          duration: Math.min(25, Math.max(2.5, Math.round((diff - (newLast - curLast)) * 10) / 10)),
+          transition: 'fade',
+        });
+      }
+      fixesApplied.push('Toplam sahne süresi konuşma sonuna uyumlu hale getirildi.');
+    }
+  }
+
+  // 5. Required prompt words safety injection
+  if (params.rulebook && params.rulebook.requiredWords.length > 0 && nextDraft.scenes.length > 0) {
+    const allText = nextDraft.scenes.map(collectSceneAllText).join(' ').toLocaleLowerCase('tr-TR');
+    const missingRequired = params.rulebook.requiredWords.filter(
+      (rw) => !allText.includes(rw.toLocaleLowerCase('tr-TR'))
+    );
+    if (missingRequired.length > 0) {
+      const targetScene = nextDraft.scenes[0];
+      const existingSub = safeStr(targetScene.subtitle, 160) || '';
+      targetScene.subtitle = [existingSub, ...missingRequired].filter(Boolean).join(' • ').slice(0, 200);
+      fixesApplied.push(`Zorunlu prompt kelimesi (${missingRequired.join(', ')}) eklendi.`);
+    }
+  }
+
+  return { draft: nextDraft, fixesApplied };
+}
+
 

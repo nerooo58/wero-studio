@@ -94,12 +94,16 @@ export function AIDirectorModal({
 }: AIDirectorModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const finishEarlyFnRef = useRef<(() => void) | null>(null);
+  const runStartMsRef = useRef<number>(0);
   const transcriptCacheRef = useRef<Map<string, AudioTranscriptEntry>>(new Map());
 
   const [view, setView] = useState<'studio' | 'settings'>('studio');
   const [phase, setPhase] = useState<DirectorPhase>('idle');
   const [progress, setProgress] = useState<DirectorProgressUpdate | null>(null);
   const [displayPercent, setDisplayPercent] = useState<number>(0);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+  const [finishEarlyTriggered, setFinishEarlyTriggered] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
 
   // Per-agent device-only API keys & providers (never embedded in source/APK)
@@ -286,6 +290,18 @@ export function AIDirectorModal({
     return () => window.clearInterval(timer);
   }, [isBusy, phase, progress]);
 
+  // 1-second live elapsed timer while pipeline is running
+  useEffect(() => {
+    if (!isBusy || phase === 'ready') return;
+    if (!runStartMsRef.current) {
+      runStartMsRef.current = Date.now();
+    }
+    const tick = window.setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - runStartMsRef.current) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [isBusy, phase]);
+
   // Persist prefs automatically
   useEffect(() => {
     saveDirectorPrefs({
@@ -433,6 +449,10 @@ export function AIDirectorModal({
     }
     const controller = new AbortController();
     abortRef.current = controller;
+    finishEarlyFnRef.current = null;
+    runStartMsRef.current = Date.now();
+    setElapsedSec(0);
+    setFinishEarlyTriggered(false);
 
     setView('studio');
     setErrorMessage('');
@@ -555,11 +575,17 @@ export function AIDirectorModal({
         cachedTranscripts: transcriptCacheRef.current,
         audioBuffersReadyCallback: onNotifyBuffersReady,
         signal: controller.signal,
+        onRegisterFinishEarly: (trigger) => {
+          finishEarlyFnRef.current = trigger;
+        },
         onProgress: (upd) => {
           lastProgressSnapshot = upd;
           setPhase(upd.phase);
           setProgress(upd);
           setDisplayPercent((prev) => Math.max(prev, upd.percent));
+          if (upd.elapsedSec !== undefined) {
+            setElapsedSec((prev) => Math.max(prev, upd.elapsedSec!));
+          }
         },
       });
 
@@ -585,6 +611,7 @@ export function AIDirectorModal({
         setPhase('idle');
         setProgress(null);
         setDisplayPercent(0);
+        setFinishEarlyTriggered(false);
         onClose();
       }, 420);
     } catch (err) {
@@ -596,18 +623,27 @@ export function AIDirectorModal({
         setPhase('idle');
         setProgress(null);
         setDisplayPercent(0);
+        setFinishEarlyTriggered(false);
       } else {
         setErrorMessage(msg);
         setPhase('error');
       }
     } finally {
+      finishEarlyFnRef.current = null;
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
     }
   };
 
+  const handleFinishWithBestPlan = () => {
+    if (!finishEarlyFnRef.current || finishEarlyTriggered) return;
+    setFinishEarlyTriggered(true);
+    finishEarlyFnRef.current();
+  };
+
   const handleCancel = () => {
+    finishEarlyFnRef.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
   };
@@ -1077,7 +1113,7 @@ export function AIDirectorModal({
                 )}
               </div>
 
-              <div className="space-y-1.5 max-w-lg">
+              <div className="space-y-2 max-w-lg">
                 <div className="text-4xl sm:text-5xl font-extrabold font-mono tabular-nums tracking-tight text-[#F4F6FA]">
                   %{Math.max(0, Math.min(100, Math.round(displayPercent)))}
                 </div>
@@ -1086,6 +1122,35 @@ export function AIDirectorModal({
                 </h3>
                 {progress?.detail && (
                   <p className="text-xs text-[#94A3B8] leading-relaxed">{progress.detail}</p>
+                )}
+
+                {phase !== 'ready' && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1 text-[11px] font-mono tabular-nums">
+                    <span className="px-2 py-0.5 rounded-md bg-[#171B24] border border-white/[0.08] text-[#CBD5E1]">
+                      Geçen: {Math.floor(elapsedSec / 60)}:{String(elapsedSec % 60).padStart(2, '0')}
+                    </span>
+                    {progress?.qaRound !== undefined && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#3B82F6]/15 border border-[#3B82F6]/35 text-[#93C5FD]">
+                        Denetim: Tur {Math.min(progress.qaRound, progress.maxQaRounds ?? 2)}/{progress.maxQaRounds ?? 2}
+                      </span>
+                    )}
+                    {progress?.criticalIssueCount !== undefined && (
+                      <span
+                        className={`px-2 py-0.5 rounded-md border ${
+                          progress.criticalIssueCount === 0
+                            ? 'bg-[#10B981]/15 border-[#10B981]/35 text-[#6EE7B7]'
+                            : 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#FDE68A]'
+                        }`}
+                      >
+                        Kritik Hata: {progress.criticalIssueCount}
+                      </span>
+                    )}
+                    {progress?.bestPlanScore !== undefined && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#171B24] border border-white/[0.08] text-[#94A3B8]">
+                        Plan Skoru: {progress.bestPlanScore}/100
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -1498,16 +1563,30 @@ export function AIDirectorModal({
               <span className="text-xs text-[#8792A8]">
                 {phase === 'ready'
                   ? 'Kurgu projeye kaydedildi, stüdyo açılıyor...'
-                  : 'Tamamlanınca proje doğrudan Wero Studio düzenleme ekranında açılır.'}
+                  : finishEarlyTriggered
+                    ? 'Mevcut en iyi plan Ana Kurgu Yönetmenine aktarılıyor...'
+                    : 'Tamamlanınca proje doğrudan Wero Studio düzenleme ekranında açılır.'}
               </span>
               {phase !== 'ready' && (
-                <button
-                  type="button"
-                  onClick={handleCancel}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#171B24] border border-white/[0.1] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] cursor-pointer"
-                >
-                  İptal
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {progress?.canFinishEarly && (
+                    <button
+                      type="button"
+                      disabled={finishEarlyTriggered}
+                      onClick={handleFinishWithBestPlan}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#10B981]/18 hover:bg-[#10B981]/28 border border-[#10B981]/45 text-xs sm:text-sm font-semibold text-[#6EE7B7] cursor-pointer disabled:opacity-60 transition-colors"
+                    >
+                      {finishEarlyTriggered ? 'Yönetmene Geçiliyor...' : 'Mevcut En İyi Planla Bitir'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleCancel}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#171B24] border border-white/[0.1] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] cursor-pointer"
+                  >
+                    İptal
+                  </button>
+                </div>
               )}
             </>
           ) : (

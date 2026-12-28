@@ -218,6 +218,8 @@ export type QAIssueCategory =
 export interface QAAuditIssue {
   category: QAIssueCategory;
   severity: QAIssueSeverity;
+  /** True only for blocking/critical errors that must trigger a repair pass; minor/subjective polish issues never trigger a rewrite loop. */
+  isCritical?: boolean;
   sceneIndex?: number;
   timeRangeLabel?: string;
   fixInstruction?: string;
@@ -230,6 +232,10 @@ export interface QAAuditReport {
   round: number;
   summary: string;
   issues: QAAuditIssue[];
+  criticalCount?: number;
+  minorCount?: number;
+  qualityScore?: number;
+  minorNotes?: string[];
 }
 
 export interface DirectorVideoStyleOption {
@@ -334,6 +340,14 @@ export interface DirectorPlanSceneRaw {
   buttonText?: string;
 }
 
+export interface DirectorPlanScenePatchRaw extends DirectorPlanSceneRaw {
+  sceneIndex: number;
+}
+
+export interface DirectorDesignerPatchRaw extends DirectorPlanRaw {
+  scenePatches?: DirectorPlanScenePatchRaw[];
+}
+
 export interface DirectorPlanRaw {
   summary?: string;
   targetTotalDurationSec?: number;
@@ -408,6 +422,7 @@ export interface DirectorGenerateOptions {
   audioBuffersReadyCallback?: () => void;
   cachedTranscripts?: Map<string, AudioTranscriptEntry>;
   signal?: AbortSignal;
+  onRegisterFinishEarly?: (trigger: () => void) => void;
   onProgress?: (progress: DirectorProgressUpdate) => void;
 }
 
@@ -437,6 +452,11 @@ export interface DirectorProgressUpdate {
   handoffNotes?: string[];
   qaRound?: number;
   maxQaRounds?: number;
+  criticalIssueCount?: number;
+  minorIssueCount?: number;
+  bestPlanScore?: number;
+  elapsedSec?: number;
+  canFinishEarly?: boolean;
 }
 
 export type ValidatedSceneMeta = {

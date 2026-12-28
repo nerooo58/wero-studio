@@ -6,6 +6,7 @@ import {
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, SceneType, VideoFormat } from '../types';
 import {
+  AgentSessionContext,
   computeSafeVideoAudioEnergy,
   extractJsonObjectLoose,
   extractSafeVideoSpeechSummary,
@@ -13,6 +14,8 @@ import {
   formatProviderError,
   formatSecTimestamp,
   invokeAgentLLM,
+  isKeyExhaustedInSession,
+  markKeyExhaustedIfFatal,
   renderImageUrlToJpegBase64,
   resolveAudioDurationSafe,
   round3,
@@ -24,7 +27,12 @@ import {
   buildUltraCompactCatalogPromptBlock,
   getTemplateMultiFieldSchema,
 } from './catalogSummary';
-import { auditAssembledProjectPlan } from './planValidator';
+import {
+  auditAssembledProjectPlan,
+  isIssueCriticalBlocking,
+  mergeDesignerScenePatches,
+  scoreDirectorPlan,
+} from './planValidator';
 import { formatPromptRulebookForAgent } from './promptRulebook';
 import {
   buildAgentCredentialPool,
@@ -34,6 +42,7 @@ import {
   AgentConfigsMap,
   AudioTranscriptEntry,
   DIRECTOR_VIDEO_STYLES,
+  DirectorDesignerPatchRaw,
   DirectorMediaNote,
   DirectorPlanRaw,
   DirectorPlanSceneRaw,
@@ -129,6 +138,7 @@ export async function runTranscriberAgent(params: {
   rulebook?: PromptRulebook;
   existingSubtitles?: SubtitleSegment[];
   cachedTranscripts?: Map<string, AudioTranscriptEntry>;
+  session?: AgentSessionContext;
   signal?: AbortSignal;
   onItemProgress?: (info: {
     index: number;
@@ -249,11 +259,12 @@ export async function runTranscriberAgent(params: {
       }));
       transcribedOk = true;
     } else {
-      // Try all distinct Groq keys in order starting from last working index
-      const attemptOrder = [
+      // Try distinct non-exhausted Groq keys in order starting from last working index
+      const orderedPool = [
         ...groqPool.slice(activePoolIdx),
         ...groqPool.slice(0, activePoolIdx),
-      ];
+      ].filter((c) => !isKeyExhaustedInSession(params.session, 'groq', c.apiKey));
+      const attemptOrder = orderedPool.length > 0 ? orderedPool : [];
       const maxWordsPerSeg = params.format === '9:16' ? 4 : 6;
       const maxCharsPerSeg = params.format === '9:16' ? 26 : 40;
       const domainTerms = params.rulebook?.domainTerms ?? [];
@@ -281,6 +292,7 @@ export async function runTranscriberAgent(params: {
             timelineOffsetSec: clipStart,
             maxWordsPerSegment: maxWordsPerSeg,
             maxCharsPerSegment: maxCharsPerSeg,
+            signal: params.signal,
             onProgress: ({ chunkIndex, totalChunks }) => {
               if (totalChunks > 1) {
                 params.onItemProgress?.({
@@ -307,6 +319,7 @@ export async function runTranscriberAgent(params: {
           if (params.signal?.aborted) {
             throw new Error('İşlem iptal edildi.');
           }
+          markKeyExhaustedIfFatal(params.session, 'groq', cred.apiKey, err);
           lastFailReason = formatProviderError('groq', err, 'transcriber');
           if (!isRetryableGroqWhisperError(err)) {
             break;
@@ -532,6 +545,7 @@ export async function runClipExtractorAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  session?: AgentSessionContext;
   signal?: AbortSignal;
   onVideoProgress?: (info: {
     index: number;
@@ -628,6 +642,7 @@ export async function runClipExtractorAgent(params: {
       item: videoItem,
       durationSec,
       groqApiKeys,
+      session: params.session,
       signal: params.signal,
     });
 
@@ -723,6 +738,7 @@ export async function runClipExtractorAgent(params: {
         frames,
         frameIntro: `"${dispName}" videosundan zaman sırasıyla alınmış ${frames.length} sahne karesi aşağıdadır. Görsel içerik + ses enerjisi ipuçlarına bakarak ölü anları eleyip en güçlü kesitleri seç.`,
         temperature: 0.25,
+        session: params.session,
         signal: params.signal,
       });
 
@@ -898,6 +914,7 @@ export async function runClipExtractorAgent(params: {
         frames: imgFrames,
         frameIntro: `Aşağıdaki ${imgFrames.length} görseli inceleyip her biri için gerçek içerik etiketi ve kısa özet döndür.`,
         temperature: 0.2,
+        session: params.session,
         signal: params.signal,
       });
 
@@ -1017,6 +1034,7 @@ export async function runDesignerAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<{
   plan: DirectorPlanRaw;
@@ -1071,6 +1089,125 @@ export async function runDesignerAgent(params: {
       : 'Ayrı konuşma ses dosyası yok.';
 
   const totalSpeechOnlySec = params.speechClips.reduce((sum, c) => sum + c.durationSec, 0);
+  const rulebookBlock = params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '';
+
+  // === SURGICAL PATCH MODE: Only fix broken scenes identified by QA Inspector ===
+  const isSurgicalPatchMode = Boolean(
+    params.previousPlan &&
+      Array.isArray(params.previousPlan.scenes) &&
+      params.previousPlan.scenes.length > 0 &&
+      params.qaFeedback &&
+      !params.qaFeedback.passed
+  );
+
+  if (isSurgicalPatchMode && params.previousPlan && params.qaFeedback) {
+    const criticalIssues = params.qaFeedback.issues.filter((it) => isIssueCriticalBlocking(it));
+    const issuesToFix = criticalIssues.length > 0 ? criticalIssues : params.qaFeedback.issues;
+    const prevScenes = params.previousPlan.scenes || [];
+
+    const flaggedIndices = new Set<number>();
+    let needsGlobalAudioPlacement = false;
+    for (const iss of issuesToFix) {
+      if (typeof iss.sceneIndex === 'number' && iss.sceneIndex >= 0 && iss.sceneIndex < prevScenes.length) {
+        flaggedIndices.add(iss.sceneIndex);
+      } else if (iss.category === 'duration_sync' || iss.category === 'subtitle_sync') {
+        needsGlobalAudioPlacement = true;
+        if (prevScenes.length > 0) flaggedIndices.add(prevScenes.length - 1);
+      } else if (iss.category === 'media_mismatch' || iss.category === 'prompt_missing') {
+        if (prevScenes.length > 0) flaggedIndices.add(0);
+      }
+    }
+    if (flaggedIndices.size === 0 && prevScenes.length > 0) {
+      flaggedIndices.add(0);
+    }
+
+    const targetedScenes = Array.from(flaggedIndices)
+      .sort((a, b) => a - b)
+      .map((idx) => ({
+        sceneIndex: idx,
+        scene: prevScenes[idx],
+      }));
+
+    const patchSystemInstruction = [
+      'Sen Wero Studio Kurgu Tasarımcısı (Cerrahi Hata Düzeltme Modu) Ajanısın.',
+      'Kalite Kontrol YALNIZCA belirli sahnelerde veya ses yerleşiminde KRİTİK hata tespit etti.',
+      'ALTIN KURAL: Onaylanmış sağlıklı sahnelere KESİNLİKLE DOKUNMA ve TÜM PLANI BAŞTAN YAZMA!',
+      'Yalnızca aşağıda verilen hatalı `sceneIndex` numaraları için güncellenmiş sahne nesnelerini `scenePatches` dizisi içinde döndür. Ses yerleşimi hatası varsa `audioPlacements` dizisini de düzelt.',
+      'SADECE geçerli JSON döndür:',
+      `{
+  "audioPlacements": [ { "clipId": "...", "mediaId": "...", "timelineStartSec": 1.2, "reason": "Nefes boşluklu yerleşim" } ],
+  "scenePatches": [
+    {
+      "sceneIndex": 2,
+      "type": "media|title|cards|list|stat|cta",
+      "templateId": 1,
+      "topicTag": "...",
+      "title": "...",
+      "subtitle": "...",
+      "duration": 4.5,
+      "transition": "slideLeft",
+      "mediaSlots": [{ "mediaId": "...", "fileName": "...", "muteVideo": true, "startOffset": 0 }]
+    }
+  ]
+}`,
+    ].join('\n');
+
+    const issueLines = issuesToFix
+      .map(
+        (it, i) =>
+          `${i + 1}. [KRİTİK · ${it.category}]${
+            it.sceneIndex !== undefined ? ` Sahne ${it.sceneIndex + 1} (sceneIndex=${it.sceneIndex})` : ''
+          }${it.timeRangeLabel ? ` (${it.timeRangeLabel})` : ''}: ${it.message}${
+            it.fixInstruction ? ` → ÇÖZÜM: ${it.fixInstruction}` : ''
+          }`
+      )
+      .join('\n');
+
+    const patchUserPrompt = [
+      rulebookBlock,
+      `DÜZELTİLECEK KRİTİK HATALAR (Tur ${params.qaFeedback.round}):\n${issueLines}`,
+      `\nSESLER:\n${audioLines}`,
+      needsGlobalAudioPlacement && Array.isArray(params.previousPlan.audioPlacements)
+        ? `\nMEVCUT SES YERLEŞİMLERİ:\n${JSON.stringify(params.previousPlan.audioPlacements)}`
+        : '',
+      `\nİÇERİK KARTLARI:\n${cardLines}`,
+      `\nYALNIZCA BU HATALI SAHNELERİ GÜNCELLE (Diğer ${prevScenes.length - targetedScenes.length} sağlıklı sahne korunacak):\n${JSON.stringify(targetedScenes)}`,
+      `\n${buildUltraCompactCatalogPromptBlock()}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const llmRes = await invokeAgentLLM({
+      agentId: 'designer',
+      configs: params.configs,
+      allowFallback: params.allowFallback,
+      legacyKeys: params.legacyKeys,
+      systemInstruction: patchSystemInstruction,
+      userPrompt: patchUserPrompt,
+      compactUserPrompt: patchUserPrompt,
+      temperature: 0.25,
+      session: params.session,
+      signal: params.signal,
+    });
+
+    const parsedPatch = extractJsonObjectLoose<DirectorDesignerPatchRaw>(llmRes.text);
+    if (!parsedPatch) {
+      throw new Error('Tasarımcı hata düzeltme yaması üretemedi.');
+    }
+
+    const { merged, patchedSceneCount } = mergeDesignerScenePatches(params.previousPlan, parsedPatch);
+    if (!Array.isArray(merged.scenes) || merged.scenes.length === 0) {
+      throw new Error('Tasarımcı geçerli düzeltme planı üretemedi.');
+    }
+
+    return {
+      plan: merged,
+      providerUsed: llmRes.providerUsed,
+      modelUsed: llmRes.modelUsed,
+      summaryText: `${patchedSceneCount} hatalı sahne yerinde güncellendi (diğer ${Math.max(0, prevScenes.length - patchedSceneCount)} sahne korundu)`,
+      borrowedNote: llmRes.borrowedNote,
+    };
+  }
 
   const systemInstruction = [
     'Sen Wero Studio Kurgu Tasarımcısı (Baş Planlayıcı / Storyboard Mimarı) Ajanısın.',
@@ -1081,9 +1218,7 @@ export async function runDesignerAgent(params: {
     '3. BİREBİR KONU-GÖRÜNTÜ EŞLEŞMESİ (KONU SENKRONU): Konuşma cümlesi neyi anlatıyorsa ekrana o içerik etiketine (`contentTag`) sahip görsel/kesit gelsin! Örn: AI/geliştirme anlatılırken oynanış videosu değil ilgili ekran/görsel veya temiz bir şablon (`title`/`cards`/`list`/`stat`) gelsin. Uyumsuz görüntüyü sadece boşluk doldurmak için KOYMA!',
     '4. Video kesitlerinde verilen `startSec` değerini `startOffset` olarak kullan, sahne süresi kesit/video sınırını aşmasın. Aynı video kesitini veya aynı şablonu art arda tekrarlama! Konuşma çalan sahnede `muteVideo: true`, konuşmasız oynanış/tepki anında `muteVideo: false` yap.',
     '5. TEMPO & MÜZİK DENGESİ: İlk 2-3 saniyede izleyiciyi yakalayan güçlü bir kanca (hook) planla, kapanışı temiz bağla. Arka plan müziği varsa `recommendedBgMusicAutoDuck: true` ve dengeli `recommendedBgMusicVolume` (konuşmalı 0.18-0.28, konuşmasız 0.42-0.58) belirle.',
-    params.qaFeedback && !params.qaFeedback.passed
-      ? '6. ÖNCEKİ TURDA KALİTE KONTROL SERT HATALAR BULDU. Verilen her saniye, sahne ve düzeltme talimatını eksiksiz uygula!'
-      : '6. Prompttaki format, hedef süre, tempo, üslup, bölüm sırası ve yasaklı/zorunlu kelime kurallarının TAMAMINA harfiyen uy.',
+    '6. Prompttaki format, hedef süre, tempo, üslup, bölüm sırası ve yasaklı/zorunlu kelime kurallarının TAMAMINA harfiyen uy.',
     'JSON ŞEMASI:',
     `{
   "summary": "Plan özeti",
@@ -1124,8 +1259,6 @@ export async function runDesignerAgent(params: {
 }`,
   ].join('\n');
 
-  const rulebookBlock = params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '';
-
   const userPrompt = [
     rulebookBlock,
     `HEDEF FORMAT: ${params.format} | TARZ: ${styleOption.label} — ${styleOption.promptHint}`,
@@ -1136,19 +1269,6 @@ export async function runDesignerAgent(params: {
     params.bgMusicName ? `ARKA PLAN MÜZİĞİ: "${params.bgMusicName}" yüklü (konuşmada düşür, geçiş ve eğlence anlarında hafif yükselt)` : '',
     `\nKONUŞMA KLİPLERİ (${params.speechClips.length} adet):\n${audioLines}`,
     `\nİÇERİK KARTLARI (${params.contentCards.length} adet — etiket ve enerjiyle birebir eşleştir):\n${cardLines}`,
-    params.qaFeedback && !params.qaFeedback.passed
-      ? `\nKALİTE KONTROL DÜZELTME TALİMATLARI (Tur ${params.qaFeedback.round}):\n${params.qaFeedback.issues
-          .map(
-            (it, i) =>
-              `${i + 1}. [${it.category}]${it.timeRangeLabel ? ` (${it.timeRangeLabel})` : ''} ${it.message}${
-                it.fixInstruction ? ` → ÇÖZÜM: ${it.fixInstruction}` : ''
-              }`
-          )
-          .join('\n')}`
-      : '',
-    params.previousPlan && params.qaFeedback && !params.qaFeedback.passed
-      ? `\nREVİZE EDİLECEK ÖNCEKİ PLAN:\n${JSON.stringify(params.previousPlan).slice(0, 6200)}`
-      : '',
     `\n${catalogBlock}`,
   ]
     .filter(Boolean)
@@ -1160,9 +1280,6 @@ export async function runDesignerAgent(params: {
     `PROMPT: ${params.userPrompt.trim().slice(0, 500)}`,
     `SESLER:\n${audioLines}`,
     `KARTLAR:\n${cardLines}`,
-    params.qaFeedback && !params.qaFeedback.passed
-      ? `QA HATALARI:\n${params.qaFeedback.issues.map((it) => `- ${it.timeRangeLabel ? `[${it.timeRangeLabel}] ` : ''}${it.message}`).join('\n')}`
-      : '',
     buildUltraCompactCatalogPromptBlock(),
   ]
     .filter(Boolean)
@@ -1177,6 +1294,7 @@ export async function runDesignerAgent(params: {
     userPrompt,
     compactUserPrompt,
     temperature: 0.4,
+    session: params.session,
     signal: params.signal,
   });
 
@@ -1226,6 +1344,7 @@ export async function runCopywriterAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<{ draft: DirectorPlanRaw; summaryText: string; borrowedNote?: string }> {
   const scenes = Array.isArray(params.draft?.scenes) ? params.draft.scenes : [];
@@ -1324,6 +1443,7 @@ export async function runCopywriterAgent(params: {
     userPrompt,
     compactUserPrompt: userPrompt,
     temperature: 0.65,
+    session: params.session,
     signal: params.signal,
   });
 
@@ -1411,6 +1531,7 @@ interface RawQAPayload {
   issues?: Array<{
     category?: string;
     severity?: string;
+    isCritical?: boolean;
     sceneIndex?: number;
     timeRangeLabel?: string;
     fixInstruction?: string;
@@ -1452,6 +1573,7 @@ export async function runQAInspectorAgent(params: {
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
+  session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<QAInspectorResult> {
   // Layer 1: Exact deterministic inspection (zero hallucination)
@@ -1492,6 +1614,7 @@ export async function runQAInspectorAgent(params: {
       summary: params.draft.summary,
       scenes: (params.draft.scenes || []).map((sc, idx) => ({
         i: idx + 1,
+        sceneIndex: idx,
         type: sc.type,
         templateId: sc.templateId,
         duration: sc.duration,
@@ -1514,18 +1637,18 @@ export async function runQAInspectorAgent(params: {
         : '';
 
     const systemInstruction = [
-      'Sen Wero Studio Kalite Kontrol & Senkron Denetçisisin (Sert Denetçi).',
-      'Kurgu planını kullanıcının prompt kurallarına göre baştan sona acımasızca denetle.',
-      'ŞU HATALARIN HİÇBİRİNİ KAÇIRMA:',
-      '1) Seste anlatılanla ekranda gösterilen görüntünün/etiketin uyuşmaması.',
-      '2) Seslerin 0:00’dan uç uca yığılması, çakışması veya hedef süreden aşırı sapma.',
-      '3) Boş/siyah sahne, eksik medya yuvası, boş şablon yazı alanı.',
-      '4) Altyazı kayması, üst üste binme veya mobilde okunmayacak kadar uzun satır.',
-      '5) Aynı video kesitinin veya aynı şablonun gereksiz tekrarı.',
-      '6) Prompttaki format, üslup, bölüm sırası, zorunlu veya yasaklı kelime kurallarının çiğnenmesi.',
-      'Genel geçer uyarı YAZMA: her sorunda tam saniye (`timeRangeLabel`), sahne (`sceneIndex`) ve net `fixInstruction` ver! Gerçek sorun yoksa `passed: true, issues: []` döndür.',
+      'Sen Wero Studio Kalite Kontrol & Senkron Denetçisisin.',
+      'Planı prompt kurallarına göre denetle; ancak KRİTİK HATA ile KÜÇÜK/ÖZNEL PÜRÜZÜ kesin olarak ayır.',
+      'KRİTİK HATA (severity: "high", isCritical: true — YALNIZCA BUNLAR DÜZELTME TURU TETİKLER):',
+      '1) Seste anlatılanla ekranda gösterilen görüntünün/etiketin bariz konu uyuşmazlığı.',
+      '2) Konuşma seslerinin 0:00’dan hiç nefes boşluğu bırakmadan uç uca yığılması veya çakışması.',
+      '3) Boş/siyah sahne, eksik medya yuvası, boş şablon alanı.',
+      '4) Altyazı kayması, yanlış sahne süresine taşma.',
+      '5) Prompttaki format, zorunlu veya yasaklı kelime kurallarının çiğnenmesi.',
+      'KÜÇÜK/ÖZNEL NOTLAR (severity: "low"|"medium", isCritical: false): Ufak ifade tercihleri, geçiş önerileri veya stil puan farkları. Bunlar ASLA tüm planı baştan yazdırmaz!',
+      'Her kritik sorunda tam `sceneIndex` (0-tabanlı), `timeRangeLabel` ("0:04-0:08") ve somut `fixInstruction` ver. Kritik sorun yoksa `passed: true` döndür.',
       'SADECE geçerli JSON nesnesi döndür:',
-      '{ "passed": true, "summary": "Kısa Türkçe denetim özeti", "issues": [ { "category": "empty_field|media_mismatch|duration_sync|subtitle_sync|transition|prompt_missing|copy_quality", "severity": "high|medium|low", "sceneIndex": 0, "timeRangeLabel": "0:04-0:08", "message": "Somut hata açıklaması", "fixInstruction": "Tam olarak nasıl düzeltilecek" } ] }',
+      '{ "passed": true, "summary": "Kısa Türkçe denetim özeti", "issues": [ { "category": "empty_field|media_mismatch|duration_sync|subtitle_sync|transition|prompt_missing|copy_quality", "severity": "high|medium|low", "isCritical": true, "sceneIndex": 0, "timeRangeLabel": "0:04-0:08", "message": "Somut hata açıklaması", "fixInstruction": "Tam olarak nasıl düzeltilecek" } ] }',
     ].join('\n');
 
     const userPrompt = [
@@ -1544,7 +1667,7 @@ export async function runQAInspectorAgent(params: {
         ? `KONUŞMA ÖZETİ: ${params.transcripts.map((t) => t.fullText).join(' ').slice(0, 750)}`
         : '',
       deterministicIssues.length > 0
-        ? `\nOTOMATİK TESPİT EDİLEN SORUNLAR (${deterministicIssues.length}):\n${deterministicIssues.map((it, i) => `${i + 1}. ${it.timeRangeLabel ? `[${it.timeRangeLabel}] ` : ''}${it.message}`).join('\n')}`
+        ? `\nOTOMATİK TESPİT EDİLEN SORUNLAR (${deterministicIssues.length}):\n${deterministicIssues.map((it, i) => `${i + 1}. [${it.isCritical ? 'KRİTİK' : 'NOT'}] ${it.timeRangeLabel ? `[${it.timeRangeLabel}] ` : ''}${it.message}`).join('\n')}`
         : '\nOTOMATİK KONTROL: Temiz geçti.',
       `\nDENETLENECEK KURGU PLANI:\n${JSON.stringify(compactDraft)}`,
     ]
@@ -1560,6 +1683,7 @@ export async function runQAInspectorAgent(params: {
       userPrompt,
       compactUserPrompt: userPrompt,
       temperature: 0.15,
+      session: params.session,
       signal: params.signal,
     });
 
@@ -1574,28 +1698,41 @@ export async function runQAInspectorAgent(params: {
         aiIssues = parsed.issues
           .filter((it) => typeof it?.message === 'string' && it.message.trim().length > 4)
           .slice(0, 8)
-          .map((it) => ({
-            category: VALID_QA_CATEGORIES.has(it.category as QAAuditIssue['category'])
+          .map((it) => {
+            const category = VALID_QA_CATEGORIES.has(it.category as QAAuditIssue['category'])
               ? (it.category as QAAuditIssue['category'])
-              : 'copy_quality',
-            severity:
+              : 'copy_quality';
+            const severity: QAAuditIssue['severity'] =
               it.severity === 'high' || it.severity === 'medium' || it.severity === 'low'
                 ? it.severity
-                : 'medium',
-            sceneIndex:
+                : 'medium';
+            const rawSceneIdx =
               typeof it.sceneIndex === 'number' && Number.isFinite(it.sceneIndex)
-                ? it.sceneIndex
-                : undefined,
-            timeRangeLabel:
-              typeof it.timeRangeLabel === 'string' && it.timeRangeLabel.trim()
-                ? it.timeRangeLabel.trim().slice(0, 24)
-                : undefined,
-            fixInstruction:
-              typeof it.fixInstruction === 'string' && it.fixInstruction.trim()
-                ? it.fixInstruction.trim().slice(0, 180)
-                : undefined,
-            message: it.message!.trim(),
-          }));
+                ? Math.round(it.sceneIndex)
+                : undefined;
+            const provisional: QAAuditIssue = {
+              category,
+              severity,
+              isCritical:
+                category === 'transition' || category === 'copy_quality'
+                  ? false
+                  : typeof it.isCritical === 'boolean'
+                    ? it.isCritical
+                    : severity === 'high',
+              sceneIndex: rawSceneIdx,
+              timeRangeLabel:
+                typeof it.timeRangeLabel === 'string' && it.timeRangeLabel.trim()
+                  ? it.timeRangeLabel.trim().slice(0, 24)
+                  : undefined,
+              fixInstruction:
+                typeof it.fixInstruction === 'string' && it.fixInstruction.trim()
+                  ? it.fixInstruction.trim().slice(0, 180)
+                  : undefined,
+              message: it.message!.trim(),
+            };
+            provisional.isCritical = isIssueCriticalBlocking(provisional);
+            return provisional;
+          });
       }
     }
   } catch (err) {
@@ -1619,17 +1756,34 @@ export async function runQAInspectorAgent(params: {
     }
   }
 
-  const passed = mergedIssues.length === 0;
+  mergedIssues.sort((a, b) => Number(isIssueCriticalBlocking(b)) - Number(isIssueCriticalBlocking(a)));
+
+  const scored = scoreDirectorPlan({ raw: params.draft, issues: mergedIssues });
+  const criticalIssues = mergedIssues.filter((it) => isIssueCriticalBlocking(it));
+  const minorNotes = mergedIssues
+    .filter((it) => !isIssueCriticalBlocking(it))
+    .map((it) => it.message)
+    .slice(0, 6);
+
+  // ONLY critical issues trigger a QA repair round; minor subjective hints pass cleanly as notes!
+  const passed = scored.criticalCount === 0;
+
   return {
     report: {
       passed,
       statusLabel: passed ? 'Geçti' : 'Düzeltme Gerekli',
       round: params.round,
+      criticalCount: scored.criticalCount,
+      minorCount: scored.minorCount,
+      qualityScore: scored.qualityScore,
+      minorNotes,
       summary:
         aiSummary ||
         (passed
-          ? 'Tüm sahneler, yazılar, kesitler ve senkron kontrolleri temiz geçti.'
-          : `${mergedIssues.length} düzeltme maddesi Ana Kurgu Yönetmenine iletildi.`),
+          ? minorNotes.length > 0
+            ? `Kritik hata yok (${minorNotes.length} küçük not dikkate alındı).`
+            : 'Tüm sahneler, yazılar, kesitler ve senkron kontrolleri temiz geçti.'
+          : `${criticalIssues.length} kritik hata için hedefli düzeltme istendi.`),
       issues: mergedIssues.slice(0, 12),
     },
     borrowedNote,
