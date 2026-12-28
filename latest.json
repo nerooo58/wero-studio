@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.16",
-  "versionCode": 17,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.16+17/wero-studio-1.0.16-17.apk",
-  "sha256": "9207b585171bdd605cc13efc633e972c7737f91dc7437fe1855f27f40a78f829",
-  "releaseNotes": "feat(ai-director): add 6-agent support and upgrade audio analysis"
+  "version": "1.0.17",
+  "versionCode": 18,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.17+18/wero-studio-1.0.17-18.apk",
+  "sha256": "380ce814a4d101446d2c0629607f7e03cb20ec6f16b97e8484157c245db84098",
+  "releaseNotes": "feat(ai-director): enhance agent pipeline resilience and timeout handling"
 }
