@@ -7,6 +7,7 @@ import { createId, createSceneByType, THEME_PALETTES } from '../presets';
 import { getMediaSlotCount } from '../scenes/mediaSlots';
 import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
 import { sanitizeSubtitleSegments } from '../subtitles/groqTranscriber';
+import { lockSubtitlesToSpeechClips } from '../subtitles/syncHelpers';
 import {
   SpeechClip,
   SubtitlePositionY,
@@ -39,6 +40,9 @@ import {
   DirectorPlanResult,
   DirectorPlanSceneRaw,
   DirectorProvider,
+  MediaContentCard,
+  PlannedAudioPlacement,
+  PromptRulebook,
   QAAuditIssue,
   VirtualVideoClip,
 } from './types';
@@ -759,6 +763,8 @@ export interface ValidatePlanParams {
   userPrompt?: string;
   bgMusicMediaId?: string;
   repairPassUsed?: boolean;
+  preserveDesignerTiming?: boolean;
+  contentCards?: MediaContentCard[];
 }
 
 export interface AuditDraftParams {
@@ -767,6 +773,67 @@ export interface AuditDraftParams {
   mediaNotes: Record<string, DirectorMediaNote>;
   totalAudioSec: number;
   userPrompt?: string;
+  allowSilentGaps?: boolean;
+}
+
+/**
+ * Applies Designer's planned `audioPlacements` onto `speechClips` while preventing
+ * overlapping speech and mathematically re-locking every subtitle word to its parent
+ * clip's real timeline start so zero drift can occur.
+ */
+export function applyDesignerAudioPlacements(
+  speechClips: SpeechClip[],
+  subtitles: SubtitleSegment[],
+  audioPlacements?: PlannedAudioPlacement[]
+): { speechClips: SpeechClip[]; subtitles: SubtitleSegment[]; appliedCount: number } {
+  if (speechClips.length === 0 || !Array.isArray(audioPlacements) || audioPlacements.length === 0) {
+    return {
+      speechClips,
+      subtitles: lockSubtitlesToSpeechClips(subtitles, speechClips),
+      appliedCount: 0,
+    };
+  }
+
+  let appliedCount = 0;
+  const usedPlacementIdx = new Set<number>();
+
+  const nextClips = speechClips.map((clip) => {
+    // Match by clipId first, then mediaId (first unused occurrence)
+    let pIdx = audioPlacements.findIndex(
+      (p, i) => !usedPlacementIdx.has(i) && p?.clipId && p.clipId === clip.id
+    );
+    if (pIdx === -1) {
+      pIdx = audioPlacements.findIndex(
+        (p, i) => !usedPlacementIdx.has(i) && p?.mediaId && p.mediaId === clip.mediaId
+      );
+    }
+    if (pIdx === -1) return clip;
+
+    const placement = audioPlacements[pIdx];
+    const targetStart = Number(placement?.timelineStartSec);
+    if (!Number.isFinite(targetStart) || targetStart < 0) return clip;
+
+    usedPlacementIdx.add(pIdx);
+    appliedCount += 1;
+    return {
+      ...clip,
+      timelineStartSec: Math.round(targetStart * 1000) / 1000,
+    };
+  });
+
+  // Sort chronologically and gently separate only true accidental overlaps
+  nextClips.sort((a, b) => a.timelineStartSec - b.timelineStartSec);
+  let lastEnd = 0;
+  for (let i = 0; i < nextClips.length; i++) {
+    const c = nextClips[i];
+    if (i > 0 && c.timelineStartSec < lastEnd - 0.02) {
+      c.timelineStartSec = Math.round((lastEnd + 0.15) * 1000) / 1000;
+    }
+    lastEnd = c.timelineStartSec + c.durationSec;
+  }
+
+  const lockedSubtitles = lockSubtitlesToSpeechClips(subtitles, nextClips);
+  return { speechClips: nextClips, subtitles: lockedSubtitles, appliedCount };
 }
 
 /**
@@ -942,10 +1009,13 @@ export function auditDirectorDraftPlan(params: AuditDraftParams): string[] {
   }
 
   if (params.totalAudioSec > 2) {
-    const diff = Math.abs(totalPlannedDur - params.totalAudioSec);
-    if (diff > Math.max(4, params.totalAudioSec * 0.2)) {
+    if (totalPlannedDur < params.totalAudioSec - 1.5) {
       issues.push(
-        `Toplam sahne süresi (${round1(totalPlannedDur)} sn) konuşma seslerinin süresinden (${round1(params.totalAudioSec)} sn) uzak. Sahne sürelerini içeriğe göre orantılı biçimde toplam ${round1(params.totalAudioSec)} sn olacak şekilde dengele.`
+        `Toplam sahne süresi (${round1(totalPlannedDur)} sn) konuşma seslerinin bitişinden (${round1(params.totalAudioSec)} sn) kısa kalmış. Konuşmaların kesilmemesi için sahne sürelerini en az ${round1(params.totalAudioSec)} sn olacak şekilde genişlet.`
+      );
+    } else if (!params.allowSilentGaps && totalPlannedDur - params.totalAudioSec > Math.max(8, params.totalAudioSec * 0.45)) {
+      issues.push(
+        `Toplam sahne süresi (${round1(totalPlannedDur)} sn) konuşma seslerinin süresinden (${round1(params.totalAudioSec)} sn) çok uzun. Sessiz bölümlerin kasıtlı ve dengeli olduğundan emin ol.`
       );
     }
   } else {
@@ -1392,10 +1462,15 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
     fixes.push('Yapay zekâ boş sahne dizisi döndürdüğü için temiz açılış sahnesi eklendi.');
   }
 
-  // Guarantee 100% of uploaded visuals (images & videos) are placed unless explicitly skipped
+  // Avoid blindly dumping unused media as filler when Designer explicitly curated semantic matches
   const promptLower = (params.userPrompt || '').toLocaleLowerCase('tr-TR');
   const explicitSkipAll = promptLower.includes('görsel kullanma') || promptLower.includes('medyasız');
-  if (!explicitSkipAll && params.visualItems.length > 0) {
+  const hasExplicitSilentOrDesigner =
+    Boolean(params.preserveDesignerTiming) ||
+    (Array.isArray(params.raw?.audioPlacements) && params.raw.audioPlacements.length > 0) ||
+    rawScenes.some((s) => Boolean(s?.isSilentGameplay) || Boolean(s?.topicTag));
+
+  if (!explicitSkipAll && !hasExplicitSilentOrDesigner && params.visualItems.length > 0) {
     const unusedVisuals = params.visualItems.filter((v) => !usedMediaIds.has(v.id));
     if (unusedVisuals.length > 0) {
       const extraMediaScenes: Scene[] = [];
@@ -1470,24 +1545,38 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
     }
   }
 
-  // Ensure total duration cleanly covers sequential speech clips OR explicit prompt duration
-  const totalAudioSec =
+  // NEVER force total video duration down to sum of speech clips!
+  // Preserve intentional breathing pauses, intro hooks, and speech-free gameplay windows.
+  const latestSpeechEndSec =
     params.speechClips.length > 0
       ? Math.max(...params.speechClips.map((c) => c.timelineStartSec + c.durationSec))
       : 0;
-  const promptTargetSec = totalAudioSec === 0 ? parsePromptTargetTotalSec(params.userPrompt) : null;
+  const promptTargetSec =
+    latestSpeechEndSec === 0 ? parsePromptTargetTotalSec(params.userPrompt) : null;
 
   let finalScenes = builtScenes;
-  if (totalAudioSec > 0) {
-    finalScenes = reconcileScenesToAudioDuration(builtScenes, totalAudioSec, fixes);
+  const curTotal = builtScenes.reduce((sum, s) => sum + s.duration, 0);
+
+  if (latestSpeechEndSec > 0) {
+    if (curTotal < latestSpeechEndSec - 0.15) {
+      // Only expand when speech would otherwise be cut off!
+      finalScenes = reconcileScenesToAudioDuration(builtScenes, latestSpeechEndSec + 0.5, fixes);
+    } else if (
+      !hasExplicitSilentOrDesigner &&
+      Math.abs(curTotal - latestSpeechEndSec) > Math.max(6, latestSpeechEndSec * 0.25)
+    ) {
+      // Only gently tighten huge accidental excess when Designer did NOT plan silent gaps
+      finalScenes = reconcileScenesToAudioDuration(builtScenes, latestSpeechEndSec, fixes);
+    }
   } else if (promptTargetSec !== null) {
-    const curTotal = builtScenes.reduce((sum, s) => sum + s.duration, 0);
     if (Math.abs(curTotal - promptTargetSec) > Math.max(3, promptTargetSec * 0.18)) {
       finalScenes = reconcileScenesToAudioDuration(builtScenes, promptTargetSec, fixes);
     }
   }
 
-  const cleanSubtitles = sanitizeSubtitleSegments(params.subtitles);
+  // Drift-proof final lock: anchor every subtitle word strictly to its parent SpeechClip
+  const lockedSubtitles = lockSubtitlesToSpeechClips(params.subtitles, params.speechClips);
+  const cleanSubtitles = sanitizeSubtitleSegments(lockedSubtitles);
   const subtitleWordCount = cleanSubtitles.reduce((sum, s) => sum + s.words.length, 0);
   const subtitleDurationSec =
     cleanSubtitles.length > 0
@@ -1584,12 +1673,113 @@ export interface AssembledQAAuditParams {
   subtitleEndSec: number;
   virtualClips: VirtualVideoClip[];
   userPrompt?: string;
+  contentCards?: MediaContentCard[];
+  speechClips?: SpeechClip[];
+  subtitles?: SubtitleSegment[];
+  format?: VideoFormat;
+  rulebook?: PromptRulebook;
+  allowSilentGaps?: boolean;
+}
+
+function fmtShortRange(startSec: number, endSec: number): string {
+  const fmt = (s: number) => {
+    const safe = Math.max(0, Math.floor(s));
+    return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
+  };
+  return `${fmt(startSec)}-${fmt(endSec)}`;
+}
+
+function collectSceneAllText(sc: DirectorPlanSceneRaw): string {
+  const parts: string[] = [];
+  if (typeof sc.kicker === 'string') parts.push(sc.kicker);
+  if (typeof sc.title === 'string') parts.push(sc.title);
+  if (typeof sc.subtitle === 'string') parts.push(sc.subtitle);
+  if (typeof sc.unitLabel === 'string') parts.push(sc.unitLabel);
+  if (typeof sc.channelName === 'string') parts.push(sc.channelName);
+  if (typeof sc.buttonText === 'string') parts.push(sc.buttonText);
+  if (sc.extraFields && typeof sc.extraFields === 'object') {
+    for (const v of Object.values(sc.extraFields)) {
+      if (typeof v === 'string') parts.push(v);
+    }
+  }
+  if (Array.isArray(sc.cards)) {
+    sc.cards.forEach((c) => {
+      if (c?.title) parts.push(c.title);
+      if (c?.description) parts.push(c.description);
+    });
+  }
+  if (Array.isArray(sc.items)) {
+    sc.items.forEach((it) => {
+      if (it?.title) parts.push(it.title);
+      if (it?.value) parts.push(it.value);
+    });
+  }
+  return parts.join(' ').trim();
+}
+
+/**
+ * Strips any explicit forbidden words from scene overlay copy as a final safety net
+ * without modifying user media, durations, scene order, or audio placements.
+ */
+export function enforceRulebookOnDraft(
+  raw: DirectorPlanRaw,
+  rulebook?: PromptRulebook
+): { draft: DirectorPlanRaw; strippedCount: number } {
+  if (!rulebook || rulebook.forbiddenWords.length === 0 || !Array.isArray(raw.scenes)) {
+    return { draft: raw, strippedCount: 0 };
+  }
+  let strippedCount = 0;
+  const cleanText = (val: string): string => {
+    let out = val;
+    for (const fw of rulebook.forbiddenWords) {
+      const escaped = fw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(escaped, 'gi');
+      if (re.test(out)) {
+        strippedCount += 1;
+        out = out.replace(re, '').replace(/\s{2,}/g, ' ').trim();
+      }
+    }
+    return out;
+  };
+
+  const nextScenes = raw.scenes.map((sc) => {
+    const next: DirectorPlanSceneRaw = { ...sc };
+    if (typeof next.kicker === 'string') next.kicker = cleanText(next.kicker);
+    if (typeof next.title === 'string') next.title = cleanText(next.title);
+    if (typeof next.subtitle === 'string') next.subtitle = cleanText(next.subtitle);
+    if (typeof next.unitLabel === 'string') next.unitLabel = cleanText(next.unitLabel);
+    if (typeof next.buttonText === 'string') next.buttonText = cleanText(next.buttonText);
+    if (next.extraFields && typeof next.extraFields === 'object') {
+      const nextExtra: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(next.extraFields)) {
+        nextExtra[k] = typeof v === 'string' ? cleanText(v) : v;
+      }
+      next.extraFields = nextExtra;
+    }
+    if (Array.isArray(next.cards)) {
+      next.cards = next.cards.map((c) => ({
+        ...c,
+        title: typeof c.title === 'string' ? cleanText(c.title) : c.title,
+        description: typeof c.description === 'string' ? cleanText(c.description) : c.description,
+      }));
+    }
+    if (Array.isArray(next.items)) {
+      next.items = next.items.map((it) => ({
+        ...it,
+        title: typeof it.title === 'string' ? cleanText(it.title) : it.title,
+        value: typeof it.value === 'string' ? cleanText(it.value) : it.value,
+      }));
+    }
+    return next;
+  });
+
+  return { draft: { ...raw, scenes: nextScenes }, strippedCount };
 }
 
 /**
  * Deterministic end-to-end QA inspection for Kalite Kontrol & Senkron Ajanı:
  * checks empty fields, out-of-range video cuts, duration/subtitle drift,
- * raw camera names, boilerplate leakage, unplaced media, and transition variety.
+ * overlapping or glued-from-0:00 audio, content-tag mismatches, and transition variety.
  */
 export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAuditIssue[] {
   const issues: QAAuditIssue[] = [];
@@ -1599,6 +1789,7 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     mediaNotes: params.mediaNotes,
     totalAudioSec: params.totalAudioSec,
     userPrompt: params.userPrompt,
+    allowSilentGaps: params.allowSilentGaps,
   });
 
   for (const msg of legacyIssues) {
@@ -1626,14 +1817,66 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
   const rawScenes = Array.isArray(params.raw?.scenes) ? params.raw.scenes : [];
   const matchVisual = buildVisualMediaMatcher(params.visualItems, params.mediaNotes);
   let totalPlannedDur = 0;
+  const usedVideoRanges: Array<{ mediaId: string; start: number; end: number; sceneIdx: number; name: string }> = [];
+  const allPlanTextParts: string[] = [];
 
   rawScenes.forEach((sc, idx) => {
     if (!sc || typeof sc !== 'object') return;
     const rawType = sc.type as SceneType;
     const dur = clampDuration(sc.duration, computeSmartFallbackDuration(sc, rawType));
+    const sceneStart = totalPlannedDur;
+    const sceneEnd = sceneStart + dur;
+    const timeRangeLabel = fmtShortRange(sceneStart, sceneEnd);
     totalPlannedDur += dur;
 
-    // Check video cut boundaries against actual video duration (up to 1-hour videos)
+    const sceneText = collectSceneAllText(sc);
+    if (sceneText) allPlanTextParts.push(sceneText);
+
+    // Consecutive identical template check
+    if (idx > 0) {
+      const prevSc = rawScenes[idx - 1];
+      if (prevSc && prevSc.type === sc.type && Number(prevSc.templateId) === Number(sc.templateId)) {
+        issues.push({
+          category: 'transition',
+          severity: 'medium',
+          sceneIndex: idx,
+          timeRangeLabel,
+          message: `Sahne ${idx} ve Sahne ${idx + 1} art arda aynı şablonu (${sc.type}#${sc.templateId}) kullanıyor.`,
+          fixInstruction: `Sahne ${idx + 1} için aynı türde farklı bir templateId veya tamamlayıcı başka bir sahne türü seç.`,
+        });
+      }
+    }
+
+    // Forbidden words from PromptRulebook
+    if (params.rulebook && params.rulebook.forbiddenWords.length > 0 && sceneText) {
+      const lowerSceneText = sceneText.toLocaleLowerCase('tr-TR');
+      for (const fw of params.rulebook.forbiddenWords) {
+        if (lowerSceneText.includes(fw.toLocaleLowerCase('tr-TR'))) {
+          issues.push({
+            category: 'prompt_missing',
+            severity: 'high',
+            sceneIndex: idx,
+            timeRangeLabel,
+            message: `Sahne ${idx + 1} içinde kullanıcının yasakladığı "${fw}" kelimesi/ifadesi geçiyor.`,
+            fixInstruction: `Sahne ${idx + 1} metinlerinden "${fw}" ifadesini çıkar ve doğal Türkçe karşılıkla değiştir.`,
+          });
+        }
+      }
+    }
+
+    // Skip visuals rule violation
+    if (params.rulebook?.skipAllVisuals && rawType === 'media') {
+      issues.push({
+        category: 'prompt_missing',
+        severity: 'high',
+        sceneIndex: idx,
+        timeRangeLabel,
+        message: `Kullanıcı görsel/medya kullanılmamasını istedi ancak Sahne ${idx + 1} medya sahnesi.`,
+        fixInstruction: `Sahne ${idx + 1} türünü "title", "cards", "list" veya "stat" olarak değiştir.`,
+      });
+    }
+
+    // Check video cut boundaries & duplicate clip reuse (up to 1-hour videos)
     if (rawType === 'media' && Array.isArray(sc.mediaSlots)) {
       sc.mediaSlots.forEach((slot, si) => {
         if (!slot) return;
@@ -1648,7 +1891,9 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
             category: 'media_mismatch',
             severity: 'high',
             sceneIndex: idx,
-            message: `Sahne ${idx + 1} Medya ${si + 1}: "${visual.name}" için negatif startOffset (${offset.toFixed(1)}s) verilmiş; 0 veya geçerli pozitif saniye yap.`,
+            timeRangeLabel,
+            message: `Sahne ${idx + 1} Medya ${si + 1}: "${visual.name}" için negatif startOffset (${offset.toFixed(1)}s) verilmiş.`,
+            fixInstruction: 'startOffset değerini 0 veya geçerli pozitif saniyeye çek.',
           });
         } else if (visual.duration && visual.duration > 0.5) {
           if (offset >= visual.duration - 0.3) {
@@ -1656,37 +1901,188 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
               category: 'duration_sync',
               severity: 'high',
               sceneIndex: idx,
-              message: `Sahne ${idx + 1} Medya ${si + 1}: "${visual.name}" (${visual.duration.toFixed(1)}s) için startOffset (${offset.toFixed(1)}s) video süresini aşıyor. Geçerli bir kesit aralığına çek.`,
+              timeRangeLabel,
+              message: `Sahne ${idx + 1} Medya ${si + 1}: "${visual.name}" (${visual.duration.toFixed(1)}s) için startOffset (${offset.toFixed(1)}s) video süresini aşıyor.`,
+              fixInstruction: 'Geçerli bir kesit başlangıç saniyesi kullan.',
             });
           } else if (offset + dur > visual.duration + 1.5 && visual.duration >= 3) {
             issues.push({
               category: 'duration_sync',
               severity: 'medium',
               sceneIndex: idx,
-              message: `Sahne ${idx + 1}: "${visual.name}" videosunda ${offset.toFixed(1)}s noktasından başlayan ${dur.toFixed(1)}s kesit video bitimini (${visual.duration.toFixed(1)}s) aşıyor. startOffset veya sahne süresini ayarla.`,
+              timeRangeLabel,
+              message: `Sahne ${idx + 1}: "${visual.name}" videosunda ${offset.toFixed(1)}s’den başlayan ${dur.toFixed(1)}s kesit video bitimini (${visual.duration.toFixed(1)}s) aşıyor.`,
+              fixInstruction: 'startOffset değerini öne al veya sahne süresini kısalt.',
             });
           }
+        }
+
+        // Check duplicate / near-duplicate video slice reuse
+        const end = offset + dur;
+        const dup = usedVideoRanges.find((r) => {
+          if (r.mediaId !== visual.id) return false;
+          const overlap = Math.max(0, Math.min(r.end, end) - Math.max(r.start, offset));
+          return overlap / Math.max(0.5, Math.min(r.end - r.start, dur)) >= 0.55;
+        });
+        if (dup) {
+          issues.push({
+            category: 'media_mismatch',
+            severity: 'medium',
+            sceneIndex: idx,
+            timeRangeLabel,
+            message: `Sahne ${idx + 1}, Sahne ${dup.sceneIdx + 1} ile aynı video kesitini ("${visual.name}" ${offset.toFixed(1)}s) tekrar ediyor.`,
+            fixInstruction: 'Farklı bir içerik kartından kesit veya tamamlayıcı şablon kullan.',
+          });
+        } else {
+          usedVideoRanges.push({ mediaId: visual.id, start: offset, end, sceneIdx: idx, name: visual.name });
         }
       });
     }
 
-    // Check empty title/subtitle on non-multi-field scenes
+    // Check empty title on non-media scenes
     if (rawType !== 'media' && !safeStr(sc.title, 120)) {
       issues.push({
         category: 'empty_field',
         severity: 'high',
         sceneIndex: idx,
-        message: `Sahne ${idx + 1} (${rawType}): Başlık alanı boş kalmış. Dikkat çekici kısa bir Türkçe başlık yaz.`,
+        timeRangeLabel,
+        message: `Sahne ${idx + 1} (${rawType}): Başlık alanı boş kalmış.`,
+        fixInstruction: 'Dikkat çekici, kısa ve doğal Türkçe bir başlık ekle.',
       });
     }
   });
+
+  // Check required words from PromptRulebook across the full plan
+  if (params.rulebook && params.rulebook.requiredWords.length > 0 && allPlanTextParts.length > 0) {
+    const joinedLower = allPlanTextParts.join(' ').toLocaleLowerCase('tr-TR');
+    for (const rw of params.rulebook.requiredWords) {
+      if (!joinedLower.includes(rw.toLocaleLowerCase('tr-TR'))) {
+        issues.push({
+          category: 'prompt_missing',
+          severity: 'high',
+          message: `Kullanıcının zorunlu istediği "${rw}" ifadesi planda hiç geçmiyor.`,
+          fixInstruction: `Uygun sahnenin başlık veya alt başlığına "${rw}" ifadesini doğal şekilde ekle.`,
+        });
+      }
+    }
+  }
+
+  // Check explicit target duration deviation
+  if (params.rulebook?.targetDurationSec && params.rulebook.targetDurationSec > 0 && totalPlannedDur > 0) {
+    const target = params.rulebook.targetDurationSec;
+    if (Math.abs(totalPlannedDur - target) > Math.max(4, target * 0.22)) {
+      issues.push({
+        category: 'duration_sync',
+        severity: 'medium',
+        message: `Toplam sahne süresi (${totalPlannedDur.toFixed(1)} sn), istenen hedef süreden (${target.toFixed(1)} sn) fazla sapıyor.`,
+        fixInstruction: `Sahne sürelerini toplam ~${target.toFixed(1)} sn olacak şekilde dengeli ayarla.`,
+      });
+    }
+  }
+
+  // Check Designer audioPlacements for accidental overlaps or 0:00 back-to-back gluing
+  const placements = Array.isArray(params.raw?.audioPlacements)
+    ? params.raw.audioPlacements
+    : [];
+  if (placements.length >= 2 && params.speechClips && params.speechClips.length >= 2) {
+    const resolved = placements
+      .map((p) => {
+        const clip = params.speechClips!.find(
+          (c) => (p.clipId && c.id === p.clipId) || (p.mediaId && c.mediaId === p.mediaId)
+        );
+        return clip
+          ? {
+              name: clip.name,
+              start: Number(p.timelineStartSec) || 0,
+              end: (Number(p.timelineStartSec) || 0) + clip.durationSec,
+            }
+          : null;
+      })
+      .filter((x): x is { name: string; start: number; end: number } => Boolean(x))
+      .sort((a, b) => a.start - b.start);
+
+    let hasGap = false;
+    for (let i = 1; i < resolved.length; i++) {
+      const prev = resolved[i - 1];
+      const curr = resolved[i];
+      if (curr.start < prev.end - 0.15) {
+        issues.push({
+          category: 'duration_sync',
+          severity: 'high',
+          timeRangeLabel: fmtShortRange(curr.start, prev.end),
+          message: `Ses yerleştirmede çakışma var: "${prev.name}" (${prev.end.toFixed(1)}s) bitmeden "${curr.name}" (${curr.start.toFixed(1)}s) başlıyor.`,
+          fixInstruction: `"${curr.name}" klibinin timelineStartSec değerini en az ${(prev.end + 0.6).toFixed(1)}s yap.`,
+        });
+      } else if (curr.start - prev.end >= 0.45) {
+        hasGap = true;
+      }
+    }
+
+    const hasGameplayVideo = params.visualItems.some((v) => v.kind === 'video');
+    if (hasGameplayVideo && !hasGap && resolved[0]?.start <= 0.1 && totalPlannedDur <= resolved[resolved.length - 1].end + 0.8) {
+      issues.push({
+        category: 'duration_sync',
+        severity: 'medium',
+        message: 'Tüm konuşma sesleri 0:00’dan itibaren hiç boşluk bırakmadan uç uca yapıştırılmış.',
+        fixInstruction: 'Açılış kancası ve konuşmalar arasına 0.6–2.0 sn nefes boşluğu veya konuşmasız oynanış anı ekle.',
+      });
+    }
+  }
+
+  // Check audioPlacement end time against total scene duration
+  if (placements.length > 0 && params.speechClips && params.speechClips.length > 0) {
+    let maxPlacedEnd = 0;
+    for (const p of placements) {
+      const clip = params.speechClips.find(
+        (c) => (p.clipId && c.id === p.clipId) || (p.mediaId && c.mediaId === p.mediaId)
+      );
+      if (clip && Number.isFinite(Number(p.timelineStartSec))) {
+        maxPlacedEnd = Math.max(maxPlacedEnd, Number(p.timelineStartSec) + clip.durationSec);
+      }
+    }
+    if (maxPlacedEnd > totalPlannedDur + 1.0) {
+      issues.push({
+        category: 'subtitle_sync',
+        severity: 'high',
+        timeRangeLabel: fmtShortRange(totalPlannedDur, maxPlacedEnd),
+        message: `Yerleştirilen konuşma sesi ${maxPlacedEnd.toFixed(1)} sn’de bitiyor ancak toplam sahne süresi ${totalPlannedDur.toFixed(1)} sn.`,
+        fixInstruction: `Sahnelerin toplam süresini en az ${maxPlacedEnd.toFixed(1)} sn seviyesine çıkar.`,
+      });
+    }
+  }
+
+  // Check unreadable oversized subtitle lines
+  if (params.subtitles && params.subtitles.length > 0) {
+    const maxChars = params.format === '9:16' ? 36 : 56;
+    const maxWords = params.format === '9:16' ? 6 : 9;
+    let oversizedCount = 0;
+    let firstOversizedLabel = '';
+    for (const seg of params.subtitles) {
+      const lineText = seg.words.map((w) => w.text).join(' ');
+      if (lineText.length > maxChars || seg.words.length > maxWords) {
+        oversizedCount += 1;
+        if (!firstOversizedLabel) firstOversizedLabel = fmtShortRange(seg.startSec, seg.endSec);
+      }
+    }
+    if (oversizedCount > 0) {
+      issues.push({
+        category: 'subtitle_sync',
+        severity: 'low',
+        timeRangeLabel: firstOversizedLabel,
+        message: `${oversizedCount} altyazı satırı ${params.format === '9:16' ? 'mobil 9:16' : 'YouTube 16:9'} ekran için biraz uzun görünüyor.`,
+        fixInstruction: 'recommendedSubtitleWordsPerLine değerini 3-4 olarak tut.',
+      });
+    }
+  }
 
   // Subtitle drift beyond total video timeline
   if (params.subtitleEndSec > 0 && totalPlannedDur > 0 && params.subtitleEndSec > totalPlannedDur + 1.5) {
     issues.push({
       category: 'subtitle_sync',
       severity: 'high',
-      message: `Altyazılar ${params.subtitleEndSec.toFixed(1)} sn sürüyor ancak toplam sahne süresi ${totalPlannedDur.toFixed(1)} sn. Altyazıların kesilmemesi için sahne sürelerini toplam ~${params.subtitleEndSec.toFixed(1)} sn seviyesine çıkar.`,
+      timeRangeLabel: fmtShortRange(totalPlannedDur, params.subtitleEndSec),
+      message: `Altyazılar ${params.subtitleEndSec.toFixed(1)} sn sürüyor ancak toplam sahne süresi ${totalPlannedDur.toFixed(1)} sn.`,
+      fixInstruction: `Altyazıların kesilmemesi için sahne sürelerini toplam ~${params.subtitleEndSec.toFixed(1)} sn yap.`,
     });
   }
 

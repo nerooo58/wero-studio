@@ -1,6 +1,6 @@
 import { computeWavChunkPlan } from '../engine/exportHelpers';
 import { createId } from '../presets';
-import { decodeMediaToAudioBuffer, sliceAudioBufferToWavBlob } from './audioAnalysis';
+import { decodeMediaToAudioBuffer, sliceAudioBufferToWavWithMeta } from './audioAnalysis';
 import { distributeWordsInWindow } from './parsers';
 import { SubtitleSegment, SubtitleWord } from './types';
 
@@ -107,38 +107,62 @@ export function sanitizeSubtitleSegments(segments: SubtitleSegment[]): SubtitleS
 
   for (const seg of segments) {
     const rawWords = seg.words
-      .map((w) => ({
-        text: w.text.trim(),
-        startSec: round3(Math.max(0, Number.isFinite(w.startSec) ? w.startSec : 0)),
-        endSec: round3(Math.max(0.05, Number.isFinite(w.endSec) ? w.endSec : 0.1)),
-      }))
+      .map((w) => {
+        const startSec = round3(Math.max(0, Number.isFinite(w.startSec) ? w.startSec : 0));
+        const endSec = round3(Math.max(startSec + 0.04, Number.isFinite(w.endSec) ? w.endSec : startSec + 0.08));
+        const next: SubtitleWord = {
+          text: w.text.trim(),
+          startSec,
+          endSec,
+        };
+        if (w.relStartSec !== undefined && Number.isFinite(w.relStartSec)) {
+          next.relStartSec = round3(Math.max(0, w.relStartSec));
+        }
+        if (w.relEndSec !== undefined && Number.isFinite(w.relEndSec)) {
+          next.relEndSec = round3(Math.max(0, w.relEndSec));
+        }
+        return next;
+      })
       .filter((w) => w.text.length > 0)
       .sort((a, b) => a.startSec - b.startSec);
 
     if (rawWords.length === 0) continue;
 
+    // Resolve overlaps by trimming previous word's end cleanly instead of cascading later words forward!
     const fixedWords: SubtitleWord[] = [];
     for (let i = 0; i < rawWords.length; i++) {
       const curr = { ...rawWords[i] };
       if (i > 0) {
         const prev = fixedWords[fixedWords.length - 1];
-        if (curr.startSec < prev.startSec + 0.04) {
-          curr.startSec = round3(prev.startSec + 0.04);
+        if (curr.startSec < prev.startSec + 0.015) {
+          // True duplicate timestamp — place gently right after prev without snowballing future anchors
+          const minShift = round3(prev.startSec + 0.02);
+          curr.startSec = minShift;
+          if (curr.endSec < curr.startSec + 0.04) {
+            curr.endSec = round3(curr.startSec + 0.04);
+          }
         }
         if (prev.endSec > curr.startSec) {
-          prev.endSec = round3(Math.max(prev.startSec + 0.04, curr.startSec));
+          prev.endSec = round3(Math.max(prev.startSec + 0.02, curr.startSec));
+          if (prev.relStartSec !== undefined && prev.relEndSec !== undefined) {
+            prev.relEndSec = round3(Math.max(prev.relStartSec + 0.02, prev.relEndSec - (rawWords[i - 1].endSec - prev.endSec)));
+          }
         }
       }
-      if (curr.endSec < curr.startSec + 0.05) {
-        curr.endSec = round3(curr.startSec + 0.05);
+      if (curr.endSec < curr.startSec + 0.04) {
+        curr.endSec = round3(curr.startSec + 0.04);
       }
       fixedWords.push(curr);
     }
 
+    const first = fixedWords[0];
+    const last = fixedWords[fixedWords.length - 1];
     validSegments.push({
       ...seg,
-      startSec: fixedWords[0].startSec,
-      endSec: Math.max(round3(fixedWords[0].startSec + 0.1), fixedWords[fixedWords.length - 1].endSec),
+      startSec: first.startSec,
+      endSec: Math.max(round3(first.startSec + 0.08), last.endSec),
+      relStartSec: first.relStartSec ?? seg.relStartSec,
+      relEndSec: last.relEndSec ?? seg.relEndSec,
       words: fixedWords,
     });
   }
@@ -149,10 +173,10 @@ export function sanitizeSubtitleSegments(segments: SubtitleSegment[]): SubtitleS
     const prev = validSegments[i - 1];
     const curr = validSegments[i];
     if (prev.endSec > curr.startSec) {
-      prev.endSec = round3(Math.max(prev.startSec + 0.1, curr.startSec));
+      prev.endSec = round3(Math.max(prev.startSec + 0.08, curr.startSec));
       const lastWord = prev.words[prev.words.length - 1];
       if (lastWord && lastWord.endSec > prev.endSec) {
-        lastWord.endSec = round3(Math.max(lastWord.startSec + 0.04, prev.endSec));
+        lastWord.endSec = round3(Math.max(lastWord.startSec + 0.03, prev.endSec));
       }
     }
   }
@@ -239,12 +263,14 @@ export function buildSegmentsFromGroqResponse(
   options?: {
     clipId?: string;
     maxWordsPerSegment?: number;
+    maxCharsPerSegment?: number;
     audioBuffer?: AudioBuffer;
     sourceSliceStartSec?: number;
   }
 ): SubtitleSegment[] {
   const clipId = options?.clipId;
-  const maxWordsPerSegment = Math.max(3, Math.min(10, options?.maxWordsPerSegment ?? 6));
+  const maxWordsPerSegment = Math.max(2, Math.min(10, options?.maxWordsPerSegment ?? 6));
+  const maxCharsPerSegment = Math.max(18, Math.min(64, options?.maxCharsPerSegment ?? 40));
   const audioBuffer = options?.audioBuffer;
   const sourceSliceStart = options?.sourceSliceStartSec ?? 0;
 
@@ -273,8 +299,10 @@ export function buildSegmentsFromGroqResponse(
     }
 
     const startSec = round3(Math.max(0, timelineOffsetSec + rawStart));
-    const endSec = round3(Math.max(startSec + 0.05, timelineOffsetSec + rawEnd));
-    cleanWords.push({ text, startSec, endSec });
+    const endSec = round3(Math.max(startSec + 0.04, timelineOffsetSec + rawEnd));
+    const relStartSec = round3(Math.max(0, sourceSliceStart + rawStart));
+    const relEndSec = round3(Math.max(relStartSec + 0.04, sourceSliceStart + rawEnd));
+    cleanWords.push({ text, startSec, endSec, relStartSec, relEndSec });
   }
 
   // Group real word-level timestamps cleanly into readable segments, breaking on pauses/clauses
@@ -284,10 +312,14 @@ export function buildSegmentsFromGroqResponse(
 
     const flush = () => {
       if (bucket.length === 0) return;
+      const first = bucket[0];
+      const last = bucket[bucket.length - 1];
       segments.push({
         id: createId('sub'),
-        startSec: bucket[0].startSec,
-        endSec: Math.max(bucket[0].startSec + 0.12, bucket[bucket.length - 1].endSec),
+        startSec: first.startSec,
+        endSec: Math.max(first.startSec + 0.1, last.endSec),
+        relStartSec: first.relStartSec,
+        relEndSec: last.relEndSec,
         words: bucket,
         clipId,
       });
@@ -298,12 +330,19 @@ export function buildSegmentsFromGroqResponse(
 
     for (const word of cleanWords) {
       const prev = bucket[bucket.length - 1];
-      if (prev && (word.startSec - prev.endSec > 0.38 || bucket.length >= maxWordsPerSegment)) {
+      const bucketChars = bucket.reduce((sum, bw) => sum + bw.text.length, 0) + Math.max(0, bucket.length - 1);
+      const nextChars = bucketChars + (bucket.length > 0 ? 1 : 0) + word.text.length;
+      if (
+        prev &&
+        (word.startSec - prev.endSec > 0.36 ||
+          bucket.length >= maxWordsPerSegment ||
+          (bucket.length >= 2 && nextChars > maxCharsPerSegment))
+      ) {
         flush();
       }
       bucket.push(word);
       if (
-        ([/[.!?…]$/, /[,;:]$/][0].test(word.text) && bucket.length >= 2) ||
+        (/[.!?…]$/.test(word.text) && bucket.length >= 1 && (word.endSec - bucket[0].startSec >= 0.45 || bucket.length >= 2)) ||
         (/[,;:]$/.test(word.text) && bucket.length >= clauseMinWords)
       ) {
         flush();
@@ -328,12 +367,21 @@ export function buildSegmentsFromGroqResponse(
     const tokens = text.split(/\s+/).filter(Boolean);
     if (tokens.length === 0) continue;
     const startSec = round3(Math.max(0, timelineOffsetSec + s));
-    const endSec = round3(Math.max(startSec + 0.25, timelineOffsetSec + e));
+    const endSec = round3(Math.max(startSec + 0.2, timelineOffsetSec + e));
+    const relStartSec = round3(Math.max(0, sourceSliceStart + s));
+    const relEndSec = round3(Math.max(relStartSec + 0.2, sourceSliceStart + e));
+    const distributed = distributeWordsInWindow(tokens, startSec, endSec).map((w) => ({
+      ...w,
+      relStartSec: round3(Math.max(0, relStartSec + (w.startSec - startSec))),
+      relEndSec: round3(Math.max(0, relStartSec + (w.endSec - startSec))),
+    }));
     segList.push({
       id: createId('sub'),
       startSec,
       endSec,
-      words: distributeWordsInWindow(tokens, startSec, endSec),
+      relStartSec,
+      relEndSec,
+      words: distributed,
       clipId,
     });
   }
@@ -354,6 +402,7 @@ export interface TranscribeWithGroqParams {
   timelineOffsetSec?: number;
   clipId?: string;
   maxWordsPerSegment?: number;
+  maxCharsPerSegment?: number;
   onProgress?: (info: { chunkIndex: number; totalChunks: number }) => void;
 }
 
@@ -478,6 +527,7 @@ export async function transcribeWithGroqWhisper(
     const segments = buildSegmentsFromGroqResponse(payload, offsetSec, {
       clipId: params.clipId,
       maxWordsPerSegment: params.maxWordsPerSegment ?? 6,
+      maxCharsPerSegment: params.maxCharsPerSegment,
     });
     if (segments.length === 0) {
       throw new Error('Bu ses parçasında konuşma kelimesi algılanamadı.');
@@ -502,7 +552,7 @@ export async function transcribeWithGroqWhisper(
   for (const chunk of chunks) {
     params.onProgress?.({ chunkIndex: chunk.chunkIndex + 1, totalChunks: chunks.length });
     const chunkSourceStart = sliceStart + chunk.startOffsetSec;
-    const chunkWav = sliceAudioBufferToWavBlob(
+    const wavSlice = sliceAudioBufferToWavWithMeta(
       decodedBuffer,
       chunkSourceStart,
       chunk.durationSec,
@@ -515,20 +565,23 @@ export async function transcribeWithGroqWhisper(
 
     const payload = await sendGroqChunkRequest({
       apiKey: cleanKey,
-      blob: chunkWav,
+      blob: wavSlice.blob,
       fileName: chunks.length > 1 ? `clip-part-${chunk.chunkIndex + 1}.wav` : 'clip.wav',
       language: params.language,
       prompt: chunkPrompt,
     });
 
+    // Lock chunk offset strictly to the sample-exact WAV slice start so rounding never accumulates
+    const exactOffsetFromClipStart = wavSlice.exactStartSec - sliceStart;
     const chunkSegments = buildSegmentsFromGroqResponse(
       payload,
-      offsetSec + chunk.startOffsetSec,
+      offsetSec + exactOffsetFromClipStart,
       {
         clipId: params.clipId,
         maxWordsPerSegment: params.maxWordsPerSegment ?? 6,
+        maxCharsPerSegment: params.maxCharsPerSegment,
         audioBuffer: decodedBuffer,
-        sourceSliceStartSec: chunkSourceStart,
+        sourceSliceStartSec: wavSlice.exactStartSec,
       }
     );
 

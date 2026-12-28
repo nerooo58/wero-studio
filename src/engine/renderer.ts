@@ -55,6 +55,24 @@ function ensureScratchCanvas(
   return c;
 }
 
+/**
+ * Releases offscreen scratch canvases back to the OS/GPU so tablet WebView RAM
+ * stays lean after exports or heavy transitions.
+ */
+export function releaseRendererScratchBuffers(): void {
+  const dispose = (c: HTMLCanvasElement | null) => {
+    if (!c) return;
+    c.width = 0;
+    c.height = 0;
+  };
+  dispose(scratchPrev);
+  dispose(scratchCurr);
+  dispose(scratchPhase);
+  scratchPrev = null;
+  scratchCurr = null;
+  scratchPhase = null;
+}
+
 function drawRawScene(scene: Scene, sctx: SceneRenderContext): void {
   switch (scene.type) {
     case 'title':

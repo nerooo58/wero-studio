@@ -190,6 +190,7 @@ export function updateSingleSubtitleWord(
         patch.endSec !== undefined && Number.isFinite(patch.endSec) ? patch.endSec : w.endSec;
       const nextEnd = round3(Math.max(nextStart + 0.05, rawEnd));
       return {
+        ...w,
         text: nextText,
         startSec: nextStart,
         endSec: nextEnd,
@@ -444,4 +445,120 @@ export function shiftMediaOnSceneChange(
 
   return { clips: nextClips, subtitles: nextSubtitles };
 }
+
+/**
+ * Drift-proof subtitle lock: recomputes every linked word & segment timestamp strictly
+ * from its parent SpeechClip's real `timelineStartSec` and `sourceStartSec` using the
+ * stored source-relative anchor (`relStartSec` / `relEndSec`).
+ * Moving a clip, inserting silent gameplay gaps, or trimming can NEVER accumulate drift.
+ */
+export function lockSubtitlesToSpeechClips(
+  segments: SubtitleSegment[],
+  clips: SpeechClip[]
+): SubtitleSegment[] {
+  if (segments.length === 0 || clips.length === 0) return segments;
+  const clipById = new Map<string, SpeechClip>();
+  for (const c of clips) {
+    clipById.set(c.id, c);
+  }
+
+  const next: SubtitleSegment[] = [];
+  for (const seg of segments) {
+    if (!seg.clipId) {
+      next.push(seg);
+      continue;
+    }
+    const clip = clipById.get(seg.clipId);
+    if (!clip) {
+      next.push(seg);
+      continue;
+    }
+
+    const clipStart = Math.max(0, clip.timelineStartSec);
+    const clipEnd = clipStart + Math.max(0.08, clip.durationSec);
+    const srcStart = Math.max(0, clip.sourceStartSec);
+
+    const hasRelAnchors = seg.words.some(
+      (w) => w.relStartSec !== undefined && Number.isFinite(w.relStartSec)
+    );
+    if (!hasRelAnchors) {
+      // Clamp safely within clip bounds if legacy segment lacks rel anchors
+      const clampedStart = round3(Math.max(clipStart, Math.min(clipEnd - 0.05, seg.startSec)));
+      const clampedEnd = round3(Math.max(clampedStart + 0.05, Math.min(clipEnd, seg.endSec)));
+      next.push({ ...seg, startSec: clampedStart, endSec: clampedEnd });
+      continue;
+    }
+
+    const lockedWords: SubtitleWord[] = [];
+    for (const w of seg.words) {
+      const rStart = w.relStartSec ?? (w.startSec - clipStart + srcStart);
+      const rEnd = w.relEndSec ?? Math.max(rStart + 0.04, w.endSec - clipStart + srcStart);
+      const absStart = round3(clipStart + (rStart - srcStart));
+      const absEnd = round3(clipStart + (rEnd - srcStart));
+      if (absEnd <= clipStart + 0.005 || absStart >= clipEnd - 0.005) {
+        continue;
+      }
+      const clampedStart = round3(Math.max(clipStart, absStart));
+      const clampedEnd = round3(Math.max(clampedStart + 0.04, Math.min(clipEnd, absEnd)));
+      lockedWords.push({
+        ...w,
+        startSec: clampedStart,
+        endSec: clampedEnd,
+        relStartSec: round3(Math.max(0, rStart)),
+        relEndSec: round3(Math.max(0, rEnd)),
+      });
+    }
+
+    if (lockedWords.length === 0) continue;
+    next.push({
+      ...seg,
+      startSec: lockedWords[0].startSec,
+      endSec: Math.max(
+        round3(lockedWords[0].startSec + 0.08),
+        lockedWords[lockedWords.length - 1].endSec
+      ),
+      relStartSec: lockedWords[0].relStartSec ?? seg.relStartSec,
+      relEndSec: lockedWords[lockedWords.length - 1].relEndSec ?? seg.relEndSec,
+      words: lockedWords,
+    });
+  }
+
+  return next.sort((a, b) => a.startSec - b.startSec);
+}
+
+/**
+ * Moves a SpeechClip to an exact new `timelineStartSec` and strictly re-anchors all
+ * linked subtitles to that clip with zero cumulative rounding drift.
+ */
+export function repositionClipAndLockSubtitles(
+  clips: SpeechClip[],
+  segments: SubtitleSegment[],
+  clipId: string,
+  newTimelineStartSec: number
+): { clips: SpeechClip[]; segments: SubtitleSegment[] } {
+  const safeStart = round3(Math.max(0, newTimelineStartSec));
+  const target = clips.find((c) => c.id === clipId);
+  if (!target) return { clips, segments };
+
+  const delta = round3(safeStart - target.timelineStartSec);
+  const nextClips = clips.map((c) =>
+    c.id === clipId ? { ...c, timelineStartSec: safeStart } : c
+  );
+
+  // If linked words already carry relStartSec, lock mathematically; otherwise shift cleanly
+  const hasRel = segments.some(
+    (s) =>
+      s.clipId === clipId &&
+      s.words.some((w) => w.relStartSec !== undefined && Number.isFinite(w.relStartSec))
+  );
+  const nextSegments = hasRel
+    ? lockSubtitlesToSpeechClips(segments, nextClips)
+    : shiftSubtitlesForClip(segments, clipId, delta);
+
+  return {
+    clips: nextClips.sort((a, b) => a.timelineStartSec - b.timelineStartSec),
+    segments: nextSegments,
+  };
+}
+
 

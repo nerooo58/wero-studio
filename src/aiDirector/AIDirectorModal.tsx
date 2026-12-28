@@ -221,7 +221,7 @@ export function AIDirectorModal({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, previewMediaId, previewOrderedItems, previewIndex]);
 
-  // Sync format & reload saved 5-agent configs when modal opens
+  // Sync format & reload saved 6-agent configs when modal opens
   useEffect(() => {
     if (open) {
       setTargetFormat(currentFormat);
@@ -242,6 +242,7 @@ export function AIDirectorModal({
   const isBusy =
     phase === 'transcribing' ||
     phase === 'clip_extracting' ||
+    phase === 'designing' ||
     phase === 'planning' ||
     phase === 'copywriting' ||
     phase === 'qa_checking' ||
@@ -260,18 +261,20 @@ export function AIDirectorModal({
 
     const cap =
       phase === 'transcribing'
-        ? 23
+        ? 22
         : phase === 'clip_extracting'
-          ? 47
-          : phase === 'planning'
-            ? 63
-            : phase === 'copywriting'
-              ? 75
+          ? 42
+          : phase === 'designing'
+            ? 58
+            : phase === 'planning'
+              ? 58
               : phase === 'qa_checking'
-                ? 88
+                ? 76
                 : phase === 'repairing'
-                  ? 94
-                  : 98;
+                  ? 79
+                  : phase === 'copywriting'
+                    ? 90
+                    : 98;
 
     const timer = window.setInterval(() => {
       setDisplayPercent((prev) => {
@@ -300,6 +303,7 @@ export function AIDirectorModal({
 
   const transcriberEnabled = isAgentEnabled('transcriber', agentConfigs);
   const clipExtractorEnabled = isAgentEnabled('clipExtractor', agentConfigs);
+  const designerEnabled = isAgentEnabled('designer', agentConfigs);
   const copywriterEnabled = isAgentEnabled('copywriter', agentConfigs);
   const qaInspectorEnabled = isAgentEnabled('qaInspector', agentConfigs);
   const transcriberCred = resolveAgentCredential('transcriber', agentConfigs, false);
@@ -312,9 +316,6 @@ export function AIDirectorModal({
   ).length;
   const activeAgentCount = AGENT_DEFINITIONS.filter((d) =>
     isAgentEnabled(d.id, agentConfigs)
-  ).length;
-  const selectedVideoCount = visualItems.filter(
-    (m) => m.kind === 'video' && !excludedMediaIds.has(m.id)
   ).length;
 
   if (!open) return null;
@@ -390,7 +391,7 @@ export function AIDirectorModal({
     setAgentDraftConfigs(synced);
     setPrimaryProvider(synced.director.provider);
     setSettingsSavedMsg(
-      '5 ajanın açma/kapatma, sağlayıcı ve API anahtarı ayarları yalnızca bu cihaza kaydedildi.'
+      '6 ajanın açma/kapatma, sağlayıcı ve API anahtarı ayarları yalnızca bu cihaza kaydedildi.'
     );
     window.setTimeout(() => setSettingsSavedMsg(''), 3400);
   };
@@ -422,7 +423,7 @@ export function AIDirectorModal({
     if (!hasAnyDirectorKey) {
       setView('settings');
       setSettingsSavedMsg(
-        '5 ajanlı kurguyu başlatmak için AI Ayarları bölümünden ücretsiz Gemini veya Groq API anahtarı girin.'
+        '6 ajanlı kurguyu başlatmak için AI Ayarları bölümünden ücretsiz Gemini veya Groq API anahtarı girin.'
       );
       return;
     }
@@ -437,17 +438,21 @@ export function AIDirectorModal({
     setErrorMessage('');
 
     const runTranscriber = selectedAudioIds.length > 0 && transcriberEnabled;
-    const runClipExtractor = selectedVideoCount > 0 && clipExtractorEnabled;
+    const runClipExtractor = selectedVisualIds.length > 0 && clipExtractorEnabled;
     const initialPhase = runTranscriber
       ? 'transcribing'
       : runClipExtractor
         ? 'clip_extracting'
-        : 'planning';
+        : designerEnabled
+          ? 'designing'
+          : 'planning';
     const initialAgent: AgentId = runTranscriber
       ? 'transcriber'
       : runClipExtractor
         ? 'clipExtractor'
-        : 'director';
+        : designerEnabled
+          ? 'designer'
+          : 'director';
 
     const initAgentNotes: Partial<Record<AgentId, string>> = {};
     const initHandoffNotes: string[] = [];
@@ -456,10 +461,15 @@ export function AIDirectorModal({
       initAgentNotes.transcriber = m;
       initHandoffNotes.push(`Ses Çözümleyici: ${m}`);
     }
-    if (selectedVideoCount > 0 && !clipExtractorEnabled) {
-      const m = 'Kapalı — videolar Ana Kurgu Yönetmenine devredildi.';
+    if (selectedVisualIds.length > 0 && !clipExtractorEnabled) {
+      const m = 'Kapalı — görsel ve video içerik analizi Ana Kurgu Yönetmenine devredildi.';
       initAgentNotes.clipExtractor = m;
-      initHandoffNotes.push(`Kesit Çıkarıcı: ${m}`);
+      initHandoffNotes.push(`Kesit & İçerik Etiketleyici: ${m}`);
+    }
+    if (!designerEnabled) {
+      const m = 'Kapalı — zaman çizelgesi planını Ana Yönetmen doğrudan kuracak.';
+      initAgentNotes.designer = m;
+      initHandoffNotes.push(`Kurgu Tasarımcısı: ${m}`);
     }
     if (!copywriterEnabled) {
       const m = 'Kapalı — başlık ve yazılar Ana Yönetmen tarafından yazılacak.';
@@ -485,24 +495,34 @@ export function AIDirectorModal({
               ? 'active'
               : 'delegated',
         clipExtractor:
-          selectedVideoCount === 0
+          selectedVisualIds.length === 0
             ? 'skipped'
             : !clipExtractorEnabled
               ? 'delegated'
               : runTranscriber
                 ? 'waiting'
                 : 'active',
-        director: !runTranscriber && !runClipExtractor ? 'active' : 'waiting',
-        copywriter: copywriterEnabled ? 'waiting' : 'delegated',
+        designer: !designerEnabled
+          ? 'delegated'
+          : !runTranscriber && !runClipExtractor
+            ? 'active'
+            : 'waiting',
         qaInspector: qaInspectorEnabled ? 'waiting' : 'delegated',
+        copywriter: copywriterEnabled ? 'waiting' : 'delegated',
+        director:
+          !runTranscriber && !runClipExtractor && !designerEnabled
+            ? 'active'
+            : 'waiting',
       },
       agentNotes: initAgentNotes,
       handoffNotes: initHandoffNotes,
       message: runTranscriber
         ? 'Ses Çözümleyici başlatılıyor...'
         : runClipExtractor
-          ? 'Kesit Çıkarıcı başlatılıyor...'
-          : 'Ana Kurgu Yönetmeni başlatılıyor...',
+          ? 'Kesit & İçerik Etiketleyici başlatılıyor...'
+          : designerEnabled
+            ? 'Kurgu Tasarımcısı başlatılıyor...'
+            : 'Ana Kurgu Yönetmeni başlatılıyor...',
       percent: 4,
     });
 
@@ -791,10 +811,10 @@ export function AIDirectorModal({
             </span>
             <div className="min-w-0">
               <h2 id="ai-director-title" className="text-sm sm:text-base font-bold text-[#F4F6FA] truncate">
-                AI 5 Ajanlı Kurgu Stüdyosu
+                AI 6 Ajanlı Kurgu Stüdyosu
               </h2>
               <p className="text-[11px] text-[#8792A8] truncate">
-                Ana Kurgu Yönetmeni Merkezli • {activeAgentCount}/5 Ajan Açık • {totalCatalogCount} şablon hazır
+                Ana Kurgu Yönetmeni Merkezli • {activeAgentCount}/6 Ajan Açık • {totalCatalogCount} şablon hazır
               </p>
             </div>
           </div>
@@ -814,7 +834,7 @@ export function AIDirectorModal({
               <span className="hidden sm:inline">AI Ayarları</span>
               <span
                 className={`w-2 h-2 rounded-full ${
-                  configuredOwnKeyCount >= 5 || (Boolean(directorCred) && Boolean(transcriberCred))
+                  configuredOwnKeyCount >= 6 || (Boolean(directorCred) && Boolean(transcriberCred))
                     ? 'bg-[#22C55E]'
                     : hasAnyDirectorKey
                       ? 'bg-[#F59E0B]'
@@ -835,7 +855,7 @@ export function AIDirectorModal({
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
-          {/* === 5-AGENT API SETTINGS VIEW === */}
+          {/* === 6-AGENT API SETTINGS VIEW === */}
           {view === 'settings' && (
             <div className="space-y-4">
               <div className="rounded-xl bg-[#0D1016] border border-[#22C55E]/25 p-3.5 flex items-start gap-3">
@@ -1040,7 +1060,7 @@ export function AIDirectorModal({
             </div>
           )}
 
-          {/* === 5-AGENT LIVE PROGRESS VIEW (0% -> 100%) === */}
+          {/* === 6-AGENT LIVE PROGRESS VIEW (0% -> 100%) === */}
           {view === 'studio' && isBusy && (
             <div className="py-7 sm:py-9 px-3 sm:px-4 flex flex-col items-center justify-center text-center space-y-5">
               <div
@@ -1079,14 +1099,15 @@ export function AIDirectorModal({
                   />
                 </div>
 
-                {/* Live 5-Agent Team Board (Central Orchestration Flow) */}
+                {/* Live 6-Agent Team Board (Central Orchestration Flow) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left">
                   {[
                     { id: 'transcriber' as AgentId, step: '1. Ses Çözümleyici' },
-                    { id: 'clipExtractor' as AgentId, step: '2. Kesit Çıkarıcı' },
-                    { id: 'director' as AgentId, step: '3. Ana Kurgu Yönetmeni' },
-                    { id: 'copywriter' as AgentId, step: '4. Metin & Kanca Yazarı' },
-                    { id: 'qaInspector' as AgentId, step: '5. Kalite Kontrol & Senkron' },
+                    { id: 'clipExtractor' as AgentId, step: '2. Kesit & İçerik Etiketleyici' },
+                    { id: 'designer' as AgentId, step: '3. Kurgu Tasarımcısı' },
+                    { id: 'qaInspector' as AgentId, step: '4. Kalite Kontrol & Senkron' },
+                    { id: 'copywriter' as AgentId, step: '5. Metin & Kanca Yazarı' },
+                    { id: 'director' as AgentId, step: '6. Ana Kurgu Yönetmeni' },
                   ].map((item) => {
                     const st: AgentRunStatus = progress?.agentStatuses?.[item.id] ?? 'waiting';
                     const agentNote = progress?.agentNotes?.[item.id];
@@ -1110,8 +1131,6 @@ export function AIDirectorModal({
                       <div
                         key={item.id}
                         className={`px-3 py-2 rounded-xl border text-xs transition-colors ${
-                          item.id === 'director' ? 'sm:col-span-2' : ''
-                        } ${
                           isActive && phase !== 'ready'
                             ? 'bg-[#3B82F6]/15 border-[#3B82F6]/60 text-white'
                             : isFinalDone

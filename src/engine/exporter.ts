@@ -1,5 +1,7 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import {
+  ExportFps,
+  ExportResolution,
   MediaItem,
   ProjectSettings,
   SceneTiming,
@@ -15,10 +17,15 @@ import {
   computeOfflineFrequencyData,
   normalizeMonotonicChunkTiming,
 } from './exportHelpers';
-import { renderFrame } from './renderer';
+import { releaseRendererScratchBuffers, renderFrame } from './renderer';
 import { resolveSceneAtTime } from './timeline';
 import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
-import { decodeMediaToAudioBuffer, getAllCachedAudioBuffers, getCachedAudioBuffer } from '../subtitles/audioAnalysis';
+import {
+  clearCachedAudioBuffer,
+  decodeMediaToAudioBuffer,
+  getAllCachedAudioBuffers,
+  getCachedAudioBuffer,
+} from '../subtitles/audioAnalysis';
 import { applyBgMusicEnvelopeToGain } from './bgMusicMix';
 
 export interface SupportedMimeInfo {
@@ -88,6 +95,143 @@ function throwIfAborted(signal: AbortSignal): void {
   }
 }
 
+function isMobileOrTabletDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /Android|iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints ?? 0) > 1
+  );
+}
+
+/**
+ * Lightweight active-scene video pool for exports.
+ * Keeps ONLY the video elements required by the active (and transitioning previous)
+ * scene open in hardware/software decoders, immediately freeing finished videos so
+ * long multi-video projects never crash tablet RAM at %0 or mid-export.
+ */
+interface ExportVideoPool {
+  syncActiveVideos: (keepIds: Set<string>) => Promise<Map<string, HTMLVideoElement>>;
+  getMediaMapView: (baseMap: Map<string, MediaAssetEntry>) => Map<string, MediaAssetEntry>;
+  getLoadedVideo: (mediaId: string) => HTMLVideoElement | null;
+  disposeAll: () => void;
+}
+
+function unloadVideoElement(video: HTMLVideoElement): void {
+  try {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  } catch {
+    // ignore cleanup errors on detached elements
+  }
+}
+
+function createExportVideoPool(
+  mediaItems: MediaItem[],
+  maxActiveDecoders: number
+): ExportVideoPool {
+  const itemById = new Map<string, MediaItem>();
+  mediaItems.forEach((m) => {
+    if (m.kind === 'video') itemById.set(m.id, m);
+  });
+
+  const activeVideos = new Map<string, HTMLVideoElement>();
+  const videoMeta = new Map<string, { width: number; height: number }>();
+
+  const loadVideo = async (mediaId: string): Promise<HTMLVideoElement | null> => {
+    const existing = activeVideos.get(mediaId);
+    if (existing) return existing;
+    const item = itemById.get(mediaId);
+    if (!item || !item.url) return null;
+
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.playsInline = true;
+    video.muted = true;
+    video.crossOrigin = 'anonymous';
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        video.removeEventListener('loadeddata', done);
+        video.removeEventListener('loadedmetadata', done);
+        video.removeEventListener('error', done);
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, 1500);
+      video.addEventListener('loadeddata', done, { once: true });
+      video.addEventListener('loadedmetadata', done, { once: true });
+      video.addEventListener('error', done, { once: true });
+      video.src = item.url;
+      try {
+        video.load();
+      } catch {
+        done();
+      }
+    });
+
+    videoMeta.set(mediaId, {
+      width: video.videoWidth || item.width || 0,
+      height: video.videoHeight || item.height || 0,
+    });
+    activeVideos.set(mediaId, video);
+    return video;
+  };
+
+  return {
+    async syncActiveVideos(keepIds: Set<string>): Promise<Map<string, HTMLVideoElement>> {
+      // Immediately release any video no longer needed by the current/transitioning scene
+      for (const [id, v] of Array.from(activeVideos.entries())) {
+        if (!keepIds.has(id)) {
+          unloadVideoElement(v);
+          activeVideos.delete(id);
+        }
+      }
+
+      // Guard hard decoder cap on tablet/mobile WebView
+      const orderedIds = Array.from(keepIds).slice(0, Math.max(1, maxActiveDecoders));
+      for (const id of orderedIds) {
+        if (!activeVideos.has(id)) {
+          await loadVideo(id);
+        }
+      }
+      return activeVideos;
+    },
+
+    getMediaMapView(baseMap: Map<string, MediaAssetEntry>): Map<string, MediaAssetEntry> {
+      const view = new Map<string, MediaAssetEntry>();
+      baseMap.forEach((entry, id) => {
+        if (entry.kind !== 'video') {
+          view.set(id, entry);
+        }
+      });
+      activeVideos.forEach((v, id) => {
+        const meta = videoMeta.get(id);
+        view.set(id, {
+          element: v,
+          kind: 'video',
+          width: v.videoWidth || meta?.width || 0,
+          height: v.videoHeight || meta?.height || 0,
+        });
+      });
+      return view;
+    },
+
+    getLoadedVideo(mediaId: string): HTMLVideoElement | null {
+      return activeVideos.get(mediaId) ?? null;
+    },
+
+    disposeAll(): void {
+      activeVideos.forEach((v) => unloadVideoElement(v));
+      activeVideos.clear();
+      videoMeta.clear();
+    },
+  };
+}
+
 async function seekVideoDeterministic(
   video: HTMLVideoElement,
   targetTimeSec: number
@@ -116,7 +260,7 @@ async function seekVideoDeterministic(
       clearTimeout(timer);
       resolve();
     };
-    const timer = setTimeout(done, 450);
+    const timer = setTimeout(done, 650);
     video.addEventListener('seeked', done, { once: true });
     video.addEventListener('loadeddata', done, { once: true });
     video.addEventListener('error', done, { once: true });
@@ -325,6 +469,8 @@ async function renderOfflineMixedAudio(options: {
     }
   }
 
+  const tempVideoAudioIds: string[] = [];
+
   for (const timing of timings) {
     if (timing.scene.type !== 'media') continue;
     const sceneDur = timing.end - timing.start;
@@ -335,8 +481,12 @@ async function renderOfflineMixedAudio(options: {
       if (directive.muteVideo) continue;
       const item = mediaItems.find((m) => m.id === mediaId);
       if (!item) continue;
+      const wasCached = Boolean(getCachedAudioBuffer(item.id));
       try {
         const decoded = await decodeMediaToAudioBuffer(item.id, item.url);
+        if (!wasCached && item.kind === 'video') {
+          tempVideoAudioIds.push(item.id);
+        }
         const offset = Math.max(0, directive.startOffset || 0);
         const avail = Math.max(0, decoded.duration - offset);
         const playDur = Math.min(sceneDur, avail, Math.max(0, durationSec - timing.start));
@@ -404,18 +554,29 @@ async function renderOfflineMixedAudio(options: {
   }
 
   const rendered = await offlineCtx.startRendering();
+  // Release giant video-derived audio tracks right after offline mixdown while keeping
+  // small speech clips and bgMusic ready for live preview playback after export.
+  for (const vidId of tempVideoAudioIds) {
+    clearCachedAudioBuffer(vidId);
+  }
   return { buffer: rendered, hasAudibleSound: true };
+}
+
+interface WebCodecsPassConfig {
+  preferSoftwareOnly: boolean;
+  resolutionOverride?: ExportResolution;
+  fpsOverride?: ExportFps;
 }
 
 /**
  * Primary Deterministic Exporter:
  * Frame-by-frame WebCodecs (VideoEncoder + AudioEncoder) + mp4-muxer
- * paired with OfflineAudioContext mixdown.
- * Guarantees exact 1:1 duration, 0 frozen frames, and sample-accurate audio/subtitle sync.
+ * paired with OfflineAudioContext mixdown and lazy active-scene video pool.
+ * Guarantees exact 1:1 duration, 0 frozen frames, lean tablet RAM, and sample-accurate sync.
  */
 async function tryWebCodecsExport(
   options: ExportJobOptions,
-  preferSoftwareOnly: boolean
+  pass: WebCodecsPassConfig
 ): Promise<ExportJobResult | null> {
   const {
     timings,
@@ -432,18 +593,27 @@ async function tryWebCodecsExport(
     mediaItems = [],
   } = options;
 
-  const exportResolution = settings.exportResolution ?? '1080p';
-  const exportFps = settings.exportFps ?? 30;
+  const exportResolution = pass.resolutionOverride ?? settings.exportResolution ?? '1080p';
+  const exportFps = pass.fpsOverride ?? settings.exportFps ?? 30;
   const logicalRes = getResolution(settings.format);
   const outputRes = getExportOutputResolution(settings.format, exportResolution);
   const bitrate = getExportVideoBitrate(exportResolution, exportFps);
+
+  // Immediately lift progress off %0 so the user sees responsive initialization
+  onProgress({
+    progress: 1,
+    currentTime: 0,
+    mimeType: 'video/mp4',
+    extension: 'mp4',
+  });
+  await sleepMs(0);
 
   const videoProbe = await probeVideoEncoderConfig(
     outputRes.width,
     outputRes.height,
     exportFps,
     bitrate,
-    preferSoftwareOnly
+    pass.preferSoftwareOnly
   );
   if (!videoProbe) return null;
 
@@ -452,18 +622,13 @@ async function tryWebCodecsExport(
     audioProbe = await probeAudioEncoderConfig();
   }
 
-  // Pause live playback cleanly and remember video mute states
+  // Pause live editor playback cleanly without mutating or destroying editor elements
   if (masterAudioEl && !masterAudioEl.paused) {
     masterAudioEl.pause();
   }
-  const videoElements = new Map<string, HTMLVideoElement>();
-  const savedVideoMutedState = new Map<HTMLVideoElement, boolean>();
-  mediaMap.forEach((entry, id) => {
+  mediaMap.forEach((entry) => {
     if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
       if (!entry.element.paused) entry.element.pause();
-      savedVideoMutedState.set(entry.element, entry.element.muted);
-      entry.element.muted = true;
-      videoElements.set(id, entry.element);
     }
   });
 
@@ -472,27 +637,42 @@ async function tryWebCodecsExport(
 
   let mixedAudio: { buffer: AudioBuffer; hasAudibleSound: boolean } | null = null;
   if (hasAnyAudio) {
+    onProgress({
+      progress: 2,
+      currentTime: 0,
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+    });
+    await sleepMs(0);
+
+    // Protect tablet memory on long projects when offline mixing audio
+    const effectiveMixRate =
+      isMobileOrTabletDevice() && schedule.encodedDurationSec > 90 && audioSampleRate > 44100
+        ? 44100
+        : audioSampleRate;
+
     mixedAudio = await renderOfflineMixedAudio({
       timings,
       settings,
       durationSec: schedule.encodedDurationSec,
-      sampleRate: audioSampleRate,
+      sampleRate: effectiveMixRate,
       mediaItems,
       speechClips,
       masterAudioEl,
     });
     if (!mixedAudio) {
-      savedVideoMutedState.forEach((prevMuted, v) => {
-        v.muted = prevMuted;
-      });
       return null;
     }
     if (mixedAudio.hasAudibleSound && !audioProbe) {
-      savedVideoMutedState.forEach((prevMuted, v) => {
-        v.muted = prevMuted;
-      });
       return null;
     }
+    onProgress({
+      progress: 4,
+      currentTime: 0,
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+    });
+    await sleepMs(0);
   }
 
   const encodeAudioTrack = Boolean(audioProbe && mixedAudio && mixedAudio.hasAudibleSound);
@@ -516,11 +696,13 @@ async function tryWebCodecsExport(
   canvas.height = encH;
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) {
-    savedVideoMutedState.forEach((prevMuted, v) => {
-      v.muted = prevMuted;
-    });
     throw new Error('Canvas 2D bağlamı oluşturulamadı.');
   }
+
+  const videoPool = createExportVideoPool(
+    mediaItems,
+    isMobileOrTabletDevice() ? 2 : 4
+  );
 
   const target = new ArrayBufferTarget();
   // Omit frameRate on Muxer.video so mp4-muxer uses its high-precision 57600 timescale
@@ -533,11 +715,11 @@ async function tryWebCodecsExport(
       height: encH,
     },
     audio:
-      encodeAudioTrack && audioProbe
+      encodeAudioTrack && audioProbe && mixedAudio
         ? {
             codec: audioProbe.muxerCodec,
             numberOfChannels: 2,
-            sampleRate: audioSampleRate,
+            sampleRate: mixedAudio.buffer.sampleRate,
           }
         : undefined,
     fastStart: 'in-memory',
@@ -617,10 +799,16 @@ async function tryWebCodecsExport(
     });
   }
 
+  const effectiveAudioSampleRate =
+    mixedAudio?.buffer.sampleRate ?? audioSampleRate;
+
   try {
     videoEncoder.configure(videoProbe.config);
     if (audioEncoder && audioProbe) {
-      audioEncoder.configure(audioProbe.config);
+      audioEncoder.configure({
+        ...audioProbe.config,
+        sampleRate: effectiveAudioSampleRate,
+      });
     }
 
     const mixedChannels: Float32Array[] = [];
@@ -639,12 +827,32 @@ async function tryWebCodecsExport(
 
       const tick = schedule.getFrameTick(i);
       const active = resolveSceneAtTime(timings, tick.timeSec);
+      const neededVideoIds = new Set<string>();
+
+      if (active) {
+        if (active.current.scene.type === 'media') {
+          const playbackMap = getActiveMediaPlaybackMap(active.current.scene);
+          playbackMap.forEach((_dir, mediaId) => neededVideoIds.add(mediaId));
+        }
+        if (
+          active.previous &&
+          active.previous.scene.type === 'media' &&
+          active.current.scene.transition !== 'none' &&
+          active.transitionProgress < 1
+        ) {
+          const prevMap = getActiveMediaPlaybackMap(active.previous.scene);
+          prevMap.forEach((_dir, mediaId) => neededVideoIds.add(mediaId));
+        }
+      }
+
+      // Lazily load ONLY active-scene videos and release finished videos immediately
+      await videoPool.syncActiveVideos(neededVideoIds);
 
       if (active) {
         if (active.current.scene.type === 'media') {
           const playbackMap = getActiveMediaPlaybackMap(active.current.scene);
           for (const [mediaId, directive] of playbackMap.entries()) {
-            const v = videoElements.get(mediaId);
+            const v = videoPool.getLoadedVideo(mediaId);
             if (!v) continue;
             const targetTime = Math.max(0, (directive.startOffset || 0) + active.localTime);
             await seekVideoDeterministic(v, targetTime);
@@ -658,7 +866,7 @@ async function tryWebCodecsExport(
         ) {
           const prevMap = getActiveMediaPlaybackMap(active.previous.scene);
           for (const [mediaId, directive] of prevMap.entries()) {
-            const v = videoElements.get(mediaId);
+            const v = videoPool.getLoadedVideo(mediaId);
             if (!v) continue;
             const targetTime = Math.max(
               0,
@@ -672,7 +880,7 @@ async function tryWebCodecsExport(
       if (mixedChannels.length > 0) {
         computeOfflineFrequencyData(
           mixedChannels,
-          audioSampleRate,
+          effectiveAudioSampleRate,
           tick.timeSec,
           freqBuf
         );
@@ -680,16 +888,19 @@ async function tryWebCodecsExport(
         freqBuf.fill(0);
       }
 
+      const activeMediaMapView =
+        neededVideoIds.size > 0 ? videoPool.getMediaMapView(mediaMap) : mediaMap;
+
       ctx.save();
       ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
       ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
+      ctx.imageSmoothingQuality = isMobileOrTabletDevice() ? 'medium' : 'high';
       renderFrame({
         ctx,
         timings,
         settings,
         time: tick.timeSec,
-        mediaMap,
+        mediaMap: activeMediaMapView,
         frequencyData: freqBuf,
         hasAudioSource: Boolean(mixedAudio?.hasAudibleSound),
         isPlaying: true,
@@ -720,10 +931,10 @@ async function tryWebCodecsExport(
         i === schedule.totalFrames - 1 ||
         i % Math.max(1, Math.floor(schedule.fps / 4)) === 0;
       if (isProgressStep) {
-        const videoProgressRatio = audioEncoder ? 0.9 : 1.0;
-        const pct = ((i + 1) / schedule.totalFrames) * 100 * videoProgressRatio;
+        const videoSpan = audioEncoder ? 87 : 94;
+        const pct = 4 + ((i + 1) / schedule.totalFrames) * videoSpan;
         onProgress({
-          progress: Math.min(99, pct),
+          progress: Math.min(98, pct),
           currentTime: tick.timeSec,
           mimeType: 'video/mp4',
           extension: 'mp4',
@@ -731,10 +942,14 @@ async function tryWebCodecsExport(
       }
 
       // Yield regularly so mobile WebView encoder threads drain chunks continuously
-      if (i % 2 === 0 || encW >= 1920) {
+      if (i % 2 === 0 || encW >= 1920 || isMobileOrTabletDevice()) {
         await sleepMs(0);
       }
     }
+
+    // Free all video decoders before audio encoding & MP4 muxing
+    videoPool.disposeAll();
+    releaseRendererScratchBuffers();
 
     // Encode sample-accurate stereo PCM in 1024-sample native AAC-LC blocks
     if (audioEncoder && mixedAudio && mixedAudio.hasAudibleSound) {
@@ -743,6 +958,7 @@ async function tryWebCodecsExport(
       const ch0 = audioBuf.getChannelData(0);
       const ch1 = audioBuf.numberOfChannels > 1 ? audioBuf.getChannelData(1) : ch0;
       const chunkSamples = 1024;
+      let audioBlocks = 0;
 
       for (let offset = 0; offset < totalSamples; offset += chunkSamples) {
         throwIfAborted(signal);
@@ -761,16 +977,27 @@ async function tryWebCodecsExport(
 
         const audioData = new AudioData({
           format: 'f32-planar',
-          sampleRate: audioSampleRate,
+          sampleRate: effectiveAudioSampleRate,
           numberOfChannels: 2,
           numberOfFrames: len,
-          timestamp: Math.round((offset / audioSampleRate) * 1_000_000),
+          timestamp: Math.round((offset / effectiveAudioSampleRate) * 1_000_000),
           data: planar,
         });
         try {
           audioEncoder.encode(audioData);
         } finally {
           audioData.close();
+        }
+        audioBlocks++;
+        if (audioBlocks % 80 === 0) {
+          const apct = 91 + (offset / totalSamples) * 7;
+          onProgress({
+            progress: Math.min(98, apct),
+            currentTime: totalDuration,
+            mimeType: 'video/mp4',
+            extension: 'mp4',
+          });
+          await sleepMs(0);
         }
       }
     }
@@ -816,9 +1043,10 @@ async function tryWebCodecsExport(
       fileName: `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.mp4`,
     };
   } finally {
-    savedVideoMutedState.forEach((prevMuted, v) => {
-      v.muted = prevMuted;
-    });
+    videoPool.disposeAll();
+    releaseRendererScratchBuffers();
+    canvas.width = 0;
+    canvas.height = 0;
     try {
       if (videoEncoder.state !== 'closed') videoEncoder.close();
     } catch {
@@ -862,8 +1090,13 @@ async function exportWithMediaRecorderFallback(
     throw new Error('Bu tarayıcı video kaydı (WebCodecs / MediaRecorder) desteklemiyor.');
   }
 
-  const exportResolution = settings.exportResolution ?? '1080p';
-  const exportFps = settings.exportFps ?? 30;
+  const requestedRes = settings.exportResolution ?? '1080p';
+  const requestedFps = settings.exportFps ?? 30;
+  // Cap MediaRecorder fallback at 720p/30fps on mobile/tablet to prevent OOM crashes
+  const exportResolution: ExportResolution =
+    isMobileOrTabletDevice() && requestedRes !== '720p' ? '720p' : requestedRes;
+  const exportFps: ExportFps =
+    isMobileOrTabletDevice() && requestedFps > 30 ? 30 : requestedFps;
   const logicalRes = getResolution(settings.format);
   const outputRes = getExportOutputResolution(settings.format, exportResolution);
   const scaleX = outputRes.width / logicalRes.width;
@@ -1017,6 +1250,9 @@ async function exportWithMediaRecorderFallback(
         v.pause();
         audioEngine.setVideoAudioGain(v, 0);
       });
+      releaseRendererScratchBuffers();
+      canvas.width = 0;
+      canvas.height = 0;
       videoStream.getTracks().forEach((t) => t.stop());
     };
 
@@ -1177,26 +1413,39 @@ async function exportWithMediaRecorderFallback(
 }
 
 export async function exportVideoRealTime(options: ExportJobOptions): Promise<ExportJobResult> {
+  const requestedRes = options.settings.exportResolution ?? '1080p';
+  const requestedFps = options.settings.exportFps ?? 30;
+
   // Pass 1: Hardware / auto WebCodecs MP4 (1:1 duration & frame-perfect sync)
   try {
-    const primary = await tryWebCodecsExport(options, false);
+    const primary = await tryWebCodecsExport(options, { preferSoftwareOnly: false });
     if (primary) return primary;
   } catch (err) {
-    if (options.signal.aborted) {
-      throw err;
-    }
+    if (options.signal.aborted) throw err;
   }
 
   // Pass 2: Software H.264 WebCodecs fallback whenever Pass 1 threw OR returned null
   try {
-    const softwareResult = await tryWebCodecsExport(options, true);
+    const softwareResult = await tryWebCodecsExport(options, { preferSoftwareOnly: true });
     if (softwareResult) return softwareResult;
   } catch (swErr) {
-    if (options.signal.aborted) {
-      throw swErr;
+    if (options.signal.aborted) throw swErr;
+  }
+
+  // Pass 3: Safe tablet downgrade (720p / 30fps) via WebCodecs before falling back to MediaRecorder
+  if (requestedRes !== '720p' || requestedFps > 30) {
+    try {
+      const safeResult = await tryWebCodecsExport(options, {
+        preferSoftwareOnly: true,
+        resolutionOverride: '720p',
+        fpsOverride: 30,
+      });
+      if (safeResult) return safeResult;
+    } catch (safeErr) {
+      if (options.signal.aborted) throw safeErr;
     }
   }
 
-  // Pass 3: Hardened MediaRecorder continuous stream fallback
+  // Pass 4: Hardened MediaRecorder continuous stream fallback
   return exportWithMediaRecorderFallback(options);
 }

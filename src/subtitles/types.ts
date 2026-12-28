@@ -6,6 +6,10 @@ export interface SubtitleWord {
   text: string;
   startSec: number;
   endSec: number;
+  /** Exact offset inside the parent SpeechClip source audio file (seconds), drift-proof anchor */
+  relStartSec?: number;
+  /** Exact end offset inside the parent SpeechClip source audio file (seconds) */
+  relEndSec?: number;
 }
 
 export interface SubtitleSegment {
@@ -14,6 +18,10 @@ export interface SubtitleSegment {
   endSec: number;
   words: SubtitleWord[];
   clipId?: string;
+  /** Exact offset inside the parent SpeechClip source audio file (seconds) */
+  relStartSec?: number;
+  /** Exact end offset inside the parent SpeechClip source audio file (seconds) */
+  relEndSec?: number;
 }
 
 export interface SpeechClip {

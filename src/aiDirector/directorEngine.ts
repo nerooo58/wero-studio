@@ -20,14 +20,21 @@ import {
 import {
   runClipExtractorAgent,
   runCopywriterAgent,
+  runDesignerAgent,
   runQAInspectorAgent,
   runTranscriberAgent,
 } from './multiAgentOrchestrator';
 import {
+  applyDesignerAudioPlacements,
+  enforceRulebookOnDraft,
   extractJsonObjectFromText,
   parsePromptTargetTotalSec,
   validateAndBuildDirectorPlan,
 } from './planValidator';
+import {
+  buildPromptRulebook,
+  formatPromptRulebookForAgent,
+} from './promptRulebook';
 import {
   buildAgentCredentialPool,
   buildDefaultAgentConfigs,
@@ -43,6 +50,8 @@ import {
   DirectorPlanRaw,
   DirectorPlanResult,
   DirectorProvider,
+  MediaContentCard,
+  PromptRulebook,
   QAAuditReport,
   VirtualVideoClip,
 } from './types';
@@ -153,6 +162,7 @@ function buildDirectorPrompt(params: {
   catalogTier: 'full' | 'compact' | 'ultra';
   bgMusicName?: string;
   directorWritesCopy?: boolean;
+  rulebook?: PromptRulebook;
 }): { systemInstruction: string; userPrompt: string } {
   const styleOption =
     DIRECTOR_VIDEO_STYLES.find((s) => s.id === params.options.videoStyle) ??
@@ -173,7 +183,7 @@ function buildDirectorPrompt(params: {
         : buildUltraCompactCatalogPromptBlock();
 
   const systemInstruction = [
-    'Sen Wero Studio 5 ajanlı kurgu ekibinin merkezindeki ANA KURGU YÖNETMENİ ajanısın.',
+    'Sen Wero Studio 6 ajanlı kurgu ekibinin merkezindeki ANA KURGU YÖNETMENİ ajanısın.',
     'Görevin: Ses Çözümleyici ve Kesit Çıkarıcı ajanlardan gelen çıktıları, kullanıcının görsellerini ve kurgu promptunu birleştirip EKSİKSİZ, DOĞAL DİLLİ ve DOĞRULANABİLİR bir JSON kurgu planı kurmak.',
     ...(params.directorWritesCopy
       ? [
@@ -246,10 +256,11 @@ function buildDirectorPrompt(params: {
   ].join('\n');
 
   const userPrompt = [
+    params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
     `HEDEF FORMAT: ${params.options.format} (${params.options.format === '9:16' ? 'Dikey Shorts/Reels' : 'Yatay YouTube'})`,
     `VİDEO TARZI: ${styleOption.label} — ${styleOption.promptHint}`,
     totalAudioSec > 0
-      ? `HEDEF TOPLAM SÜRE: Yaklaşık ${Math.round(totalAudioSec * 10) / 10} saniye (${formatSecShort(totalAudioSec)})`
+      ? `HEDEF TOPLAM SÜRE (referans — aralara nefes boşluğu ve sessiz oynanış koyabilirsin): Yaklaşık ${Math.round(totalAudioSec * 10) / 10} saniye (${formatSecShort(totalAudioSec)})`
       : promptTargetSec !== null
         ? `HEDEF TOPLAM SÜRE (PROMPT İSTEĞİ): Yaklaşık ${promptTargetSec} saniye (${formatSecShort(promptTargetSec)})`
         : 'HEDEF TOPLAM SÜRE: İçeriğe ve çıkarılan video kesitlerine göre doğal ritimli toplam süre.',
@@ -400,6 +411,7 @@ export async function runAIDirectorPipeline(
 
   const transcriberEnabled = isAgentEnabled('transcriber', configs);
   const clipExtractorEnabled = isAgentEnabled('clipExtractor', configs);
+  const designerEnabled = isAgentEnabled('designer', configs);
   const copywriterEnabled = isAgentEnabled('copywriter', configs);
   const qaInspectorEnabled = isAgentEnabled('qaInspector', configs);
 
@@ -412,15 +424,27 @@ export async function runAIDirectorPipeline(
     .filter((m): m is MediaItem => Boolean(m));
 
   const videoItems = visualItems.filter((m) => m.kind === 'video');
+  const imageItems = visualItems.filter((m) => m.kind === 'image');
+
+  // Shared strict rulebook derived ONCE from the user prompt and distributed to ALL 6 agents
+  const rulebook = buildPromptRulebook({
+    prompt: options.prompt,
+    format: options.format,
+    videoStyle: options.videoStyle,
+    mediaDisplayNames: [...audioItems, ...visualItems].map(
+      (m) => options.mediaNotes[m.id]?.displayName?.trim() || m.name
+    ),
+  });
 
   const agentStatuses: Record<AgentId, AgentRunStatus> = {
     transcriber:
       audioItems.length === 0 ? 'skipped' : transcriberEnabled ? 'waiting' : 'delegated',
     clipExtractor:
-      videoItems.length === 0 ? 'skipped' : clipExtractorEnabled ? 'waiting' : 'delegated',
-    director: 'waiting',
-    copywriter: copywriterEnabled ? 'waiting' : 'delegated',
+      visualItems.length === 0 ? 'skipped' : clipExtractorEnabled ? 'waiting' : 'delegated',
+    designer: designerEnabled ? 'waiting' : 'delegated',
     qaInspector: qaInspectorEnabled ? 'waiting' : 'delegated',
+    copywriter: copywriterEnabled ? 'waiting' : 'delegated',
+    director: 'waiting',
   };
 
   const agentNotes: Partial<Record<AgentId, string>> = {};
@@ -440,13 +464,18 @@ export async function runAIDirectorPipeline(
     agentNotes.transcriber = msg;
     pushHandoffNote(`Ses Çözümleyici: ${msg}`);
   }
-  if (videoItems.length > 0 && !clipExtractorEnabled) {
-    const msg = 'Kapalı — videolar Ana Kurgu Yönetmenine devredildi.';
+  if (visualItems.length > 0 && !clipExtractorEnabled) {
+    const msg = 'Kapalı — medya etiketleme Ana Yönetmene devredildi.';
     agentNotes.clipExtractor = msg;
-    pushHandoffNote(`Kesit Çıkarıcı: ${msg}`);
+    pushHandoffNote(`Kesit & Etiketleyici: ${msg}`);
+  }
+  if (!designerEnabled) {
+    const msg = 'Kapalı — zaman çizelgesi planını Ana Yönetmen doğrudan kuracak.';
+    agentNotes.designer = msg;
+    pushHandoffNote(`Kurgu Tasarımcısı: ${msg}`);
   }
   if (!copywriterEnabled) {
-    const msg = 'Kapalı — başlık ve yazılar Ana Yönetmen tarafından yazılacak.';
+    const msg = 'Kapalı — başlık ve yazılar Ana Yönetmen/Tasarımcıdan korunacak.';
     agentNotes.copywriter = msg;
     pushHandoffNote(`Metin & Kanca Yazarı: ${msg}`);
   }
@@ -510,6 +539,8 @@ export async function runAIDirectorPipeline(
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
+        format: options.format,
+        rulebook,
         existingSubtitles: options.existingSubtitles,
         cachedTranscripts: options.cachedTranscripts,
         signal: options.signal,
@@ -593,27 +624,30 @@ export async function runAIDirectorPipeline(
     }
   }
 
-  // ===== STEP 2: Kesit Çıkarıcı Ajan (1+ Videos sequentially, max 1h each — optional/toggleable) =====
+  // ===== STEP 2: Kesit Çıkarıcı & Görsel Etiketleyici Ajan (ONE-PASS analysis for videos & images) =====
   throwIfAborted(options.signal);
   let virtualClips: VirtualVideoClip[] = [];
+  let contentCards: MediaContentCard[] = [];
 
-  if (videoItems.length > 0 && clipExtractorEnabled) {
+  if (visualItems.length > 0 && clipExtractorEnabled) {
     agentStatuses.clipExtractor = 'active';
     emit({
       phase: 'clip_extracting',
       activeAgent: 'clipExtractor',
-      message: `Kesit Çıkarıcı (1/${videoItems.length} video inceleniyor)`,
-      detail: 'Videolar belleği şişirmeden sırayla görsel + sesli taranıyor',
-      percent: 25,
+      message: `Kesit & Görsel Etiketleyici çalışıyor`,
+      detail: `${videoItems.length} video + ${imageItems.length} görsel bir kez analiz edilip etiketleniyor`,
+      percent: 24,
     });
 
     try {
       const clipRes = await runClipExtractorAgent({
         videoItems,
+        imageItems,
         mediaNotes: options.mediaNotes,
         userPrompt: options.prompt,
         videoStyle: options.videoStyle,
         transcripts,
+        rulebook,
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
@@ -622,179 +656,206 @@ export async function runAIDirectorPipeline(
           emit({
             phase: 'clip_extracting',
             activeAgent: 'clipExtractor',
-            message: `Kesit Çıkarıcı (${index}/${total} video inceleniyor)`,
+            message: `Kesit & Görsel Etiketleyici (${Math.min(index, total)}/${total})`,
             detail,
             currentIndex: index,
             totalCount: total,
-            percent: Math.round(25 + fraction * 22),
+            percent: Math.round(24 + fraction * 18),
           });
         },
       });
       virtualClips = clipRes.virtualClips;
+      contentCards = clipRes.contentCards;
       agentsSummary.clipExtractor = clipRes.summaryText;
       agentStatuses.clipExtractor = clipRes.delegatedToDirector ? 'delegated' : 'done';
       if (clipRes.note) {
         agentNotes.clipExtractor = clipRes.note;
-        pushHandoffNote(`Kesit Çıkarıcı: ${clipRes.note}`);
+        pushHandoffNote(`Kesit & Etiketleyici: ${clipRes.note}`);
       }
-    } catch (err) {
+    } catch {
       if (options.signal?.aborted) {
         throw new Error('İşlem iptal edildi.');
       }
       agentStatuses.clipExtractor = 'delegated';
-      const msg = 'Hata sonrası videolar Ana Kurgu Yönetmenine devredildi.';
+      const msg = 'Hata sonrası medya analizi Ana Kurgu Yönetmenine devredildi.';
       agentNotes.clipExtractor = msg;
-      pushHandoffNote(`Kesit Çıkarıcı: ${msg}`);
+      pushHandoffNote(`Kesit & Etiketleyici: ${msg}`);
       agentsSummary.clipExtractor = msg;
     }
-  } else if (videoItems.length > 0 && !clipExtractorEnabled) {
-    agentsSummary.clipExtractor = `Kapalı — ${videoItems.length} video Ana Kurgu Yönetmenine devredildi.`;
+  } else if (visualItems.length > 0 && !clipExtractorEnabled) {
+    agentsSummary.clipExtractor = `Kapalı — ${visualItems.length} medya Ana Yönetmene devredildi.`;
   } else {
-    agentsSummary.clipExtractor = 'Video eklenmedi (atlandı).';
+    agentsSummary.clipExtractor = 'Video veya görsel eklenmedi (atlandı).';
   }
 
-  // ===== STEP 3: Ana Kurgu Yönetmeni Ajan (Merkez — Mandatory Draft Assembly) =====
+  // ===== STEP 3 & 4: Kurgu Tasarımcısı (Designer) ⇄ Kalite Kontrol & Senkron Döngüsü =====
   throwIfAborted(options.signal);
-  agentStatuses.director = 'active';
-  emit({
-    phase: 'planning',
-    activeAgent: 'director',
-    message: 'Ana Kurgu Yönetmeni kurguyu kuruyor',
-    detail: `${transcripts.length} konuşma · ${virtualClips.length} kesit · ${visualItems.length} medya birleştiriliyor`,
-    percent: 49,
-  });
-
-  const staticImageFrames =
-    directorPool.some((c) => c.provider === 'gemini')
-      ? await extractStaticImageFrames(visualItems, options.mediaNotes)
-      : [];
-
-  const fullDirectorPrompts = buildDirectorPrompt({
-    options,
-    transcripts,
-    visualItems,
-    virtualClips,
-    catalogTier: directorCred.provider === 'groq' ? 'compact' : 'full',
-    bgMusicName: bgMusicItem?.name,
-    directorWritesCopy: !copywriterEnabled,
-  });
-
-  const compactDirectorPrompts = buildDirectorPrompt({
-    options,
-    transcripts,
-    visualItems,
-    virtualClips,
-    catalogTier: 'ultra',
-    bgMusicName: bgMusicItem?.name,
-    directorWritesCopy: !copywriterEnabled,
-  });
-
-  let parsedRaw: DirectorPlanRaw;
+  let parsedRaw: DirectorPlanRaw | null = null;
   let providerUsed: DirectorProvider = directorCred.provider;
   let modelUsed = '';
+  let designerPlanSummary: string | undefined;
+  let qaReport: QAAuditReport | undefined;
+  let qaRoundsUsed = 0;
+  let repairPassUsed = false;
 
-  try {
-    const dirRes = await invokeAgentLLM({
-      agentId: 'director',
-      configs,
-      allowFallback: options.allowFallback,
-      legacyKeys,
-      systemInstruction: fullDirectorPrompts.systemInstruction,
-      userPrompt: fullDirectorPrompts.userPrompt,
-      compactUserPrompt: compactDirectorPrompts.userPrompt,
-      frames: staticImageFrames,
-      frameIntro:
-        'Aşağıda kullanıcının yüklediği görsel önizlemeleri sırayla verilmiştir. Her görseli içeriğine uygun sahneye yerleştir, UI/ekran görüntülerini kesme (fit: "contain").',
-      temperature: 0.45,
-      signal: options.signal,
-    });
-    providerUsed = dirRes.providerUsed;
-    modelUsed = dirRes.modelUsed;
-    parsedRaw = extractJsonObjectFromText(dirRes.text);
-    if (dirRes.borrowedNote) {
-      agentNotes.director = dirRes.borrowedNote;
-      pushHandoffNote(`Ana Yönetmen: ${dirRes.borrowedNote}`);
+  const computeAudioEndFromPlan = (rawPlan: DirectorPlanRaw | null): number => {
+    const placements = Array.isArray(rawPlan?.audioPlacements) ? rawPlan!.audioPlacements! : [];
+    if (placements.length > 0 && speechClips.length > 0) {
+      let maxEnd = 0;
+      for (const p of placements) {
+        const clip = speechClips.find(
+          (c) => (p.clipId && c.id === p.clipId) || (p.mediaId && c.mediaId === p.mediaId)
+        );
+        if (clip && Number.isFinite(Number(p.timelineStartSec))) {
+          maxEnd = Math.max(maxEnd, Number(p.timelineStartSec) + clip.durationSec);
+        }
+      }
+      if (maxEnd > 0) return round3(maxEnd);
     }
-    agentsSummary.director = `${Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes.length : 0} sahneli taslak kuruldu`;
-    agentStatuses.director = 'done';
-  } catch (err) {
-    agentStatuses.director = 'error';
-    throw err;
-  }
+    if (speechClips.length > 0) {
+      return round3(
+        Math.max(...speechClips.map((c) => c.timelineStartSec + c.durationSec))
+      );
+    }
+    return 0;
+  };
 
-  // ===== STEP 4: Metin & Kanca Yazarı Ajan (optional/toggleable) =====
-  throwIfAborted(options.signal);
-  if (copywriterEnabled) {
-    agentStatuses.copywriter = 'active';
+  if (designerEnabled) {
+    agentStatuses.designer = 'active';
     emit({
-      phase: 'copywriting',
-      activeAgent: 'copywriter',
-      message: 'Metin & Kanca Yazarı başlık ve alanları yazıyor',
-      detail: 'Tüm çoklu yazı alanları dikkat çekici Türkçeyle dolduruluyor',
-      percent: 65,
+      phase: 'designing',
+      activeAgent: 'designer',
+      message: 'Kurgu Tasarımcısı zaman çizelgesini planlıyor',
+      detail: `${contentCards.length} içerik kartı · ${speechClips.length} ses · konu senkronu ve doğal nefes boşlukları kuruluyor`,
+      percent: 45,
     });
 
     try {
-      const copyRes = await runCopywriterAgent({
-        draft: parsedRaw,
-        format: options.format,
-        videoStyle: options.videoStyle,
-        userPrompt: options.prompt,
+      const designRes = await runDesignerAgent({
+        contentCards,
+        visualItems,
         transcripts,
-        virtualClips,
+        speechClips,
+        mediaNotes: options.mediaNotes,
+        userPrompt: options.prompt,
+        videoStyle: options.videoStyle,
+        format: options.format,
+        bgMusicName: bgMusicItem?.name,
+        rulebook,
+        catalogTier: directorCred.provider === 'groq' ? 'compact' : 'full',
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
         signal: options.signal,
       });
-      parsedRaw = copyRes.draft;
-      agentsSummary.copywriter = copyRes.summaryText;
-      agentStatuses.copywriter = 'done';
-      if (copyRes.borrowedNote) {
-        agentNotes.copywriter = copyRes.borrowedNote;
-        pushHandoffNote(`Metin & Kanca Yazarı: ${copyRes.borrowedNote}`);
+      parsedRaw = designRes.plan;
+      providerUsed = designRes.providerUsed;
+      modelUsed = designRes.modelUsed;
+      designerPlanSummary = designRes.summaryText;
+      agentsSummary.designer = designRes.summaryText;
+      agentStatuses.designer = 'done';
+      if (designRes.borrowedNote) {
+        agentNotes.designer = designRes.borrowedNote;
+        pushHandoffNote(`Kurgu Tasarımcısı: ${designRes.borrowedNote}`);
       }
-    } catch (err) {
+    } catch {
       if (options.signal?.aborted) {
         throw new Error('İşlem iptal edildi.');
       }
-      // Graceful delegation: never cancel edit if all backup keys fail — keep Director's copy!
-      agentStatuses.copywriter = 'delegated';
-      const msg =
-        'Uygun yedek anahtar çalışmadı; başlık ve yazılar Ana Yönetmenden korundu.';
-      agentNotes.copywriter = msg;
-      pushHandoffNote(`Metin & Kanca Yazarı: ${msg}`);
-      agentsSummary.copywriter = 'Ana Yönetmenin yazdığı metinler korundu.';
+      agentStatuses.designer = 'delegated';
+      const msg = 'Uygun yedek anahtar çalışmadı; planlama Ana Yönetmene devredildi.';
+      agentNotes.designer = msg;
+      pushHandoffNote(`Kurgu Tasarımcısı: ${msg}`);
+      agentsSummary.designer = msg;
     }
-  } else {
-    agentsSummary.copywriter = 'Kapalı — başlık ve yazılar Ana Yönetmen tarafından yazıldı.';
   }
 
-  // ===== STEP 5 & 6: Kalite Kontrol & Otomatik Düzeltme Döngüsü (max 3 tur — optional/toggleable) =====
-  throwIfAborted(options.signal);
-  const totalAudioSec =
-    transcripts.length > 0
-      ? transcripts[transcripts.length - 1].timelineStartSec +
-        transcripts[transcripts.length - 1].durationSec
-      : speechClips.length > 0
-        ? speechClips[speechClips.length - 1].timelineStartSec +
-          speechClips[speechClips.length - 1].durationSec
-        : 0;
-  const subtitleEndSec =
-    allSubtitles.length > 0
-      ? allSubtitles[allSubtitles.length - 1].endSec
-      : 0;
+  // Fallback to Ana Kurgu Yönetmeni LLM ONLY when Designer was disabled or delegated
+  if (!parsedRaw) {
+    throwIfAborted(options.signal);
+    agentStatuses.director = 'active';
+    emit({
+      phase: 'planning',
+      activeAgent: 'director',
+      message: 'Ana Kurgu Yönetmeni kurguyu planlıyor',
+      detail: `${transcripts.length} konuşma · ${virtualClips.length} kesit · ${visualItems.length} medya birleştiriliyor`,
+      percent: 50,
+    });
 
-  let qaReport: QAAuditReport | undefined;
-  let qaRoundsUsed = 0;
-  let repairPassUsed = false;
+    const staticImageFrames =
+      directorPool.some((c) => c.provider === 'gemini') && contentCards.length === 0
+        ? await extractStaticImageFrames(visualItems, options.mediaNotes)
+        : [];
 
-  if (qaInspectorEnabled) {
+    const fullDirectorPrompts = buildDirectorPrompt({
+      options,
+      transcripts,
+      visualItems,
+      virtualClips,
+      catalogTier: directorCred.provider === 'groq' ? 'compact' : 'full',
+      bgMusicName: bgMusicItem?.name,
+      directorWritesCopy: !copywriterEnabled,
+      rulebook,
+    });
+    const compactDirectorPrompts = buildDirectorPrompt({
+      options,
+      transcripts,
+      visualItems,
+      virtualClips,
+      catalogTier: 'ultra',
+      bgMusicName: bgMusicItem?.name,
+      directorWritesCopy: !copywriterEnabled,
+      rulebook,
+    });
+
+    try {
+      const dirRes = await invokeAgentLLM({
+        agentId: 'director',
+        configs,
+        allowFallback: options.allowFallback,
+        legacyKeys,
+        systemInstruction: fullDirectorPrompts.systemInstruction,
+        userPrompt: fullDirectorPrompts.userPrompt,
+        compactUserPrompt: compactDirectorPrompts.userPrompt,
+        frames: staticImageFrames,
+        frameIntro:
+          'Aşağıda yüklenen görsel önizlemeleri verilmiştir. Her görseli içeriğine uygun sahneye yerleştir, UI/ekran görüntülerini kesme (fit: "contain").',
+        temperature: 0.45,
+        signal: options.signal,
+      });
+      providerUsed = dirRes.providerUsed;
+      modelUsed = dirRes.modelUsed;
+      parsedRaw = extractJsonObjectFromText(dirRes.text);
+      if (dirRes.borrowedNote) {
+        agentNotes.director = dirRes.borrowedNote;
+        pushHandoffNote(`Ana Yönetmen: ${dirRes.borrowedNote}`);
+      }
+      agentsSummary.director = `${Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes.length : 0} sahneli plan kuruldu`;
+      agentStatuses.director = 'done';
+    } catch (err) {
+      agentStatuses.director = 'error';
+      throw err;
+    }
+  }
+
+  // ===== STEP 4: Kalite Kontrol ⇄ Designer Plan Denetim Döngüsü (max 2 tur, kota dostu) =====
+  if (qaInspectorEnabled && parsedRaw) {
     for (let round = 1; round <= MAX_QA_REPAIR_ROUNDS + 1; round++) {
       throwIfAborted(options.signal);
       qaRoundsUsed = round;
+      const plannedAudioEndSec = computeAudioEndFromPlan(parsedRaw);
+      const previewPlaced = applyDesignerAudioPlacements(
+        speechClips,
+        allSubtitles,
+        parsedRaw.audioPlacements
+      );
+      const previewSubEndSec =
+        previewPlaced.subtitles.length > 0
+          ? previewPlaced.subtitles[previewPlaced.subtitles.length - 1].endSec
+          : 0;
+
       agentStatuses.qaInspector = 'active';
-      const qaPercent = Math.min(93, 77 + (round - 1) * 5);
+      const qaPercent = Math.min(76, 60 + (round - 1) * 6);
       emit({
         phase: 'qa_checking',
         activeAgent: 'qaInspector',
@@ -802,9 +863,9 @@ export async function runAIDirectorPipeline(
         maxQaRounds: MAX_QA_REPAIR_ROUNDS,
         message:
           round === 1
-            ? 'Kalite Kontrol & Senkron denetliyor'
-            : `Kalite Kontrol tekrar denetliyor (Tur ${round - 1}/${MAX_QA_REPAIR_ROUNDS})`,
-        detail: 'Boş alan, kesit, süre taşması, altyazı senkronu ve geçişler kontrol ediliyor',
+            ? 'Kalite Kontrol planı denetliyor'
+            : `Kalite Kontrol revize planı inceliyor (Tur ${round - 1}/${MAX_QA_REPAIR_ROUNDS})`,
+        detail: 'Konu senkronu, 0:00’dan yapışık ses, boşluk hataları ve altyazı kayması kontrol ediliyor',
         percent: qaPercent,
       });
 
@@ -812,10 +873,15 @@ export async function runAIDirectorPipeline(
         draft: parsedRaw,
         visualItems,
         mediaNotes: options.mediaNotes,
-        totalAudioSec,
-        subtitleEndSec,
+        totalAudioSec: plannedAudioEndSec,
+        subtitleEndSec: previewSubEndSec,
         virtualClips,
         transcripts,
+        contentCards,
+        speechClips,
+        subtitles: previewPlaced.subtitles,
+        format: options.format,
+        rulebook,
         userPrompt: options.prompt,
         round,
         configs,
@@ -825,7 +891,6 @@ export async function runAIDirectorPipeline(
       });
 
       qaReport = qaRes.report;
-
       if (qaRes.borrowedNote) {
         agentNotes.qaInspector = qaRes.borrowedNote;
         pushHandoffNote(`Kalite Kontrol: ${qaRes.borrowedNote}`);
@@ -836,68 +901,90 @@ export async function runAIDirectorPipeline(
 
       agentStatuses.qaInspector = qaRes.delegatedNote ? 'delegated' : 'done';
       agentsSummary.qaInspector = qaReport.passed
-        ? `Geçti (${round}. tur)`
-        : `${qaReport.issues.length} madde tespit edildi`;
+        ? `Plan onaylandı (${round}. tur)`
+        : `${qaReport.issues.length} düzeltme istendi`;
 
       if (qaReport.passed || round > MAX_QA_REPAIR_ROUNDS) {
         break;
       }
 
-      // Director applies targeted repairs based on QA report
+      // Send plan fixes back to Designer (or Director if Designer disabled/delegated)
       throwIfAborted(options.signal);
-      agentStatuses.director = 'active';
+      const fixWithDesigner = designerEnabled && agentStatuses.designer !== 'delegated';
+      const fixerAgent: AgentId = fixWithDesigner ? 'designer' : 'director';
+      agentStatuses[fixerAgent] = 'active';
       emit({
         phase: 'repairing',
-        activeAgent: 'director',
+        activeAgent: fixerAgent,
         qaRound: round,
         maxQaRounds: MAX_QA_REPAIR_ROUNDS,
-        message: `Yönetmen eksikleri düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`,
+        message: fixWithDesigner
+          ? `Tasarımcı planı düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`
+          : `Yönetmen planı düzeltiyor (Tur ${round}/${MAX_QA_REPAIR_ROUNDS})`,
         detail: `${qaReport.issues.length} denetim maddesi gideriliyor`,
-        percent: Math.min(95, qaPercent + 3),
+        percent: Math.min(79, qaPercent + 3),
       });
 
       try {
-        const repairPrompts = buildRepairPrompt({
-          draft: parsedRaw,
-          qaReport,
-          visualItems,
-          mediaNotes: options.mediaNotes,
-          virtualClips,
-          userPrompt: options.prompt,
-          totalAudioSec,
-          subtitleEndSec,
-          ultraCompact: providerUsed === 'groq',
-        });
-
-        const repairedRes = await invokeAgentLLM({
-          agentId: 'director',
-          configs,
-          allowFallback: options.allowFallback,
-          legacyKeys,
-          systemInstruction: repairPrompts.systemInstruction,
-          userPrompt: repairPrompts.userPrompt,
-          compactUserPrompt: repairPrompts.userPrompt,
-          temperature: 0.3,
-          signal: options.signal,
-        });
-
-        if (repairedRes.borrowedNote && !agentNotes.director) {
-          agentNotes.director = repairedRes.borrowedNote;
-          pushHandoffNote(`Ana Yönetmen: ${repairedRes.borrowedNote}`);
-        }
-
-        const candidateRaw = extractJsonObjectFromText(repairedRes.text);
-        if (Array.isArray(candidateRaw.scenes) && candidateRaw.scenes.length > 0) {
-          parsedRaw = candidateRaw;
+        if (fixWithDesigner) {
+          const revRes = await runDesignerAgent({
+            contentCards,
+            visualItems,
+            transcripts,
+            speechClips,
+            mediaNotes: options.mediaNotes,
+            userPrompt: options.prompt,
+            videoStyle: options.videoStyle,
+            format: options.format,
+            bgMusicName: bgMusicItem?.name,
+            rulebook,
+            previousPlan: parsedRaw,
+            qaFeedback: qaReport,
+            catalogTier: providerUsed === 'groq' ? 'ultra' : 'compact',
+            configs,
+            allowFallback: options.allowFallback,
+            legacyKeys,
+            signal: options.signal,
+          });
+          parsedRaw = revRes.plan;
+          designerPlanSummary = revRes.summaryText;
           repairPassUsed = true;
+          agentStatuses.designer = 'done';
+        } else {
+          const repairPrompts = buildRepairPrompt({
+            draft: parsedRaw,
+            qaReport,
+            visualItems,
+            mediaNotes: options.mediaNotes,
+            virtualClips,
+            userPrompt: options.prompt,
+            totalAudioSec: plannedAudioEndSec,
+            subtitleEndSec: previewSubEndSec,
+            ultraCompact: providerUsed === 'groq',
+          });
+          const repairedRes = await invokeAgentLLM({
+            agentId: 'director',
+            configs,
+            allowFallback: options.allowFallback,
+            legacyKeys,
+            systemInstruction: repairPrompts.systemInstruction,
+            userPrompt: repairPrompts.userPrompt,
+            compactUserPrompt: repairPrompts.userPrompt,
+            temperature: 0.3,
+            signal: options.signal,
+          });
+          const candidateRaw = extractJsonObjectFromText(repairedRes.text);
+          if (Array.isArray(candidateRaw.scenes) && candidateRaw.scenes.length > 0) {
+            parsedRaw = candidateRaw;
+            repairPassUsed = true;
+          }
+          agentStatuses.director = 'done';
         }
-        agentStatuses.director = 'done';
       } catch {
         if (options.signal?.aborted) {
           throw new Error('İşlem iptal edildi.');
         }
-        agentStatuses.director = 'done';
-        // Keep current draft and let deterministic validator polish cleanly
+        agentStatuses[fixerAgent] = 'done';
         break;
       }
     }
@@ -905,38 +992,145 @@ export async function runAIDirectorPipeline(
     agentsSummary.qaInspector = 'Kapalı — doğrudan stüdyoda açılacak.';
   }
 
-  // ===== STEP 7: Final Deterministic Validation & Studio Hand-off =====
+  // ===== STEP 5: Metin & Kanca Yazarı Ajan (polishes copy WITHOUT altering plan order/durations/media) =====
+  throwIfAborted(options.signal);
+  if (copywriterEnabled && parsedRaw) {
+    agentStatuses.copywriter = 'active';
+    emit({
+      phase: 'copywriting',
+      activeAgent: 'copywriter',
+      message: 'Metin & Kanca Yazarı başlık ve alanları güçlendiriyor',
+      detail: 'Onaylanan sahne sırası, süre ve medya eşleşmesi korunarak metinler parlatılıyor',
+      percent: 84,
+    });
+
+    try {
+      const copyRes = await runCopywriterAgent({
+        draft: parsedRaw,
+        format: options.format,
+        videoStyle: options.videoStyle,
+        userPrompt: options.prompt,
+        transcripts,
+        virtualClips,
+        rulebook,
+        configs,
+        allowFallback: options.allowFallback,
+        legacyKeys,
+        signal: options.signal,
+      });
+      // Faithfully lock Designer's approved scene order, durations, transitions, templates, media slots, and audio placements
+      const approvedScenes = Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes : [];
+      const polishedScenes = Array.isArray(copyRes.draft.scenes) ? copyRes.draft.scenes : [];
+      const lockedScenes = approvedScenes.map((orig, idx) => {
+        const pol = polishedScenes[idx];
+        if (!pol) return orig;
+        return {
+          ...pol,
+          type: orig.type,
+          templateId: orig.templateId,
+          duration: orig.duration,
+          transition: orig.transition,
+          transitionDuration: orig.transitionDuration,
+          transitionDirection: orig.transitionDirection,
+          motionStyle: orig.motionStyle,
+          textAnimation: orig.textAnimation,
+          mediaSlots: orig.mediaSlots,
+          topicTag: orig.topicTag,
+          speechMatch: orig.speechMatch,
+          isSilentGameplay: orig.isSilentGameplay,
+          layout: orig.layout,
+          fit: orig.fit,
+          showCaption: orig.showCaption,
+        };
+      });
+      parsedRaw = {
+        ...parsedRaw,
+        summary: copyRes.draft.summary || parsedRaw.summary,
+        scenes: lockedScenes,
+        audioPlacements: parsedRaw.audioPlacements,
+        targetTotalDurationSec: parsedRaw.targetTotalDurationSec,
+      };
+      agentsSummary.copywriter = copyRes.summaryText;
+      agentStatuses.copywriter = 'done';
+      if (copyRes.borrowedNote) {
+        agentNotes.copywriter = copyRes.borrowedNote;
+        pushHandoffNote(`Metin & Kanca Yazarı: ${copyRes.borrowedNote}`);
+      }
+    } catch {
+      if (options.signal?.aborted) {
+        throw new Error('İşlem iptal edildi.');
+      }
+      agentStatuses.copywriter = 'delegated';
+      const msg =
+        'Uygun yedek anahtar çalışmadı; başlık ve yazılar plandan korundu.';
+      agentNotes.copywriter = msg;
+      pushHandoffNote(`Metin & Kanca Yazarı: ${msg}`);
+      agentsSummary.copywriter = 'Onaylı plandaki metinler korundu.';
+    }
+  } else {
+    agentsSummary.copywriter = 'Kapalı — onaylı plandaki metinler korundu.';
+  }
+
+  // Final deterministic safety sweep for explicit forbidden words (never alters media/timing)
+  const swept = enforceRulebookOnDraft(parsedRaw, rulebook);
+  parsedRaw = swept.draft;
+  if (swept.strippedCount > 0) {
+    pushHandoffNote(`Prompt kuralı uygulandı: ${swept.strippedCount} yasaklı ifade temizlendi.`);
+  }
+
+  // ===== STEP 6: Ana Kurgu Yönetmeni Faithful Execution & Drift-Proof Subtitle Lock =====
   throwIfAborted(options.signal);
   agentStatuses.director = 'active';
   emit({
     phase: 'validating',
     activeAgent: 'director',
-    message: 'Ana Kurgu Yönetmeni son doğrulamayı tamamlıyor',
-    detail: 'Şablon alanları, medya yuvaları, kesit sınırları ve altyazı konumu sabitleniyor',
-    percent: 96,
+    message: 'Ana Kurgu Yönetmeni onaylı planı projeye uyguluyor',
+    detail: 'Ses yerleşimi, kelime kelime altyazı kilidi, kesit sınırları ve sahneler sabitleniyor',
+    percent: 94,
   });
+
+  const placementResult = applyDesignerAudioPlacements(
+    speechClips,
+    allSubtitles,
+    parsedRaw.audioPlacements
+  );
 
   const result = validateAndBuildDirectorPlan({
     raw: parsedRaw,
     format: options.format,
     visualItems,
     mediaNotes: options.mediaNotes,
-    speechClips,
-    subtitles: allSubtitles,
+    speechClips: placementResult.speechClips,
+    subtitles: placementResult.subtitles,
     transcripts,
     providerUsed,
     modelUsed,
     userPrompt: options.prompt,
     bgMusicMediaId: options.bgMusicMediaId,
     repairPassUsed,
+    preserveDesignerTiming:
+      designerEnabled && agentStatuses.designer !== 'delegated'
+        ? true
+        : placementResult.appliedCount > 0,
+    contentCards,
   });
 
+  // Always enforce smooth music auto-ducking when bgMusic + speech coexist
+  const finalRecommendedAutoDuck =
+    options.bgMusicMediaId && placementResult.speechClips.length > 0
+      ? true
+      : result.recommendedBgMusicAutoDuck;
+
   agentStatuses.director = 'done';
-  agentsSummary.director = `${result.stats.sceneCount} sahne, ${result.stats.totalDurationSec} sn final proje hazır`;
+  agentsSummary.director = `${result.stats.sceneCount} sahne, ${result.stats.totalDurationSec} sn proje uygulandı`;
 
   const finalResult: DirectorPlanResult = {
     ...result,
+    recommendedBgMusicAutoDuck: finalRecommendedAutoDuck,
     virtualClips,
+    contentCards,
+    designerPlanSummary,
+    promptRulebook: rulebook,
     qaReport,
     qaRoundsUsed,
     agentsSummary,
@@ -948,7 +1142,7 @@ export async function runAIDirectorPipeline(
     activeAgent: 'director',
     message: 'Hazır',
     detail: `${finalResult.stats.sceneCount} sahne oluşturuldu${
-      virtualClips.length > 0 ? ` · ${virtualClips.length} kesit` : ''
+      contentCards.length > 0 ? ` · ${contentCards.length} etiket` : ''
     }${qaReport ? ` · Denetim: ${qaReport.statusLabel}` : ''} — Stüdyo açılıyor...`,
     percent: 100,
   });

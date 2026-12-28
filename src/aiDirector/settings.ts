@@ -99,12 +99,17 @@ export function buildDefaultAgentConfigs(): AgentConfigsMap {
       apiKey: legacyGemini,
       enabled: true,
     },
-    copywriter: {
+    designer: {
       provider: 'gemini',
       apiKey: '',
       enabled: true,
     },
     qaInspector: {
+      provider: 'gemini',
+      apiKey: '',
+      enabled: true,
+    },
+    copywriter: {
       provider: 'gemini',
       apiKey: '',
       enabled: true,
@@ -251,9 +256,10 @@ export interface ResolvedAgentCredential {
 
 const DEFAULT_BORROW_ORDER: AgentId[] = [
   'director',
+  'designer',
   'clipExtractor',
-  'copywriter',
   'qaInspector',
+  'copywriter',
   'transcriber',
 ];
 

@@ -6,7 +6,53 @@ export interface SpeechRegion {
   endSec: number;
 }
 
+interface CachedAudioEntry {
+  buffer: AudioBuffer;
+  bytes: number;
+  lastUsed: number;
+}
+
+const audioBufferEntries = new Map<string, CachedAudioEntry>();
 const audioBufferCache = new Map<string, AudioBuffer>();
+
+function getAudioCacheBudgetBytes(): number {
+  const isTouchMobile =
+    typeof navigator !== 'undefined' &&
+    (/Android|iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+      (navigator.maxTouchPoints ?? 0) > 1);
+  return isTouchMobile ? 80 * 1024 * 1024 : 180 * 1024 * 1024;
+}
+
+function estimateAudioBufferBytes(buffer: AudioBuffer): number {
+  return Math.max(1024, buffer.length * buffer.numberOfChannels * 4);
+}
+
+function touchAudioEntry(mediaId: string): void {
+  const entry = audioBufferEntries.get(mediaId);
+  if (entry) {
+    entry.lastUsed = performance.now();
+  }
+}
+
+function evictAudioCacheIfNeeded(protectId?: string): void {
+  const budget = getAudioCacheBudgetBytes();
+  let total = 0;
+  audioBufferEntries.forEach((e) => {
+    total += e.bytes;
+  });
+  if (total <= budget) return;
+
+  const candidates = Array.from(audioBufferEntries.entries())
+    .filter(([id]) => id !== protectId)
+    .sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+
+  for (const [id, entry] of candidates) {
+    if (total <= budget) break;
+    audioBufferEntries.delete(id);
+    audioBufferCache.delete(id);
+    total -= entry.bytes;
+  }
+}
 
 function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
@@ -23,11 +69,27 @@ function getTempAudioContext(): AudioContext {
 }
 
 export function getCachedAudioBuffer(mediaId: string): AudioBuffer | null {
-  return audioBufferCache.get(mediaId) ?? null;
+  const buf = audioBufferCache.get(mediaId) ?? null;
+  if (buf) touchAudioEntry(mediaId);
+  return buf;
 }
 
 export function clearCachedAudioBuffer(mediaId: string): void {
+  audioBufferEntries.delete(mediaId);
   audioBufferCache.delete(mediaId);
+}
+
+/**
+ * Releases cached uncompressed PCM AudioBuffers not listed in keepIds
+ * to keep tablet/mobile memory usage strictly bounded.
+ */
+export function releaseAudioBuffersExcept(keepIds: Set<string>): void {
+  for (const id of Array.from(audioBufferCache.keys())) {
+    if (!keepIds.has(id)) {
+      audioBufferEntries.delete(id);
+      audioBufferCache.delete(id);
+    }
+  }
 }
 
 export function getAllCachedAudioBuffers(): Map<string, AudioBuffer> {
@@ -35,15 +97,18 @@ export function getAllCachedAudioBuffers(): Map<string, AudioBuffer> {
 }
 
 /**
- * Decodes an audio or video URL into a cached Web Audio AudioBuffer without modifying
- * the original file on disk or in storage.
+ * Decodes an audio or video URL into a bounded-memory LRU AudioBuffer cache without
+ * modifying the original file on disk or in storage.
  */
 export async function decodeMediaToAudioBuffer(
   mediaId: string,
   mediaUrl: string
 ): Promise<AudioBuffer> {
   const existing = audioBufferCache.get(mediaId);
-  if (existing) return existing;
+  if (existing) {
+    touchAudioEntry(mediaId);
+    return existing;
+  }
 
   const response = await fetch(mediaUrl);
   if (!response.ok) {
@@ -54,7 +119,14 @@ export async function decodeMediaToAudioBuffer(
   const ctx = getTempAudioContext();
   try {
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    const bytes = estimateAudioBufferBytes(decoded);
+    audioBufferEntries.set(mediaId, {
+      buffer: decoded,
+      bytes,
+      lastUsed: performance.now(),
+    });
     audioBufferCache.set(mediaId, decoded);
+    evictAudioCacheIfNeeded(mediaId);
     return decoded;
   } catch {
     throw new Error('Bu medya dosyasının sesi çözümlenemedi.');
@@ -322,22 +394,36 @@ export function alignTextToSpeechRegions(
   return segments;
 }
 
+export interface WavSliceResult {
+  blob: Blob;
+  /** Sample-exact start time inside the source AudioBuffer (seconds). */
+  exactStartSec: number;
+  /** Sample-exact duration encoded in the WAV blob (seconds). */
+  exactDurationSec: number;
+  sampleRate: number;
+}
+
 /**
  * Slices an AudioBuffer range into a compact 16 kHz mono 16-bit PCM WAV Blob
- * for fast, accurate upload to Groq Whisper (even for long videos or trimmed clips).
+ * with exact sample-aligned timing and anti-aliased box-averaging downsampling
+ * so Groq Whisper word timestamps stay strictly drift-free across chunks.
  */
-export function sliceAudioBufferToWavBlob(
+export function sliceAudioBufferToWavWithMeta(
   buffer: AudioBuffer,
   sourceStartSec: number,
   durationSec: number,
   targetSampleRate = 16000
-): Blob {
+): WavSliceResult {
   const srcRate = buffer.sampleRate;
-  const startSample = Math.max(0, Math.min(buffer.length - 1, Math.floor(sourceStartSec * srcRate)));
-  const sliceSamples = Math.max(
-    1,
-    Math.min(buffer.length - startSample, Math.floor(durationSec * srcRate))
+  const startSample = Math.max(0, Math.min(buffer.length - 1, Math.round(sourceStartSec * srcRate)));
+  const endSample = Math.max(
+    startSample + 1,
+    Math.min(buffer.length, Math.round((sourceStartSec + durationSec) * srcRate))
   );
+  const sliceSamples = endSample - startSample;
+
+  const exactStartSec = startSample / srcRate;
+  const exactDurationSec = sliceSamples / srcRate;
 
   // Mix down channels to mono
   const mono = new Float32Array(sliceSamples);
@@ -349,20 +435,38 @@ export function sliceAudioBufferToWavBlob(
     }
   }
 
-  // Linear downsample to targetSampleRate (16 kHz optimal for Whisper speech recognition)
+  // Anti-aliased box-average + fractional edge weighting downsample to keep exact duration lock
   const outRate = Math.min(srcRate, targetSampleRate);
   const ratio = srcRate / outRate;
-  const outLength = Math.max(1, Math.floor(sliceSamples / ratio));
+  const outLength = Math.max(1, Math.round(sliceSamples / ratio));
   const pcm16 = new Int16Array(outLength);
 
-  for (let i = 0; i < outLength; i++) {
-    const pos = i * ratio;
-    const idx = Math.floor(pos);
-    const frac = pos - idx;
-    const s0 = mono[idx] ?? 0;
-    const s1 = mono[Math.min(sliceSamples - 1, idx + 1)] ?? s0;
-    const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
-    pcm16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  if (ratio <= 1.0001) {
+    for (let i = 0; i < outLength; i++) {
+      const sample = Math.max(-1, Math.min(1, mono[Math.min(sliceSamples - 1, i)] ?? 0));
+      pcm16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+    }
+  } else {
+    for (let i = 0; i < outLength; i++) {
+      const winStart = i * ratio;
+      const winEnd = Math.min(sliceSamples, (i + 1) * ratio);
+      const firstIdx = Math.floor(winStart);
+      const lastIdx = Math.min(sliceSamples - 1, Math.floor(winEnd));
+      let acc = 0;
+      let weightSum = 0;
+      for (let j = firstIdx; j <= lastIdx; j++) {
+        const left = Math.max(winStart, j);
+        const right = Math.min(winEnd, j + 1);
+        const w = Math.max(0, right - left);
+        if (w > 0) {
+          acc += mono[j] * w;
+          weightSum += w;
+        }
+      }
+      const raw = weightSum > 0 ? acc / weightSum : mono[Math.min(sliceSamples - 1, firstIdx)] ?? 0;
+      const sample = Math.max(-1, Math.min(1, raw));
+      pcm16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+    }
   }
 
   const dataByteLen = pcm16.byteLength;
@@ -394,5 +498,23 @@ export function sliceAudioBufferToWavBlob(
     view.setInt16(offset, pcm16[i], true);
   }
 
-  return new Blob([wavBuffer], { type: 'audio/wav' });
+  return {
+    blob: new Blob([wavBuffer], { type: 'audio/wav' }),
+    exactStartSec,
+    exactDurationSec,
+    sampleRate: outRate,
+  };
+}
+
+/**
+ * Slices an AudioBuffer range into a compact 16 kHz mono 16-bit PCM WAV Blob
+ * for fast, accurate upload to Groq Whisper (even for long videos or trimmed clips).
+ */
+export function sliceAudioBufferToWavBlob(
+  buffer: AudioBuffer,
+  sourceStartSec: number,
+  durationSec: number,
+  targetSampleRate = 16000
+): Blob {
+  return sliceAudioBufferToWavWithMeta(buffer, sourceStartSec, durationSec, targetSampleRate).blob;
 }

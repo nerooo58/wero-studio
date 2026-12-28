@@ -59,6 +59,7 @@ import {
   decodeMediaToAudioBuffer,
   getAllCachedAudioBuffers,
   getCachedAudioBuffer,
+  releaseAudioBuffersExcept,
 } from './subtitles/audioAnalysis';
 import {
   SpeechClip,
@@ -278,6 +279,11 @@ export default function App() {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
+  const isExportingRef = useRef(false);
+  useEffect(() => {
+    isExportingRef.current = exportState.status === 'recording';
+  }, [exportState.status]);
+
   // Clamp currentTime if scenes are shortened/deleted
   useEffect(() => {
     if (currentTime > totalDuration) {
@@ -398,15 +404,15 @@ export default function App() {
     }
   }, [masterAudioItem]);
 
-  // Pre-decode AudioBuffers for any saved speech clips and background music on reload/project switch
+  // Pre-decode AudioBuffers only for active speech clips and background music, freeing unused ones
   useEffect(() => {
-    if (mediaItems.length === 0) return;
-    if (speechClips.length === 0 && !settings.bgMusicMediaId) return;
-    let cancelled = false;
     const neededIds = new Set<string>(speechClips.map((c) => c.mediaId));
     if (settings.bgMusicMediaId) {
       neededIds.add(settings.bgMusicMediaId);
     }
+    releaseAudioBuffersExcept(neededIds);
+    if (mediaItems.length === 0 || neededIds.size === 0) return;
+    let cancelled = false;
     for (const mid of neededIds) {
       if (getCachedAudioBuffer(mid)) continue;
       const item = mediaItems.find((m) => m.id === mid);
@@ -918,7 +924,8 @@ export default function App() {
         img.src = url;
       } else if (kind === 'video') {
         const video = document.createElement('video');
-        video.preload = 'auto';
+        // Use metadata-only preload so multiple long videos never saturate tablet RAM/decoders
+        video.preload = 'metadata';
         video.playsInline = true;
         video.muted = true;
         video.onloadedmetadata = () => {
@@ -951,7 +958,10 @@ export default function App() {
           setMediaVersion((v) => v + 1);
         };
         video.onseeked = () => {
-          if (!isPlayingRef.current) {
+          if (isPlayingRef.current || isExportingRef.current) return;
+          const active = resolveSceneAtTime(latestRef.current.timings, playTimeRef.current);
+          if (!active || active.current.scene.type !== 'media') return;
+          if (getActiveMediaPlaybackMap(active.current.scene).has(id)) {
             drawAtTime(playTimeRef.current, false);
           }
         };

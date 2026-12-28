@@ -21,8 +21,9 @@ export type DirectorProvider = 'gemini' | 'groq';
 export type AgentId =
   | 'transcriber'
   | 'clipExtractor'
-  | 'copywriter'
+  | 'designer'
   | 'qaInspector'
+  | 'copywriter'
   | 'director';
 
 export type AgentRunStatus = 'waiting' | 'active' | 'done' | 'skipped' | 'delegated' | 'error';
@@ -57,10 +58,10 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
   {
     id: 'clipExtractor',
     order: 2,
-    name: 'Kesit Çıkarıcı Ajan',
-    shortName: 'Kesit Çıkarıcı',
+    name: 'Kesit & Görsel Etiketleyici Ajan',
+    shortName: 'Kesit & Etiket',
     roleDesc:
-      '1+ videoyu (maks. 1 saat/video) sırayla görsel kare + sesli olarak inceleyip en iyi sanal kesitleri çıkarır.',
+      'Videoları (maks. 1 saat) ve görselleri bir kez analiz edip içerik etiketi ve sanal kesit kartlarını çıkarır.',
     defaultProvider: 'gemini',
     supportedProviders: ['gemini', 'groq'],
     keyPlaceholderByProvider: {
@@ -69,12 +70,12 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
     },
   },
   {
-    id: 'copywriter',
+    id: 'designer',
     order: 3,
-    name: 'Metin & Kanca Yazarı Ajan',
-    shortName: 'Metin & Kanca',
+    name: 'Kurgu Tasarımcısı (Designer)',
+    shortName: 'Tasarımcı',
     roleDesc:
-      'Tüm şablonlardaki kanca, başlık, alt başlık, kart, madde, sayı ve kapanış yazılarını vurucu Türkçeyle yazar.',
+      'İçerik kartlarını okuyup seslerin gerçek saniyesini, sessiz oynanış boşluklarını ve birebir konu-görüntü eşleşmesini planlar.',
     defaultProvider: 'gemini',
     supportedProviders: ['gemini', 'groq'],
     keyPlaceholderByProvider: {
@@ -88,7 +89,21 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
     name: 'Kalite Kontrol & Senkron Ajanı',
     shortName: 'Kalite Kontrol',
     roleDesc:
-      'Boş alanları, yanlış kesitleri, süre taşmalarını, kayan altyazıları ve atlanan istekleri baştan sona denetler.',
+      'Ses-görüntü uyumsuzluğunu, 0:00’dan yapışık sesleri, boşluk hatalarını ve altyazı kaymasını plan üzerinde denetler.',
+    defaultProvider: 'gemini',
+    supportedProviders: ['gemini', 'groq'],
+    keyPlaceholderByProvider: {
+      gemini: 'AIza... (Gemini)',
+      groq: 'gsk_... (Groq)',
+    },
+  },
+  {
+    id: 'copywriter',
+    order: 5,
+    name: 'Metin & Kanca Yazarı Ajan',
+    shortName: 'Metin & Kanca',
+    roleDesc:
+      'Onaylanan planın sırasını ve süresini bozmadan kanca, başlık, alt başlık, kart ve kapanış yazılarını güçlendirir.',
     defaultProvider: 'gemini',
     supportedProviders: ['gemini', 'groq'],
     keyPlaceholderByProvider: {
@@ -98,11 +113,11 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
   },
   {
     id: 'director',
-    order: 5,
+    order: 6,
     name: 'Ana Kurgu Yönetmeni Ajan (Merkez)',
     shortName: 'Ana Yönetmen',
     roleDesc:
-      'Tüm ekipten gelen altyazı, kesit, yazı ve denetim raporlarını birleştirip eksiksiz final projesini kurar.',
+      'Onaylanan zaman çizelgesi planını birebir uygular; ses, altyazı, kesit ve yazıları eksiksiz projeye dönüştürür.',
     defaultProvider: 'gemini',
     supportedProviders: ['gemini', 'groq'],
     keyPlaceholderByProvider: {
@@ -121,6 +136,56 @@ export interface AgentConfig {
 
 export type AgentConfigsMap = Record<AgentId, AgentConfig>;
 
+export interface PromptRulebook {
+  targetFormat: VideoFormat;
+  targetDurationSec: number | null;
+  tempo: 'fast' | 'medium' | 'calm';
+  toneHints: string[];
+  forbiddenWords: string[];
+  requiredWords: string[];
+  sectionOrderHints: string[];
+  mediaRules: string[];
+  skipAllVisuals: boolean;
+  preferOriginalVideoAudio: boolean;
+  channelHandle?: string;
+  domainTerms: string[];
+}
+
+export interface SpeechPauseMarker {
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  kind: 'breath' | 'pause' | 'topic_break';
+  contextBefore: string;
+  contextAfter: string;
+}
+
+export interface MediaContentCard {
+  id: string;
+  mediaId: string;
+  kind: 'image' | 'video' | 'audio';
+  displayName: string;
+  /** Short clear semantic tag (e.g. "menü/lobi", "AI/geliştirme", "oynanış", "komik tepki", "bomba anı", "kapanış") */
+  contentTag: string;
+  summary: string;
+  keywords: string[];
+  durationSec?: number;
+  startSec?: number;
+  endSec?: number;
+  hasSpeech?: boolean;
+  energyLevel?: 'low' | 'medium' | 'high';
+  emotion?: string;
+  keepOriginalAudio?: boolean;
+}
+
+export interface PlannedAudioPlacement {
+  clipId?: string;
+  mediaId?: string;
+  displayName?: string;
+  timelineStartSec: number;
+  reason?: string;
+}
+
 export interface VirtualVideoClip {
   id: string;
   mediaId: string;
@@ -132,6 +197,11 @@ export interface VirtualVideoClip {
   description: string;
   reason: string;
   hasSpeech?: boolean;
+  contentTag?: string;
+  keywords?: string[];
+  energyLevel?: 'low' | 'medium' | 'high';
+  emotion?: string;
+  keepOriginalAudio?: boolean;
 }
 
 export type QAIssueSeverity = 'high' | 'medium' | 'low';
@@ -149,6 +219,8 @@ export interface QAAuditIssue {
   category: QAIssueCategory;
   severity: QAIssueSeverity;
   sceneIndex?: number;
+  timeRangeLabel?: string;
+  fixInstruction?: string;
   message: string;
 }
 
@@ -211,6 +283,7 @@ export interface AudioTranscriptEntry {
   segments: SubtitleSegment[];
   fullText: string;
   wordCount: number;
+  pauses?: SpeechPauseMarker[];
 }
 
 export interface DirectorPlanSceneRaw {
@@ -231,7 +304,11 @@ export interface DirectorPlanSceneRaw {
     fileName?: string;
     muteVideo?: boolean;
     startOffset?: number;
+    contentTag?: string;
   }>;
+  topicTag?: string;
+  speechMatch?: string;
+  isSilentGameplay?: boolean;
   layout?: string;
   fit?: string;
   showCaption?: boolean;
@@ -259,6 +336,8 @@ export interface DirectorPlanSceneRaw {
 
 export interface DirectorPlanRaw {
   summary?: string;
+  targetTotalDurationSec?: number;
+  audioPlacements?: PlannedAudioPlacement[];
   recommendedPaletteId?: string;
   recommendedBgMotion?: string;
   recommendedShowWaveform?: boolean;
@@ -303,6 +382,9 @@ export interface DirectorPlanResult {
   fixes: string[];
   repairPassUsed?: boolean;
   virtualClips?: VirtualVideoClip[];
+  contentCards?: MediaContentCard[];
+  designerPlanSummary?: string;
+  promptRulebook?: PromptRulebook;
   qaReport?: QAAuditReport;
   qaRoundsUsed?: number;
   agentsSummary?: Partial<Record<AgentId, string>>;
@@ -333,6 +415,7 @@ export type DirectorPhase =
   | 'idle'
   | 'transcribing'
   | 'clip_extracting'
+  | 'designing'
   | 'planning'
   | 'copywriting'
   | 'qa_checking'

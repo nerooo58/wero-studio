@@ -8,14 +8,34 @@ export interface NativeSaveResult {
   savedLocation: string | null;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
+function arrayBufferToBase64Chunked(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+    binary += String.fromCharCode.apply(null, slice as unknown as number[]);
+  }
+  return btoa(binary);
+}
+
+async function blobToBase64Safe(blob: Blob): Promise<string> {
+  // Prefer chunked encoding for medium files to avoid WebView FileReader dataURL doubling
+  if (blob.size > 0 && blob.size <= 35 * 1024 * 1024) {
+    try {
+      const buf = await blob.arrayBuffer();
+      return arrayBufferToBase64Chunked(buf);
+    } catch {
+      // Fall back to FileReader below
+    }
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       const commaIdx = dataUrl.indexOf(',');
       if (commaIdx === -1) {
-        reject(new Error('Video verisi base64 biçimine dönüştürülemedi.'));
+        reject(new Error('Video verisi dönüştürülemedi.'));
         return;
       }
       resolve(dataUrl.slice(commaIdx + 1));
@@ -37,7 +57,14 @@ export async function saveAndShareExportedVideo(
     };
   }
 
-  const base64Data = await blobToBase64(blob);
+  let base64Data = '';
+  try {
+    base64Data = await blobToBase64Safe(blob);
+  } catch {
+    throw new Error(
+      'Video dosyası cihaz belleği için çok büyük oldu. 720p çözünürlükle tekrar dışa aktarmayı deneyin.'
+    );
+  }
   const relativePath = `WeroStudio/${fileName}`;
 
   let savedUri: string | null = null;
@@ -62,6 +89,8 @@ export async function saveAndShareExportedVideo(
     });
     savedUri = res.uri;
     savedLocation = `Önbellek/${relativePath}`;
+  } finally {
+    base64Data = '';
   }
 
   if (savedUri) {

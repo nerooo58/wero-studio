@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { discoverGeminiGenerateModels } from '../subtitles/geminiTranscriber';
 import { transcribeWithGroqWhisper } from '../subtitles/groqTranscriber';
-import { decodeMediaToAudioBuffer } from '../subtitles/audioAnalysis';
+import { clearCachedAudioBuffer, decodeMediaToAudioBuffer } from '../subtitles/audioAnalysis';
 import { MediaItem } from '../types';
 import {
   AGENT_DEFINITIONS,
@@ -44,6 +44,7 @@ export interface MultimodalFrame {
   base64Jpeg: string;
   timeSec?: number;
   sceneChangeScore?: number;
+  audioEnergyLevel?: 'silent' | 'normal' | 'high';
 }
 
 export function round3(n: number): number {
@@ -778,6 +779,119 @@ export async function resolveAudioDurationSafe(item: MediaItem): Promise<number>
     return Math.max(0.5, buf.duration);
   } catch {
     return 5;
+  }
+}
+
+/**
+ * Computes lightweight RMS audio energy peaks and dead-silence windows for a video
+ * only when the file fits safely within device RAM limits. Releases temp PCM buffer
+ * immediately if it exceeds mobile/tablet thresholds.
+ */
+export async function computeSafeVideoAudioEnergy(params: {
+  item: MediaItem;
+  durationSec: number;
+  sampleTimesSec?: number[];
+}): Promise<{
+  peakMoments: Array<{ timeSec: number; level: 'high' | 'normal' | 'silent'; rms: number }>;
+  silentRanges: Array<{ startSec: number; endSec: number }>;
+  analyzed: boolean;
+}> {
+  const isMobile =
+    typeof window !== 'undefined' && Math.min(window.innerWidth, window.innerHeight) < 900;
+  const maxBytes = isMobile ? 55 * 1024 * 1024 : 110 * 1024 * 1024;
+  const maxDur = isMobile ? 420 : 720;
+
+  if (params.item.size > maxBytes || params.durationSec > maxDur || params.durationSec < 1) {
+    return { peakMoments: [], silentRanges: [], analyzed: false };
+  }
+
+  try {
+    const buffer = await decodeMediaToAudioBuffer(params.item.id, params.item.url);
+    const sr = buffer.sampleRate;
+    const ch0 = buffer.getChannelData(0);
+    const windowSec = 1.0;
+    const winCount = Math.max(1, Math.floor(Math.min(params.durationSec, buffer.duration) / windowSec));
+    const bucketRms: number[] = [];
+    let avgRms = 0;
+
+    for (let i = 0; i < winCount; i++) {
+      const s0 = Math.floor(i * windowSec * sr);
+      const s1 = Math.min(buffer.length, Math.floor((i + 1) * windowSec * sr));
+      let sumSq = 0;
+      let count = 0;
+      const step = Math.max(1, Math.floor((s1 - s0) / 400));
+      for (let p = s0; p < s1; p += step) {
+        const v = ch0[p];
+        sumSq += v * v;
+        count++;
+      }
+      const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+      bucketRms.push(rms);
+      avgRms += rms;
+    }
+    avgRms /= Math.max(1, bucketRms.length);
+    const highThreshold = Math.max(0.06, avgRms * 1.45);
+    const silentThreshold = Math.min(0.012, Math.max(0.004, avgRms * 0.28));
+
+    const silentRanges: Array<{ startSec: number; endSec: number }> = [];
+    let silStart: number | null = null;
+    for (let i = 0; i < bucketRms.length; i++) {
+      if (bucketRms[i] <= silentThreshold) {
+        if (silStart === null) silStart = i * windowSec;
+      } else if (silStart !== null) {
+        if (i * windowSec - silStart >= 2.0) {
+          silentRanges.push({ startSec: round3(silStart), endSec: round3(i * windowSec) });
+        }
+        silStart = null;
+      }
+    }
+    if (silStart !== null && bucketRms.length * windowSec - silStart >= 2.0) {
+      silentRanges.push({
+        startSec: round3(silStart),
+        endSec: round3(bucketRms.length * windowSec),
+      });
+    }
+
+    // Collect top energetic peaks spaced at least 5 seconds apart
+    const indexed = bucketRms
+      .map((rms, idx) => ({ timeSec: round3(idx * windowSec + 0.5), rms }))
+      .filter((x) => x.rms >= highThreshold)
+      .sort((a, b) => b.rms - a.rms);
+
+    const peakMoments: Array<{ timeSec: number; level: 'high' | 'normal' | 'silent'; rms: number }> = [];
+    for (const item of indexed) {
+      if (peakMoments.every((p) => Math.abs(p.timeSec - item.timeSec) >= 5)) {
+        peakMoments.push({ timeSec: item.timeSec, level: 'high', rms: round3(item.rms) });
+        if (peakMoments.length >= 8) break;
+      }
+    }
+    peakMoments.sort((a, b) => a.timeSec - b.timeSec);
+
+    // Also evaluate explicit sampleTimesSec if requested
+    if (params.sampleTimesSec) {
+      for (const t of params.sampleTimesSec) {
+        const bi = Math.max(0, Math.min(bucketRms.length - 1, Math.floor(t / windowSec)));
+        const rms = bucketRms[bi] ?? 0;
+        const level: 'high' | 'normal' | 'silent' =
+          rms >= highThreshold ? 'high' : rms <= silentThreshold ? 'silent' : 'normal';
+        if (peakMoments.every((p) => Math.abs(p.timeSec - t) >= 1.5)) {
+          peakMoments.push({ timeSec: round3(t), level, rms: round3(rms) });
+        }
+      }
+    }
+
+    // Release temporary video PCM immediately on mobile/tablet so RAM stays lean for export!
+    if (isMobile) {
+      clearCachedAudioBuffer(params.item.id);
+    }
+
+    return {
+      peakMoments: peakMoments.slice(0, 14),
+      silentRanges: silentRanges.slice(0, 10),
+      analyzed: true,
+    };
+  } catch {
+    return { peakMoments: [], silentRanges: [], analyzed: false };
   }
 }
 
