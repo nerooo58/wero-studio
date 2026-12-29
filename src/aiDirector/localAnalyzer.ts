@@ -1,6 +1,6 @@
 import {
-  clearCachedAudioBuffer,
-  decodeMediaToAudioBuffer,
+  AudioAnalysisBuffer,
+  decodeMediaToMonoAnalysisBuffer,
   detectSpeechRegions,
 } from '../subtitles/audioAnalysis';
 import { MediaItem } from '../types';
@@ -145,7 +145,7 @@ export function computeSignatureSimilarity(a: Uint8Array, b: Uint8Array): number
  * and dead silence / loading intervals.
  */
 export function buildAudioEnergyMapFromBuffer(
-  buffer: AudioBuffer,
+  buffer: AudioAnalysisBuffer,
   durationSec: number
 ): AudioEnergyMap {
   const safeDur = Math.max(0.2, Math.min(durationSec, buffer.duration));
@@ -274,16 +274,22 @@ export async function analyzeMediaAudioEnergySafe(
     return null;
   }
 
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   try {
-    const buffer = await decodeMediaToAudioBuffer(item.id, item.url);
-    const map = buildAudioEnergyMapFromBuffer(buffer, durationHintSec);
-    // Always free video audio PCM immediately (only compact numeric energy map is kept!)
-    if (item.kind === 'video' || isMobile) {
-      clearCachedAudioBuffer(item.id);
-    }
+    const mono = await decodeMediaToMonoAnalysisBuffer(item.url, {
+      targetSampleRate: 16000,
+      maxDurationSec: maxDur,
+    });
+    const map = buildAudioEnergyMapFromBuffer(mono, durationHintSec);
+    const elapsedMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+    );
+    console.info(
+      `[WeroImport] Enerji analizi (mono ${Math.round(mono.sampleRate / 100) / 10}kHz): ${item.name} — ${elapsedMs} ms`
+    );
+    // Compact numeric energy map is returned; mono Float32Array is released immediately for GC
     return map;
   } catch {
-    clearCachedAudioBuffer(item.id);
     return null;
   }
 }

@@ -1,5 +1,4 @@
-import { Capacitor } from '@capacitor/core';
-import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 
 export interface NativeSaveResult {
@@ -8,41 +7,40 @@ export interface NativeSaveResult {
   savedLocation: string | null;
 }
 
-function arrayBufferToBase64Chunked(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
+interface MediaGalleryPluginInterface {
+  openVideoStream(options: { fileName: string; mimeType: string }): Promise<{ sessionId: string }>;
+  writeVideoChunk(options: { sessionId: string; data: string }): Promise<{ bytesWritten: number }>;
+  finishVideoStream(options: { sessionId: string }): Promise<{
+    uri: string;
+    savedLocation: string;
+    bytesWritten: number;
+  }>;
+  abortVideoStream(options: { sessionId: string }): Promise<{ aborted: boolean }>;
+}
+
+const MediaGalleryPlugin = registerPlugin<MediaGalleryPluginInterface>('MediaGallery');
+
+// Fixed 256 KB stream slices keep peak JS + native bridge memory under ~1 MB even for huge videos
+const STREAM_CHUNK_BYTES = 256 * 1024;
+
+function uint8ChunkToBase64(bytes: Uint8Array): string {
+  const subChunkSize = 0x8000;
   let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+  for (let i = 0; i < bytes.length; i += subChunkSize) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + subChunkSize));
     binary += String.fromCharCode.apply(null, slice as unknown as number[]);
   }
   return btoa(binary);
 }
 
-async function blobToBase64Safe(blob: Blob): Promise<string> {
-  // Prefer chunked encoding for medium files to avoid WebView FileReader dataURL doubling
-  if (blob.size > 0 && blob.size <= 35 * 1024 * 1024) {
-    try {
-      const buf = await blob.arrayBuffer();
-      return arrayBufferToBase64Chunked(buf);
-    } catch {
-      // Fall back to FileReader below
-    }
-  }
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = dataUrl.indexOf(',');
-      if (commaIdx === -1) {
-        reject(new Error('Video verisi dönüştürülemedi.'));
-        return;
-      }
-      resolve(dataUrl.slice(commaIdx + 1));
-    };
-    reader.onerror = () => reject(new Error('Video dosyası okunamadı.'));
-    reader.readAsDataURL(blob);
-  });
+function inferVideoMimeType(blob: Blob, fileName: string): string {
+  const cleanType = (blob.type || '').split(';')[0].trim().toLowerCase();
+  if (cleanType.startsWith('video/')) return cleanType;
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  return 'video/mp4';
 }
 
 export async function saveAndShareExportedVideo(
@@ -57,40 +55,47 @@ export async function saveAndShareExportedVideo(
     };
   }
 
-  let base64Data = '';
-  try {
-    base64Data = await blobToBase64Safe(blob);
-  } catch {
-    throw new Error(
-      'Video dosyası cihaz belleği için çok büyük oldu. 720p çözünürlükle tekrar dışa aktarmayı deneyin.'
-    );
+  if (!blob || blob.size <= 0) {
+    throw new Error('Dışa aktarılan video dosyası boş olduğu için galeriye kaydedilemedi.');
   }
-  const relativePath = `WeroStudio/${fileName}`;
 
+  const mimeType = inferVideoMimeType(blob, fileName);
+  let sessionId: string | null = null;
+  let completed = false;
   let savedUri: string | null = null;
   let savedLocation: string | null = null;
 
-  // Try public Documents/WeroStudio first, fall back to app Cache/WeroStudio if restricted
   try {
-    const res = await Filesystem.writeFile({
-      path: relativePath,
-      data: base64Data,
-      directory: Directory.Documents,
-      recursive: true,
+    const opened = await MediaGalleryPlugin.openVideoStream({
+      fileName,
+      mimeType,
     });
-    savedUri = res.uri;
-    savedLocation = `Belgeler/${relativePath}`;
-  } catch {
-    const res = await Filesystem.writeFile({
-      path: relativePath,
-      data: base64Data,
-      directory: Directory.Cache,
-      recursive: true,
-    });
-    savedUri = res.uri;
-    savedLocation = `Önbellek/${relativePath}`;
+    sessionId = opened.sessionId;
+
+    const totalSize = blob.size;
+    for (let offset = 0; offset < totalSize; offset += STREAM_CHUNK_BYTES) {
+      const end = Math.min(totalSize, offset + STREAM_CHUNK_BYTES);
+      const sliceBuffer = await blob.slice(offset, end).arrayBuffer();
+      const encodedChunk = uint8ChunkToBase64(new Uint8Array(sliceBuffer));
+      await MediaGalleryPlugin.writeVideoChunk({
+        sessionId,
+        data: encodedChunk,
+      });
+    }
+
+    const finished = await MediaGalleryPlugin.finishVideoStream({ sessionId });
+    completed = true;
+    savedUri = finished.uri;
+    savedLocation = finished.savedLocation;
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? err.message : 'Bilinmeyen depolama hatası';
+    throw new Error(
+      `Video cihaz galerisine kaydedilemedi: ${detail} Depolama alanını kontrol edin veya 720p çözünürlükle tekrar deneyin.`
+    );
   } finally {
-    base64Data = '';
+    if (sessionId && !completed) {
+      await MediaGalleryPlugin.abortVideoStream({ sessionId }).catch(() => {});
+    }
   }
 
   if (savedUri) {
@@ -102,7 +107,7 @@ export async function saveAndShareExportedVideo(
         dialogTitle: 'Videoyu Kaydet veya Paylaş',
       });
     } catch {
-      // User may dismiss the Android share sheet; file remains saved at savedUri
+      // User may dismiss the Android share sheet; file remains permanently saved in Gallery
     }
   }
 

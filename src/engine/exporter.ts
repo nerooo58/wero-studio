@@ -1187,6 +1187,8 @@ async function exportWithMediaRecorderFallback(
     throw new Error('Canvas 2D bağlamı oluşturulamadı.');
   }
 
+  let effectiveMediaMap: Map<string, MediaAssetEntry> = mediaMap;
+
   const paintScaledFrame = (timeSec: number) => {
     ctx.save();
     ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
@@ -1197,7 +1199,7 @@ async function exportWithMediaRecorderFallback(
       timings,
       settings,
       time: timeSec,
-      mediaMap,
+      mediaMap: effectiveMediaMap,
       frequencyData: audioEngine.getFrequencyData(),
       hasAudioSource: hasAnyAudio,
       isPlaying: true,
@@ -1254,7 +1256,18 @@ async function exportWithMediaRecorderFallback(
   }
 
   const videoElements = new Map<string, HTMLVideoElement>();
-  mediaMap.forEach((entry, id) => {
+  const createdFallbackVideos: HTMLVideoElement[] = [];
+  const referencedVideoIds = new Set<string>();
+  timings.forEach((t) => {
+    if (t.scene.type === 'media') {
+      getActiveMediaPlaybackMap(t.scene).forEach((_, mediaId) => {
+        referencedVideoIds.add(mediaId);
+      });
+    }
+  });
+
+  const mediaMapCopy = new Map<string, MediaAssetEntry>(mediaMap);
+  mediaMapCopy.forEach((entry, id) => {
     if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
       audioEngine.attachVideoElement(entry.element);
       audioEngine.setVideoAudioGain(entry.element, 0);
@@ -1262,6 +1275,52 @@ async function exportWithMediaRecorderFallback(
       videoElements.set(id, entry.element);
     }
   });
+
+  if (mediaItems && mediaItems.length > 0) {
+    for (const mediaId of referencedVideoIds) {
+      if (videoElements.has(mediaId)) continue;
+      const item = mediaItems.find((m) => m.id === mediaId && m.kind === 'video');
+      if (!item || !item.url) continue;
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.playsInline = true;
+      video.muted = true;
+      video.crossOrigin = 'anonymous';
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          video.removeEventListener('loadeddata', done);
+          video.removeEventListener('loadedmetadata', done);
+          video.removeEventListener('error', done);
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, 1500);
+        video.addEventListener('loadeddata', done, { once: true });
+        video.addEventListener('loadedmetadata', done, { once: true });
+        video.addEventListener('error', done, { once: true });
+        video.src = item.url;
+        try {
+          video.load();
+        } catch {
+          done();
+        }
+      });
+      audioEngine.attachVideoElement(video);
+      audioEngine.setVideoAudioGain(video, 0);
+      mediaMapCopy.set(mediaId, {
+        element: video,
+        kind: 'video',
+        width: video.videoWidth || item.width || 0,
+        height: video.videoHeight || item.height || 0,
+      });
+      videoElements.set(mediaId, video);
+      createdFallbackVideos.push(video);
+    }
+  }
+  effectiveMediaMap = mediaMapCopy;
 
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     try {
@@ -1327,6 +1386,7 @@ async function exportWithMediaRecorderFallback(
         v.pause();
         audioEngine.setVideoAudioGain(v, 0);
       });
+      createdFallbackVideos.forEach((v) => unloadVideoElement(v));
       releaseRendererScratchBuffers();
       canvas.width = 0;
       canvas.height = 0;

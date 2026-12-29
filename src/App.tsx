@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   FolderOpen,
   Layers,
   LayoutGrid,
@@ -9,6 +10,7 @@ import {
   Sparkles,
   Subtitles,
   Type,
+  X,
 } from 'lucide-react';
 import {
   ExportState,
@@ -27,8 +29,9 @@ import { renderFrame } from './engine/renderer';
 import { audioEngine } from './engine/audioEngine';
 import { exportVideoRealTime } from './engine/exporter';
 import { reopenNativeVideoShare, saveAndShareExportedVideo } from './engine/nativeExport';
-import { analyzeAudioBeats, snapScenesToMusicBeats } from './engine/beatAnalyzer';
+import { AudioBeatMap, analyzeAudioBeats, snapScenesToMusicBeats } from './engine/beatAnalyzer';
 import { detectMediaFocalPoint } from './engine/smartFraming';
+import { clearAllVideoPosters, revokeVideoPoster } from './engine/videoPosterCache';
 import { MediaAssetEntry } from './scenes/common';
 import {
   clearDeletedMediaFromScene,
@@ -75,6 +78,7 @@ import { LyricsSubtitleEditorModal } from './subtitles/LyricsSubtitleEditorModal
 import {
   clearCachedAudioBuffer,
   decodeMediaToAudioBuffer,
+  decodeMediaToMonoAnalysisBuffer,
   getAllCachedAudioBuffers,
   getCachedAudioBuffer,
   releaseAudioBuffersExcept,
@@ -92,6 +96,7 @@ import {
   deleteExportedVideoRecord,
   deleteMediaRecord,
   deleteProjectRecord,
+  formatStorageErrorMessage,
   getActiveProjectId,
   loadAllExportedVideoMetas,
   loadAllMediaRecords,
@@ -140,6 +145,81 @@ function detectMediaKind(file: File): MediaKind | null {
     return 'video';
   }
   return null;
+}
+
+function getPerfNow(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+interface FocalQueueJob {
+  id: string;
+  name: string;
+  kind: 'image' | 'video';
+  fp: string;
+  element: HTMLImageElement | HTMLVideoElement;
+  width: number;
+  height: number;
+}
+
+interface VideoMetaProbeJob {
+  item: MediaItem;
+  persistMeta: boolean;
+}
+
+function unloadPreviewVideo(video: HTMLVideoElement): void {
+  try {
+    video.onloadedmetadata = null;
+    video.onloadeddata = null;
+    video.onseeked = null;
+    video.onerror = null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  } catch {
+    // ignore cleanup failures on detached video elements
+  }
+}
+
+const inFlightBeatAnalyses = new Map<string, Promise<AudioBeatMap | null>>();
+
+async function ensureBgMusicBeatMap(bgItem: MediaItem): Promise<AudioBeatMap | null> {
+  const hintFp = bgItem.duration ? buildMediaFingerprint(bgItem, bgItem.duration) : null;
+  if (hintFp) {
+    const cached = getCachedBeatMap(hintFp);
+    if (cached) return cached;
+  }
+  const existingTask = inFlightBeatAnalyses.get(bgItem.id);
+  if (existingTask) return existingTask;
+
+  const task = (async (): Promise<AudioBeatMap | null> => {
+    const startedAt = getPerfNow();
+    try {
+      // Decode strictly mono at <= 22.05 kHz for beat detection; temp PCM is dropped right after
+      const mono = await decodeMediaToMonoAnalysisBuffer(bgItem.url, {
+        targetSampleRate: 22050,
+      });
+      const fp = buildMediaFingerprint(bgItem, mono.duration);
+      const cachedAfter = getCachedBeatMap(fp);
+      if (cachedAfter) return cachedAfter;
+      const beatMap = analyzeAudioBeats(mono);
+      setCachedBeatMap(fp, beatMap);
+      if (hintFp && hintFp !== fp) {
+        setCachedBeatMap(hintFp, beatMap);
+      }
+      const elapsedMs = Math.round(getPerfNow() - startedAt);
+      console.info(
+        `[WeroImport] Ritim analizi (mono ${Math.round(mono.sampleRate / 100) / 10}kHz): ${bgItem.name} — ${elapsedMs} ms`
+      );
+      return beatMap;
+    } catch {
+      return null;
+    } finally {
+      inFlightBeatAnalyses.delete(bgItem.id);
+    }
+  })();
+
+  inFlightBeatAnalyses.set(bgItem.id, task);
+  return task;
 }
 
 const INITIAL_EXPORT_STATE: ExportState = {
@@ -196,6 +276,42 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [mediaVersion, setMediaVersion] = useState(0);
   const [exportState, setExportState] = useState<ExportState>(INITIAL_EXPORT_STATE);
+  const [storageNotice, setStorageNotice] = useState<{
+    id: number;
+    tone: 'error' | 'warning';
+    message: string;
+  } | null>(null);
+  const storageNoticeTimerRef = useRef<number | null>(null);
+
+  const dismissStorageNotice = useCallback(() => {
+    if (storageNoticeTimerRef.current !== null) {
+      window.clearTimeout(storageNoticeTimerRef.current);
+      storageNoticeTimerRef.current = null;
+    }
+    setStorageNotice(null);
+  }, []);
+
+  const showStorageNotice = useCallback(
+    (message: string, tone: 'error' | 'warning' = 'error') => {
+      if (storageNoticeTimerRef.current !== null) {
+        window.clearTimeout(storageNoticeTimerRef.current);
+      }
+      setStorageNotice({ id: Date.now(), tone, message });
+      storageNoticeTimerRef.current = window.setTimeout(() => {
+        storageNoticeTimerRef.current = null;
+        setStorageNotice(null);
+      }, 10000);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (storageNoticeTimerRef.current !== null) {
+        window.clearTimeout(storageNoticeTimerRef.current);
+      }
+    };
+  }, []);
   const [updateModalState, setUpdateModalState] = useState<UpdateModalState>({ status: 'closed' });
   const [hasUpdateBadge, setHasUpdateBadge] = useState(false);
 
@@ -315,6 +431,166 @@ export default function App() {
     isExportingRef.current = exportState.status === 'recording';
   }, [exportState.status]);
 
+  // Sequential background queue for visual focal-point detection (keeps bulk import UI responsive)
+  const focalQueueRef = useRef<FocalQueueJob[]>([]);
+  const focalQueueRunningRef = useRef(false);
+  const focalQueuedIdsRef = useRef<Set<string>>(new Set());
+
+  const scheduleIdleTask = useCallback((cb: () => void) => {
+    const win = window as unknown as {
+      requestIdleCallback?: (fn: () => void, opts?: { timeout?: number }) => number;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      win.requestIdleCallback(cb, { timeout: 250 });
+    } else {
+      window.setTimeout(cb, 24);
+    }
+  }, []);
+
+  const drainFocalQueue = useCallback(() => {
+    if (focalQueueRunningRef.current) return;
+    const nextJob = focalQueueRef.current.shift();
+    if (!nextJob) return;
+
+    focalQueueRunningRef.current = true;
+    scheduleIdleTask(() => {
+      try {
+        focalQueuedIdsRef.current.delete(nextJob.id);
+        const curEntry = mediaMapRef.current.get(nextJob.id);
+        if (curEntry && curEntry.element === nextJob.element) {
+          let focal = getCachedFocalPoint(nextJob.fp);
+          if (!focal) {
+            const ready =
+              nextJob.element instanceof HTMLVideoElement
+                ? nextJob.element.readyState >= 2
+                : nextJob.element.complete;
+            if (ready && nextJob.width > 0 && nextJob.height > 0) {
+              const startedAt = getPerfNow();
+              const det = detectMediaFocalPoint(nextJob.element, nextJob.width, nextJob.height);
+              focal = { ...det, updatedAt: Date.now() };
+              setCachedFocalPoint(nextJob.fp, det);
+              const elapsedMs = Math.round(getPerfNow() - startedAt);
+              console.info(
+                `[WeroImport] Odak (${nextJob.kind}): ${nextJob.name} — ${elapsedMs} ms`
+              );
+            }
+          }
+          if (focal) {
+            curEntry.focalX = focal.x;
+            curEntry.focalY = focal.y;
+          }
+        }
+      } finally {
+        focalQueueRunningRef.current = false;
+        if (focalQueueRef.current.length > 0) {
+          drainFocalQueue();
+        }
+      }
+    });
+  }, [scheduleIdleTask]);
+
+  const enqueueFocalDetection = useCallback(
+    (job: FocalQueueJob) => {
+      if (focalQueuedIdsRef.current.has(job.id)) return;
+      if (getCachedFocalPoint(job.fp)) return;
+      focalQueuedIdsRef.current.add(job.id);
+      focalQueueRef.current.push(job);
+      drainFocalQueue();
+    },
+    [drainFocalQueue]
+  );
+
+  // Bounded on-demand preview decoder tracking & sequential metadata probe queue
+  const previewVideoSeekTargetRef = useRef<Map<string, number>>(new Map());
+  const previewVideoMetaQueueRef = useRef<VideoMetaProbeJob[]>([]);
+  const previewVideoMetaRunningRef = useRef(false);
+  const previewVideoMetaQueuedIdsRef = useRef<Set<string>>(new Set());
+
+  const drainVideoMetaProbeQueue = useCallback(() => {
+    if (previewVideoMetaRunningRef.current) return;
+    const job = previewVideoMetaQueueRef.current.shift();
+    if (!job) return;
+
+    const { item, persistMeta } = job;
+    previewVideoMetaRunningRef.current = true;
+    previewVideoMetaQueuedIdsRef.current.delete(item.id);
+
+    scheduleIdleTask(() => {
+      const startedAt = getPerfNow();
+      let settled = false;
+      let timerId = 0;
+      const probe = document.createElement('video');
+      probe.preload = 'metadata';
+      probe.muted = true;
+      probe.playsInline = true;
+
+      const finish = (meta?: { width: number; height: number; duration?: number }) => {
+        if (settled) return;
+        settled = true;
+        if (timerId) window.clearTimeout(timerId);
+        unloadPreviewVideo(probe);
+
+        if (meta && (meta.width > 0 || meta.height > 0 || meta.duration !== undefined)) {
+          setMediaItems((prev) =>
+            prev.map((m) =>
+              m.id === item.id
+                ? {
+                    ...m,
+                    width: meta.width || m.width,
+                    height: meta.height || m.height,
+                    duration: meta.duration ?? m.duration,
+                  }
+                : m
+            )
+          );
+          if (persistMeta) {
+            updateMediaRecordMetadata(item.id, {
+              width: meta.width || undefined,
+              height: meta.height || undefined,
+              duration: meta.duration,
+            });
+          }
+          console.info(
+            `[WeroImport] Meta (video): ${item.name} — ${Math.round(getPerfNow() - startedAt)} ms`
+          );
+          setMediaVersion((v) => v + 1);
+        }
+
+        previewVideoMetaRunningRef.current = false;
+        if (previewVideoMetaQueueRef.current.length > 0) {
+          drainVideoMetaProbeQueue();
+        }
+      };
+
+      probe.onloadedmetadata = () => {
+        const dur = Number.isFinite(probe.duration) ? probe.duration : undefined;
+        finish({
+          width: probe.videoWidth || 0,
+          height: probe.videoHeight || 0,
+          duration: dur,
+        });
+      };
+      probe.onerror = () => finish();
+      timerId = window.setTimeout(() => finish(), 3500);
+      try {
+        probe.src = item.url;
+        probe.load();
+      } catch {
+        finish();
+      }
+    });
+  }, [scheduleIdleTask]);
+
+  const enqueueVideoMetaProbe = useCallback(
+    (item: MediaItem, persistMeta: boolean) => {
+      if (previewVideoMetaQueuedIdsRef.current.has(item.id)) return;
+      previewVideoMetaQueuedIdsRef.current.add(item.id);
+      previewVideoMetaQueueRef.current.push({ item, persistMeta });
+      drainVideoMetaProbeQueue();
+    },
+    [drainVideoMetaProbeQueue]
+  );
+
   // Clamp currentTime if scenes are shortened/deleted
   useEffect(() => {
     if (currentTime > totalDuration) {
@@ -351,77 +627,260 @@ export default function App() {
     });
   }, []);
 
-  // Sync video elements for preview (maintains 1:1 transition parity with exporter)
-  const syncVideosForTime = useCallback((time: number, playing: boolean) => {
-    const { timings: tList } = latestRef.current;
-    const active = resolveSceneAtTime(tList, time);
-    const activePlaybackMap =
-      active && active.current.scene.type === 'media'
-        ? getActiveMediaPlaybackMap(active.current.scene)
-        : null;
-    const prevPlaybackMap =
-      active &&
-      active.previous &&
-      active.previous.scene.type === 'media' &&
-      active.current.scene.transition !== 'none' &&
-      active.transitionProgress < 1
-        ? getActiveMediaPlaybackMap(active.previous.scene)
-        : null;
+  // Creates an on-demand live <video> decoder strictly for the active, transitioning, or next scene
+  const ensurePreviewVideoLoaded = useCallback(
+    (mediaId: string, role: 'active' | 'previous' | 'next'): HTMLVideoElement | null => {
+      const existing = mediaMapRef.current.get(mediaId);
+      if (existing && existing.kind === 'video' && existing.element instanceof HTMLVideoElement) {
+        if (role === 'active' && existing.element.preload !== 'auto') {
+          existing.element.preload = 'auto';
+        }
+        return existing.element;
+      }
 
-    mediaMapRef.current.forEach((entry, id) => {
-      if (entry.kind !== 'video' || !(entry.element instanceof HTMLVideoElement)) return;
-      const video = entry.element;
-      const directive = activePlaybackMap?.get(id);
-      const prevDirective = !directive ? prevPlaybackMap?.get(id) : undefined;
+      const item = latestRef.current.mediaItems.find((m) => m.id === mediaId && m.kind === 'video');
+      if (!item || !item.url) return null;
 
-      if (directive && active) {
-        const offset = directive.startOffset || 0;
+      const video = document.createElement('video');
+      video.preload = role === 'active' ? 'auto' : 'metadata';
+      video.playsInline = true;
+      video.muted = true;
+
+      const fp = buildMediaFingerprint(item, item.duration);
+      const cachedFocal = getCachedFocalPoint(fp);
+
+      mediaMapRef.current.set(mediaId, {
+        element: video,
+        kind: 'video',
+        width: item.width || 0,
+        height: item.height || 0,
+        focalX: cachedFocal?.x,
+        focalY: cachedFocal?.y,
+      });
+
+      const applyPendingSeek = () => {
+        const pending = previewVideoSeekTargetRef.current.get(mediaId);
+        if (pending === undefined) return;
         const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
-        const rawTarget = Math.max(0, offset + active.localTime);
-        const target = maxDur ? Math.min(maxDur - 0.05, rawTarget) : rawTarget;
-
-        const driftThreshold = playing ? 0.28 : 0.06;
-        if (
-          Math.abs(video.currentTime - target) > driftThreshold &&
-          (!maxDur || rawTarget < maxDur || video.currentTime < maxDur - 0.08)
-        ) {
+        const safeTarget = maxDur ? Math.max(0, Math.min(maxDur - 0.04, pending)) : Math.max(0, pending);
+        if (Math.abs(video.currentTime - safeTarget) > 0.04) {
           try {
-            video.currentTime = target;
+            video.currentTime = safeTarget;
           } catch {
-            // ignore seek while loading
+            // ignore seek race
           }
         }
+      };
 
-        if (playing) {
-          audioEngine.attachVideoElement(video);
-          audioEngine.setVideoAudioGain(video, directive.muteVideo ? 0 : 1);
-          if (video.paused && (!maxDur || rawTarget < maxDur)) {
-            video.play().catch(() => {});
+      const queueVideoFocalIfNeeded = () => {
+        const dur = Number.isFinite(video.duration) ? video.duration : item.duration;
+        const curFp = buildMediaFingerprint(item, dur);
+        const curCached = getCachedFocalPoint(curFp);
+        const curEntry = mediaMapRef.current.get(mediaId);
+        if (curCached) {
+          if (curEntry && (curEntry.focalX === undefined || curEntry.focalY === undefined)) {
+            curEntry.focalX = curCached.x;
+            curEntry.focalY = curCached.y;
           }
-        } else {
+          return;
+        }
+        if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+          enqueueFocalDetection({
+            id: mediaId,
+            name: item.name,
+            kind: 'video',
+            fp: curFp,
+            element: video,
+            width: video.videoWidth,
+            height: video.videoHeight,
+          });
+        }
+      };
+
+      video.onloadedmetadata = () => {
+        const curEntry = mediaMapRef.current.get(mediaId);
+        if (!curEntry || curEntry.element !== video) return;
+        const dur = Number.isFinite(video.duration) ? video.duration : undefined;
+        curEntry.width = video.videoWidth || curEntry.width;
+        curEntry.height = video.videoHeight || curEntry.height;
+        const curCached = getCachedFocalPoint(buildMediaFingerprint(item, dur));
+        if (curCached) {
+          curEntry.focalX = curCached.x;
+          curEntry.focalY = curCached.y;
+        }
+        applyPendingSeek();
+      };
+
+      video.onloadeddata = () => {
+        const curEntry = mediaMapRef.current.get(mediaId);
+        if (!curEntry || curEntry.element !== video) return;
+        queueVideoFocalIfNeeded();
+        if (!isPlayingRef.current && !isExportingRef.current) {
+          const active = resolveSceneAtTime(latestRef.current.timings, playTimeRef.current);
+          if (active && active.current.scene.type === 'media' && getActiveMediaPlaybackMap(active.current.scene).has(mediaId)) {
+            drawAtTime(playTimeRef.current, false);
+          }
+        }
+      };
+
+      video.onseeked = () => {
+        const curEntry = mediaMapRef.current.get(mediaId);
+        if (!curEntry || curEntry.element !== video) return;
+        queueVideoFocalIfNeeded();
+        if (isPlayingRef.current || isExportingRef.current) return;
+        const active = resolveSceneAtTime(latestRef.current.timings, playTimeRef.current);
+        if (!active || active.current.scene.type !== 'media') return;
+        if (getActiveMediaPlaybackMap(active.current.scene).has(mediaId)) {
+          drawAtTime(playTimeRef.current, false);
+        }
+      };
+
+      video.src = item.url;
+      return video;
+    },
+    [drawAtTime, enqueueFocalDetection]
+  );
+
+  // Sync bounded preview video decoders (keeps ONLY active + transitioning/single next scene live)
+  const syncVideosForTime = useCallback(
+    (time: number, playing: boolean) => {
+      const { timings: tList, mediaItems: mItems } = latestRef.current;
+      const active = resolveSceneAtTime(tList, time);
+      const videoIdSet = new Set<string>();
+      mItems.forEach((m) => {
+        if (m.kind === 'video') videoIdSet.add(m.id);
+      });
+
+      const activePlaybackMap =
+        active && active.current.scene.type === 'media'
+          ? getActiveMediaPlaybackMap(active.current.scene)
+          : null;
+      const isTransitioning = Boolean(
+        active &&
+          active.previous &&
+          active.previous.scene.type === 'media' &&
+          active.current.scene.transition !== 'none' &&
+          active.transitionProgress < 1
+      );
+      const prevPlaybackMap =
+        isTransitioning && active?.previous && active.previous.scene.type === 'media'
+          ? getActiveMediaPlaybackMap(active.previous.scene)
+          : null;
+
+      // Determine exact decoder keep-set: active scene videos + transitioning prev OR 1 upcoming next video
+      const keepRoles = new Map<string, 'active' | 'previous' | 'next'>();
+      if (activePlaybackMap) {
+        activePlaybackMap.forEach((_, id) => {
+          if (videoIdSet.has(id)) keepRoles.set(id, 'active');
+        });
+      }
+      if (prevPlaybackMap) {
+        prevPlaybackMap.forEach((_, id) => {
+          if (videoIdSet.has(id) && !keepRoles.has(id)) keepRoles.set(id, 'previous');
+        });
+      } else if (active && active.current.index + 1 < tList.length && keepRoles.size < 2) {
+        const nextTiming = tList[active.current.index + 1];
+        if (nextTiming.scene.type === 'media') {
+          const nextMap = getActiveMediaPlaybackMap(nextTiming.scene);
+          for (const [id] of nextMap.entries()) {
+            if (videoIdSet.has(id) && !keepRoles.has(id)) {
+              keepRoles.set(id, 'next');
+              break; // Prewarm at most ONE upcoming video scene
+            }
+          }
+        }
+      }
+
+      // Immediately release any idle live video decoder outside the active keep-set
+      for (const [id, entry] of Array.from(mediaMapRef.current.entries())) {
+        if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement && !keepRoles.has(id)) {
+          audioEngine.setVideoAudioGain(entry.element, 0);
+          unloadPreviewVideo(entry.element);
+          mediaMapRef.current.delete(id);
+          previewVideoSeekTargetRef.current.delete(id);
+        }
+      }
+
+      // Ensure needed decoders are loaded and synced
+      keepRoles.forEach((role, id) => {
+        const video = ensurePreviewVideoLoaded(id, role);
+        if (!video) return;
+
+        if (role === 'active' && active && activePlaybackMap) {
+          const directive = activePlaybackMap.get(id);
+          if (!directive) return;
+          const offset = directive.startOffset || 0;
+          const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+          const rawTarget = Math.max(0, offset + active.localTime);
+          const target = maxDur ? Math.min(maxDur - 0.05, rawTarget) : rawTarget;
+          previewVideoSeekTargetRef.current.set(id, target);
+
+          const driftThreshold = playing ? 0.28 : 0.06;
+          if (
+            video.readyState >= 1 &&
+            Math.abs(video.currentTime - target) > driftThreshold &&
+            (!maxDur || rawTarget < maxDur || video.currentTime < maxDur - 0.08)
+          ) {
+            try {
+              video.currentTime = target;
+            } catch {
+              // ignore seek while loading
+            }
+          }
+
+          if (playing) {
+            audioEngine.attachVideoElement(video);
+            audioEngine.setVideoAudioGain(video, directive.muteVideo ? 0 : 1);
+            if (video.paused && (!maxDur || rawTarget < maxDur)) {
+              video.play().catch(() => {});
+            }
+          } else {
+            if (!video.paused) video.pause();
+            audioEngine.setVideoAudioGain(video, 0);
+          }
+        } else if (role === 'previous' && active?.previous && prevPlaybackMap) {
+          const prevDirective = prevPlaybackMap.get(id);
+          if (!prevDirective) return;
           if (!video.paused) video.pause();
           audioEngine.setVideoAudioGain(video, 0);
-        }
-      } else if (prevDirective && active?.previous) {
-        if (!video.paused) video.pause();
-        audioEngine.setVideoAudioGain(video, 0);
-        const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
-        const rawTarget = Math.max(0, (prevDirective.startOffset || 0) + active.previous.scene.duration);
-        const target = maxDur ? Math.min(maxDur - 0.04, rawTarget) : rawTarget;
-        const driftThreshold = playing ? 0.16 : 0.04;
-        if (Math.abs(video.currentTime - target) > driftThreshold) {
-          try {
-            video.currentTime = target;
-          } catch {
-            // ignore seek while loading
+          const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+          const rawTarget = Math.max(0, (prevDirective.startOffset || 0) + active.previous.scene.duration);
+          const target = maxDur ? Math.min(maxDur - 0.04, rawTarget) : rawTarget;
+          previewVideoSeekTargetRef.current.set(id, target);
+          const driftThreshold = playing ? 0.16 : 0.04;
+          if (video.readyState >= 1 && Math.abs(video.currentTime - target) > driftThreshold) {
+            try {
+              video.currentTime = target;
+            } catch {
+              // ignore seek while loading
+            }
+          }
+        } else {
+          // Prewarmed next video scene stays paused and muted at its startOffset
+          if (!video.paused) video.pause();
+          audioEngine.setVideoAudioGain(video, 0);
+          if (active && active.current.index + 1 < tList.length) {
+            const nextTiming = tList[active.current.index + 1];
+            if (nextTiming.scene.type === 'media') {
+              const nextDirective = getActiveMediaPlaybackMap(nextTiming.scene).get(id);
+              if (nextDirective) {
+                const startOffset = Math.max(0, nextDirective.startOffset || 0);
+                previewVideoSeekTargetRef.current.set(id, startOffset);
+                if (video.readyState >= 1 && Math.abs(video.currentTime - startOffset) > 0.15) {
+                  try {
+                    video.currentTime = startOffset;
+                  } catch {
+                    // ignore seek while prewarming
+                  }
+                }
+              }
+            }
           }
         }
-      } else {
-        if (!video.paused) video.pause();
-        audioEngine.setVideoAudioGain(video, 0);
-      }
-    });
-  }, []);
+      });
+    },
+    [ensurePreviewVideoLoaded]
+  );
 
   // Redraw whenever visual state changes while paused or entering editor view
   useEffect(() => {
@@ -461,7 +920,8 @@ export default function App() {
     }
   }, [masterAudioItem]);
 
-  // Pre-decode AudioBuffers only for active speech clips and background music, freeing unused ones
+  // Pre-decode AudioBuffers only for active speech clips and background music, freeing unused ones.
+  // Beat detection runs lazily via lightweight mono low-rate analysis ONLY when bgMusicMediaId is set.
   useEffect(() => {
     const neededIds = new Set<string>(speechClips.map((c) => c.mediaId));
     if (settings.bgMusicMediaId) {
@@ -470,46 +930,29 @@ export default function App() {
     releaseAudioBuffersExcept(neededIds);
     if (mediaItems.length === 0 || neededIds.size === 0) return;
     let cancelled = false;
-    for (const mid of neededIds) {
-      const item = mediaItems.find((m) => m.id === mid);
-      if (!item) continue;
-      const existing = getCachedAudioBuffer(mid);
-      if (existing) {
-        if (mid === settings.bgMusicMediaId) {
-          const fp = buildMediaFingerprint(item, existing.duration);
-          let bm = getCachedBeatMap(fp);
-          if (!bm) {
-            bm = analyzeAudioBeats(existing);
-            setCachedBeatMap(fp, bm);
-          }
-          if (bm.bpm && settings.bgMusicBpm !== bm.bpm) {
+
+    if (settings.bgMusicMediaId) {
+      const bgItem = mediaItems.find((m) => m.id === settings.bgMusicMediaId && m.kind === 'audio');
+      if (bgItem) {
+        ensureBgMusicBeatMap(bgItem)
+          .then((bm) => {
+            if (cancelled || !bm?.bpm) return;
             setSettings((prev) =>
-              prev.bgMusicMediaId === mid && prev.bgMusicBpm !== bm!.bpm
-                ? { ...prev, bgMusicBpm: bm!.bpm }
+              prev.bgMusicMediaId === bgItem.id && prev.bgMusicBpm !== bm.bpm
+                ? { ...prev, bgMusicBpm: bm.bpm }
                 : prev
             );
-          }
-        }
-        continue;
+          })
+          .catch(() => {});
       }
+    }
+
+    for (const mid of neededIds) {
+      const item = mediaItems.find((m) => m.id === mid);
+      if (!item || getCachedAudioBuffer(mid)) continue;
       decodeMediaToAudioBuffer(item.id, item.url)
-        .then((decoded) => {
+        .then(() => {
           if (cancelled) return;
-          if (mid === settings.bgMusicMediaId && decoded) {
-            const fp = buildMediaFingerprint(item, decoded.duration);
-            let bm = getCachedBeatMap(fp);
-            if (!bm) {
-              bm = analyzeAudioBeats(decoded);
-              setCachedBeatMap(fp, bm);
-            }
-            if (bm.bpm) {
-              setSettings((prev) =>
-                prev.bgMusicMediaId === mid && prev.bgMusicBpm !== bm!.bpm
-                  ? { ...prev, bgMusicBpm: bm!.bpm }
-                  : prev
-              );
-            }
-          }
           setBufferSyncVersion((v) => v + 1);
         })
         .catch(() => {});
@@ -517,7 +960,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [speechClips, settings.bgMusicMediaId, settings.bgMusicBpm, mediaItems]);
+  }, [speechClips, settings.bgMusicMediaId, mediaItems]);
 
   // Live playback rAF loop (supports multi-clip speech scheduling, background music + legacy master audio)
   useEffect(() => {
@@ -649,7 +1092,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [appView, exportState.status, lyricsEditorOpen, aiDirectorOpen]);
 
-  // Clean up object URLs on unmount
+  // Clean up object URLs, poster cache, and live video decoders on unmount
   useEffect(() => {
     return () => {
       if (exportAbortRef.current) {
@@ -657,9 +1100,14 @@ export default function App() {
       }
       mediaMapRef.current.forEach((entry) => {
         if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
-          entry.element.pause();
+          audioEngine.setVideoAudioGain(entry.element, 0);
+          unloadPreviewVideo(entry.element);
         }
       });
+      mediaMapRef.current.clear();
+      previewVideoSeekTargetRef.current.clear();
+      previewVideoMetaQueueRef.current = [];
+      clearAllVideoPosters();
     };
   }, []);
 
@@ -991,24 +1439,20 @@ export default function App() {
 
   const hydrateMediaElement = useCallback(
     (item: MediaItem, persistMeta: boolean) => {
-      const { id, kind, url } = item;
+      const { id, kind, url, name } = item;
+      const metaStartedAt = getPerfNow();
       if (kind === 'image') {
         const img = new Image();
         img.onload = () => {
           const fp = buildMediaFingerprint(item);
-          let focal = getCachedFocalPoint(fp);
-          if (!focal) {
-            const det = detectMediaFocalPoint(img, img.naturalWidth, img.naturalHeight);
-            focal = { ...det, updatedAt: Date.now() };
-            setCachedFocalPoint(fp, det);
-          }
+          const cachedFocal = getCachedFocalPoint(fp);
           mediaMapRef.current.set(id, {
             element: img,
             kind: 'image',
             width: img.naturalWidth,
             height: img.naturalHeight,
-            focalX: focal.x,
-            focalY: focal.y,
+            focalX: cachedFocal?.x ?? 0.5,
+            focalY: cachedFocal?.y ?? 0.5,
           });
           setMediaItems((prev) =>
             prev.map((m) =>
@@ -1023,76 +1467,29 @@ export default function App() {
               height: img.naturalHeight,
             });
           }
+          console.info(
+            `[WeroImport] Meta (görsel): ${name} — ${Math.round(getPerfNow() - metaStartedAt)} ms`
+          );
           setMediaVersion((v) => v + 1);
+          if (!cachedFocal) {
+            enqueueFocalDetection({
+              id,
+              name,
+              kind: 'image',
+              fp,
+              element: img,
+              width: img.naturalWidth,
+              height: img.naturalHeight,
+            });
+          }
         };
         img.src = url;
       } else if (kind === 'video') {
-        const video = document.createElement('video');
-        // Use metadata-only preload so multiple long videos never saturate tablet RAM/decoders
-        video.preload = 'metadata';
-        video.playsInline = true;
-        video.muted = true;
-        const captureVideoFocalOnce = () => {
-          const dur = Number.isFinite(video.duration) ? video.duration : item.duration;
-          const fp = buildMediaFingerprint(item, dur);
-          let focal = getCachedFocalPoint(fp);
-          if (!focal && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-            const det = detectMediaFocalPoint(video, video.videoWidth, video.videoHeight);
-            focal = { ...det, updatedAt: Date.now() };
-            setCachedFocalPoint(fp, det);
-          }
-          if (focal) {
-            const cur = mediaMapRef.current.get(id);
-            if (cur && (cur.focalX === undefined || cur.focalY === undefined)) {
-              cur.focalX = focal.x;
-              cur.focalY = focal.y;
-            }
-          }
-        };
-        video.onloadedmetadata = () => {
-          const dur = Number.isFinite(video.duration) ? video.duration : undefined;
-          const fp = buildMediaFingerprint(item, dur);
-          const cachedFocal = getCachedFocalPoint(fp);
-          mediaMapRef.current.set(id, {
-            element: video,
-            kind: 'video',
-            width: video.videoWidth,
-            height: video.videoHeight,
-            focalX: cachedFocal?.x,
-            focalY: cachedFocal?.y,
-          });
-          setMediaItems((prev) =>
-            prev.map((m) =>
-              m.id === id
-                ? {
-                    ...m,
-                    width: video.videoWidth,
-                    height: video.videoHeight,
-                    duration: dur,
-                  }
-                : m
-            )
-          );
-          if (persistMeta) {
-            updateMediaRecordMetadata(id, {
-              width: video.videoWidth,
-              height: video.videoHeight,
-              duration: dur,
-            });
-          }
-          setMediaVersion((v) => v + 1);
-        };
-        video.onloadeddata = captureVideoFocalOnce;
-        video.onseeked = () => {
-          captureVideoFocalOnce();
-          if (isPlayingRef.current || isExportingRef.current) return;
-          const active = resolveSceneAtTime(latestRef.current.timings, playTimeRef.current);
-          if (!active || active.current.scene.type !== 'media') return;
-          if (getActiveMediaPlaybackMap(active.current.scene).has(id)) {
-            drawAtTime(playTimeRef.current, false);
-          }
-        };
-        video.src = url;
+        // Never keep uploaded library videos open as live decoders in RAM.
+        // Only probe metadata sequentially if missing; preview decoders open on demand via syncVideosForTime.
+        if (!item.width || !item.height || !item.duration) {
+          enqueueVideoMetaProbe(item, persistMeta);
+        }
       } else if (kind === 'audio') {
         const probe = new Audio();
         probe.preload = 'metadata';
@@ -1106,11 +1503,15 @@ export default function App() {
               updateMediaRecordMetadata(id, { duration: dur });
             }
           }
+          console.info(
+            `[WeroImport] Meta (ses): ${name} — ${Math.round(getPerfNow() - metaStartedAt)} ms`
+          );
+          probe.removeAttribute('src');
         };
         probe.src = url;
       }
     },
-    [drawAtTime]
+    [enqueueFocalDetection, enqueueVideoMetaProbe]
   );
 
   // Hydrate all saved media, projects, and exported videos from IndexedDB on startup
@@ -1276,16 +1677,18 @@ export default function App() {
     };
   }, [flushCurrentProjectSave]);
 
-  // Real local media upload with ObjectURL + permanent IndexedDB Blob save (zero alteration)
+  // Real local media upload with single ObjectURL + awaited sequential IndexedDB Blob save (zero alteration)
   const handleUploadFiles = useCallback(
-    (files: FileList | File[]): MediaItem[] => {
+    async (files: FileList | File[]): Promise<MediaItem[]> => {
       const list = Array.from(files);
       const addedItems: MediaItem[] = [];
+      const failedNames: string[] = [];
+      let lastError: unknown = null;
       let firstAudioId: string | undefined;
 
-      list.forEach((file) => {
+      for (const file of list) {
         const kind = detectMediaKind(file);
-        if (!kind) return;
+        if (!kind) continue;
 
         const id = createId('media');
         const url = URL.createObjectURL(file);
@@ -1305,19 +1708,29 @@ export default function App() {
           firstAudioId = id;
         }
 
+        // Keep only metadata + single ObjectURL in React state (never duplicate Blob)
         setMediaItems((prev) => [...prev, item]);
-        saveMediaRecord({
-          id,
-          name: file.name,
-          kind,
-          mimeType: file.type,
-          size: file.size,
-          blob: file,
-          createdAt: Date.now(),
-        });
-
         hydrateMediaElement(item, true);
-      });
+
+        const saveStartedAt = getPerfNow();
+        try {
+          await saveMediaRecord({
+            id,
+            name: file.name,
+            kind,
+            mimeType: file.type,
+            size: file.size,
+            blob: file,
+            createdAt: Date.now(),
+          });
+          console.info(
+            `[WeroImport] IndexedDB kayıt (${kind}): ${file.name} — ${Math.round(getPerfNow() - saveStartedAt)} ms`
+          );
+        } catch (err) {
+          failedNames.push(file.name);
+          lastError = err;
+        }
+      }
 
       if (firstAudioId) {
         setSettings((prev) =>
@@ -1325,9 +1738,25 @@ export default function App() {
         );
       }
 
+      if (failedNames.length === 1) {
+        showStorageNotice(
+          lastError instanceof Error && lastError.message
+            ? lastError.message
+            : formatStorageErrorMessage(lastError, failedNames[0]),
+          'error'
+        );
+      } else if (failedNames.length > 1) {
+        const sampleNames = failedNames.slice(0, 2).join(', ');
+        const extraCount = failedNames.length > 2 ? ` ve ${failedNames.length - 2} dosya daha` : '';
+        showStorageNotice(
+          `${failedNames.length} medya (${sampleNames}${extraCount}) cihaz hafızasına kalıcı olarak kaydedilemedi. Depolama dolu olabilir; uygulama yeniden açılırsa bu dosyalar kaybolabilir.`,
+          'error'
+        );
+      }
+
       return addedItems;
     },
-    [hydrateMediaElement]
+    [hydrateMediaElement, showStorageNotice]
   );
 
   const handleUploadAudioFilesAsync = useCallback(
@@ -1358,22 +1787,8 @@ export default function App() {
     const bgItem = snap.mediaItems.find((m) => m.id === bgId && m.kind === 'audio');
     if (!bgItem) return;
 
-    let buf = getCachedAudioBuffer(bgItem.id);
-    if (!buf) {
-      try {
-        buf = await decodeMediaToAudioBuffer(bgItem.id, bgItem.url);
-      } catch {
-        return;
-      }
-    }
-    if (!buf) return;
-
-    const fp = buildMediaFingerprint(bgItem, buf.duration);
-    let beatMap = getCachedBeatMap(fp);
-    if (!beatMap) {
-      beatMap = analyzeAudioBeats(buf);
-      setCachedBeatMap(fp, beatMap);
-    }
+    const beatMap = await ensureBgMusicBeatMap(bgItem);
+    if (!beatMap) return;
 
     const res = snapScenesToMusicBeats({
       scenes: snap.scenes,
@@ -1392,19 +1807,26 @@ export default function App() {
   }, []);
 
   const handleDeleteMedia = useCallback((mediaId: string) => {
-    setMediaItems((prev) => {
-      const target = prev.find((m) => m.id === mediaId);
-      if (target) {
-        URL.revokeObjectURL(target.url);
-      }
-      return prev.filter((m) => m.id !== mediaId);
-    });
+    const targetUrl = latestRef.current.mediaItems.find((m) => m.id === mediaId)?.url;
+    setMediaItems((prev) => prev.filter((m) => m.id !== mediaId));
 
     const cached = mediaMapRef.current.get(mediaId);
     if (cached?.kind === 'video' && cached.element instanceof HTMLVideoElement) {
-      cached.element.pause();
+      audioEngine.setVideoAudioGain(cached.element, 0);
+      unloadPreviewVideo(cached.element);
     }
     mediaMapRef.current.delete(mediaId);
+    previewVideoSeekTargetRef.current.delete(mediaId);
+    previewVideoMetaQueueRef.current = previewVideoMetaQueueRef.current.filter(
+      (j) => j.item.id !== mediaId
+    );
+    previewVideoMetaQueuedIdsRef.current.delete(mediaId);
+    revokeVideoPoster(mediaId);
+    if (targetUrl) {
+      URL.revokeObjectURL(targetUrl);
+    }
+    focalQueueRef.current = focalQueueRef.current.filter((job) => job.id !== mediaId);
+    focalQueuedIdsRef.current.delete(mediaId);
     clearCachedAudioBuffer(mediaId);
     deleteMediaRecord(mediaId);
 
@@ -1493,6 +1915,16 @@ export default function App() {
     });
 
     try {
+      // Free live preview video decoders so export gets maximum RAM on 2 GB tablets
+      for (const [id, entry] of Array.from(mediaMapRef.current.entries())) {
+        if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
+          audioEngine.setVideoAudioGain(entry.element, 0);
+          unloadPreviewVideo(entry.element);
+          mediaMapRef.current.delete(id);
+          previewVideoSeekTargetRef.current.delete(id);
+        }
+      }
+
       const result = await exportVideoRealTime({
         timings,
         settings,
@@ -1589,6 +2021,9 @@ export default function App() {
       }));
     } finally {
       exportAbortRef.current = null;
+      isExportingRef.current = false;
+      syncVideosForTime(playTimeRef.current, false);
+      drawAtTime(playTimeRef.current, false);
     }
   }, [
     exportState.status,
@@ -1606,6 +2041,8 @@ export default function App() {
     projectName,
     activeProjectId,
     flushCurrentProjectSave,
+    syncVideosForTime,
+    drawAtTime,
   ]);
 
   // Project & "Videolarım" handlers
@@ -1977,21 +2414,8 @@ export default function App() {
           (m) => m.id === plan.bgMusicMediaId && m.kind === 'audio'
         );
         if (bgMedia) {
-          let bgBuf = getCachedAudioBuffer(bgMedia.id);
-          if (!bgBuf) {
-            try {
-              bgBuf = await decodeMediaToAudioBuffer(bgMedia.id, bgMedia.url);
-            } catch {
-              bgBuf = undefined;
-            }
-          }
-          if (bgBuf) {
-            const fp = buildMediaFingerprint(bgMedia, bgBuf.duration);
-            let beatMap = getCachedBeatMap(fp);
-            if (!beatMap) {
-              beatMap = analyzeAudioBeats(bgBuf);
-              setCachedBeatMap(fp, beatMap);
-            }
+          const beatMap = await ensureBgMusicBeatMap(bgMedia);
+          if (beatMap) {
             const beatRes = snapScenesToMusicBeats({
               scenes: plan.scenes,
               beatMap,
@@ -2537,6 +2961,34 @@ export default function App() {
         onApplyPlan={handleApplyAIDirectorPlan}
         onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
       />
+
+      {storageNotice && (
+        <div
+          key={storageNotice.id}
+          role="alert"
+          aria-live="assertive"
+          className={`fixed bottom-4 left-1/2 z-[95] flex w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 items-start gap-3 rounded-xl border px-4 py-3 text-sm shadow-2xl backdrop-blur-md ${
+            storageNotice.tone === 'error'
+              ? 'border-red-500/50 bg-[#1f1315]/95 text-red-100'
+              : 'border-amber-500/50 bg-[#201a11]/95 text-amber-100'
+          }`}
+        >
+          <AlertTriangle
+            className={`mt-0.5 h-5 w-5 shrink-0 ${
+              storageNotice.tone === 'error' ? 'text-red-400' : 'text-amber-400'
+            }`}
+          />
+          <p className="flex-1 leading-snug">{storageNotice.message}</p>
+          <button
+            type="button"
+            onClick={dismissStorageNotice}
+            aria-label="Bildirimi kapat"
+            className="rounded-lg p-1 text-white/70 transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
     </>
   );
 }

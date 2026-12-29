@@ -1,3 +1,4 @@
+import { AudioAnalysisBuffer } from '../subtitles/audioAnalysis';
 import { SubtitleSegment } from '../subtitles/types';
 import { SpeechClip } from '../subtitles/types';
 import { Scene } from '../types';
@@ -25,7 +26,7 @@ function round2(value: number): number {
  * Lightweight, 0-API, tablet-RAM-friendly audio onset & beat detector.
  * Processes mono-mixed 40ms frames in a single pass with low-band / spectral-flux emphasis.
  */
-export function analyzeAudioBeats(buffer: AudioBuffer): AudioBeatMap {
+export function analyzeAudioBeats(buffer: AudioAnalysisBuffer): AudioBeatMap {
   const sr = Math.max(8000, buffer.sampleRate || 44100);
   const totalSamples = buffer.length;
   const durationSec = Math.max(0.1, totalSamples / sr);

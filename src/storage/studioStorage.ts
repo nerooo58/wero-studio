@@ -423,14 +423,38 @@ export async function loadAllMediaRecords(): Promise<StoredMediaRecord[]> {
   }
 }
 
+export function formatStorageErrorMessage(err: unknown, itemLabel?: string): string {
+  const target = itemLabel ? `"${itemLabel}" ` : 'Medya ';
+  const name =
+    err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+  const rawMessage = err instanceof Error ? err.message : '';
+  const lower = `${name} ${rawMessage}`.toLowerCase();
+
+  if (lower.includes('quota') || lower.includes('full') || lower.includes('space') || lower.includes('dolu')) {
+    return `${target}cihaz depolama alanı dolu olduğu için kalıcı olarak kaydedilemedi. Uygulama yeniden açılırsa bu dosya kaybolabilir.`;
+  }
+  if (lower.includes('abort')) {
+    return `${target}cihaz hafızasına yazma işlemi kesildi. Uygulama yeniden açılırsa bu dosya kaybolabilir.`;
+  }
+  if (lower.includes('indexeddb kullanılamıyor')) {
+    return `${target}yerel veritabanı kullanılamadığı için kaydedilemedi. Uygulama yeniden açılırsa bu dosya kaybolabilir.`;
+  }
+  return `${target}cihaz hafızasına kaydedilemedi${rawMessage ? ` (${rawMessage})` : ''}. Uygulama yeniden açılırsa bu dosya kaybolabilir.`;
+}
+
 export async function saveMediaRecord(record: StoredMediaRecord): Promise<void> {
   try {
     const db = await openStudioDb();
     const tx = db.transaction(STORE_MEDIA, 'readwrite');
     tx.objectStore(STORE_MEDIA).put(record);
     await waitTransaction(tx);
-  } catch {
-    // ignore
+  } catch (err) {
+    console.error('[WeroStorage] Medya IndexedDB kaydı başarısız:', record.name, err);
+    const wrapped = new Error(formatStorageErrorMessage(err, record.name));
+    if (err && typeof err === 'object' && 'name' in err && typeof (err as { name?: unknown }).name === 'string') {
+      wrapped.name = (err as { name: string }).name;
+    }
+    throw wrapped;
   }
 }
 

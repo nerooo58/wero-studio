@@ -1,0 +1,358 @@
+package com.nerooo58.werostudio
+
+import android.content.ContentValues
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import androidx.core.content.FileProvider
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * Memory-safe, streaming MediaStore video writer for Android.
+ * Accepts small fixed chunks over the Capacitor bridge and writes directly to
+ * Movies/Wero Studio without ever holding the entire video or a giant Base64 string in RAM.
+ */
+@CapacitorPlugin(name = "MediaGallery")
+class MediaGalleryPlugin : Plugin() {
+
+    private data class StreamSession(
+        val id: String,
+        val fileName: String,
+        val mimeType: String,
+        val outputStream: OutputStream,
+        val mediaStoreUri: Uri? = null,
+        val targetFile: File? = null,
+        val savedLocation: String,
+        var bytesWritten: Long = 0L
+    )
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val sessions = ConcurrentHashMap<String, StreamSession>()
+
+    @PluginMethod
+    fun openVideoStream(call: PluginCall) {
+        val rawName = call.getString("fileName") ?: "wero-studio-video.mp4"
+        val safeName = sanitizeVideoFileName(rawName)
+        val mimeType = normalizeVideoMimeType(call.getString("mimeType"), safeName)
+
+        executor.execute {
+            var openedStream: OutputStream? = null
+            var pendingUri: Uri? = null
+            var targetFile: File? = null
+            var success = false
+
+            try {
+                val sessionId = UUID.randomUUID().toString()
+                val savedLocation: String
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = context.contentResolver
+                    val relativeDir = "${Environment.DIRECTORY_MOVIES}/Wero Studio"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, safeName)
+                        put(MediaStore.Video.Media.MIME_TYPE, mimeType)
+                        put(MediaStore.Video.Media.RELATIVE_PATH, relativeDir)
+                        put(MediaStore.Video.Media.IS_PENDING, 1)
+                    }
+
+                    pendingUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("Galeri kaydı oluşturulamadı (MediaStore null döndü).")
+
+                    val rawOut = resolver.openOutputStream(pendingUri, "w")
+                        ?: throw IllegalStateException("Galeri yazma akışı açılamadı.")
+
+                    openedStream = BufferedOutputStream(rawOut, 64 * 1024)
+                    savedLocation = "Galeri/Movies/Wero Studio/$safeName"
+                } else {
+                    val publicMovies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+                    val publicDir = File(publicMovies, "Wero Studio")
+                    val chosenDir = if (ensureWritableDir(publicDir)) {
+                        savedLocation = "Galeri/Movies/Wero Studio/$safeName"
+                        publicDir
+                    } else {
+                        val fallbackExternal = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+                        val appMoviesDir = if (fallbackExternal != null) File(fallbackExternal, "Wero Studio") else null
+                        if (appMoviesDir != null && ensureWritableDir(appMoviesDir)) {
+                            savedLocation = "Uygulama Filmleri/Wero Studio/$safeName"
+                            appMoviesDir
+                        } else {
+                            val cacheExports = File(context.cacheDir, "exports")
+                            if (!ensureWritableDir(cacheExports)) {
+                                throw IllegalStateException("Depolama klasörü oluşturulamadı.")
+                            }
+                            savedLocation = "Önbellek/exports/$safeName"
+                            cacheExports
+                        }
+                    }
+
+                    targetFile = resolveUniqueFile(chosenDir, safeName)
+                    openedStream = BufferedOutputStream(FileOutputStream(targetFile, false), 64 * 1024)
+                }
+
+                val session = StreamSession(
+                    id = sessionId,
+                    fileName = targetFile?.name ?: safeName,
+                    mimeType = mimeType,
+                    outputStream = openedStream,
+                    mediaStoreUri = pendingUri,
+                    targetFile = targetFile,
+                    savedLocation = savedLocation
+                )
+                sessions[sessionId] = session
+                success = true
+
+                val ret = JSObject().apply {
+                    put("sessionId", sessionId)
+                }
+                call.resolve(ret)
+            } catch (e: Exception) {
+                call.reject("Video kaydı başlatılamadı: ${e.localizedMessage ?: "Depolama erişim hatası"}")
+            } finally {
+                if (!success) {
+                    closeQuietly(openedStream)
+                    if (pendingUri != null) {
+                        deleteMediaStoreRowQuietly(pendingUri)
+                    }
+                    if (targetFile != null && targetFile.exists()) {
+                        try {
+                            targetFile.delete()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @PluginMethod
+    fun writeVideoChunk(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        val chunkBase64 = call.getString("data")
+
+        if (sessionId.isEmpty() || chunkBase64.isNullOrEmpty()) {
+            call.reject("Geçersiz video veri parçası.")
+            return
+        }
+
+        executor.execute {
+            val session = sessions[sessionId]
+            if (session == null) {
+                call.reject("Video kayıt oturumu bulunamadı veya kapatıldı.")
+                return@execute
+            }
+
+            try {
+                val bytes = Base64.decode(chunkBase64, Base64.NO_WRAP)
+                if (bytes.isNotEmpty()) {
+                    session.outputStream.write(bytes)
+                    session.bytesWritten += bytes.size.toLong()
+                }
+                val ret = JSObject().apply {
+                    put("bytesWritten", session.bytesWritten)
+                }
+                call.resolve(ret)
+            } catch (e: Exception) {
+                cleanupSession(sessionId, deleteIncomplete = true)
+                val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Yazma hatası"
+                call.reject("Video cihaz galerisine yazılamadı (depolama dolu olabilir): $detail")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun finishVideoStream(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        if (sessionId.isEmpty()) {
+            call.reject("Kayıt oturumu kimliği eksik.")
+            return
+        }
+
+        executor.execute {
+            val session = sessions.remove(sessionId)
+            if (session == null) {
+                call.reject("Video kayıt oturumu bulunamadı.")
+                return@execute
+            }
+
+            var finalized = false
+            try {
+                session.outputStream.flush()
+                closeQuietly(session.outputStream)
+
+                if (session.bytesWritten <= 0L) {
+                    throw IllegalStateException("Video içeriği boş olduğu için kaydedilmedi.")
+                }
+
+                val resultUriString: String
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && session.mediaStoreUri != null) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.IS_PENDING, 0)
+                    }
+                    context.contentResolver.update(session.mediaStoreUri, values, null, null)
+                    resultUriString = session.mediaStoreUri.toString()
+                } else if (session.targetFile != null) {
+                    val file = session.targetFile
+                    try {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(file.absolutePath),
+                            arrayOf(session.mimeType),
+                            null
+                        )
+                    } catch (_: Exception) {
+                    }
+                    resultUriString = try {
+                        FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            file
+                        ).toString()
+                    } catch (_: Exception) {
+                        Uri.fromFile(file).toString()
+                    }
+                } else {
+                    throw IllegalStateException("Video hedef konumu bulunamadı.")
+                }
+
+                finalized = true
+                val ret = JSObject().apply {
+                    put("uri", resultUriString)
+                    put("savedLocation", session.savedLocation)
+                    put("bytesWritten", session.bytesWritten)
+                }
+                call.resolve(ret)
+            } catch (e: Exception) {
+                call.reject("Video kaydı tamamlanamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}")
+            } finally {
+                closeQuietly(session.outputStream)
+                if (!finalized) {
+                    if (session.mediaStoreUri != null) {
+                        deleteMediaStoreRowQuietly(session.mediaStoreUri)
+                    }
+                    if (session.targetFile != null && session.targetFile.exists()) {
+                        try {
+                            session.targetFile.delete()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @PluginMethod
+    fun abortVideoStream(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        executor.execute {
+            if (sessionId.isNotEmpty()) {
+                cleanupSession(sessionId, deleteIncomplete = true)
+            }
+            call.resolve(JSObject().apply { put("aborted", true) })
+        }
+    }
+
+    override fun handleOnDestroy() {
+        val activeIds = sessions.keys.toList()
+        for (id in activeIds) {
+            cleanupSession(id, deleteIncomplete = true)
+        }
+        executor.shutdownNow()
+        super.handleOnDestroy()
+    }
+
+    private fun cleanupSession(sessionId: String, deleteIncomplete: Boolean) {
+        val session = sessions.remove(sessionId) ?: return
+        try {
+            closeQuietly(session.outputStream)
+        } finally {
+            if (deleteIncomplete) {
+                if (session.mediaStoreUri != null) {
+                    deleteMediaStoreRowQuietly(session.mediaStoreUri)
+                }
+                if (session.targetFile != null && session.targetFile.exists()) {
+                    try {
+                        session.targetFile.delete()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeQuietly(stream: OutputStream?) {
+        if (stream == null) return
+        try {
+            stream.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun deleteMediaStoreRowQuietly(uri: Uri) {
+        try {
+            context.contentResolver.delete(uri, null, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun ensureWritableDir(dir: File): Boolean {
+        return try {
+            if (!dir.exists()) {
+                dir.mkdirs()
+            }
+            dir.exists() && dir.isDirectory && dir.canWrite()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun resolveUniqueFile(dir: File, fileName: String): File {
+        var candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+        val dot = fileName.lastIndexOf('.')
+        val stem = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ".mp4"
+        for (i in 1..999) {
+            candidate = File(dir, "${stem}_$i$ext")
+            if (!candidate.exists()) return candidate
+        }
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+
+    private fun sanitizeVideoFileName(rawName: String): String {
+        val leaf = rawName.substringAfterLast('/').substringAfterLast('\\')
+        val cleaned = leaf.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('_', '.')
+        val lower = cleaned.lowercase()
+        val hasValidExt = lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov") || lower.endsWith(".mkv")
+        return when {
+            cleaned.isBlank() || cleaned == "." || cleaned == ".." -> "wero-studio-${System.currentTimeMillis()}.mp4"
+            hasValidExt -> cleaned
+            else -> "$cleaned.mp4"
+        }
+    }
+
+    private fun normalizeVideoMimeType(rawMime: String?, fileName: String): String {
+        val clean = rawMime?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (clean.startsWith("video/")) return clean
+        val lowerName = fileName.lowercase()
+        return when {
+            lowerName.endsWith(".webm") -> "video/webm"
+            lowerName.endsWith(".mov") -> "video/quicktime"
+            lowerName.endsWith(".mkv") -> "video/x-matroska"
+            else -> "video/mp4"
+        }
+    }
+}

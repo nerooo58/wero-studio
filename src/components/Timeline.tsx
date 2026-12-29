@@ -216,6 +216,26 @@ export function Timeline({
             </div>
           )}
 
+          {/* Disabled / Exhausted API Pool Keys Summary */}
+          {aiDiagnosticSummary.disabledPoolKeys &&
+            aiDiagnosticSummary.disabledPoolKeys.length > 0 && (
+              <div className="rounded-lg bg-[#EF4444]/[0.08] border border-[#EF4444]/30 px-3 py-2 space-y-1">
+                <div className="text-[11px] font-bold text-[#FCA5A5] flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Devre Dışı / Tükenen API Anahtarları</span>
+                </div>
+                {aiDiagnosticSummary.disabledPoolKeys.map((dk) => (
+                  <div
+                    key={`sum-dk-${dk.keyId}`}
+                    className="text-[11px] font-mono text-[#FECACA] leading-snug"
+                  >
+                    · <strong className="text-[#FEE2E2]">{dk.label}</strong> ({dk.maskedKey}) —{' '}
+                    {dk.reason}
+                  </div>
+                ))}
+              </div>
+            )}
+
           {aiDiagnosticSummary.editorialNotes && aiDiagnosticSummary.editorialNotes.length > 0 && (
             <div className="rounded-lg bg-[#111317] border border-[#1E222B] px-3 py-2 space-y-1">
               <div className="text-[11px] font-bold text-[#22D3EE]">

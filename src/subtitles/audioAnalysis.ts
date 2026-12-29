@@ -6,6 +6,23 @@ export interface SpeechRegion {
   endSec: number;
 }
 
+/**
+ * Duck-typed interface accepted by lightweight audio analysis routines
+ * (compatible with both full Web Audio AudioBuffer and compact mono analysis buffers).
+ */
+export interface AudioAnalysisBuffer {
+  sampleRate: number;
+  duration: number;
+  length: number;
+  numberOfChannels: number;
+  getChannelData(channel: number): Float32Array;
+}
+
+export interface MonoAnalysisOptions {
+  targetSampleRate?: number;
+  maxDurationSec?: number;
+}
+
 interface CachedAudioEntry {
   buffer: AudioBuffer;
   bytes: number;
@@ -58,12 +75,19 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
-function getTempAudioContext(): AudioContext {
+function getTempAudioContext(preferredSampleRate?: number): AudioContext {
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) {
     throw new Error('Bu cihazda Web Audio API desteklenmiyor.');
+  }
+  if (preferredSampleRate && Number.isFinite(preferredSampleRate) && preferredSampleRate >= 8000) {
+    try {
+      return new AudioCtx({ sampleRate: Math.round(preferredSampleRate) });
+    } catch {
+      // Fallback for older WebViews rejecting AudioContextOptions
+    }
   }
   return new AudioCtx();
 }
@@ -118,7 +142,8 @@ export async function decodeMediaToAudioBuffer(
 
   const ctx = getTempAudioContext();
   try {
-    const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    // Pass arrayBuffer directly to avoid a 2x peak RAM spike from arrayBuffer.slice(0)
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
     const bytes = estimateAudioBufferBytes(decoded);
     audioBufferEntries.set(mediaId, {
       buffer: decoded,
@@ -130,6 +155,95 @@ export async function decodeMediaToAudioBuffer(
     return decoded;
   } catch {
     throw new Error('Bu medya dosyasının sesi çözümlenemedi.');
+  } finally {
+    ctx.close().catch(() => {});
+  }
+}
+
+/**
+ * Decodes media audio strictly for lightweight analysis (beat detection, RMS energy,
+ * speech region scanning) as a compact mono Float32Array at a low sample rate (default 22.05 kHz).
+ * Never caches uncompressed PCM in audioBufferCache and never alters the original media file.
+ */
+export async function decodeMediaToMonoAnalysisBuffer(
+  mediaUrl: string,
+  options?: MonoAnalysisOptions
+): Promise<AudioAnalysisBuffer> {
+  const targetRate = Math.max(8000, Math.min(24000, Math.round(options?.targetSampleRate ?? 22050)));
+  const maxDurationSec = options?.maxDurationSec;
+
+  const response = await fetch(mediaUrl);
+  if (!response.ok) {
+    throw new Error('Ses dosyası okunamadı.');
+  }
+  const arrayBuffer = await response.arrayBuffer();
+
+  const ctx = getTempAudioContext(targetRate);
+  try {
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    const srcRate = decoded.sampleRate || targetRate;
+    const totalSrcSamples = decoded.length;
+    const clampedSrcSamples =
+      maxDurationSec && Number.isFinite(maxDurationSec) && maxDurationSec > 0
+        ? Math.min(totalSrcSamples, Math.max(1, Math.floor(maxDurationSec * srcRate)))
+        : totalSrcSamples;
+    const numChannels = Math.max(1, decoded.numberOfChannels);
+    const duration = decoded.duration;
+
+    const channels: Float32Array[] = [];
+    for (let c = 0; c < numChannels; c++) {
+      channels.push(decoded.getChannelData(c));
+    }
+
+    let outRate = srcRate;
+    let samples: Float32Array;
+
+    if (srcRate > targetRate * 1.05) {
+      outRate = targetRate;
+      const ratio = srcRate / outRate;
+      const outLen = Math.max(1, Math.floor(clampedSrcSamples / ratio));
+      samples = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const sStart = Math.floor(i * ratio);
+        const sEnd = Math.min(clampedSrcSamples, Math.max(sStart + 1, Math.floor((i + 1) * ratio)));
+        const step = Math.max(1, Math.floor((sEnd - sStart) / 4));
+        let acc = 0;
+        let cnt = 0;
+        for (let s = sStart; s < sEnd; s += step) {
+          let v = 0;
+          for (let c = 0; c < numChannels; c++) {
+            v += channels[c][s];
+          }
+          acc += v / numChannels;
+          cnt++;
+        }
+        samples[i] = cnt > 0 ? acc / cnt : 0;
+      }
+    } else {
+      samples = new Float32Array(clampedSrcSamples);
+      if (numChannels === 1) {
+        samples.set(channels[0].subarray(0, clampedSrcSamples));
+      } else {
+        const inv = 1 / numChannels;
+        for (let s = 0; s < clampedSrcSamples; s++) {
+          let v = 0;
+          for (let c = 0; c < numChannels; c++) {
+            v += channels[c][s];
+          }
+          samples[s] = v * inv;
+        }
+      }
+    }
+
+    return {
+      sampleRate: outRate,
+      duration,
+      length: samples.length,
+      numberOfChannels: 1,
+      getChannelData: () => samples,
+    };
+  } catch {
+    throw new Error('Bu medya dosyasının sesi analiz için çözümlenemedi.');
   } finally {
     ctx.close().catch(() => {});
   }
@@ -187,7 +301,7 @@ export function extractWaveformPeaks(
  * regions (relative to slice start 0..durationSec), skipping silent pauses and breaths.
  */
 export function detectSpeechRegions(
-  buffer: AudioBuffer,
+  buffer: AudioAnalysisBuffer,
   sourceStartSec: number,
   durationSec: number,
   options?: {

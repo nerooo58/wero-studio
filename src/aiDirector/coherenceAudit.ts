@@ -9,6 +9,7 @@ import {
   pickEnergyAlignedTransition,
   pickRoleBasedTemplate,
   scoreVisualFourSignals,
+  stemTurkishWord,
 } from './semanticMatcher';
 import {
   DirectorMediaNote,
@@ -24,6 +25,141 @@ export interface CoherenceAuditResult {
   plan: DirectorPlanRaw;
   fixesApplied: string[];
   editorialNotes: string[];
+}
+
+export const SIMILARITY_REPEAT_THRESHOLD = 0.72;
+
+export function normalizeTurkishTextForSimilarity(text: string): string {
+  return text
+    .toLocaleLowerCase('tr-TR')
+    .replace(/["'“”‘’«».,!?;:()[\]{}\\/|+_*~`^@#–—-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function computeTurkishTextSimilarity(a: string, b: string): number {
+  const na = normalizeTurkishTextForSimilarity(a);
+  const nb = normalizeTurkishTextForSimilarity(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+
+  const tokensA = na
+    .split(' ')
+    .filter((w) => w.length >= 2)
+    .map((w) => stemTurkishWord(w));
+  const tokensB = nb
+    .split(' ')
+    .filter((w) => w.length >= 2)
+    .map((w) => stemTurkishWord(w));
+  if (tokensA.length === 0 || tokensB.length === 0) return 0;
+
+  const setA = new Set(tokensA);
+  const setB = new Set(tokensB);
+  let tokenInter = 0;
+  for (const t of setA) {
+    if (setB.has(t)) tokenInter += 1;
+  }
+  const tokenUnion = setA.size + setB.size - tokenInter;
+  const jaccard = tokenUnion > 0 ? tokenInter / tokenUnion : 0;
+
+  // Character bigram Dice similarity to catch minor spelling / Turkish suffix drift
+  const buildBigrams = (s: string): Map<string, number> => {
+    const map = new Map<string, number>();
+    const compact = s.replace(/\s+/g, ' ');
+    for (let i = 0; i < compact.length - 1; i++) {
+      const bg = compact.slice(i, i + 2);
+      map.set(bg, (map.get(bg) ?? 0) + 1);
+    }
+    return map;
+  };
+  const bgA = buildBigrams(na);
+  const bgB = buildBigrams(nb);
+  let bgInter = 0;
+  let bgTotal = 0;
+  for (const count of bgA.values()) bgTotal += count;
+  for (const count of bgB.values()) bgTotal += count;
+  for (const [bg, countA] of bgA.entries()) {
+    const countB = bgB.get(bg);
+    if (countB) bgInter += Math.min(countA, countB);
+  }
+  const dice = bgTotal > 0 ? (2 * bgInter) / bgTotal : 0;
+
+  return Math.max(0, Math.min(1, jaccard * 0.6 + dice * 0.4));
+}
+
+function buildProtectedPhraseSet(
+  rulebook: PromptRulebook,
+  mediaNotes: Record<string, DirectorMediaNote>
+): string[] {
+  const raw: string[] = [];
+  for (const w of rulebook.requiredWords ?? []) {
+    const n = normalizeTurkishTextForSimilarity(w);
+    if (n.length >= 2) raw.push(n);
+  }
+  if (rulebook.channelHandle) {
+    const ch = normalizeTurkishTextForSimilarity(rulebook.channelHandle);
+    if (ch.length >= 2) raw.push(ch);
+  }
+  // Respect any quoted phrases from user prompt summary/notes
+  const noteValues = Object.values(mediaNotes ?? {});
+  for (const mn of noteValues) {
+    if (mn?.note) {
+      const n = normalizeTurkishTextForSimilarity(mn.note);
+      if (n.length >= 4) raw.push(n);
+    }
+  }
+  return Array.from(new Set(raw));
+}
+
+function isProtectedUserText(text: string, protectedPhrases: string[]): boolean {
+  const norm = normalizeTurkishTextForSimilarity(text);
+  if (!norm) return false;
+  return protectedPhrases.some(
+    (p) => norm === p || norm.includes(p) || (norm.length >= 6 && p.includes(norm))
+  );
+}
+
+function isEligibleForSimilarityCheck(text: string): boolean {
+  const norm = normalizeTurkishTextForSimilarity(text);
+  if (!norm) return false;
+  const tokens = norm.split(' ').filter((w) => w.length >= 2);
+  return tokens.length >= 2 || norm.length >= 10;
+}
+
+function pickUnusedContextSuffix(params: {
+  scene: DirectorPlanSceneRaw;
+  sceneIndex: number;
+  startSec: number;
+  endSec: number;
+  subtitles: SubtitleSegment[];
+  existingNormalized: string[];
+  originalNorm: string;
+}): string {
+  const { scene, sceneIndex, startSec, endSec, subtitles, existingNormalized, originalNorm } =
+    params;
+
+  const isNovel = (candidate: string) => {
+    const cNorm = normalizeTurkishTextForSimilarity(candidate);
+    if (!cNorm || cNorm === originalNorm) return false;
+    return existingNormalized.every((prev) => computeTurkishTextSimilarity(cNorm, prev) < 0.72);
+  };
+
+  // 1) Distinct transcript snippet from this exact scene window
+  const windowText = getWindowTranscriptText(subtitles, startSec, endSec);
+  if (windowText) {
+    const snippet = compactDisplayText(windowText, 46);
+    if (isNovel(snippet)) return snippet;
+  }
+
+  // 2) Scene topicTag if different from the repeated phrase
+  if (scene.topicTag?.trim() && isNovel(scene.topicTag)) {
+    return compactDisplayText(scene.topicTag.trim(), 36);
+  }
+
+  // 3) Distinct clip/role context fallback
+  const stageLabels = ['Açılış Vurgusu', 'Temel Detay', 'Öne Çıkan An', 'Sonuç Özeti'];
+  const baseLabel = stageLabels[sceneIndex % stageLabels.length];
+  return `Bölüm ${sceneIndex + 1} · ${baseLabel}`;
 }
 
 function getWindowTranscriptText(
@@ -493,6 +629,108 @@ export function runCoherenceSelfAuditPass(params: {
     fixesApplied.push(`${repeatFixes} arka arkaya şablon/geçiş tekrarı giderildi.`);
   }
 
+  // 5. Turkish-normalized sentence/title/card similarity audit (preserves user-mandated phrases)
+  const protectedPhrases = buildProtectedPhraseSet(params.rulebook, params.mediaNotes);
+  const seenTextsByBucket: Record<'title' | 'card' | 'item', string[]> = {
+    title: [],
+    card: [],
+    item: [],
+  };
+  let textRepeatFixes = 0;
+  const unresolvedRepeatWarnings: string[] = [];
+
+  let simCursor = 0;
+  for (let i = 0; i < livelyScenes.length; i++) {
+    const sc = livelyScenes[i];
+    const scDur = Math.max(1, Number(sc.duration) || 4);
+    const scStart = round3(simCursor);
+    const scEnd = round3(simCursor + scDur);
+    simCursor = scEnd;
+
+    const diversifyIfRepeated = (
+      currentText: string | undefined,
+      bucket: 'title' | 'card' | 'item',
+      maxLen: number,
+      label: string
+    ): string | undefined => {
+      if (!currentText || !isEligibleForSimilarityCheck(currentText)) return currentText;
+      if (isProtectedUserText(currentText, protectedPhrases)) {
+        seenTextsByBucket[bucket].push(currentText);
+        return currentText;
+      }
+
+      const normCurr = normalizeTurkishTextForSimilarity(currentText);
+      const isDuplicate = seenTextsByBucket[bucket].some(
+        (prev) => computeTurkishTextSimilarity(currentText, prev) >= SIMILARITY_REPEAT_THRESHOLD
+      );
+      if (!isDuplicate) {
+        seenTextsByBucket[bucket].push(currentText);
+        return currentText;
+      }
+
+      const ctxCandidate = pickUnusedContextSuffix({
+        scene: sc,
+        sceneIndex: i,
+        startSec: scStart,
+        endSec: scEnd,
+        subtitles: params.subtitles,
+        existingNormalized: seenTextsByBucket[bucket],
+        originalNorm: normCurr,
+      });
+
+      const diversified = compactDisplayText(
+        ctxCandidate.startsWith('Bölüm ')
+          ? `${compactDisplayText(currentText, Math.max(20, maxLen - ctxCandidate.length - 3))} (${ctxCandidate})`
+          : ctxCandidate,
+        maxLen
+      );
+      const stillSimilar = seenTextsByBucket[bucket].some(
+        (prev) => computeTurkishTextSimilarity(diversified, prev) >= SIMILARITY_REPEAT_THRESHOLD
+      );
+      if (!stillSimilar) {
+        seenTextsByBucket[bucket].push(diversified);
+        textRepeatFixes += 1;
+        return diversified;
+      }
+
+      unresolvedRepeatWarnings.push(
+        `Sahne ${i + 1} (${label}) metni diğer sahnelerle yüksek benzerlik taşıyor.`
+      );
+      seenTextsByBucket[bucket].push(currentText);
+      return currentText;
+    };
+
+    if (sc.title) {
+      sc.title = diversifyIfRepeated(sc.title, 'title', isShort ? 54 : 72, 'başlık');
+    }
+    if (Array.isArray(sc.cards)) {
+      for (let cIdx = 0; cIdx < sc.cards.length; cIdx++) {
+        const card = sc.cards[cIdx];
+        if (card.title) {
+          card.title =
+            diversifyIfRepeated(card.title, 'card', 56, `kart ${cIdx + 1} başlığı`) ?? card.title;
+        }
+        if (card.description) {
+          card.description =
+            diversifyIfRepeated(card.description, 'card', 96, `kart ${cIdx + 1} açıklaması`) ??
+            card.description;
+        }
+      }
+    }
+    if (Array.isArray(sc.items)) {
+      for (let itIdx = 0; itIdx < sc.items.length; itIdx++) {
+        const item = sc.items[itIdx];
+        if (item.title) {
+          item.title =
+            diversifyIfRepeated(item.title, 'item', 64, `liste öğesi ${itIdx + 1}`) ?? item.title;
+        }
+      }
+    }
+  }
+  if (textRepeatFixes > 0) {
+    fixesApplied.push(`${textRepeatFixes} benzer/tekrar eden başlık veya kart metni çeşitlendirildi.`);
+  }
+
   // Enforce central priority hierarchy (1 -> 4) so coherence adjustments never override user prompt or audio continuity
   const priorityResult = enforceCentralRulePriorities({
     raw: { ...params.draft, scenes: livelyScenes },
@@ -523,6 +761,7 @@ export function runCoherenceSelfAuditPass(params: {
     fixesApplied.length > 0
       ? `Tek Turlu Mantık Denetimi: ${fixesApplied.join(' ')}`
       : 'Tek Turlu Mantık Denetimi: Tüm sahnelerde akış kırılması, tekrar veya konu uyuşmazlığı saptanmadı.',
+    ...unresolvedRepeatWarnings,
   ];
 
   return {

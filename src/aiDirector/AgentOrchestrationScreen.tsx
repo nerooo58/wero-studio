@@ -601,10 +601,18 @@ export function AgentOrchestrationScreen({
           </div>
 
           {agentDisabledKeys.length > 0 && (
-            <p className="text-[10px] font-mono text-[#FCA5A5] truncate">
-              Kenara alınan: {agentDisabledKeys[0].label} ({agentDisabledKeys[0].maskedKey}) —{' '}
-              {agentDisabledKeys[0].reason}
-            </p>
+            <div className="space-y-0.5 text-[10px] font-mono text-[#FCA5A5]">
+              {agentDisabledKeys.slice(0, 2).map((dk) => (
+                <p key={`${id}-dk-${dk.keyId}`} className="truncate">
+                  Kenara alınan: {dk.label} ({dk.maskedKey}) — {dk.reason}
+                </p>
+              ))}
+              {agentDisabledKeys.length > 2 && (
+                <p className="text-[#F87171]">
+                  +{agentDisabledKeys.length - 2} anahtar daha devre dışı
+                </p>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -741,6 +749,43 @@ export function AgentOrchestrationScreen({
               <p className="text-xs text-[#94A3B8] leading-relaxed">{progress.detail}</p>
             )}
           </div>
+
+          {/* Live Disabled Keys & Fallback Video Warning Strip */}
+          {(disabledKeyList.length > 0 ||
+            (progress?.fallbackNotices && progress.fallbackNotices.length > 0)) && (
+            <div className="w-full rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/[0.08] px-3 py-2 text-left space-y-1.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#FBBF24]">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Canlı Uyarı: Yedek Mod / Anahtar Durumu</span>
+              </div>
+              {disabledKeyList.slice(0, 3).map((dk) => (
+                <p
+                  key={`hub-dk-${dk.keyId}`}
+                  className="text-[10px] font-mono text-[#FCA5A5] leading-snug"
+                >
+                  · {dk.label} ({dk.maskedKey}) — {dk.reason}
+                </p>
+              ))}
+              {disabledKeyList.length > 3 && (
+                <p className="text-[10px] font-mono text-[#F87171]">
+                  · +{disabledKeyList.length - 3} anahtar daha geçici/kalıcı devre dışı
+                </p>
+              )}
+              {progress?.fallbackNotices?.slice(-3).map((fn, idx) => (
+                <p
+                  key={`hub-fb-${idx}`}
+                  className="text-[10px] text-[#FDE68A] leading-snug"
+                >
+                  · <strong className="text-[#FEF3C7]">{fn.stageLabel}:</strong> {fn.reason}
+                </p>
+              ))}
+              {(progress?.fallbackNotices?.length ?? 0) > 3 && (
+                <p className="text-[10px] text-[#FCD34D]">
+                  · +{(progress?.fallbackNotices?.length ?? 0) - 3} ek yedek bildirim özette listelenir
+                </p>
+              )}
+            </div>
+          )}
 
           {/* QA Live Summary Line if in QA/Repair */}
           {(progress?.qaRound !== undefined || progress?.bestPlanScore !== undefined) && !isReady && (

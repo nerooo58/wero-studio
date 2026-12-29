@@ -16,6 +16,7 @@ import {
   formatProviderError,
   formatSecTimestamp,
   getRotatedHealthyCredentials,
+  getSessionDisabledKeyNotes,
   invokeAgentLLM,
   isKeyExhaustedInSession,
   markKeyExhaustedIfFatal,
@@ -67,6 +68,7 @@ import {
   QAAuditIssue,
   QAAuditReport,
   SpeechPauseMarker,
+  VideoFallbackDetail,
   VirtualVideoClip,
 } from './types';
 
@@ -775,6 +777,7 @@ export interface ClipExtractorResult {
   visionCacheHits?: number;
   cachedLabels?: string[];
   failedVideosCount?: number;
+  fallbackDetails?: VideoFallbackDetail[];
 }
 
 interface RawExtractedClipsPayload {
@@ -827,31 +830,189 @@ function extractSimpleKeywords(text: string): string[] {
   );
 }
 
-function buildFallbackVirtualClipsForVideo(
+export interface FallbackClipEnergyInfo {
+  peakMoments: Array<{ timeSec: number; level: 'high' | 'normal' | 'silent'; rms: number }>;
+  silentRanges: Array<{ startSec: number; endSec: number }>;
+  analyzed: boolean;
+}
+
+export interface FallbackClipContext {
+  note?: string;
+  energyInfo?: FallbackClipEnergyInfo;
+  transcriptText?: string;
+  hasSpeech?: boolean;
+  subtitles?: SubtitleSegment[];
+}
+
+export function summarizeVideoFallbackReason(
+  err: unknown,
+  session?: AgentSessionContext
+): string {
+  const rawMsg = err instanceof Error ? err.message : String(err ?? '').trim();
+  const lower = rawMsg.toLocaleLowerCase('tr-TR');
+  const disabled = getSessionDisabledKeyNotes(session);
+
+  if (disabled.length > 0) {
+    const top = disabled.slice(0, 2).map((k) => {
+      const shortCause =
+        k.status === 'invalid'
+          ? 'hatalı anahtar'
+          : k.status === 'daily_limit'
+            ? 'günlük kota'
+            : k.reason.toLocaleLowerCase('tr-TR').includes('zaman aşım')
+              ? 'zaman aşımı'
+              : 'dakikalık limit';
+      return `${k.label} (${k.maskedKey}: ${shortCause})`;
+    });
+    const extra = disabled.length > 2 ? ` +${disabled.length - 2} anahtar` : '';
+    return `API anahtarları kullanılamadı — ${top.join(', ')}${extra}.`;
+  }
+
+  if (/429|quota|daily|günlük|resource_exhausted/.test(lower)) {
+    return /daily|günlük|per day|rpd/.test(lower)
+      ? 'Günlük API kotası doldu; yerel kesitlerle devam edildi.'
+      : 'Dakikalık API limiti (soğuma); yerel kesitlerle devam edildi.';
+  }
+  if (/timeout|zaman aşım|aborted/.test(lower)) {
+    return 'API zaman aşımına uğradı; yerel kesitlerle devam edildi.';
+  }
+  if (/401|403|api key|invalid|yetkisiz|hatalı/.test(lower)) {
+    return 'API anahtarı hatalı veya yetkisiz; yerel kesitlerle devam edildi.';
+  }
+  if (/anahtar|key/.test(lower) && /bulunamadı|yok|tanımlı/.test(lower)) {
+    return 'Aktif API anahtarı bulunamadı; yerel kesitlerle devam edildi.';
+  }
+  const cleaned = compactDisplayText(
+    formatProviderError('gemini', err, 'clipExtractor').replace(/^Kesit & Etiketleyici —\s*/, ''),
+    120
+  );
+  return cleaned
+    ? `${cleaned} — yerel kesitlerle devam edildi.`
+    : 'Video analizi tamamlanamadı; yerel kesitlerle devam edildi.';
+}
+
+function classifyWindowEnergy(
+  startSec: number,
+  endSec: number,
+  energyInfo?: FallbackClipEnergyInfo
+): { level: 'low' | 'medium' | 'high'; label: string; emotion: string } {
+  if (!energyInfo?.analyzed) {
+    return { level: 'medium', label: 'dengeli akış', emotion: 'dengeli' };
+  }
+  const winDur = Math.max(0.5, endSec - startSec);
+  const silentOverlap = energyInfo.silentRanges.reduce((acc, r) => {
+    const ov = Math.max(0, Math.min(endSec, r.endSec) - Math.max(startSec, r.startSec));
+    return acc + ov;
+  }, 0);
+  const highPeaks = energyInfo.peakMoments.filter(
+    (p) => p.level === 'high' && p.timeSec >= startSec - 0.5 && p.timeSec <= endSec + 0.5
+  ).length;
+  const normalPeaks = energyInfo.peakMoments.filter(
+    (p) => p.level === 'normal' && p.timeSec >= startSec - 0.5 && p.timeSec <= endSec + 0.5
+  ).length;
+
+  if (highPeaks > 0) {
+    return {
+      level: 'high',
+      label: highPeaks >= 2 ? 'yüksek enerji ve yoğun ses tepkisi' : 'yüksek enerjili hareketli an',
+      emotion: 'heyecanlı',
+    };
+  }
+  if (silentOverlap / winDur >= 0.65) {
+    return { level: 'low', label: 'sakin / düşük sesli bölüm', emotion: 'sakin' };
+  }
+  if (normalPeaks > 0) {
+    return { level: 'medium', label: 'orta tempolu canlı akış', emotion: 'akıcı' };
+  }
+  return { level: 'medium', label: 'dengeli görsel akış', emotion: 'dengeli' };
+}
+
+function extractClipTranscriptSnippet(
+  startSec: number,
+  endSec: number,
+  clipIndex: number,
+  totalClips: number,
+  ctx?: FallbackClipContext
+): string {
+  if (ctx?.subtitles && ctx.subtitles.length > 0) {
+    const matching = ctx.subtitles
+      .filter((s) => s.endSec > startSec + 0.05 && s.startSec < endSec - 0.05)
+      .map((s) => s.words.map((w) => w.text).join(' ').trim())
+      .filter(Boolean)
+      .join(' ');
+    if (matching) return compactDisplayText(matching, 68);
+  }
+  const rawText = ctx?.transcriptText?.replace(/\s+/g, ' ').trim();
+  if (!rawText) return '';
+  const words = rawText.split(' ').filter(Boolean);
+  if (words.length <= 4) return clipIndex === 0 ? compactDisplayText(rawText, 64) : '';
+  const chunkSize = Math.max(4, Math.ceil(words.length / Math.max(1, totalClips)));
+  const sliceStart = Math.min(words.length - 1, clipIndex * chunkSize);
+  const sliceWords = words.slice(sliceStart, sliceStart + Math.min(chunkSize, 10));
+  if (sliceWords.length < 3 || sliceStart >= words.length) return '';
+  return compactDisplayText(sliceWords.join(' '), 68);
+}
+
+const FALLBACK_POSITION_LABELS = [
+  'Açılış kesiti',
+  'Gelişme bölümü',
+  'Vurgu anı',
+  'Kapanış kesiti',
+];
+
+function getFallbackPositionLabel(index: number, total: number): string {
+  if (total <= 1) return 'Tam kayıt kesiti';
+  if (index === 0) return FALLBACK_POSITION_LABELS[0];
+  if (index === total - 1) return FALLBACK_POSITION_LABELS[3];
+  if (total === 3) return FALLBACK_POSITION_LABELS[1];
+  return index % 2 === 1 ? FALLBACK_POSITION_LABELS[1] : FALLBACK_POSITION_LABELS[2];
+}
+
+export function buildFallbackVirtualClipsForVideo(
   item: MediaItem,
   displayName: string,
   durationSec: number,
-  note?: string
+  noteOrContext?: string | FallbackClipContext
 ): VirtualVideoClip[] {
+  const ctx: FallbackClipContext =
+    typeof noteOrContext === 'string' ? { note: noteOrContext } : noteOrContext ?? {};
+  const trimmedNote = ctx.note?.trim() || '';
   const safeDur = Math.max(2, durationSec);
+
   if (safeDur <= 14) {
+    const start = 0;
+    const end = round3(safeDur);
+    const dur = round3(end - start);
+    const energy = classifyWindowEnergy(start, end, ctx.energyInfo);
+    const snippet = extractClipTranscriptSnippet(start, end, 0, 1, ctx);
+    const descParts = [
+      `Tam kayıt (${formatSecTimestamp(start)}–${formatSecTimestamp(end)}, ${dur.toFixed(1)} sn)`,
+      energy.label,
+    ];
+    if (snippet) descParts.push(`"${snippet}"`);
+    else if (trimmedNote) descParts.push(compactDisplayText(trimmedNote, 56));
+    else descParts.push(displayName);
+
     return [
       {
         id: createId('vclip'),
         mediaId: item.id,
         fileName: item.name,
         displayName,
-        startSec: 0,
-        endSec: round3(safeDur),
-        durationSec: round3(safeDur),
-        description: note?.trim() || `${displayName} tam kesit`,
-        reason: 'Videonun tamamı kısa ve doğrudan kullanıma uygun.',
+        startSec: start,
+        endSec: end,
+        durationSec: dur,
+        description: compactDisplayText(descParts.join(' · '), 140),
+        reason: `Yerel yedek seçim: kısa kaydın tamamı (${dur.toFixed(1)} sn, ${energy.label}) korundu.`,
+        hasSpeech: ctx.hasSpeech,
+        energyLevel: energy.level,
+        emotion: energy.emotion,
       },
     ];
   }
 
   const desiredCount = safeDur >= 600 ? 4 : safeDur >= 120 ? 3 : 2;
-  const clipLen = Math.min(12, Math.max(4, Math.round((safeDur * 0.25) / desiredCount * 10) / 10));
+  const clipLen = Math.min(12, Math.max(4, Math.round(((safeDur * 0.25) / desiredCount) * 10) / 10));
   const out: VirtualVideoClip[] = [];
 
   for (let i = 0; i < desiredCount; i++) {
@@ -859,6 +1020,33 @@ function buildFallbackVirtualClipsForVideo(
       Math.max(0, Math.min(safeDur - clipLen, ((i + 0.25) / desiredCount) * (safeDur - clipLen)))
     );
     const end = round3(Math.min(safeDur, start + clipLen));
+    const dur = round3(end - start);
+    const rangeLabel = `${formatSecTimestamp(start)}–${formatSecTimestamp(end)}`;
+    const positionLabel = getFallbackPositionLabel(i, desiredCount);
+    const energy = classifyWindowEnergy(start, end, ctx.energyInfo);
+    const snippet = extractClipTranscriptSnippet(start, end, i, desiredCount, ctx);
+
+    const descParts = [
+      `${positionLabel} (${i + 1}/${desiredCount}) · ${rangeLabel} (${dur.toFixed(1)} sn)`,
+      energy.label,
+    ];
+    if (snippet) {
+      descParts.push(`"${snippet}"`);
+    } else if (trimmedNote && i === 0) {
+      descParts.push(`Not: ${compactDisplayText(trimmedNote, 52)}`);
+    } else if (i === desiredCount - 1) {
+      descParts.push(`${displayName} son bölüm özeti`);
+    } else {
+      descParts.push(`${displayName} ${Math.round((start / safeDur) * 100)}. yüzdelik dilim`);
+    }
+
+    const reasonParts = [
+      `Yerel yedek kesit ${i + 1}/${desiredCount}`,
+      `${rangeLabel} aralığı (${dur.toFixed(1)} sn)`,
+      energy.label,
+    ];
+    if (snippet) reasonParts.push('ilgili konuşma eşleşti');
+
     out.push({
       id: createId('vclip'),
       mediaId: item.id,
@@ -866,11 +1054,12 @@ function buildFallbackVirtualClipsForVideo(
       displayName,
       startSec: start,
       endSec: end,
-      durationSec: round3(end - start),
-      description: note?.trim()
-        ? `${note.trim()} (${i + 1}. an)`
-        : `${displayName} öne çıkan kesit ${i + 1}`,
-      reason: `Videonun ${formatSecTimestamp(start)}-${formatSecTimestamp(end)} bölümünden dengeli kesit.`,
+      durationSec: dur,
+      description: compactDisplayText(descParts.join(' · '), 140),
+      reason: compactDisplayText(reasonParts.join(' — '), 180),
+      hasSpeech: snippet ? true : ctx.hasSpeech,
+      energyLevel: energy.level,
+      emotion: energy.emotion,
     });
   }
   return out;
@@ -949,6 +1138,7 @@ export async function runClipExtractorAgent(params: {
   const allContentCards: MediaContentCard[] = [];
   let borrowedNote: string | undefined;
   let fallbackVideosCount = 0;
+  const fallbackDetails: VideoFallbackDetail[] = [];
 
   for (let i = 0; i < params.videoItems.length; i++) {
     throwIfAborted(params.signal);
@@ -1191,25 +1381,62 @@ export async function runClipExtractorAgent(params: {
       if (params.signal?.aborted) {
         throw new Error('İşlem iptal edildi.');
       }
-      // All keys exhausted or unavailable: never abort — delegate to Director with balanced cuts
+      // All keys exhausted or unavailable: never abort silently — record exact video & reason and notify live UI
+      const fbReason = summarizeVideoFallbackReason(err, params.session);
       fallbackVideosCount += 1;
+      fallbackDetails.push({
+        mediaId: videoItem.id,
+        displayName: dispName,
+        reason: fbReason,
+      });
+      params.onVideoProgress?.({
+        index: i + 1,
+        total: params.videoItems.length,
+        displayName: dispName,
+        detail: `Yedek mod (${dispName}): ${fbReason}`,
+        fraction: (i + 0.92) / params.videoItems.length,
+      });
     }
 
     if (extractedForVideo.length === 0) {
+      const alreadyRecorded = fallbackDetails.some((d) => d.mediaId === videoItem.id);
+      if (!alreadyRecorded) {
+        const emptyReason = 'AI geçerli kesit döndürmedi; yerel dengeli kesit üretildi.';
+        fallbackVideosCount += 1;
+        fallbackDetails.push({
+          mediaId: videoItem.id,
+          displayName: dispName,
+          reason: emptyReason,
+        });
+        params.onVideoProgress?.({
+          index: i + 1,
+          total: params.videoItems.length,
+          displayName: dispName,
+          detail: `Yedek mod (${dispName}): ${emptyReason}`,
+          fraction: (i + 0.92) / params.videoItems.length,
+        });
+      }
+      const perVideoTranscript = speechInfo.speechSummary || transcriptSnippet || undefined;
       extractedForVideo = buildFallbackVirtualClipsForVideo(
         videoItem,
         dispName,
         durationSec,
-        meta?.note
+        {
+          note: meta?.note,
+          energyInfo,
+          hasSpeech: Boolean(speechInfo.hasSpeech),
+          transcriptText: perVideoTranscript,
+        }
       ).map((vc) => {
         const tag = inferFallbackContentTag(`${dispName} ${meta?.note ?? ''} ${vc.description}`, 'video');
+        const resolvedEnergy = vc.energyLevel ?? 'medium';
         return {
           ...vc,
           contentTag: tag,
           keywords: extractSimpleKeywords(`${tag} ${vc.description}`),
-          energyLevel: 'medium',
-          emotion: 'dengeli',
-          keepOriginalAudio: Boolean(speechInfo.hasSpeech),
+          energyLevel: resolvedEnergy,
+          emotion: vc.emotion ?? (resolvedEnergy === 'high' ? 'heyecanlı' : resolvedEnergy === 'low' ? 'sakin' : 'dengeli'),
+          keepOriginalAudio: Boolean(speechInfo.hasSpeech) || resolvedEnergy === 'high',
           confidenceLevel: 'uncertain',
           confidenceScore: 0.45,
           visualKindHint: inferVisualKindHintFromTag(`${tag} ${vc.description}`),
@@ -1463,24 +1690,31 @@ export async function runClipExtractorAgent(params: {
 
   const allDelegated =
     params.videoItems.length > 0 && fallbackVideosCount === params.videoItems.length;
+  const fallbackNamesPreview = fallbackDetails
+    .slice(0, 3)
+    .map((d) => `${d.displayName} (${d.reason})`)
+    .join('; ');
+  const fallbackExtra =
+    fallbackDetails.length > 3 ? ` +${fallbackDetails.length - 3} video daha.` : '';
   const note = allDelegated
-    ? 'Uygun yedek anahtar çalışmadı; video kesitleri dengeli aralıklarla Ana Yönetmene devredildi.'
+    ? `AI video analizi çalışmadı; yerel/yedek kesitler kullanıldı: ${fallbackNamesPreview}${fallbackExtra}`
     : fallbackVideosCount > 0
-      ? `${fallbackVideosCount} video için dengeli kesitler Ana Yönetmene devredildi.`
+      ? `${fallbackVideosCount} video yedek modda üretildi: ${fallbackNamesPreview}${fallbackExtra}`
       : borrowedNote;
 
   return {
     virtualClips: allVirtualClips,
     contentCards: allContentCards,
     summaryText: allDelegated
-      ? `${allContentCards.length} içerik kartı hazırlandı`
-      : `${allVirtualClips.length} kesit · ${allContentCards.length} içerik kartı çıkarıldı${fullVisionCacheHits > 0 ? ` (${fullVisionCacheHits} önbellekten)` : ''}`,
+      ? `${allContentCards.length} içerik kartı (yerel yedek mod)`
+      : `${allVirtualClips.length} kesit · ${allContentCards.length} içerik kartı çıkarıldı${fullVisionCacheHits > 0 ? ` (${fullVisionCacheHits} önbellekten)` : ''}${fallbackVideosCount > 0 ? ` · ${fallbackVideosCount} yedek` : ''}`,
     delegatedToDirector: allDelegated,
     borrowedNote,
     note,
     visionCacheHits: fullVisionCacheHits,
     cachedLabels: fullCachedLabels,
     failedVideosCount: fallbackVideosCount,
+    fallbackDetails: fallbackDetails.length > 0 ? fallbackDetails : undefined,
   };
 }
 
@@ -2362,6 +2596,7 @@ export async function runHybridClipEnricherAgent(params: {
   borrowedNote?: string;
   fallbackNote?: string;
   hadPartialFailure?: boolean;
+  fallbackDetails?: VideoFallbackDetail[];
   visionCacheHits: number;
   cachedLabels: string[];
   cachedMediaIds: string[];
@@ -2514,6 +2749,7 @@ export async function runHybridClipEnricherAgent(params: {
   let borrowedNote: string | undefined;
   let hadFailure = false;
   let freshEnrichedCount = 0;
+  const hybridFallbackDetails: VideoFallbackDetail[] = [];
 
   for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
     throwIfAborted(params.signal);
@@ -2763,6 +2999,25 @@ export async function runHybridClipEnricherAgent(params: {
         throw new Error('İşlem iptal edildi.');
       }
       hadFailure = true;
+      const fbReason = summarizeVideoFallbackReason(err, params.session);
+      for (const bc of batchClips) {
+        if (!hybridFallbackDetails.some((d) => d.mediaId === bc.mediaId)) {
+          hybridFallbackDetails.push({
+            mediaId: bc.mediaId,
+            displayName: bc.displayName,
+            reason: fbReason,
+          });
+        }
+      }
+      for (const bi of batchImages) {
+        if (!hybridFallbackDetails.some((d) => d.mediaId === bi.mediaId)) {
+          hybridFallbackDetails.push({
+            mediaId: bi.mediaId,
+            displayName: bi.displayName,
+            reason: fbReason,
+          });
+        }
+      }
     } finally {
       // Immediately release batch JPEG strings from tablet RAM before decoding the next batch
       batchFrames.length = 0;
@@ -2770,22 +3025,33 @@ export async function runHybridClipEnricherAgent(params: {
   }
 
   const totalItems = workItems.length + visionCacheHits;
+  const hybNamesPreview = hybridFallbackDetails
+    .slice(0, 3)
+    .map((d) => `${d.displayName} (${d.reason})`)
+    .join('; ');
+  const hybExtra =
+    hybridFallbackDetails.length > 3 ? ` +${hybridFallbackDetails.length - 3} medya daha.` : '';
   return {
     virtualClips: nextClips,
     contentCards: nextCards,
     enrichedCount,
     summaryText:
       enrichedCount > 0
-        ? `Hibrit Vision: ${enrichedCount}/${totalItems} görsel ve kesit etiketlendi${visionCacheHits > 0 ? ` (${visionCacheHits} önbellekten)` : ''}.`
+        ? `Hibrit Vision: ${enrichedCount}/${totalItems} görsel ve kesit etiketlendi${visionCacheHits > 0 ? ` (${visionCacheHits} önbellekten)` : ''}${hadFailure ? ' · kısmi yerel yedek' : ''}.`
         : 'Yerel medya etiketleri doğrulandı.',
     borrowedNote,
     fallbackNote:
       hadFailure && freshEnrichedCount === 0
-        ? 'API havuzunda uygun Gemini Vision anahtarı yanıt vermedi; yerel medya etiketleri kullanıldı.'
+        ? hybNamesPreview
+          ? `Vision yanıt vermedi; yerel etiketler kullanıldı: ${hybNamesPreview}${hybExtra}`
+          : 'API havuzunda uygun Gemini Vision anahtarı yanıt vermedi; yerel medya etiketleri kullanıldı.'
         : hadFailure && freshEnrichedCount > 0
-          ? 'Bazı Vision paketleri yanıt vermedi; kalan medya yerel etiketlerle tamamlandı.'
+          ? hybNamesPreview
+            ? `Bazı Vision paketleri yedek moda düştü: ${hybNamesPreview}${hybExtra}`
+            : 'Bazı Vision paketleri yanıt vermedi; kalan medya yerel etiketlerle tamamlandı.'
           : undefined,
     hadPartialFailure: hadFailure,
+    fallbackDetails: hybridFallbackDetails.length > 0 ? hybridFallbackDetails : undefined,
     visionCacheHits,
     cachedLabels,
     cachedMediaIds,

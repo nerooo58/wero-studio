@@ -3,7 +3,6 @@ import {
   inferBestTransitionFamilyFromScenes,
 } from '../engine/transitionFamilies';
 import { createId } from '../presets';
-import { decodeMediaToAudioBuffer } from '../subtitles/audioAnalysis';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, SceneType } from '../types';
 import {
@@ -78,6 +77,7 @@ import {
   AgentConfigsMap,
   AgentId,
   AgentRunStatus,
+  AgentSessionDisabledKeyNote,
   AudioTranscriptEntry,
   CacheHitSummary,
   DIRECTOR_RUN_MODES,
@@ -926,13 +926,9 @@ export async function runAIDirectorPipeline(
     agentsSummary.transcriber = 'Ses dosyası eklenmedi (atlandı).';
   }
 
+  // Defer background music PCM decoding until playback, beat-snap apply, or export
   if (bgMusicItem) {
-    try {
-      await decodeMediaToAudioBuffer(bgMusicItem.id, bgMusicItem.url);
-      options.audioBuffersReadyCallback?.();
-    } catch {
-      // Non-fatal
-    }
+    options.audioBuffersReadyCallback?.();
   }
 
   // ===== STEP 2: Kesit Çıkarıcı & Görsel Etiketleyici Ajan (ONE-PASS analysis for videos & images) =====
@@ -1086,7 +1082,25 @@ export async function runAIDirectorPipeline(
           cachedMediaKeySet.add(ck);
         }
       }
-      if (hybClipRes.fallbackNote) {
+      if (hybClipRes.fallbackDetails && hybClipRes.fallbackDetails.length > 0) {
+        const shown = hybClipRes.fallbackDetails.slice(0, 4);
+        for (const fd of shown) {
+          pushFallbackNotice({
+            agentId: 'clipExtractor',
+            stageLabel: `Vision Yedek · ${fd.displayName}`,
+            kind: hybClipRes.enrichedCount > 0 ? 'partial_result' : 'local_fallback',
+            reason: fd.reason,
+          });
+        }
+        if (hybClipRes.fallbackDetails.length > 4) {
+          pushFallbackNotice({
+            agentId: 'clipExtractor',
+            stageLabel: 'Vision & Kesit Etiketleyici',
+            kind: 'partial_result',
+            reason: `+${hybClipRes.fallbackDetails.length - 4} ek medya daha yerel etiketle tamamlandı.`,
+          });
+        }
+      } else if (hybClipRes.fallbackNote) {
         pushFallbackNotice({
           agentId: 'clipExtractor',
           stageLabel: 'Vision & Kesit Etiketleyici',
@@ -1167,7 +1181,25 @@ export async function runAIDirectorPipeline(
         cacheSummary.visionTagHits += clipRes.visionCacheHits;
         pushCacheLabels(clipRes.cachedLabels);
       }
-      if (clipRes.delegatedToDirector || (clipRes.failedVideosCount && clipRes.failedVideosCount > 0)) {
+      if (clipRes.fallbackDetails && clipRes.fallbackDetails.length > 0) {
+        const shown = clipRes.fallbackDetails.slice(0, 4);
+        for (const fd of shown) {
+          pushFallbackNotice({
+            agentId: 'clipExtractor',
+            stageLabel: `Yerel Kesit · ${fd.displayName}`,
+            kind: clipRes.delegatedToDirector ? 'local_fallback' : 'partial_result',
+            reason: fd.reason,
+          });
+        }
+        if (clipRes.fallbackDetails.length > 4) {
+          pushFallbackNotice({
+            agentId: 'clipExtractor',
+            stageLabel: 'Kesit & Etiketleyici',
+            kind: clipRes.delegatedToDirector ? 'local_fallback' : 'partial_result',
+            reason: `+${clipRes.fallbackDetails.length - 4} ek video daha yedek modda üretildi.`,
+          });
+        }
+      } else if (clipRes.delegatedToDirector || (clipRes.failedVideosCount && clipRes.failedVideosCount > 0)) {
         pushFallbackNotice({
           agentId: 'clipExtractor',
           stageLabel: 'Kesit & Etiketleyici',
@@ -2277,6 +2309,7 @@ export async function runAIDirectorPipeline(
       cacheSummary.visionTagHits >
     0;
 
+  const finalDisabledPoolKeys = getSessionDisabledKeyNotes(session);
   const diagnosticSummary = buildDiagnosticSummary({
     mode: options.runMode ?? 'hybrid',
     contentCards,
@@ -2288,6 +2321,7 @@ export async function runAIDirectorPipeline(
     cacheSummary: hasAnyCacheHit ? cacheSummary : undefined,
     cachedMediaKeySet,
     fallbackNotices: fallbackNotices.length > 0 ? fallbackNotices : undefined,
+    disabledPoolKeys: finalDisabledPoolKeys.length > 0 ? finalDisabledPoolKeys : undefined,
     runUsage: finalRunUsage,
   });
 
@@ -2412,6 +2446,7 @@ function buildDiagnosticSummary(params: {
   cacheSummary?: CacheHitSummary;
   cachedMediaKeySet?: Set<string>;
   fallbackNotices?: StageFallbackNotice[];
+  disabledPoolKeys?: AgentSessionDisabledKeyNote[];
   runUsage?: RunUsageSummary;
 }): AIDiagnosticSummary {
   const {
@@ -2425,6 +2460,7 @@ function buildDiagnosticSummary(params: {
     cacheSummary,
     cachedMediaKeySet,
     fallbackNotices,
+    disabledPoolKeys,
     runUsage,
   } = params;
   const mediaTags: AIDiagnosticMediaEntry[] = [];
@@ -2524,6 +2560,7 @@ function buildDiagnosticSummary(params: {
     ...(editorialNotes && editorialNotes.length > 0 ? { editorialNotes } : {}),
     ...(cacheSummary ? { cacheSummary } : {}),
     ...(fallbackNotices && fallbackNotices.length > 0 ? { fallbackNotices } : {}),
+    ...(disabledPoolKeys && disabledPoolKeys.length > 0 ? { disabledPoolKeys } : {}),
     ...(runUsage ? { runUsage } : {}),
   };
 }

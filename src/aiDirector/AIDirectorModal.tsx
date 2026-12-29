@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   Database,
   Eye,
   EyeOff,
+  Film,
   Gauge,
   Info,
   KeyRound,
@@ -29,12 +30,38 @@ import {
   X,
 } from 'lucide-react';
 import { formatTime } from '../engine/easing';
+import { useVideoPoster } from '../engine/videoPosterCache';
 import { MediaItem, ThemePalette, VideoFormat } from '../types';
 import { StudioSelect } from '../components/StudioSelect';
 import { AgentOrchestrationScreen } from './AgentOrchestrationScreen';
 import { testApiPoolKey } from './agentProviders';
 import { getTotalCatalogTemplateCount } from './catalogSummary';
 import { runAIDirectorPipeline } from './directorEngine';
+
+const VideoPosterThumbnail = memo(function VideoPosterThumbnail({
+  item,
+  alt,
+}: {
+  item: MediaItem;
+  alt: string;
+}) {
+  const posterUrl = useVideoPoster(item);
+  if (posterUrl) {
+    return (
+      <img
+        src={posterUrl}
+        alt={alt}
+        className="w-full h-full object-cover"
+        decoding="async"
+      />
+    );
+  }
+  return (
+    <div className="w-full h-full flex items-center justify-center bg-[#0D1016] text-[#34D399]/80">
+      <Film className="w-5 h-5" />
+    </div>
+  );
+});
 import {
   AnalysisCacheStats,
   clearAnalysisCache,
@@ -96,7 +123,7 @@ interface AIDirectorModalProps {
   currentPalette?: ThemePalette;
   defaultKeepTheme?: boolean;
   existingSubtitles?: SubtitleSegment[];
-  onUploadFiles: (files: FileList | File[]) => MediaItem[];
+  onUploadFiles: (files: FileList | File[]) => Promise<MediaItem[]>;
   onDeleteMedia: (mediaId: string) => void;
   onApplyPlan: (plan: DirectorPlanResult, options: { applyPalette: boolean }) => void;
   onNotifyBuffersReady?: () => void;
@@ -406,9 +433,11 @@ export function AIDirectorModal({
 
   if (!open) return null;
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const added = onUploadFiles(e.target.files);
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (selectedFiles.length > 0) {
+      const added = await onUploadFiles(selectedFiles);
       if (added.length > 0) {
         setExcludedMediaIds((prev) => {
           const next = new Set(prev);
@@ -416,7 +445,6 @@ export function AIDirectorModal({
           return next;
         });
       }
-      e.target.value = '';
     }
   };
 
@@ -845,12 +873,9 @@ export function AIDirectorModal({
               </div>
             ) : item.kind === 'video' ? (
               <>
-                <video
-                  src={item.url}
-                  muted
-                  playsInline
-                  preload="metadata"
-                  className="w-full h-full object-cover"
+                <VideoPosterThumbnail
+                  item={item}
+                  alt={meta?.displayName || item.name}
                 />
                 <span className="absolute inset-0 bg-black/25 group-hover:bg-black/40 transition-colors flex items-center justify-center">
                   <span className="w-7 h-7 rounded-full bg-black/75 border border-white/25 flex items-center justify-center text-white">

@@ -522,6 +522,12 @@ export interface StageFallbackNotice {
   reason: string;
 }
 
+export interface VideoFallbackDetail {
+  mediaId: string;
+  displayName: string;
+  reason: string;
+}
+
 export interface AgentTokenUsage {
   inputTokens: number;
   outputTokens: number;
@@ -570,6 +576,7 @@ export interface AIDiagnosticSummary {
   editorialNotes?: string[];
   cacheSummary?: CacheHitSummary;
   fallbackNotices?: StageFallbackNotice[];
+  disabledPoolKeys?: AgentSessionDisabledKeyNote[];
   runUsage?: RunUsageSummary;
 }
 

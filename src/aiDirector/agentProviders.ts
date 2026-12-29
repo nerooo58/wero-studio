@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { discoverGeminiGenerateModels } from '../subtitles/geminiTranscriber';
 import { transcribeWithGroqWhisper } from '../subtitles/groqTranscriber';
-import { clearCachedAudioBuffer, decodeMediaToAudioBuffer } from '../subtitles/audioAnalysis';
+import { decodeMediaToMonoAnalysisBuffer } from '../subtitles/audioAnalysis';
 import { MediaItem } from '../types';
 import {
   AGENT_DEFINITIONS,
@@ -1537,8 +1537,30 @@ export async function resolveAudioDurationSafe(item: MediaItem): Promise<number>
   if (item.duration && Number.isFinite(item.duration) && item.duration > 0.2) {
     return item.duration;
   }
+  if (typeof Audio !== 'undefined') {
+    const probed = await new Promise<number | null>((resolve) => {
+      const probe = new Audio();
+      probe.preload = 'metadata';
+      const timer = window.setTimeout(() => {
+        probe.removeAttribute('src');
+        resolve(null);
+      }, 2500);
+      probe.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        const dur = Number.isFinite(probe.duration) && probe.duration > 0.2 ? probe.duration : null;
+        probe.removeAttribute('src');
+        resolve(dur);
+      };
+      probe.onerror = () => {
+        window.clearTimeout(timer);
+        resolve(null);
+      };
+      probe.src = item.url;
+    });
+    if (probed !== null) return probed;
+  }
   try {
-    const buf = await decodeMediaToAudioBuffer(item.id, item.url);
+    const buf = await decodeMediaToMonoAnalysisBuffer(item.url, { targetSampleRate: 16000 });
     return Math.max(0.5, buf.duration);
   } catch {
     return 5;
@@ -1568,8 +1590,12 @@ export async function computeSafeVideoAudioEnergy(params: {
     return { peakMoments: [], silentRanges: [], analyzed: false };
   }
 
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   try {
-    const buffer = await decodeMediaToAudioBuffer(params.item.id, params.item.url);
+    const buffer = await decodeMediaToMonoAnalysisBuffer(params.item.url, {
+      targetSampleRate: 16000,
+      maxDurationSec: maxDur,
+    });
     const sr = buffer.sampleRate;
     const ch0 = buffer.getChannelData(0);
     const windowSec = 1.0;
@@ -1643,10 +1669,12 @@ export async function computeSafeVideoAudioEnergy(params: {
       }
     }
 
-    // Release temporary video PCM immediately on mobile/tablet so RAM stays lean for export!
-    if (isMobile) {
-      clearCachedAudioBuffer(params.item.id);
-    }
+    const elapsedMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+    );
+    console.info(
+      `[WeroImport] Video ses enerjisi (mono ${Math.round(sr / 100) / 10}kHz): ${params.item.name} — ${elapsedMs} ms`
+    );
 
     return {
       peakMoments: peakMoments.slice(0, 14),
