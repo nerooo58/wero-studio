@@ -408,7 +408,7 @@ function titleProDossier(scene: TitleScene, sctx: SceneRenderContext): void {
   ctx.fillStyle = hexToRgba('#EF4444', 0.45 + 0.55 * dotPulse);
   ctx.fill();
   ctx.fillStyle = palette.text;
-  ctx.fillText(kicker.slice(0, 22), cardX + 74, cardY - tabH * 0.42);
+  ctx.fillText(kicker, cardX + 74, cardY - tabH * 0.42, Math.max(120, cardW * 0.42 - 90));
 
   // Inner content layout
   const innerPadX = isPortrait ? 62 : 84;

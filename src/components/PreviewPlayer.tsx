@@ -51,7 +51,7 @@ export function PreviewPlayer({
   const isPortrait = format === '9:16';
 
   return (
-    <div className="flex flex-col w-full h-full min-h-0 bg-[#0B0D12]">
+    <div className="flex flex-col w-full h-full min-h-0 bg-[#06080D]">
       {/* Centered strictly aspect-locked preview canvas stage */}
       <div className="flex-1 min-h-0 w-full px-3 py-3 sm:px-6 sm:py-5 lg:px-8 lg:py-6 overflow-hidden flex items-center justify-center">
         <div className="relative flex items-center justify-center w-full h-full overflow-hidden">
@@ -60,7 +60,7 @@ export function PreviewPlayer({
             width={width}
             height={height}
             onClick={hasScenes ? onTogglePlay : undefined}
-            className={`block w-auto h-auto max-w-full max-h-full rounded-2xl bg-[#06080B] border border-white/[0.1] shadow-[0_24px_64px_rgba(0,0,0,0.6)] ${
+            className={`block w-auto h-auto max-w-full max-h-full rounded-2xl bg-[#04060A] border border-white/[0.08] shadow-[0_24px_64px_rgba(0,0,0,0.65)] ${
               isPortrait ? 'aspect-[9/16]' : 'aspect-video'
             } ${hasScenes ? 'cursor-pointer' : ''}`}
             aria-label="Video önizleme ekranı"
@@ -68,8 +68,8 @@ export function PreviewPlayer({
 
           {!hasScenes && (
             <div className="absolute inset-0 flex items-center justify-center p-4 pointer-events-none">
-              <div className="pointer-events-auto rounded-2xl bg-[#11141B]/95 backdrop-blur-md border border-white/[0.1] px-6 py-5 max-w-xs text-center shadow-2xl">
-                <p className="text-sm font-semibold text-[#F4F6FA]">
+              <div className="pointer-events-auto rounded-2xl bg-[#0F131C] border border-white/[0.1] px-6 py-5 max-w-xs text-center shadow-2xl">
+                <p className="font-display text-sm font-bold text-[#F4F6FA]">
                   Henüz sahne eklenmedi
                 </p>
                 <p className="mt-1 text-xs text-[#8792A8]">
@@ -78,7 +78,7 @@ export function PreviewPlayer({
                 <button
                   type="button"
                   onClick={onOpenAddSceneModal}
-                  className="mt-4 inline-flex items-center justify-center gap-2 min-h-[40px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  className="mt-4 inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Sahne Ekle</span>
@@ -90,7 +90,7 @@ export function PreviewPlayer({
       </div>
 
       {/* Transport controls bar */}
-      <div className="shrink-0 border-t border-white/[0.08] bg-[#11141B] px-3 sm:px-5 lg:px-6 py-2.5 sm:py-3 flex flex-col gap-2">
+      <div className="shrink-0 border-t border-white/[0.08] bg-[#0F131C] px-3 sm:px-5 lg:px-6 py-2.5 sm:py-3 flex flex-col gap-2">
         {/* Time scrubber row */}
         <div className="flex items-center gap-3">
           <span className="font-mono text-xs tabular-nums text-[#E2E8F0] whitespace-nowrap shrink-0">
@@ -125,7 +125,7 @@ export function PreviewPlayer({
               onClick={onRestart}
               title="Başa Sar"
               aria-label="Başa Sar"
-              className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#1B212E] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              className="w-10.5 h-10.5 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#151A26] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
@@ -135,7 +135,7 @@ export function PreviewPlayer({
               onClick={onPrevScene}
               title="Önceki Sahne"
               aria-label="Önceki Sahne"
-              className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#1B212E] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              className="w-10.5 h-10.5 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#151A26] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <SkipBack className="w-4 h-4" />
             </button>
@@ -143,7 +143,7 @@ export function PreviewPlayer({
               type="button"
               disabled={!hasScenes}
               onClick={onTogglePlay}
-              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 sm:px-5 rounded-xl bg-[#F4F6FA] hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed text-[#0B0D12] text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#F4F6FA] hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed text-[#090C11] text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {isPlaying && hasScenes ? (
                 <>
@@ -163,7 +163,7 @@ export function PreviewPlayer({
               onClick={onNextScene}
               title="Sonraki Sahne"
               aria-label="Sonraki Sahne"
-              className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#1B212E] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              className="w-10.5 h-10.5 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#151A26] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <SkipForward className="w-4 h-4" />
             </button>
@@ -176,10 +176,10 @@ export function PreviewPlayer({
                 onClick={onToggleMasterMute}
                 title={masterAudioMuted ? 'Sesi Aç' : 'Sesi Kapat'}
                 aria-label={masterAudioMuted ? 'Sesi Aç' : 'Sesi Kapat'}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   masterAudioMuted
-                    ? 'bg-[#2A1B20] border-[#F87171]/30 text-[#FCA5A5]'
-                    : 'bg-[#171B24] border-white/[0.08] text-[#CBD5E1] hover:bg-[#1F2532]'
+                    ? 'bg-[#2A1B20] border-[#F87171]/35 text-[#FCA5A5]'
+                    : 'bg-[#151A26] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
                 }`}
               >
                 {masterAudioMuted ? (
@@ -189,7 +189,7 @@ export function PreviewPlayer({
                   </>
                 ) : (
                   <>
-                    <Volume2 className="w-4 h-4 text-[#60A5FA]" />
+                    <Volume2 className="w-4 h-4 text-[#10B981]" />
                     <span className="hidden sm:inline">Ses Açık</span>
                   </>
                 )}

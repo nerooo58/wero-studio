@@ -27,6 +27,11 @@ interface TimelineProps {
   onDeleteScene: (sceneId: string) => void;
   onMoveScene: (sceneId: string, direction: -1 | 1) => void;
   onReorderScene: (fromIndex: number, toIndex: number) => void;
+  currentTime?: number;
+  totalDuration?: number;
+  speechClipCount?: number;
+  hasBgMusic?: boolean;
+  subtitleCount?: number;
 }
 
 const CATEGORY_COLORS: Record<SceneType, string> = {
@@ -56,6 +61,11 @@ export function Timeline({
   onDeleteScene,
   onMoveScene,
   onReorderScene,
+  currentTime,
+  totalDuration,
+  speechClipCount = 0,
+  hasBgMusic = false,
+  subtitleCount = 0,
 }: TimelineProps) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -64,14 +74,15 @@ export function Timeline({
   return (
     <section
       aria-label="Sahne Zaman Çizelgesi"
-      className="shrink-0 lg:border-t border-white/[0.08] bg-[#11141B] px-3 sm:px-5 py-3.5"
+      className="shrink-0 lg:border-t border-white/[0.08] bg-[#0F131C] px-3 sm:px-5 py-3.5"
     >
       <div className="flex items-center justify-between gap-2.5 mb-3">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <span className="text-sm font-bold text-[#F4F6FA] whitespace-nowrap">
+          <span className="w-2 h-2 rounded-full bg-[#3B82F6] shrink-0" aria-hidden="true" />
+          <span className="font-display text-sm font-bold text-[#F4F6FA] whitespace-nowrap">
             Zaman Çizelgesi
           </span>
-          <span className="px-2 py-0.5 rounded-full bg-[#1B212E] text-[11px] font-mono tabular-nums text-[#9AA5BA] whitespace-nowrap">
+          <span className="px-2 py-0.5 rounded-md bg-[#151A26] border border-white/[0.06] text-[11px] font-mono tabular-nums text-[#9AA5BA] whitespace-nowrap">
             {timings.length} sahne
           </span>
           {aiDiagnosticSummary && (
@@ -79,14 +90,14 @@ export function Timeline({
               type="button"
               onClick={() => setSummaryOpen((v) => !v)}
               aria-expanded={summaryOpen}
-              className="inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-1 rounded-lg border border-[#3B82F6]/30 bg-[#172133] hover:bg-[#1E2B42] text-[11px] font-semibold text-[#93C5FD] transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-lg border border-[#3B82F6]/30 bg-[#162338] hover:bg-[#1E2E4A] text-[11px] font-semibold text-[#93C5FD] transition-colors whitespace-nowrap cursor-pointer"
             >
-              <Sparkles className="w-3 h-3 text-[#60A5FA]" />
+              <Sparkles className="w-3.5 h-3.5 text-[#60A5FA]" />
               <span>AI Kurgu Özeti</span>
               {summaryOpen ? (
-                <ChevronUp className="w-3 h-3" />
+                <ChevronUp className="w-3.5 h-3.5" />
               ) : (
-                <ChevronDown className="w-3 h-3" />
+                <ChevronDown className="w-3.5 h-3.5" />
               )}
             </button>
           )}
@@ -95,18 +106,69 @@ export function Timeline({
         <button
           type="button"
           onClick={onOpenAddModal}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-xs font-semibold text-white shadow-[0_2px_10px_rgba(59,130,246,0.28)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Sahne Ekle</span>
         </button>
       </div>
 
+      {/* Multi-channel overview strip + sharp playhead progress bar */}
+      <div className="mb-3 rounded-xl border border-white/[0.06] bg-[#0B0E15] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium">
+          <span className="inline-flex items-center gap-1.5 text-[#93C5FD]">
+            <span className="w-2 h-2 rounded-sm bg-[#3B82F6]" aria-hidden="true" />
+            <span>Video</span>
+          </span>
+          <span className={`inline-flex items-center gap-1.5 ${speechClipCount > 0 ? 'text-[#6EE7B7]' : 'text-[#64748B]'}`}>
+            <span className={`w-2 h-2 rounded-sm ${speechClipCount > 0 ? 'bg-[#10B981]' : 'bg-[#334155]'}`} aria-hidden="true" />
+            <span>Konuşma{speechClipCount > 0 ? ` (${speechClipCount})` : ''}</span>
+          </span>
+          <span className={`inline-flex items-center gap-1.5 ${hasBgMusic ? 'text-[#FCD34D]' : 'text-[#64748B]'}`}>
+            <span className={`w-2 h-2 rounded-sm ${hasBgMusic ? 'bg-[#F59E0B]' : 'bg-[#334155]'}`} aria-hidden="true" />
+            <span>Müzik{hasBgMusic ? ' Açık' : ''}</span>
+          </span>
+          <span className={`inline-flex items-center gap-1.5 ${subtitleCount > 0 ? 'text-[#A5B4FC]' : 'text-[#64748B]'}`}>
+            <span className={`w-2 h-2 rounded-sm ${subtitleCount > 0 ? 'bg-[#818CF8]' : 'bg-[#334155]'}`} aria-hidden="true" />
+            <span>Altyazı{subtitleCount > 0 ? ` (${subtitleCount})` : ''}</span>
+          </span>
+        </div>
+
+        {typeof totalDuration === 'number' && totalDuration > 0 && (
+          <div className="flex items-center gap-2.5 min-w-[140px] flex-1 max-w-[260px]">
+            <div className="relative flex-1 h-1.5 rounded-full bg-[#1C2333] overflow-hidden">
+              <div
+                className="absolute inset-y-0 left-0 rounded-full bg-[#3B82F6]"
+                style={{
+                  width: `${Math.max(0, Math.min(100, ((currentTime ?? 0) / Math.max(0.01, totalDuration)) * 100))}%`,
+                }}
+              />
+            </div>
+            <span className="text-[10px] font-mono tabular-nums text-[#9AA5BA] shrink-0">
+              {formatTime(currentTime ?? 0)} / {formatTime(totalDuration)}
+            </span>
+          </div>
+        )}
+      </div>
+
       {summaryOpen && aiDiagnosticSummary && (
-        <div className="mb-3 rounded-xl border border-white/[0.1] bg-[#0B0E14] p-3 max-h-[220px] overflow-y-auto space-y-2.5">
+        <div className="mb-3 rounded-xl border border-white/[0.08] bg-[#0B0E15] p-3.5 max-h-[240px] overflow-y-auto space-y-3">
+          {aiDiagnosticSummary.editorialNotes && aiDiagnosticSummary.editorialNotes.length > 0 && (
+            <div className="rounded-xl bg-[#151A26] border border-white/[0.06] px-3 py-2.5 space-y-1.5">
+              <div className="text-xs font-semibold text-[#93C5FD]">
+                Kurgu Mantığı &amp; Tek Turlu Tutarlılık Denetimi
+              </div>
+              {aiDiagnosticSummary.editorialNotes.map((note, idx) => (
+                <div key={`ed-note-${idx}`} className="text-xs text-[#CBD5E1] leading-relaxed">
+                  · {note}
+                </div>
+              ))}
+            </div>
+          )}
+
           {aiDiagnosticSummary.mediaTags.length > 0 && (
             <div>
-              <div className="text-[11px] font-semibold text-[#9AA5BA] mb-1.5">
+              <div className="text-[11px] font-semibold text-[#9AA5BA] mb-2">
                 Medya &amp; Kesit Görsel Etiketleri ({aiDiagnosticSummary.mediaTags.length})
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -114,7 +176,7 @@ export function Timeline({
                   <div
                     key={`${m.mediaId}-${i}`}
                     title={m.summary}
-                    className="px-2 py-1 rounded-lg bg-[#141923] border border-white/[0.07] text-[11px] text-[#E2E8F0] max-w-full"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#151A26] border border-white/[0.07] text-[11px] text-[#E2E8F0] max-w-full"
                   >
                     <span className="font-semibold text-[#60A5FA]">{m.contentTag}</span>
                     <span className="text-[#64748B] mx-1">·</span>
@@ -130,10 +192,10 @@ export function Timeline({
 
           {aiDiagnosticSummary.scenes.length > 0 && (
             <div>
-              <div className="text-[11px] font-semibold text-[#9AA5BA] mb-1.5">
+              <div className="text-[11px] font-semibold text-[#9AA5BA] mb-2">
                 Sahne Konuşma &amp; Görsel Seçim Nedenleri ({aiDiagnosticSummary.scenes.length})
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 {aiDiagnosticSummary.scenes.map((sc) => {
                   const targetTiming = timings[sc.sceneIndex];
                   return (
@@ -145,9 +207,9 @@ export function Timeline({
                           onSelectScene(targetTiming.scene, targetTiming.start);
                         }
                       }}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#131822] hover:bg-[#1A2130] border border-white/[0.06] transition-colors cursor-pointer"
+                      className="w-full text-left px-3 py-2 rounded-xl bg-[#151A26] hover:bg-[#1D2536] border border-white/[0.06] transition-colors cursor-pointer"
                     >
-                      <div className="flex items-center gap-2 text-[11px]">
+                      <div className="flex items-center gap-2 text-xs">
                         <span className="font-mono text-[#60A5FA] shrink-0">
                           {formatSummaryClock(sc.startSec)}–{formatSummaryClock(sc.endSec)}
                         </span>
@@ -160,7 +222,7 @@ export function Timeline({
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-[#9AA5BA] mt-0.5">
+                      <div className="text-[11px] text-[#9AA5BA] mt-1 leading-relaxed">
                         <span className="text-[#CBD5E1]">Konuşma:</span> {sc.speechSummary || 'Konuşmasız sahne'}
                         <span className="text-[#64748B] mx-1.5">|</span>
                         <span className="text-[#CBD5E1]">Seçim:</span> {sc.selectionReason}
@@ -175,14 +237,14 @@ export function Timeline({
       )}
 
       {timings.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0D1016] px-5 py-7 flex flex-col sm:flex-row items-center justify-center gap-3 text-center">
+        <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0B0E15] px-5 py-7 flex flex-col sm:flex-row items-center justify-center gap-3 text-center">
           <span className="text-sm text-[#9AA5BA]">
             Henüz sahne eklenmedi
           </span>
           <button
             type="button"
             onClick={onOpenAddModal}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#1C2332] hover:bg-[#252E42] border border-white/[0.1] text-xs font-semibold text-[#F4F6FA] transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#151A26] hover:bg-[#1D2536] border border-white/[0.08] text-xs font-semibold text-[#F4F6FA] transition-colors whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4 text-[#60A5FA]" />
             <span>Sahne Ekle</span>
@@ -221,13 +283,13 @@ export function Timeline({
                   setDragIndex(null);
                   setDragOverIndex(null);
                 }}
-                className={`group shrink-0 w-52 rounded-xl border transition-all flex flex-col justify-between overflow-hidden cursor-pointer ${
+                className={`group shrink-0 w-56 rounded-xl border transition-colors flex flex-col justify-between overflow-hidden cursor-pointer ${
                   isSelected
-                    ? 'bg-[#192234] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
+                    ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/40'
                     : isCurrent
-                    ? 'bg-[#171D29] border-white/[0.18]'
-                    : 'bg-[#171B24] border-white/[0.08] hover:border-white/[0.18]'
-                } ${isDragTarget ? 'ring-2 ring-[#3B82F6] scale-[1.02]' : ''} ${
+                    ? 'bg-[#151D2C] border-white/[0.18]'
+                    : 'bg-[#151A26] border-white/[0.08] hover:border-white/[0.16]'
+                } ${isDragTarget ? 'ring-2 ring-[#3B82F6]' : ''} ${
                   dragIndex === idx ? 'opacity-50' : ''
                 }`}
                 onClick={() => onSelectScene(item.scene, item.start)}
@@ -258,7 +320,7 @@ export function Timeline({
                           {meta.shortLabel}
                         </span>
                       </div>
-                      <span className="px-1.5 py-0.5 rounded-md bg-[#0B0D12]/80 text-[10px] font-mono tabular-nums text-[#CBD5E1] shrink-0">
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#0B0E15] text-[10px] font-mono tabular-nums text-[#CBD5E1] shrink-0">
                         {item.scene.duration} sn
                       </span>
                     </div>
@@ -283,7 +345,7 @@ export function Timeline({
                         onClick={() => onMoveScene(item.scene.id, -1)}
                         title="Sola Taşı"
                         aria-label="Sola Taşı"
-                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-[#0F131A] text-[#9AA5BA] hover:text-white hover:bg-[#222A3B] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-[#0B0E15] text-[#9AA5BA] hover:text-white hover:bg-[#1D2536] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         <ChevronLeft className="w-4 h-4" />
                       </button>
@@ -293,7 +355,7 @@ export function Timeline({
                         onClick={() => onMoveScene(item.scene.id, 1)}
                         title="Sağa Taşı"
                         aria-label="Sağa Taşı"
-                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg bg-[#0F131A] text-[#9AA5BA] hover:text-white hover:bg-[#222A3B] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-[#0B0E15] text-[#9AA5BA] hover:text-white hover:bg-[#1D2536] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         <ChevronRight className="w-4 h-4" />
                       </button>
@@ -305,18 +367,18 @@ export function Timeline({
                         onClick={() => onDuplicateScene(item.scene.id)}
                         title="Çoğalt"
                         aria-label="Sahneyi Çoğalt"
-                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#9AA5BA] hover:text-white hover:bg-[#222A3B] transition-colors cursor-pointer"
+                        className="w-10 h-10 inline-flex items-center justify-center rounded-lg text-[#9AA5BA] hover:text-white hover:bg-[#1D2536] transition-colors cursor-pointer"
                       >
-                        <Copy className="w-3.5 h-3.5" />
+                        <Copy className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeleteScene(item.scene.id)}
                         title="Sil"
                         aria-label="Sahneyi Sil"
-                        className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] transition-colors cursor-pointer"
+                        className="w-10 h-10 inline-flex items-center justify-center rounded-lg text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 transition-colors cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>

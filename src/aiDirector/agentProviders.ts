@@ -964,37 +964,54 @@ export async function renderImageUrlToJpegBase64(url: string, maxDim = 360): Pro
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    const timer = window.setTimeout(() => resolve(null), 1600);
-    img.onload = () => {
+    let settled = false;
+    const cleanupImg = () => {
+      img.onload = null;
+      img.onerror = null;
+      try {
+        img.removeAttribute('src');
+      } catch {
+        // ignore
+      }
+    };
+    const finish = (res: string | null) => {
+      if (settled) return;
+      settled = true;
       window.clearTimeout(timer);
+      cleanupImg();
+      resolve(res);
+    };
+    const timer = window.setTimeout(() => finish(null), 2000);
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
       try {
         const w = img.naturalWidth || img.width || 1;
         const h = img.naturalHeight || img.height || 1;
         const scale = Math.min(1, maxDim / Math.max(w, h));
         const cw = Math.max(16, Math.round(w * scale));
         const ch = Math.max(16, Math.round(h * scale));
-        const canvas = document.createElement('canvas');
         canvas.width = cw;
         canvas.height = ch;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(null);
+          finish(null);
           return;
         }
         ctx.drawImage(img, 0, 0, cw, ch);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.66);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.64);
+        if (dataUrl.length > 115_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.46);
+        }
+        const comma = dataUrl.indexOf(',');
+        finish(comma >= 0 ? dataUrl.slice(comma + 1) : null);
+      } catch {
+        finish(null);
+      } finally {
         canvas.width = 0;
         canvas.height = 0;
-        const comma = dataUrl.indexOf(',');
-        resolve(comma >= 0 ? dataUrl.slice(comma + 1) : null);
-      } catch {
-        resolve(null);
       }
     };
-    img.onerror = () => {
-      window.clearTimeout(timer);
-      resolve(null);
-    };
+    img.onerror = () => finish(null);
     img.src = url;
   });
 }
@@ -1037,13 +1054,29 @@ export async function extractVideoTimelineFrames(params: {
   video.preload = 'metadata';
   video.crossOrigin = 'anonymous';
 
+  let canvas: HTMLCanvasElement | null = null;
+  let sigCanvas: HTMLCanvasElement | null = null;
+
   const cleanup = () => {
     try {
+      video.onloadedmetadata = null;
+      video.onseeked = null;
+      video.onerror = null;
       video.pause();
       video.removeAttribute('src');
       video.load();
     } catch {
       // Ignore cleanup errors
+    }
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas = null;
+    }
+    if (sigCanvas) {
+      sigCanvas.width = 0;
+      sigCanvas.height = 0;
+      sigCanvas = null;
     }
   };
 
@@ -1054,6 +1087,8 @@ export async function extractVideoTimelineFrames(params: {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
+        video.onloadedmetadata = null;
+        video.onerror = null;
         resolve(ok);
       };
       const timer = window.setTimeout(() => done(false), 6000);
@@ -1063,7 +1098,6 @@ export async function extractVideoTimelineFrames(params: {
     });
 
     if (!metadataLoaded || params.signal?.aborted) {
-      cleanup();
       return {
         durationSec: Math.min(MAX_VIDEO_ANALYSIS_SEC, params.durationHint ?? 0),
         frames: [],
@@ -1097,9 +1131,9 @@ export async function extractVideoTimelineFrames(params: {
       sampleTimes.push(round3(t));
     }
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
-    const sigCanvas = document.createElement('canvas');
+    sigCanvas = document.createElement('canvas');
     sigCanvas.width = 32;
     sigCanvas.height = 18;
     const sigCtx = sigCanvas.getContext('2d');
@@ -1136,7 +1170,7 @@ export async function extractVideoTimelineFrames(params: {
         }
       });
 
-      if (!seekOk || !ctx) continue;
+      if (!seekOk || !ctx || !canvas) continue;
       try {
         const w = video.videoWidth || 320;
         const h = video.videoHeight || 180;
@@ -1159,7 +1193,10 @@ export async function extractVideoTimelineFrames(params: {
           prevSig = sig;
         }
 
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.62);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+        if (dataUrl.length > 95_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.44);
+        }
         const comma = dataUrl.indexOf(',');
         if (comma >= 0) {
           const tsLabel = formatSecTimestamp(timeSec);
@@ -1176,20 +1213,15 @@ export async function extractVideoTimelineFrames(params: {
       }
     }
 
-    canvas.width = 0;
-    canvas.height = 0;
-    sigCanvas.width = 0;
-    sigCanvas.height = 0;
-    cleanup();
-
     return { durationSec: round3(durationSec), frames, wasCappedAtOneHour };
   } catch {
-    cleanup();
     return {
       durationSec: Math.min(MAX_VIDEO_ANALYSIS_SEC, params.durationHint ?? 0),
       frames: [],
       wasCappedAtOneHour: (params.durationHint ?? 0) > MAX_VIDEO_ANALYSIS_SEC,
     };
+  } finally {
+    cleanup();
   }
 }
 
@@ -1213,6 +1245,7 @@ export async function extractFramesAtTimestamps(params: {
   video.playsInline = true;
   video.preload = 'metadata';
   video.crossOrigin = 'anonymous';
+  let canvas: HTMLCanvasElement | null = null;
 
   const cleanup = () => {
     try {
@@ -1225,6 +1258,11 @@ export async function extractFramesAtTimestamps(params: {
     } catch {
       // Ignore cleanup
     }
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas = null;
+    }
   };
 
   try {
@@ -1234,6 +1272,8 @@ export async function extractFramesAtTimestamps(params: {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
+        video.onloadedmetadata = null;
+        video.onerror = null;
         resolve(ok);
       };
       const timer = window.setTimeout(() => done(false), 5000);
@@ -1243,12 +1283,11 @@ export async function extractFramesAtTimestamps(params: {
     });
 
     if (!loaded || params.signal?.aborted) {
-      cleanup();
       return [];
     }
 
     const dur = Number.isFinite(video.duration) && video.duration > 0.2 ? video.duration : 600;
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     const results: Array<MultimodalFrame & { clipId: string }> = [];
 
@@ -1280,7 +1319,7 @@ export async function extractFramesAtTimestamps(params: {
         }
       });
 
-      if (!seekOk || !ctx) continue;
+      if (!seekOk || !ctx || !canvas) continue;
       try {
         const w = video.videoWidth || 240;
         const h = video.videoHeight || 135;
@@ -1290,7 +1329,10 @@ export async function extractFramesAtTimestamps(params: {
         canvas.width = cw;
         canvas.height = ch;
         ctx.drawImage(video, 0, 0, cw, ch);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.56);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.56);
+        if (dataUrl.length > 75_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.42);
+        }
         const comma = dataUrl.indexOf(',');
         if (comma >= 0) {
           results.push({
@@ -1305,13 +1347,11 @@ export async function extractFramesAtTimestamps(params: {
       }
     }
 
-    canvas.width = 0;
-    canvas.height = 0;
-    cleanup();
     return results;
   } catch {
-    cleanup();
     return [];
+  } finally {
+    cleanup();
   }
 }
 

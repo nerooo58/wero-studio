@@ -198,13 +198,25 @@ export interface AgentSessionDisabledKeyNote {
 
 export interface PromptRulebook {
   targetFormat: VideoFormat;
+  detectedFormatHint?: VideoFormat;
   targetDurationSec: number | null;
+  targetDurationMinSec?: number | null;
+  targetDurationMaxSec?: number | null;
   tempo: 'fast' | 'medium' | 'calm';
+  energyCurve?: 'hook_climb_climax' | 'steady_tutorial' | 'calm_arc' | 'fast_punch';
+  mainTopic?: string;
+  subtopics?: string[];
+  targetAudience?: string;
   toneHints: string[];
   forbiddenWords: string[];
   requiredWords: string[];
   sectionOrderHints: string[];
+  sectionWeights?: Array<{ label: string; weightPct: number }>;
   mediaRules: string[];
+  excludeVisualTags?: string[];
+  preferVisualTags?: string[];
+  noSilentBreaks?: boolean;
+  keepUnbrokenSpeech?: boolean;
   skipAllVisuals: boolean;
   preferOriginalVideoAudio: boolean;
   channelHandle?: string;
@@ -521,6 +533,7 @@ export interface AIDiagnosticSummary {
   totalVisualAssetsCount: number;
   mediaTags: AIDiagnosticMediaEntry[];
   scenes: AIDiagnosticSceneEntry[];
+  editorialNotes?: string[];
 }
 
 export interface DirectorGenerateOptions {

@@ -84,7 +84,7 @@ interface SceneEditorProps {
 }
 
 const inputCls =
-  'w-full min-h-[42px] rounded-xl bg-[#0D1016] border border-white/[0.1] px-3.5 py-2 text-sm text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6] focus:ring-2 focus:ring-[#3B82F6]/20 transition-all';
+  'w-full min-h-[42px] rounded-xl bg-[#0B0E15] border border-white/[0.1] px-3.5 py-2 text-sm text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6] focus:ring-2 focus:ring-[#3B82F6]/20 transition-all';
 const labelCls = 'block text-xs font-semibold text-[#9AA5BA] mb-2';
 
 type AccordionKey = 'content' | 'media' | 'timing' | 'motion' | 'style';
@@ -139,12 +139,12 @@ function AccordionSection({
   children: ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#171B24] overflow-hidden">
+    <div className="rounded-xl border border-white/[0.08] bg-[#151A26] overflow-hidden">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={isOpen}
-        className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#1D222E] transition-colors cursor-pointer"
+        className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#1A2130] transition-colors cursor-pointer"
       >
         <div className="flex items-center justify-between gap-2 min-w-0 flex-1">
           <span className="text-sm font-semibold text-[#F4F6FA] whitespace-nowrap">
@@ -232,7 +232,7 @@ export function SceneEditor({
   if (!scene) {
     return (
       <div className="p-6">
-        <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#171B24] p-6 flex flex-col items-center justify-center text-center">
+        <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#151A26] p-6 flex flex-col items-center justify-center text-center">
           <p className="text-sm font-semibold text-[#F4F6FA]">
             Henüz sahne eklenmedi
           </p>
@@ -290,15 +290,15 @@ export function SceneEditor({
   return (
     <div className="p-4 space-y-3">
       {/* Scene Identity Card + Single-line Template Row */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-bold text-[#F4F6FA] truncate">{meta.label}</h2>
-          <span className="px-2 py-0.5 rounded-lg bg-[#0B0D12] text-[11px] font-mono tabular-nums text-[#CBD5E1] shrink-0">
+          <span className="px-2 py-0.5 rounded-lg bg-[#0B0E15] text-[11px] font-mono tabular-nums text-[#CBD5E1] shrink-0">
             {scene.duration} sn
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-2.5 pl-3 pr-2 py-2 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+        <div className="flex items-center justify-between gap-2.5 pl-3 pr-2 py-2 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
           <div className="flex items-center gap-2 min-w-0">
             <LayoutGrid className="w-4 h-4 text-[#60A5FA] shrink-0" />
             <span className="text-xs text-[#E2E8F0] truncate">
@@ -311,7 +311,7 @@ export function SceneEditor({
           <button
             type="button"
             onClick={() => onOpenChangeTemplateModal(scene)}
-            className="min-h-[36px] px-3 rounded-lg bg-[#1F2736] hover:bg-[#293348] text-xs font-semibold text-[#F4F6FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[38px] px-3.5 rounded-lg bg-[#1D2536] hover:bg-[#273147] text-xs font-semibold text-[#F4F6FA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Değiştir
           </button>
@@ -625,7 +625,7 @@ export function SceneEditor({
                     };
                     onChange({ ...scene, cards: [...scene.cards, newCard] });
                   }}
-                  className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1F2736] hover:bg-[#293348] text-xs font-semibold text-[#93C5FD] cursor-pointer"
+                  className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1D2536] hover:bg-[#273147] text-xs font-semibold text-[#93C5FD] cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Ekle</span>
@@ -636,7 +636,7 @@ export function SceneEditor({
             {scene.cards.map((card, idx) => (
               <div
                 key={card.id}
-                className="rounded-xl bg-[#0D1016] border border-white/[0.06] p-3 space-y-2.5"
+                className="rounded-xl bg-[#0B0E15] border border-white/[0.06] p-3 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <input
@@ -650,7 +650,7 @@ export function SceneEditor({
                     }}
                     placeholder="01"
                     aria-label={`${idx + 1}. kart etiketi`}
-                    className="w-16 min-h-[36px] rounded-lg bg-[#171B24] border border-white/[0.1] px-2.5 text-xs font-mono text-[#60A5FA] focus:outline-none focus:border-[#3B82F6]"
+                    className="w-16 min-h-[36px] rounded-lg bg-[#151A26] border border-white/[0.1] px-2.5 text-xs font-mono text-[#60A5FA] focus:outline-none focus:border-[#3B82F6]"
                   />
                   {scene.cards.length > 1 && (
                     <button
@@ -701,7 +701,7 @@ export function SceneEditor({
           <div className="pt-3 border-t border-white/[0.06] space-y-4">
             <div>
               <span className={labelCls}>Liste Görünümü</span>
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
                 {(
                   [
                     { id: 'numbered', label: 'Sıralı' },
@@ -715,7 +715,7 @@ export function SceneEditor({
                     onClick={() => onChange({ ...scene, style: opt.id })}
                     className={`min-h-[36px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                       scene.style === opt.id
-                        ? 'bg-[#222B3C] text-[#F4F6FA]'
+                        ? 'bg-[#1D2536] text-[#F4F6FA]'
                         : 'text-[#8792A8] hover:text-[#F4F6FA]'
                     }`}
                   >
@@ -741,7 +741,7 @@ export function SceneEditor({
                       };
                       onChange({ ...scene, items: [...scene.items, item] });
                     }}
-                    className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1F2736] hover:bg-[#293348] text-xs font-semibold text-[#93C5FD] cursor-pointer"
+                    className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1D2536] hover:bg-[#273147] text-xs font-semibold text-[#93C5FD] cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Ekle</span>
@@ -775,7 +775,7 @@ export function SceneEditor({
                     }}
                     aria-label={`${idx + 1}. madde değeri`}
                     placeholder="Değer"
-                    className="w-20 sm:w-24 min-h-[42px] shrink-0 rounded-xl bg-[#0D1016] border border-white/[0.1] px-2.5 text-xs font-mono text-[#60A5FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
+                    className="w-20 sm:w-24 min-h-[42px] shrink-0 rounded-xl bg-[#0B0E15] border border-white/[0.1] px-2.5 text-xs font-mono text-[#60A5FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
                   />
                   {scene.items.length > 2 && (
                     <button
@@ -951,7 +951,7 @@ export function SceneEditor({
               <button
                 type="button"
                 onClick={onOpenMediaTab}
-                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-[#1F2736] hover:bg-[#293348] text-xs font-semibold text-[#93C5FD] cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-[#1D2536] hover:bg-[#273147] text-xs font-semibold text-[#93C5FD] cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Yükle</span>
@@ -970,7 +970,7 @@ export function SceneEditor({
                   key={idx}
                   className={
                     mediaSlotCount > 1
-                      ? 'rounded-xl border border-white/[0.08] bg-[#12161E] p-3 space-y-2.5'
+                      ? 'rounded-xl border border-white/[0.08] bg-[#0B0E15] p-3 space-y-2.5'
                       : 'space-y-2.5'
                   }
                 >
@@ -1001,7 +1001,7 @@ export function SceneEditor({
                     <button
                       type="button"
                       onClick={onOpenMediaTab}
-                      className="w-full min-h-[52px] py-3 px-3 rounded-xl border border-dashed border-white/[0.16] bg-[#0D1016] text-xs text-[#9AA5BA] hover:text-[#F4F6FA] hover:border-[#3B82F6] transition-colors cursor-pointer"
+                      className="w-full min-h-[52px] py-3 px-3 rounded-xl border border-dashed border-white/[0.16] bg-[#0B0E15] text-xs text-[#9AA5BA] hover:text-[#F4F6FA] hover:border-[#3B82F6] transition-colors cursor-pointer"
                     >
                       Görsel veya video yüklemek için dokunun.
                     </button>
@@ -1067,7 +1067,7 @@ export function SceneEditor({
 
           <div className="pt-2 border-t border-white/[0.06]">
             <span className={labelCls}>Çerçeveleme</span>
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
               {(
                 [
                   { id: 'contain', label: 'Sığdır' },
@@ -1080,7 +1080,7 @@ export function SceneEditor({
                   onClick={() => onChange({ ...scene, fit: opt.id })}
                   className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                     scene.fit === opt.id
-                      ? 'bg-[#222B3C] text-[#F4F6FA]'
+                      ? 'bg-[#1D2536] text-[#F4F6FA]'
                       : 'text-[#8792A8] hover:text-[#F4F6FA]'
                   }`}
                 >
@@ -1136,7 +1136,7 @@ export function SceneEditor({
               onChange={(e) =>
                 updateBase('duration', Math.max(2, Math.min(30, Number(e.target.value) || 2)))
               }
-              className="w-16 min-h-[40px] rounded-xl bg-[#0D1016] border border-white/[0.1] px-2 text-xs font-mono tabular-nums text-center text-[#F4F6FA] focus:outline-none focus:border-[#3B82F6]"
+              className="w-16 min-h-[40px] rounded-xl bg-[#0B0E15] border border-white/[0.1] px-2 text-xs font-mono tabular-nums text-center text-[#F4F6FA] focus:outline-none focus:border-[#3B82F6]"
             />
           </div>
         </div>
@@ -1187,7 +1187,7 @@ export function SceneEditor({
             {DIRECTIONAL_TRANSITIONS.has(scene.transition) && (
               <div>
                 <span className={labelCls}>Geçiş Yönü</span>
-                <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+                <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
                   {(['left', 'right', 'up', 'down'] as TransitionDirection[]).map((dir) => {
                     const active = (scene.transitionDirection || 'left') === dir;
                     return (
@@ -1197,7 +1197,7 @@ export function SceneEditor({
                         onClick={() => updateBase('transitionDirection', dir)}
                         className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[#222B3C] text-[#F4F6FA] ring-1 ring-[#3B82F6]/45'
+                            ? 'bg-[#1D2536] text-[#F4F6FA] ring-1 ring-[#3B82F6]/45'
                             : 'text-[#8792A8] hover:text-[#F4F6FA]'
                         }`}
                       >
@@ -1226,7 +1226,7 @@ export function SceneEditor({
             className={`w-full min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all cursor-pointer ${
               appliedAllFeedback
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                : 'bg-[#171B24] border-white/[0.1] hover:border-[#3B82F6]/50 hover:bg-[#1C2332] text-[#DCE2EE]'
+                : 'bg-[#151A26] border-white/[0.1] hover:border-[#3B82F6]/50 hover:bg-[#1C2332] text-[#DCE2EE]'
             }`}
           >
             {appliedAllFeedback ? (
@@ -1255,7 +1255,7 @@ export function SceneEditor({
       >
         <div>
           <span className={labelCls}>Hareket Tarzı</span>
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
             {(['smooth', 'bouncy', 'elastic', 'sharp'] as MotionStyle[]).map((ms) => (
               <button
                 key={ms}
@@ -1263,7 +1263,7 @@ export function SceneEditor({
                 onClick={() => updateBase('motionStyle', ms)}
                 className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                   (scene.motionStyle || 'smooth') === ms
-                    ? 'bg-[#222B3C] text-[#F4F6FA]'
+                    ? 'bg-[#1D2536] text-[#F4F6FA]'
                     : 'text-[#8792A8] hover:text-[#F4F6FA]'
                 }`}
               >
@@ -1306,8 +1306,8 @@ export function SceneEditor({
                 onClick={() => onSettingsChange({ ...settings, palette })}
                 className={`w-full min-h-[42px] flex items-center justify-between gap-2 px-3 rounded-xl border transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#1A2438] border-[#3B82F6]'
-                    : 'bg-[#0D1016] border-white/[0.08] hover:border-white/[0.16]'
+                    ? 'bg-[#162338] border-[#3B82F6]'
+                    : 'bg-[#0B0E15] border-white/[0.08] hover:border-white/[0.16]'
                 }`}
               >
                 <span className="text-xs font-semibold text-[#F4F6FA]">{palette.name}</span>

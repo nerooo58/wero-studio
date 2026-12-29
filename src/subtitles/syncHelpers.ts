@@ -122,21 +122,38 @@ export function splitClipAndSubtitles(
       continue;
     }
 
+    const splitSourceSec = round3(clip.sourceStartSec + leftDur);
     const leftWords: SubtitleWord[] = [];
     const rightWords: SubtitleWord[] = [];
 
     for (const w of seg.words) {
       const mid = (w.startSec + w.endSec) / 2;
+      const baseRelStart =
+        w.relStartSec !== undefined && Number.isFinite(w.relStartSec)
+          ? w.relStartSec
+          : round3(Math.max(0, clip.sourceStartSec + (w.startSec - clip.timelineStartSec)));
+      const baseRelEnd =
+        w.relEndSec !== undefined && Number.isFinite(w.relEndSec)
+          ? w.relEndSec
+          : round3(Math.max(baseRelStart + 0.04, clip.sourceStartSec + (w.endSec - clip.timelineStartSec)));
+
       if (mid < splitTimelineSec) {
+        const clampedEnd = round3(Math.min(w.endSec, splitTimelineSec));
         leftWords.push({
           ...w,
-          endSec: round3(Math.min(w.endSec, splitTimelineSec)),
+          endSec: clampedEnd,
+          relStartSec: round3(Math.max(0, baseRelStart)),
+          relEndSec: round3(Math.max(baseRelStart + 0.03, Math.min(baseRelEnd, splitSourceSec))),
         });
       } else {
+        const clampedStart = round3(Math.max(w.startSec, splitTimelineSec));
+        const clampedRelStart = round3(Math.max(splitSourceSec, baseRelStart));
         rightWords.push({
           ...w,
-          startSec: round3(Math.max(w.startSec, splitTimelineSec)),
-          endSec: round3(Math.max(Math.max(w.startSec, splitTimelineSec) + 0.05, w.endSec)),
+          startSec: clampedStart,
+          endSec: round3(Math.max(clampedStart + 0.05, w.endSec)),
+          relStartSec: clampedRelStart,
+          relEndSec: round3(Math.max(clampedRelStart + 0.04, baseRelEnd)),
         });
       }
     }
@@ -147,6 +164,8 @@ export function splitClipAndSubtitles(
         clipId: leftClip.id,
         startSec: leftWords[0].startSec,
         endSec: Math.max(leftWords[0].startSec + 0.1, leftWords[leftWords.length - 1].endSec),
+        relStartSec: leftWords[0].relStartSec ?? seg.relStartSec,
+        relEndSec: leftWords[leftWords.length - 1].relEndSec ?? seg.relEndSec,
         words: leftWords,
       });
     }
@@ -156,6 +175,8 @@ export function splitClipAndSubtitles(
         clipId: rightClip.id,
         startSec: rightWords[0].startSec,
         endSec: Math.max(rightWords[0].startSec + 0.1, rightWords[rightWords.length - 1].endSec),
+        relStartSec: rightWords[0].relStartSec,
+        relEndSec: rightWords[rightWords.length - 1].relEndSec,
         words: rightWords,
       });
     }

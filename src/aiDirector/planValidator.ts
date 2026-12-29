@@ -183,7 +183,15 @@ const GENERIC_PLACEHOLDER_TITLES = new Set([
   'yeni bölüm',
   'kendi medyanız',
   'başlık',
+  'ana başlık',
+  'alt başlık',
   'sahne başlığı',
+  'undefined',
+  'null',
+  'tbd',
+  'n/a',
+  'lorem',
+  'lorem ipsum',
   'anlatım devam ediyor',
   'her fikir bir hikâyedir',
   'öne çıkan üç adım',
@@ -208,6 +216,7 @@ const LEAKED_SAMPLE_SUBSTRINGS = [
   'atlas drift',
   '@kanaladiniz',
   'kanal adınız',
+  'lorem ipsum',
   'sahneyi seçin',
   'medyanızı ekleyin',
   'videoyu indirin',
@@ -1248,11 +1257,12 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       multiResolved.subtitleOverride ?? cleanSubtitle ?? '';
 
     if (type === 'title' && scene.type === 'title') {
+      const promptFallbackTitle = safeStr(params.userPrompt, 54);
       const fallbackTitle =
         multiResolved.titleOverride ||
         cleanTitle ||
         (resolvedSubtitle ? safeStr(resolvedSubtitle, 80) || '' : '') ||
-        (idx === 0 ? 'Ana Başlık' : `Bölüm ${idx + 1}`);
+        (idx === 0 ? (promptFallbackTitle || 'Öne Çıkan An') : `Bölüm ${idx + 1}`);
       scene = {
         ...scene,
         kicker: multiResolved.kickerOverride ?? cleanKicker ?? '',

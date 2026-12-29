@@ -346,7 +346,10 @@ export default function App() {
         const target = maxDur ? Math.min(maxDur - 0.05, rawTarget) : rawTarget;
 
         const driftThreshold = playing ? 0.28 : 0.06;
-        if (Math.abs(video.currentTime - target) > driftThreshold && (!maxDur || rawTarget < maxDur)) {
+        if (
+          Math.abs(video.currentTime - target) > driftThreshold &&
+          (!maxDur || rawTarget < maxDur || video.currentTime < maxDur - 0.08)
+        ) {
           try {
             video.currentTime = target;
           } catch {
@@ -1863,7 +1866,7 @@ export default function App() {
           onCheckUpdates={handleManualCheckUpdates}
         />
       ) : (
-        <div className="h-[100dvh] lg:h-screen overflow-hidden flex flex-col bg-[#0B0D12] text-[#F4F6FA]">
+        <div className="h-[100dvh] lg:h-screen overflow-hidden flex flex-col bg-[#090C11] text-[#F4F6FA]">
           {/* Hidden persistent audio element for master voiceover/music */}
           <audio ref={masterAudioRef} preload="auto" className="hidden" />
 
@@ -1883,11 +1886,12 @@ export default function App() {
             savedVideoCount={exportedVideos.length}
             onBrandClick={() => handleHeaderTabChange('scene')}
             onGoHome={handleGoHome}
+            projectName={savedProjects.find((p) => p.id === activeProjectId)?.name}
           />
 
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* Main Stage (+ Desktop/Tablet Timeline below preview) */}
-        <div className="shrink-0 h-[47dvh] min-h-[256px] max-h-[450px] lg:max-h-none lg:h-auto lg:flex-1 min-w-0 lg:min-h-0 flex flex-col">
+        <div className="shrink-0 h-[45dvh] min-h-[250px] max-h-[430px] lg:max-h-none lg:h-auto lg:flex-1 min-w-0 lg:min-h-0 flex flex-col">
           <div className="flex-1 min-h-0 w-full">
             <PreviewPlayer
               canvasRef={canvasRef}
@@ -1925,6 +1929,11 @@ export default function App() {
               onDeleteScene={handleDeleteScene}
               onMoveScene={handleMoveScene}
               onReorderScene={handleReorderScene}
+              currentTime={currentTime}
+              totalDuration={totalDuration}
+              speechClipCount={speechClips.length}
+              hasBgMusic={Boolean(settings.bgMusicMediaId)}
+              subtitleCount={subtitles.length}
             />
           </div>
         </div>
@@ -1932,7 +1941,7 @@ export default function App() {
         {/* Mobile Tab Bar (Phone / Portrait narrow screens only) */}
         <nav
           aria-label="Mobil Panel Sekmeleri"
-          className="lg:hidden shrink-0 flex items-stretch border-y border-white/[0.08] bg-[#11141B] overflow-x-auto"
+          className="lg:hidden shrink-0 flex items-stretch border-y border-white/[0.08] bg-[#0F131C] overflow-x-auto no-scrollbar"
         >
           {(
             [
@@ -1957,9 +1966,9 @@ export default function App() {
                     ...(tab.id !== 'timeline' ? { activeTab: tab.id } : {}),
                   }));
                 }}
-                className={`flex-auto min-h-[44px] text-xs font-semibold transition-colors whitespace-nowrap px-3 border-b-2 cursor-pointer ${
+                className={`flex-auto min-h-[46px] text-xs font-semibold transition-colors whitespace-nowrap px-3.5 border-b-2 cursor-pointer ${
                   active
-                    ? 'border-[#3B82F6] text-[#F4F6FA] bg-[#171C26]'
+                    ? 'border-[#3B82F6] text-[#F4F6FA] bg-[#151A26]'
                     : 'border-transparent text-[#8792A8] hover:text-[#CBD5E1]'
                 }`}
               >
@@ -1970,7 +1979,7 @@ export default function App() {
         </nav>
 
         {/* Mobile Panel Content */}
-        <div className="lg:hidden flex-1 min-h-0 overflow-y-auto bg-[#11141B] w-full">
+        <div className="lg:hidden flex-1 min-h-0 overflow-y-auto bg-[#0F131C] w-full">
           {mobileTab === 'timeline' && (
             <Timeline
               timings={timings}
@@ -1983,6 +1992,11 @@ export default function App() {
               onDeleteScene={handleDeleteScene}
               onMoveScene={handleMoveScene}
               onReorderScene={handleReorderScene}
+              currentTime={currentTime}
+              totalDuration={totalDuration}
+              speechClipCount={speechClips.length}
+              hasBgMusic={Boolean(settings.bgMusicMediaId)}
+              subtitleCount={subtitles.length}
             />
           )}
 
@@ -2049,12 +2063,12 @@ export default function App() {
         {/* Right Inspector Sidebar (Desktop / Tablet landscape) */}
         <aside
           aria-label="Düzenleme Paneli"
-          className="hidden lg:flex lg:flex-col w-[368px] xl:w-[400px] shrink-0 border-l border-white/[0.08] bg-[#11141B] min-h-0"
+          className="hidden lg:flex lg:flex-col w-[368px] xl:w-[400px] shrink-0 border-l border-white/[0.08] bg-[#0F131C] min-h-0"
         >
           <div
             role="tablist"
             aria-label="Panel Sekmeleri"
-            className="shrink-0 grid grid-cols-4 gap-1 p-2 border-b border-white/[0.08] bg-[#0D1016]"
+            className="shrink-0 grid grid-cols-4 gap-1 p-2 border-b border-white/[0.08] bg-[#0B0E15]"
           >
             {(
               [
@@ -2072,10 +2086,10 @@ export default function App() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => handleHeaderTabChange(tab.id)}
-                  className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                  className={`min-h-[42px] rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#1D2433] text-[#F4F6FA] shadow-sm'
-                      : 'text-[#8792A8] hover:text-[#E2E8F0] hover:bg-[#151A24]'
+                      ? 'bg-[#1D2536] text-[#F4F6FA]'
+                      : 'text-[#8792A8] hover:text-[#E2E8F0] hover:bg-[#151A26]'
                   }`}
                 >
                   {tab.label}

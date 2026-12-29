@@ -969,17 +969,17 @@ export function LyricsSubtitleEditorModal({
       />
 
       {/* Header */}
-      <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-white/[0.08] bg-[#11141B] flex items-center justify-between gap-3">
+      <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-white/[0.08] bg-[#0F131C] flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-8 h-8 rounded-xl bg-[#3B82F6]/20 border border-[#3B82F6]/35 flex items-center justify-center shrink-0">
-            <Waves className="w-4 h-4 text-[#60A5FA]" />
+          <span className="w-9 h-9 rounded-xl bg-[#6366F1]/18 border border-[#818CF8]/35 flex items-center justify-center shrink-0">
+            <Waves className="w-4.5 h-4.5 text-[#A5B4FC]" />
           </span>
           <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-bold leading-tight truncate">
-              Söz & Altyazı Editörü
+            <h2 className="font-display text-sm sm:text-base font-bold leading-tight truncate">
+              Söz &amp; Altyazı Editörü
             </h2>
             <p className="text-[11px] text-[#8792A8] truncate">
-              {speechClips.length} ses parçası • {allFlatWords.length} kelime
+              {speechClips.length} ses parçası · {allFlatWords.length} kelime
             </p>
           </div>
         </div>
@@ -990,7 +990,7 @@ export function LyricsSubtitleEditorModal({
             setTapArmed(false);
             onClose();
           }}
-          className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shrink-0 cursor-pointer"
         >
           <Check className="w-4 h-4" />
           <span>Bitti</span>
@@ -1002,7 +1002,7 @@ export function LyricsSubtitleEditorModal({
         {/* LEFT / TOP COLUMN: Preview + Multi-Clip Waveform + Real Sync */}
         <div className="flex flex-col lg:min-h-0 lg:overflow-y-auto lg:border-r lg:border-white/[0.08]">
           {/* 1. Preview & Transport */}
-          <section className="bg-[#080A0F] border-b border-white/[0.08] px-3 sm:px-5 py-3 space-y-2.5 shrink-0">
+          <section className="bg-[#06080D] border-b border-white/[0.08] px-3 sm:px-5 py-3 space-y-2.5 shrink-0">
             <div className="w-full h-[210px] sm:h-[250px] lg:h-[290px] flex items-center justify-center overflow-hidden">
               <canvas
                 ref={previewCanvasRef}
@@ -1020,21 +1020,21 @@ export function LyricsSubtitleEditorModal({
                 type="button"
                 onClick={() => onSeek(0)}
                 aria-label="Başa Sar"
-                className="w-9 h-9 rounded-xl bg-[#171B24] hover:bg-[#202635] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-[#151A26] hover:bg-[#202635] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] cursor-pointer"
               >
                 <SkipBack className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={() => onSeek(Math.max(0, currentTime - 5))}
-                className="min-h-[36px] px-2.5 rounded-xl bg-[#171B24] hover:bg-[#202635] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] tabular-nums cursor-pointer"
+                className="min-h-[36px] px-2.5 rounded-xl bg-[#151A26] hover:bg-[#202635] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] tabular-nums cursor-pointer"
               >
                 -5s
               </button>
               <button
                 type="button"
                 onClick={() => onSeek(Math.max(0, currentTime - 1))}
-                className="min-h-[36px] px-2.5 rounded-xl bg-[#171B24] hover:bg-[#202635] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] tabular-nums cursor-pointer"
+                className="min-h-[36px] px-2.5 rounded-xl bg-[#151A26] hover:bg-[#202635] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] tabular-nums cursor-pointer"
               >
                 -1s
               </button>
@@ -1049,19 +1049,19 @@ export function LyricsSubtitleEditorModal({
               <button
                 type="button"
                 onClick={() => onSeek(Math.min(totalDuration, currentTime + 1))}
-                className="min-h-[36px] px-2.5 rounded-xl bg-[#171B24] hover:bg-[#202635] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] tabular-nums cursor-pointer"
+                className="min-h-[36px] px-2.5 rounded-xl bg-[#151A26] hover:bg-[#202635] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] tabular-nums cursor-pointer"
               >
                 +1s
               </button>
               <button
                 type="button"
                 onClick={() => onSeek(Math.min(totalDuration, currentTime + 5))}
-                className="min-h-[36px] px-2.5 rounded-xl bg-[#171B24] hover:bg-[#202635] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] tabular-nums cursor-pointer"
+                className="min-h-[36px] px-2.5 rounded-xl bg-[#151A26] hover:bg-[#202635] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] tabular-nums cursor-pointer"
               >
                 +5s
               </button>
 
-              <div className="px-2.5 py-1.5 rounded-xl bg-[#11141B] border border-white/[0.08] text-xs font-mono font-semibold tabular-nums text-[#E2E8F0]">
+              <div className="px-2.5 py-1.5 rounded-xl bg-[#0F131C] border border-white/[0.08] text-xs font-mono font-semibold tabular-nums text-[#E2E8F0]">
                 <span className="text-[#60A5FA]">{formatExactTimestamp(currentTime)}</span>
                 <span className="text-[#64748B] mx-1">/</span>
                 <span>{formatExactTimestamp(totalDuration)}</span>
@@ -1070,20 +1070,20 @@ export function LyricsSubtitleEditorModal({
           </section>
 
           {/* 2. Multi-Clip Speech Timeline & Waveform */}
-          <section className="bg-[#11141B] border-b border-white/[0.08] px-3 sm:px-5 py-3.5 space-y-3 shrink-0">
+          <section className="bg-[#0F131C] border-b border-white/[0.08] px-3 sm:px-5 py-3.5 space-y-3 shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 relative">
                 <button
                   type="button"
                   onClick={() => setShowAddMenu((v) => !v)}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#1D2433] hover:bg-[#263046] border border-[#3B82F6]/40 text-[#93C5FD] text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#162338] hover:bg-[#1E2E4A] border border-[#10B981]/40 text-[#6EE7B7] text-xs font-semibold cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Parça Ekle</span>
                 </button>
 
                 {showAddMenu && (
-                  <div className="absolute left-0 top-11 z-30 w-64 rounded-2xl bg-[#171B24] border border-white/[0.12] shadow-2xl p-2 space-y-1">
+                  <div className="absolute left-0 top-11 z-30 w-64 rounded-2xl bg-[#151A26] border border-white/[0.12] shadow-2xl p-2 space-y-1">
                     <button
                       type="button"
                       onClick={() => uploadInputRef.current?.click()}
@@ -1124,7 +1124,7 @@ export function LyricsSubtitleEditorModal({
                   type="button"
                   onClick={handleSplitAtPlayhead}
                   disabled={!selectedClip}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#171B24] hover:bg-[#212838] disabled:opacity-40 border border-white/[0.1] text-xs font-semibold text-[#E2E8F0] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#151A26] hover:bg-[#212838] disabled:opacity-40 border border-white/[0.1] text-xs font-semibold text-[#E2E8F0] cursor-pointer"
                 >
                   <Scissors className="w-3.5 h-3.5 text-[#60A5FA]" />
                   <span>Böl</span>
@@ -1135,7 +1135,7 @@ export function LyricsSubtitleEditorModal({
                   onClick={handleToggleClipMute}
                   disabled={!selectedClip}
                   aria-label={selectedClip?.muted ? 'Sesi Aç' : 'Sessize Al'}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-[#171B24] hover:bg-[#212838] disabled:opacity-40 border border-white/[0.1] text-xs font-semibold text-[#E2E8F0] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-[#151A26] hover:bg-[#212838] disabled:opacity-40 border border-white/[0.1] text-xs font-semibold text-[#E2E8F0] cursor-pointer"
                 >
                   {selectedClip?.muted ? (
                     <VolumeX className="w-4 h-4 text-[#FCA5A5]" />
@@ -1149,7 +1149,7 @@ export function LyricsSubtitleEditorModal({
                   onClick={handleDeleteClip}
                   disabled={!selectedClip}
                   aria-label="Parçayı Sil"
-                  className="inline-flex items-center justify-center min-h-[38px] w-9 rounded-xl bg-[#171B24] hover:bg-[#2D1B20] disabled:opacity-40 border border-white/[0.1] text-[#CBD5E1] hover:text-[#FCA5A5] cursor-pointer"
+                  className="inline-flex items-center justify-center min-h-[38px] w-9 rounded-xl bg-[#151A26] hover:bg-[#2D1B20] disabled:opacity-40 border border-white/[0.1] text-[#CBD5E1] hover:text-[#FCA5A5] cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -1160,14 +1160,14 @@ export function LyricsSubtitleEditorModal({
                   type="button"
                   onClick={() => setPxPerSec((z) => Math.max(4, Math.round(z * 0.72)))}
                   aria-label="Uzaklaştır"
-                  className="w-9 h-9 rounded-xl bg-[#171B24] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] cursor-pointer"
+                  className="w-9 h-9 rounded-xl bg-[#151A26] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] cursor-pointer"
                 >
                   <ZoomOut className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   onClick={handleFitZoom}
-                  className="min-h-[36px] px-2.5 rounded-xl bg-[#171B24] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] cursor-pointer"
+                  className="min-h-[36px] px-2.5 rounded-xl bg-[#151A26] border border-white/[0.08] text-[11px] font-semibold text-[#CBD5E1] cursor-pointer"
                 >
                   Sığdır
                 </button>
@@ -1175,7 +1175,7 @@ export function LyricsSubtitleEditorModal({
                   type="button"
                   onClick={() => setPxPerSec((z) => Math.min(120, Math.round(z * 1.4)))}
                   aria-label="Yakınlaştır"
-                  className="w-9 h-9 rounded-xl bg-[#171B24] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] cursor-pointer"
+                  className="w-9 h-9 rounded-xl bg-[#151A26] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] cursor-pointer"
                 >
                   <ZoomIn className="w-4 h-4" />
                 </button>
@@ -1216,7 +1216,7 @@ export function LyricsSubtitleEditorModal({
             {/* Draggable Waveform Track */}
             <div
               ref={timelineScrollRef}
-              className="rounded-xl border border-white/[0.08] bg-[#0B0D12] overflow-x-auto touch-pan-x"
+              className="rounded-xl border border-white/[0.08] bg-[#0B0E15] overflow-x-auto touch-pan-x"
             >
               <div
                 className="relative select-none"
@@ -1275,8 +1275,8 @@ export function LyricsSubtitleEditorModal({
                         style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
                         className={`absolute top-2 bottom-2 rounded-xl border overflow-hidden cursor-grab active:cursor-grabbing touch-none transition-colors ${
                           isSelected
-                            ? 'bg-[#17253B] border-[#3B82F6] ring-1 ring-[#3B82F6]/45'
-                            : 'bg-[#171B24] border-white/[0.14] hover:border-[#3B82F6]/50'
+                            ? 'bg-[#0F2821] border-[#10B981] ring-1 ring-[#10B981]/45'
+                            : 'bg-[#151A26] border-[#10B981]/30 hover:border-[#10B981]/65'
                         } ${clip.muted ? 'opacity-55' : ''}`}
                       >
                         <div className="px-2 pt-1 flex items-center justify-between gap-1 text-[10px] font-semibold">
@@ -1284,7 +1284,7 @@ export function LyricsSubtitleEditorModal({
                             {clip.muted ? '🔇 ' : ''}
                             {clip.name}
                           </span>
-                          <span className="font-mono text-[#93C5FD] shrink-0 tabular-nums">
+                          <span className="font-mono text-[#6EE7B7] shrink-0 tabular-nums">
                             {formatExactTimestamp(clip.timelineStartSec)}
                           </span>
                         </div>
@@ -1296,14 +1296,14 @@ export function LyricsSubtitleEditorModal({
                         ) : (
                           <ClipWaveformCanvas
                             peaks={peaks}
-                            color={isSelected ? '#60A5FA' : '#94A3B8'}
+                            color={isSelected ? '#34D399' : '#6EE7B7'}
                             muted={clip.muted}
                             widthPx={widthPx}
                           />
                         )}
 
-                        {/* Coupled subtitle markers under waveform */}
-                        <div className="absolute left-0 right-0 bottom-0 h-1.5 bg-black/25 pointer-events-none">
+                        {/* Coupled subtitle markers under waveform (Indigo channel) */}
+                        <div className="absolute left-0 right-0 bottom-0 h-2 bg-black/35 pointer-events-none">
                           {linkedSubs.map((seg) => {
                             const segLeft =
                               ((seg.startSec - clip.timelineStartSec) / Math.max(0.1, clip.durationSec)) *
@@ -1315,7 +1315,7 @@ export function LyricsSubtitleEditorModal({
                             return (
                               <span
                                 key={seg.id}
-                                className="absolute top-0 bottom-0 bg-[#FACC15]/85 rounded-full"
+                                className="absolute top-0 bottom-0 bg-[#818CF8] rounded-full"
                                 style={{
                                   left: `${Math.max(0, Math.min(100, segLeft))}%`,
                                   width: `${Math.min(100, segW)}%`,
@@ -1348,10 +1348,10 @@ export function LyricsSubtitleEditorModal({
           </section>
 
           {/* 2b. Background Music Controls */}
-          <section className="bg-[#0F131B] border-b border-white/[0.08] px-3 sm:px-5 py-3.5 space-y-3 shrink-0">
+          <section className="bg-[#0C1018] border-b border-white/[0.08] px-3 sm:px-5 py-3.5 space-y-3 shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="w-8 h-8 rounded-xl bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center shrink-0 text-[#34D399]">
+                <span className="w-8 h-8 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/35 flex items-center justify-center shrink-0 text-[#FBBF24]">
                   <Music className="w-4 h-4" />
                 </span>
                 <div className="min-w-0">
@@ -1370,7 +1370,7 @@ export function LyricsSubtitleEditorModal({
                 <button
                   type="button"
                   onClick={() => bgMusicInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#171B24] hover:bg-[#1F2636] border border-[#10B981]/35 text-[#6EE7B7] text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-[#151A26] hover:bg-[#1F2636] border border-[#F59E0B]/35 text-[#FCD34D] text-xs font-semibold cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>{bgMusicItem ? 'Değiştir' : 'Müzik Yükle'}</span>
@@ -1380,7 +1380,7 @@ export function LyricsSubtitleEditorModal({
                   <button
                     type="button"
                     onClick={() => setShowBgMusicPicker((v) => !v)}
-                    className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-xl bg-[#171B24] hover:bg-[#1F2636] border border-white/[0.1] text-[#CBD5E1] text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-xl bg-[#151A26] hover:bg-[#1F2636] border border-white/[0.1] text-[#CBD5E1] text-xs font-semibold cursor-pointer"
                   >
                     <span>Kütüphane</span>
                   </button>
@@ -1396,14 +1396,14 @@ export function LyricsSubtitleEditorModal({
                       })
                     }
                     aria-label="Arka plan müziğini kaldır"
-                    className="inline-flex items-center justify-center min-h-[38px] w-9 rounded-xl bg-[#171B24] hover:bg-[#2D1B20] border border-white/[0.1] text-[#94A3B8] hover:text-[#FCA5A5] cursor-pointer"
+                    className="inline-flex items-center justify-center min-h-[38px] w-9 rounded-xl bg-[#151A26] hover:bg-[#2D1B20] border border-white/[0.1] text-[#94A3B8] hover:text-[#FCA5A5] cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
                 )}
 
                 {showBgMusicPicker && musicOnlyItems.length > 0 && (
-                  <div className="absolute right-0 top-11 z-30 w-64 rounded-2xl bg-[#171B24] border border-white/[0.12] shadow-2xl p-2 space-y-1">
+                  <div className="absolute right-0 top-11 z-30 w-64 rounded-2xl bg-[#151A26] border border-white/[0.12] shadow-2xl p-2 space-y-1">
                     <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#8792A8]">
                       Yüklenen Seslerden Seç
                     </div>
@@ -1415,7 +1415,7 @@ export function LyricsSubtitleEditorModal({
                           onClick={() => handleSelectExistingBgMusic(m)}
                           className={`w-full px-3 py-2 rounded-xl text-left text-xs truncate cursor-pointer ${
                             m.id === settings.bgMusicMediaId
-                              ? 'bg-[#10B981]/20 text-[#6EE7B7]'
+                              ? 'bg-[#F59E0B]/20 text-[#FCD34D]'
                               : 'hover:bg-[#212838] text-[#E2E8F0]'
                           }`}
                         >
@@ -1436,7 +1436,7 @@ export function LyricsSubtitleEditorModal({
             </div>
 
             {bgMusicItem && (
-              <div className="rounded-2xl bg-[#151A24] border border-white/[0.08] p-3.5 space-y-3">
+              <div className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-3.5 space-y-3">
                 {/* Music Volume Slider + Mute */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
@@ -1450,17 +1450,17 @@ export function LyricsSubtitleEditorModal({
                           })
                         }
                         aria-label={settings.bgMusicMuted ? 'Müziğin sesini aç' : 'Müziği sessize al'}
-                        className="w-8 h-8 rounded-lg bg-[#0D1016] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
+                        className="w-8 h-8 rounded-lg bg-[#0B0E15] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
                       >
                         {settings.bgMusicMuted ? (
                           <VolumeX className="w-4 h-4 text-[#FCA5A5]" />
                         ) : (
-                          <Volume2 className="w-4 h-4 text-[#34D399]" />
+                          <Volume2 className="w-4 h-4 text-[#FBBF24]" />
                         )}
                       </button>
                       <span className="text-xs font-semibold text-[#E2E8F0]">Müzik Ses Seviyesi</span>
                     </div>
-                    <span className="text-xs font-mono font-semibold tabular-nums text-[#6EE7B7]">
+                    <span className="text-xs font-mono font-semibold tabular-nums text-[#FCD34D]">
                       {settings.bgMusicMuted
                         ? 'Sessiz'
                         : `%${Math.round((settings.bgMusicVolume ?? 0.35) * 100)}`}
@@ -1480,7 +1480,7 @@ export function LyricsSubtitleEditorModal({
                         bgMusicMuted: val <= 0.001,
                       });
                     }}
-                    className="studio-slider w-full"
+                    className="studio-slider studio-slider-amber w-full"
                   />
                 </div>
 
@@ -1521,8 +1521,8 @@ export function LyricsSubtitleEditorModal({
                       }
                       className={`min-h-[44px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                         item.checked
-                          ? 'bg-[#10B981]/12 border-[#10B981]/40 text-[#F4F6FA]'
-                          : 'bg-[#0D1016] border-white/[0.08] text-[#94A3B8]'
+                          ? 'bg-[#F59E0B]/12 border-[#F59E0B]/45 text-[#F4F6FA]'
+                          : 'bg-[#0B0E15] border-white/[0.08] text-[#94A3B8]'
                       }`}
                     >
                       <div className="min-w-0">
@@ -1536,7 +1536,7 @@ export function LyricsSubtitleEditorModal({
                       <span
                         aria-hidden="true"
                         className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
-                          item.checked ? 'bg-[#10B981]' : 'bg-[#252C3A]'
+                          item.checked ? 'bg-[#F59E0B]' : 'bg-[#252C3A]'
                         }`}
                       >
                         <span
@@ -1553,8 +1553,8 @@ export function LyricsSubtitleEditorModal({
           </section>
 
           {/* 3. Real Word Sync Modes */}
-          <section className="px-3 sm:px-5 py-3.5 space-y-3 bg-[#11141B]">
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0D1016] border border-white/[0.08]">
+          <section className="px-3 sm:px-5 py-3.5 space-y-3 bg-[#0F131C]">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
               {(
                 [
                   { id: 'groq', label: 'Groq Whisper', icon: Sparkles },
@@ -1575,7 +1575,7 @@ export function LyricsSubtitleEditorModal({
                     }}
                     className={`min-h-[40px] px-2 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       active
-                        ? 'bg-[#1F2636] text-[#F4F6FA] shadow-sm'
+                        ? 'bg-[#1D2536] text-[#F4F6FA] shadow-sm'
                         : 'text-[#8792A8] hover:text-[#E2E8F0]'
                     }`}
                   >
@@ -1588,7 +1588,7 @@ export function LyricsSubtitleEditorModal({
 
             {/* Method 1: Groq Whisper */}
             {syncTab === 'groq' && (
-              <div className="rounded-2xl bg-[#171B24] border border-white/[0.08] p-3.5 space-y-3">
+              <div className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-semibold text-[#9AA5BA] flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5 text-[#60A5FA]" />
@@ -1616,7 +1616,7 @@ export function LyricsSubtitleEditorModal({
                     autoComplete="off"
                     spellCheck={false}
                     placeholder="gsk_..."
-                    className="w-full min-h-[40px] rounded-xl bg-[#0D1016] border border-white/[0.1] px-3 pr-10 text-xs font-mono text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
+                    className="w-full min-h-[40px] rounded-xl bg-[#0B0E15] border border-white/[0.1] px-3 pr-10 text-xs font-mono text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
                   />
                   <button
                     type="button"
@@ -1637,7 +1637,7 @@ export function LyricsSubtitleEditorModal({
                     value={groqPrompt}
                     onChange={(e) => setGroqPrompt(e.target.value)}
                     placeholder="Örn: Valorant, CS2, FPS, özel isim veya terimler..."
-                    className="w-full min-h-[36px] rounded-xl bg-[#0D1016] border border-white/[0.08] px-3 text-xs text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
+                    className="w-full min-h-[36px] rounded-xl bg-[#0B0E15] border border-white/[0.08] px-3 text-xs text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
                   />
                 </div>
 
@@ -1645,7 +1645,7 @@ export function LyricsSubtitleEditorModal({
                   <p className="text-[11px] text-[#78839B] leading-snug">
                     Anahtar yalnızca bu cihazda saklanır; uzun sesler otomatik bölünür.
                   </p>
-                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0D1016] border border-white/[0.08]">
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0B0E15] border border-white/[0.08]">
                     {(
                       [
                         { id: 'tr', label: 'Türkçe' },
@@ -1658,7 +1658,7 @@ export function LyricsSubtitleEditorModal({
                         onClick={() => setGroqLang(lang.id)}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
                           groqLang === lang.id
-                            ? 'bg-[#1F2636] text-white'
+                            ? 'bg-[#1D2536] text-white'
                             : 'text-[#8792A8]'
                         }`}
                       >
@@ -1699,13 +1699,13 @@ export function LyricsSubtitleEditorModal({
 
             {/* Method 2: Silence Detection (No API) */}
             {syncTab === 'silence' && (
-              <div className="rounded-2xl bg-[#171B24] border border-white/[0.08] p-3.5 space-y-3">
+              <div className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-3.5 space-y-3">
                 <textarea
                   rows={3}
                   value={silenceText}
                   onChange={(e) => setSilenceText(e.target.value)}
                   placeholder="Metni veya şarkı sözlerini buraya yapıştırın. Sessiz nefes boşlukları algılanıp kelimeler sadece konuşulan bölgelere dağıtılır..."
-                  className="w-full rounded-xl bg-[#0D1016] border border-white/[0.1] px-3 py-2 text-xs text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6] resize-y"
+                  className="w-full rounded-xl bg-[#0B0E15] border border-white/[0.1] px-3 py-2 text-xs text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6] resize-y"
                 />
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-[#9AA5BA]">
@@ -1747,7 +1747,7 @@ export function LyricsSubtitleEditorModal({
 
             {/* Method 3: Tap-Sync */}
             {syncTab === 'tap' && (
-              <div className="rounded-2xl bg-[#171B24] border border-white/[0.08] p-3.5 space-y-3">
+              <div className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-3.5 space-y-3">
                 {!tapArmed ? (
                   <>
                     {tapWordsScope.length === 0 && (
@@ -1756,7 +1756,7 @@ export function LyricsSubtitleEditorModal({
                         value={tapDraftText}
                         onChange={(e) => setTapDraftText(e.target.value)}
                         placeholder="Dokunarak senkronlamak için önce konuşma/şarkı sözlerini buraya yapıştırın..."
-                        className="w-full rounded-xl bg-[#0D1016] border border-white/[0.1] px-3 py-2 text-xs text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
+                        className="w-full rounded-xl bg-[#0B0E15] border border-white/[0.1] px-3 py-2 text-xs text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6]"
                       />
                     )}
                     <button
@@ -1773,7 +1773,7 @@ export function LyricsSubtitleEditorModal({
                   </>
                 ) : (
                   <div className="space-y-3">
-                    <div className="rounded-xl bg-[#0D1016] border border-[#3B82F6]/35 px-3 py-3 text-center space-y-1">
+                    <div className="rounded-xl bg-[#0B0E15] border border-[#3B82F6]/35 px-3 py-3 text-center space-y-1">
                       <div className="text-[11px] text-[#8792A8] font-mono">
                         Kelime {tapIndex + 1} / {tapWordsScope.length}
                       </div>
@@ -1803,7 +1803,7 @@ export function LyricsSubtitleEditorModal({
                         type="button"
                         onClick={handleUndoTap}
                         disabled={tapUndoStack.length === 0}
-                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#11141B] border border-white/[0.1] disabled:opacity-40 text-xs font-semibold text-[#CBD5E1] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#0F131C] border border-white/[0.1] disabled:opacity-40 text-xs font-semibold text-[#CBD5E1] cursor-pointer"
                       >
                         <Undo2 className="w-3.5 h-3.5" />
                         <span>Geri Al</span>
@@ -1811,7 +1811,7 @@ export function LyricsSubtitleEditorModal({
                       <button
                         type="button"
                         onClick={() => setTapArmed(false)}
-                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#11141B] border border-white/[0.1] text-xs font-semibold text-[#FCA5A5] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl bg-[#0F131C] border border-white/[0.1] text-xs font-semibold text-[#FCA5A5] cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                         <span>Durdur</span>
@@ -1837,8 +1837,8 @@ export function LyricsSubtitleEditorModal({
         </div>
 
         {/* RIGHT / BOTTOM COLUMN: Word List & Global Sync Offset */}
-        <section className="flex flex-col bg-[#0F1219] lg:min-h-0 lg:overflow-hidden">
-          <div className="shrink-0 px-3 sm:px-4 py-3 border-b border-white/[0.08] bg-[#11141B] space-y-2.5">
+        <section className="flex flex-col bg-[#090C11] lg:min-h-0 lg:overflow-hidden">
+          <div className="shrink-0 px-3 sm:px-4 py-3 border-b border-white/[0.08] bg-[#0F131C] space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[#CBD5E1]">
@@ -1855,18 +1855,18 @@ export function LyricsSubtitleEditorModal({
                       });
                     }}
                     title="Çakışan kelime sürelerini otomatik düzelt"
-                    className="px-2 py-0.5 rounded-md bg-[#171B24] border border-white/[0.1] text-[10px] font-semibold text-[#93C5FD] hover:text-white cursor-pointer"
+                    className="px-2 py-0.5 rounded-md bg-[#151A26] border border-white/[0.1] text-[10px] font-semibold text-[#93C5FD] hover:text-white cursor-pointer"
                   >
                     Senkronu Temizle
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0D1016] border border-white/[0.08]">
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0B0E15] border border-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => setWordFilter('all')}
                   className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
-                    wordFilter === 'all' ? 'bg-[#1F2636] text-white' : 'text-[#8792A8]'
+                    wordFilter === 'all' ? 'bg-[#1D2536] text-white' : 'text-[#8792A8]'
                   }`}
                 >
                   Tümü
@@ -1876,7 +1876,7 @@ export function LyricsSubtitleEditorModal({
                   disabled={!selectedClip}
                   onClick={() => setWordFilter('selected')}
                   className={`px-2.5 py-1 rounded-md text-[11px] font-semibold disabled:opacity-40 cursor-pointer ${
-                    wordFilter === 'selected' ? 'bg-[#1F2636] text-white' : 'text-[#8792A8]'
+                    wordFilter === 'selected' ? 'bg-[#1D2536] text-white' : 'text-[#8792A8]'
                   }`}
                 >
                   Seçili Parça
@@ -1926,7 +1926,7 @@ export function LyricsSubtitleEditorModal({
 
           <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-2">
             {visibleWords.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#141821] p-6 text-center text-xs text-[#78839B] leading-relaxed">
+              <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0F131C] p-6 text-center text-xs text-[#8792A8] leading-relaxed">
                 Henüz zamanlanmış kelime yok. Yukarıdan <strong>Groq Whisper</strong>,{' '}
                 <strong>Sessizlik Modu</strong> veya <strong>Dokun-Senkron</strong> kullanarak
                 kelimeleri oluşturun.
@@ -1943,7 +1943,7 @@ export function LyricsSubtitleEditorModal({
                     className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
                       isActive
                         ? 'bg-[#1A253B] border-[#FACC15]/70 ring-1 ring-[#FACC15]/30'
-                        : 'bg-[#151923] border-white/[0.08]'
+                        : 'bg-[#151A26] border-white/[0.08]'
                     }`}
                   >
                     <div className="flex items-center gap-2">
@@ -1956,7 +1956,7 @@ export function LyricsSubtitleEditorModal({
                         className={`inline-flex items-center gap-1 min-h-[34px] px-2 rounded-lg text-[11px] font-mono font-semibold shrink-0 cursor-pointer ${
                           isActive
                             ? 'bg-[#FACC15] text-[#0B0D12]'
-                            : 'bg-[#0D1016] text-[#93C5FD] hover:bg-[#1F2737]'
+                            : 'bg-[#0B0E15] text-[#93C5FD] hover:bg-[#1F2737]'
                         }`}
                       >
                         <Play className="w-3 h-3 fill-current" />
@@ -1974,7 +1974,7 @@ export function LyricsSubtitleEditorModal({
                           )
                         }
                         aria-label="Kelime metni"
-                        className="flex-1 min-w-0 min-h-[34px] rounded-lg bg-[#0D1016] border border-white/[0.08] px-2.5 text-xs font-semibold text-[#F4F6FA] focus:outline-none focus:border-[#3B82F6]"
+                        className="flex-1 min-w-0 min-h-[34px] rounded-lg bg-[#0B0E15] border border-white/[0.08] px-2.5 text-xs font-semibold text-[#F4F6FA] focus:outline-none focus:border-[#3B82F6]"
                       />
                     </div>
 
@@ -1996,7 +1996,7 @@ export function LyricsSubtitleEditorModal({
                               );
                             }
                           }}
-                          className="w-[70px] h-8 rounded-lg bg-[#0D1016] border border-white/[0.08] px-1.5 text-[11px] font-mono text-[#E2E8F0] tabular-nums text-center focus:outline-none focus:border-[#3B82F6]"
+                          className="w-[70px] h-8 rounded-lg bg-[#0B0E15] border border-white/[0.08] px-1.5 text-[11px] font-mono text-[#E2E8F0] tabular-nums text-center focus:outline-none focus:border-[#3B82F6]"
                         />
                         <ChevronRight className="w-3 h-3 text-[#475569]" />
                         <label className="text-[10px] text-[#78839B]">Bit.</label>
@@ -2015,7 +2015,7 @@ export function LyricsSubtitleEditorModal({
                               );
                             }
                           }}
-                          className="w-[70px] h-8 rounded-lg bg-[#0D1016] border border-white/[0.08] px-1.5 text-[11px] font-mono text-[#E2E8F0] tabular-nums text-center focus:outline-none focus:border-[#3B82F6]"
+                          className="w-[70px] h-8 rounded-lg bg-[#0B0E15] border border-white/[0.08] px-1.5 text-[11px] font-mono text-[#E2E8F0] tabular-nums text-center focus:outline-none focus:border-[#3B82F6]"
                         />
                       </div>
 
@@ -2028,11 +2028,11 @@ export function LyricsSubtitleEditorModal({
                             )
                           }
                           title="Süreyi kısalt (-0.1s)"
-                          className="w-7 h-7 rounded-lg bg-[#0D1016] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
+                          className="w-8 h-8 rounded-lg bg-[#0B0E15] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
                         >
-                          <Minus className="w-3 h-3" />
+                          <Minus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="text-[10px] font-mono tabular-nums text-[#8792A8] min-w-[36px] text-center">
+                        <span className="text-[11px] font-mono tabular-nums text-[#9AA5BA] min-w-[40px] text-center">
                           {dur.toFixed(2)}s
                         </span>
                         <button
@@ -2043,9 +2043,9 @@ export function LyricsSubtitleEditorModal({
                             )
                           }
                           title="Süreyi uzat (+0.1s)"
-                          className="w-7 h-7 rounded-lg bg-[#0D1016] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
+                          className="w-8 h-8 rounded-lg bg-[#0B0E15] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
                         >
-                          <Plus className="w-3 h-3" />
+                          <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>

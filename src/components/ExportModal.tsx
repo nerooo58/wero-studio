@@ -35,15 +35,15 @@ export function ExportModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-modal-title"
     >
-      <div className="w-full max-w-md rounded-2xl bg-[#11141B] border border-white/[0.1] p-6 shadow-[0_32px_88px_rgba(0,0,0,0.75)]">
+      <div className="w-full max-w-md rounded-2xl bg-[#0F131C] border border-white/[0.08] p-6 shadow-[0_32px_88px_rgba(0,0,0,0.8)]">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 id="export-modal-title" className="text-lg font-bold text-[#F4F6FA]">
+            <h2 id="export-modal-title" className="font-display text-lg font-bold text-[#F4F6FA]">
               {state.status === 'recording' && 'Video Hazırlanıyor'}
               {state.status === 'done' && (isNativeSaved ? 'Video Kaydedildi' : 'Video Hazır')}
               {state.status === 'error' && 'Dışa Aktarma Durduruldu'}
@@ -57,7 +57,7 @@ export function ExportModal({
               type="button"
               onClick={onClose}
               aria-label="Kapat"
-              className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1E2431] transition-colors shrink-0 cursor-pointer"
+              className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1D2536] transition-colors shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -87,7 +87,7 @@ export function ExportModal({
               <button
                 type="button"
                 onClick={onCancel}
-                className="min-h-[42px] px-5 rounded-xl bg-[#171B24] border border-white/[0.1] text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors cursor-pointer"
+                className="min-h-[42px] px-5 rounded-xl bg-[#151A26] border border-white/[0.1] text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors cursor-pointer"
               >
                 İptal Et
               </button>
@@ -97,7 +97,7 @@ export function ExportModal({
 
         {state.status === 'done' && (
           <div className="mt-5">
-            <div className="rounded-xl bg-[#0D1016] border border-white/[0.06] p-4 flex items-start gap-3">
+            <div className="rounded-xl bg-[#0B0E15] border border-white/[0.06] p-4 flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-[#22C55E]/15 flex items-center justify-center shrink-0">
                 <CheckCircle2 className="w-4 h-4 text-[#4ADE80]" />
               </span>
@@ -111,7 +111,7 @@ export function ExportModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-4 rounded-xl bg-[#171B24] border border-white/[0.1] text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-[#151A26] border border-white/[0.1] text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors cursor-pointer"
               >
                 Kapat
               </button>
@@ -142,7 +142,7 @@ export function ExportModal({
 
         {state.status === 'error' && (
           <div className="mt-5">
-            <div className="rounded-xl bg-[#0D1016] border border-[#F87171]/20 p-4 flex items-start gap-3">
+            <div className="rounded-xl bg-[#0B0E15] border border-[#F87171]/20 p-4 flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-[#F87171]/15 flex items-center justify-center shrink-0">
                 <AlertCircle className="w-4 h-4 text-[#FCA5A5]" />
               </span>
@@ -154,7 +154,7 @@ export function ExportModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-5 rounded-xl bg-[#1F2636] hover:bg-[#293348] text-sm font-semibold text-[#F4F6FA] transition-colors cursor-pointer"
+                className="min-h-[42px] px-5 rounded-xl bg-[#1D2536] hover:bg-[#273147] text-sm font-semibold text-[#F4F6FA] transition-colors cursor-pointer"
               >
                 Tamam
               </button>

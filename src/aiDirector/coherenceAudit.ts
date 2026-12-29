@@ -1,0 +1,519 @@
+import { MediaItem, SceneType, VideoFormat } from '../types';
+import { SpeechClip, SubtitleSegment } from '../subtitles/types';
+import { round3 } from './agentProviders';
+import { compactDisplayText, sanitizeForbiddenWords } from './localCopywriter';
+import { findForbiddenWordsInText } from './promptRulebook';
+import {
+  detectEditorialRoleFromText,
+  pickEnergyAlignedTransition,
+  pickRoleBasedTemplate,
+  scoreVisualFourSignals,
+} from './semanticMatcher';
+import {
+  DirectorMediaNote,
+  DirectorPlanRaw,
+  DirectorPlanSceneRaw,
+  DirectorVideoStyle,
+  MediaContentCard,
+  PromptRulebook,
+  VirtualVideoClip,
+} from './types';
+
+export interface CoherenceAuditResult {
+  plan: DirectorPlanRaw;
+  fixesApplied: string[];
+  editorialNotes: string[];
+}
+
+function getWindowTranscriptText(
+  subtitles: SubtitleSegment[],
+  startSec: number,
+  endSec: number
+): string {
+  return subtitles
+    .filter((s) => s.endSec > startSec + 0.05 && s.startSec < endSec - 0.05)
+    .map((s) => s.words.map((w) => w.text).join(' '))
+    .join(' ')
+    .trim();
+}
+
+/**
+ * Single-Pass Logical Coherence Self-Audit (Loop-Free):
+ * Evaluates the drafted plan through a first-time viewer's eyes right before
+ * final application by the Ana Kurgu Yönetmeni across Local, Hybrid, and Full AI modes.
+ * - Verifies opening hook speed & impact
+ * - Enforces Visual Liveness intervals (16:9 <= 7.5s, 9:16 <= 4.0s) WITHOUT splitting SpeechClip audio
+ * - Catches off-topic or prompt-excluded media scenes using 4-signal scoring and swaps cleanly
+ * - Eliminates consecutive template/transition repetition & duplicate clip slices
+ * - Records plain-Turkish rationale notes for the "AI Kurgu Özeti" panel
+ */
+export function runCoherenceSelfAuditPass(params: {
+  draft: DirectorPlanRaw;
+  format: VideoFormat;
+  videoStyle: DirectorVideoStyle;
+  rulebook: PromptRulebook;
+  visualItems: MediaItem[];
+  mediaNotes: Record<string, DirectorMediaNote>;
+  contentCards: MediaContentCard[];
+  virtualClips: VirtualVideoClip[];
+  speechClips: SpeechClip[];
+  subtitles: SubtitleSegment[];
+}): CoherenceAuditResult {
+  const scenesIn = Array.isArray(params.draft.scenes) ? params.draft.scenes : [];
+  if (scenesIn.length === 0) {
+    return {
+      plan: params.draft,
+      fixesApplied: [],
+      editorialNotes: ['Tek turlu mantık denetimi: Sahne listesi boş olduğu için değişiklik yapılmadı.'],
+    };
+  }
+
+  const isShort =
+    params.format === '9:16' ||
+    params.rulebook.detectedFormatHint === '9:16' ||
+    params.videoStyle === 'shorts_fast';
+  const fixesApplied: string[] = [];
+  const nextScenes: DirectorPlanSceneRaw[] = scenesIn.map((s) => ({
+    ...s,
+    mediaSlots: Array.isArray(s.mediaSlots) ? s.mediaSlots.map((m) => ({ ...m })) : undefined,
+    cards: Array.isArray(s.cards) ? s.cards.map((c) => ({ ...c })) : undefined,
+    items: Array.isArray(s.items) ? s.items.map((it) => ({ ...it })) : undefined,
+  }));
+
+  // Index used clip slices & images so we never duplicate an active visual during swaps
+  const usedClipKeys = new Set<string>();
+  const usedImageIds = new Set<string>();
+  for (const sc of nextScenes) {
+    for (const sl of sc.mediaSlots ?? []) {
+      if (!sl.mediaId) continue;
+      const item = params.visualItems.find((v) => v.id === sl.mediaId);
+      if (item?.kind === 'image') {
+        usedImageIds.add(sl.mediaId);
+      } else {
+        const off = Math.round((sl.startOffset ?? 0) * 2);
+        usedClipKeys.add(`${sl.mediaId}:${off}`);
+      }
+    }
+  }
+
+  const videoDurationById = new Map<string, number>();
+  for (const v of params.visualItems) {
+    if (v.kind === 'video' && v.duration && Number.isFinite(v.duration)) {
+      videoDurationById.set(v.id, v.duration);
+    }
+  }
+
+  // 1. Opening Hook Audit (First scene without bound audio should not drag > 3.6s in Shorts or > 4.2s in 16:9)
+  const firstScene = nextScenes[0];
+  if (
+    firstScene &&
+    !(firstScene.speechClipIds?.length || firstScene.speechClipId) &&
+    typeof firstScene.duration === 'number'
+  ) {
+    const maxOpener = isShort ? 2.8 : params.videoStyle === 'documentary' ? 3.8 : 3.2;
+    if (firstScene.duration > maxOpener + 0.6) {
+      firstScene.duration = maxOpener;
+      fixesApplied.push(
+        `Açılış kancası ilk ${maxOpener} sn içinde dikkati yakalayacak şekilde sıkılaştırıldı.`
+      );
+    }
+  }
+
+  // 2. Topic–Visual Alignment Check & Off-Topic Guard (4-signal check per speech-backed media scene)
+  let tCursor = 0;
+  let offTopicFixed = 0;
+  for (let i = 0; i < nextScenes.length; i++) {
+    const sc = nextScenes[i];
+    const dur = Math.max(1.8, sc.duration ?? (isShort ? 2.8 : 4.4));
+    const winStart = tCursor;
+    const winEnd = round3(tCursor + dur);
+    tCursor = winEnd;
+
+    if (sc.type !== 'media' || sc.isSilentGameplay || !sc.mediaSlots || sc.mediaSlots.length !== 1) {
+      continue;
+    }
+
+    const slot = sc.mediaSlots[0];
+    if (!slot?.mediaId) continue;
+
+    const topicText =
+      sc.speechMatch?.trim() ||
+      getWindowTranscriptText(params.subtitles, winStart, winEnd) ||
+      `${sc.topicTag ?? ''} ${sc.title ?? ''}`.trim();
+
+    if (topicText.length < 6) continue;
+
+    const vItem = params.visualItems.find((v) => v.id === slot.mediaId);
+    const card =
+      params.contentCards.find(
+        (c) =>
+          c.mediaId === slot.mediaId &&
+          (c.startSec === undefined || Math.abs(c.startSec - (slot.startOffset ?? 0)) < 1.2)
+      ) ?? params.contentCards.find((c) => c.mediaId === slot.mediaId);
+    const vClip = params.virtualClips.find(
+      (vc) => vc.mediaId === slot.mediaId && Math.abs(vc.startSec - (slot.startOffset ?? 0)) < 1.2
+    );
+
+    const narrativeProgress = i / Math.max(1, nextScenes.length - 1);
+    const currRes = scoreVisualFourSignals({
+      topicText,
+      subtopics: params.rulebook.subtopics,
+      format: params.format,
+      sceneNarrativeProgress: narrativeProgress,
+      rulebook: params.rulebook,
+      candidate: {
+        kind: vItem?.kind === 'video' ? 'video' : 'image',
+        displayName: vClip?.displayName ?? card?.displayName ?? vItem?.name,
+        contentTag: vClip?.contentTag ?? card?.contentTag ?? slot.contentTag,
+        keywords: vClip?.keywords ?? card?.keywords,
+        summary: vClip?.description ?? card?.summary ?? params.mediaNotes[slot.mediaId]?.note,
+        visualKindHint: vClip?.visualKindHint ?? card?.visualKindHint,
+        energyLevel: vClip?.energyLevel ?? card?.energyLevel,
+        confidenceLevel: vClip?.confidenceLevel ?? card?.confidenceLevel,
+        confidenceScore: vClip?.confidenceScore ?? card?.confidenceScore,
+        width: vItem?.width,
+        height: vItem?.height,
+        startSec: slot.startOffset,
+        sourceDurationSec: videoDurationById.get(slot.mediaId),
+      },
+    });
+
+    // Flag clearly off-topic / banned action media under explanatory narration (< 0.08)
+    if (currRes.totalScore < 0.08 && params.subtitles.length > 0) {
+      // Search unused clips/images for a genuinely matching visual (>= 0.30)
+      let bestSwap:
+        | { kind: 'video'; vc: VirtualVideoClip; score: number }
+        | { kind: 'image'; item: MediaItem; card?: MediaContentCard; score: number }
+        | null = null;
+
+      for (const vc of params.virtualClips) {
+        const key = `${vc.mediaId}:${Math.round(vc.startSec * 2)}`;
+        if (usedClipKeys.has(key)) continue;
+        const alt = scoreVisualFourSignals({
+          topicText,
+          subtopics: params.rulebook.subtopics,
+          format: params.format,
+          sceneNarrativeProgress: narrativeProgress,
+          rulebook: params.rulebook,
+          candidate: {
+            kind: 'video',
+            displayName: vc.displayName,
+            contentTag: vc.contentTag,
+            keywords: vc.keywords,
+            summary: vc.description,
+            visualKindHint: vc.visualKindHint,
+            energyLevel: vc.energyLevel,
+            confidenceLevel: vc.confidenceLevel,
+            confidenceScore: vc.confidenceScore,
+            startSec: vc.startSec,
+            sourceDurationSec: videoDurationById.get(vc.mediaId),
+          },
+        });
+        if (alt.totalScore >= 0.3 && (!bestSwap || alt.totalScore > bestSwap.score)) {
+          bestSwap = { kind: 'video', vc, score: alt.totalScore };
+        }
+      }
+      for (const img of params.visualItems.filter((v) => v.kind === 'image')) {
+        if (usedImageIds.has(img.id)) continue;
+        const c = params.contentCards.find((cc) => cc.mediaId === img.id);
+        const alt = scoreVisualFourSignals({
+          topicText,
+          subtopics: params.rulebook.subtopics,
+          format: params.format,
+          sceneNarrativeProgress: narrativeProgress,
+          rulebook: params.rulebook,
+          candidate: {
+            kind: 'image',
+            displayName: c?.displayName ?? img.name,
+            contentTag: c?.contentTag,
+            keywords: c?.keywords,
+            summary: c?.summary ?? params.mediaNotes[img.id]?.note,
+            visualKindHint: c?.visualKindHint,
+            energyLevel: c?.energyLevel,
+            confidenceLevel: c?.confidenceLevel,
+            confidenceScore: c?.confidenceScore,
+            width: img.width,
+            height: img.height,
+          },
+        });
+        if (alt.totalScore >= 0.3 && (!bestSwap || alt.totalScore > bestSwap.score)) {
+          bestSwap = { kind: 'image', item: img, card: c, score: alt.totalScore };
+        }
+      }
+
+      if (bestSwap?.kind === 'video') {
+        const vc = bestSwap.vc;
+        usedClipKeys.add(`${vc.mediaId}:${Math.round(vc.startSec * 2)}`);
+        sc.mediaSlots = [
+          {
+            mediaId: vc.mediaId,
+            fileName: vc.fileName,
+            startOffset: vc.startSec,
+            muteVideo: true,
+            contentTag: vc.contentTag,
+          },
+        ];
+        sc.topicTag = vc.contentTag;
+        sc.visualSelectionReason = `Mantık denetimi: Alakasız görsel yerine konuşmayla uyumlu "${vc.contentTag || vc.displayName}" kesitine geçildi.`;
+        offTopicFixed += 1;
+      } else if (bestSwap?.kind === 'image') {
+        const { item: img, card: c } = bestSwap;
+        usedImageIds.add(img.id);
+        sc.mediaSlots = [
+          {
+            mediaId: img.id,
+            fileName: img.name,
+            muteVideo: false,
+            contentTag: c?.contentTag,
+          },
+        ];
+        sc.topicTag = c?.contentTag;
+        sc.visualSelectionReason = `Mantık denetimi: Konuyla uyumlu "${c?.contentTag || img.name}" görseliyle değiştirildi.`;
+        offTopicFixed += 1;
+      } else {
+        // Strict Uncertainty Rule: convert off-topic gameplay into a clean role-matched typography scene!
+        const { role, sceneTypeHint, listStyleHint } = detectEditorialRoleFromText(topicText);
+        const fallbackType: SceneType =
+          sceneTypeHint === 'stat' ? 'cards' : sceneTypeHint === 'list' ? 'list' : 'cards';
+        const tpl = pickRoleBasedTemplate({
+          role,
+          sceneType: fallbackType,
+          videoStyle: params.videoStyle,
+          isShort,
+          cursor: i,
+        });
+        const cleanHeading = sanitizeForbiddenWords(
+          compactDisplayText(topicText, isShort ? 52 : 68),
+          params.rulebook
+        );
+        sc.type = fallbackType;
+        sc.templateId = tpl;
+        sc.mediaSlots = undefined;
+        sc.layout = undefined;
+        sc.fit = undefined;
+        sc.kicker = role === 'comparison' ? 'KARŞILAŞTIRMA' : 'KONU VURGUSU';
+        sc.title = cleanHeading || sc.title || 'Öne Çıkan Nokta';
+        if (fallbackType === 'list') {
+          sc.style = listStyleHint ?? 'numbered';
+          sc.items = [
+            { title: cleanHeading || 'Ana Konu', value: '01' },
+            { title: compactDisplayText(sc.subtitle || 'Temel detay', 56), value: '02' },
+          ];
+        } else {
+          sc.cards = [
+            { label: '01', title: cleanHeading || 'Ana Konu', description: 'Konuşmayla uyumlu vurgu' },
+            {
+              label: '02',
+              title: compactDisplayText(sc.subtitle || 'Önemli Detay', 46),
+              description: 'Net görsel destek',
+            },
+          ];
+        }
+        sc.visualSelectionReason =
+          'Mantık denetimi: Bu bölümde konuşma konusuyla uyuşmayan medya kaldırılıp temiz tipografi/kart sahnesine dönüştürüldü.';
+        offTopicFixed += 1;
+      }
+    }
+  }
+  if (offTopicFixed > 0) {
+    fixesApplied.push(`${offTopicFixed} alakasız/uyumsuz görsel eşleşmesi tek turda düzeltildi.`);
+  }
+
+  // 3. Visual Liveness Cadence Audit (split overly long static/single-visual scenes WITHOUT splitting speech audio!)
+  const maxVisualSpan = isShort ? 4.1 : params.videoStyle === 'documentary' ? 9.5 : 7.5;
+  const livelyScenes: DirectorPlanSceneRaw[] = [];
+  let livenessSplits = 0;
+
+  for (let i = 0; i < nextScenes.length; i++) {
+    const sc = nextScenes[i];
+    const dur = sc.duration ?? 4.0;
+    const canSplitVisual =
+      dur > maxVisualSpan &&
+      dur >= 5.2 &&
+      sc.type !== 'cta' &&
+      !sc.isSilentGameplay &&
+      livelyScenes.length < 28;
+
+    if (!canSplitVisual) {
+      livelyScenes.push(sc);
+      continue;
+    }
+
+    const parts = Math.min(3, Math.max(2, Math.ceil(dur / (isShort ? 2.8 : 5.2))));
+    const partDur = round3(dur / parts);
+
+    for (let p = 0; p < parts; p++) {
+      if (p === 0) {
+        livelyScenes.push({
+          ...sc,
+          duration: partDur,
+          visualSelectionReason:
+            sc.visualSelectionReason ||
+            'Görsel canlılık kuralı gereği uzun anlatım görsel ritimle bölündü (konuşma kesilmedi).',
+        });
+      } else {
+        // Create a fresh complementary visual beat without altering audio ownership (`speechClipIds` stays only on part 0!)
+        const roleInfo = detectEditorialRoleFromText(sc.speechMatch || sc.title || '');
+        const altType: SceneType = sc.type === 'cards' ? 'list' : 'cards';
+        const prev = livelyScenes[livelyScenes.length - 1];
+        const altTpl = pickRoleBasedTemplate({
+          role: roleInfo.role,
+          sceneType: altType,
+          videoStyle: params.videoStyle,
+          isShort,
+          prevTemplateId: prev?.templateId,
+          prevSceneType: prev?.type as SceneType | undefined,
+          cursor: i + p,
+        });
+        const altTrans = pickEnergyAlignedTransition({
+          energy: params.rulebook.tempo === 'fast' ? 'high' : 'medium',
+          isShort,
+          videoStyle: params.videoStyle,
+          prevTransition: prev?.transition,
+          cursor: i + p,
+        });
+        const beatTitle = sanitizeForbiddenWords(
+          compactDisplayText(sc.subtitle || sc.title || 'Devam Vurgusu', isShort ? 50 : 66),
+          params.rulebook
+        );
+        livelyScenes.push({
+          type: altType,
+          templateId: altTpl,
+          style: altType === 'list' ? roleInfo.listStyleHint ?? 'numbered' : undefined,
+          kicker: 'DEVAM VURGUSU',
+          title: beatTitle,
+          subtitle: sc.topicTag ? `${sc.topicTag} odaklı akış` : 'Anlatım sürüyor',
+          cards:
+            altType === 'cards'
+              ? [
+                  { label: '01', title: beatTitle, description: 'Ana vurgu devam ediyor' },
+                  { label: '02', title: sc.topicTag || 'Temel Nokta', description: 'Görsel tazelik değişimi' },
+                ]
+              : undefined,
+          items:
+            altType === 'list'
+              ? [
+                  { title: beatTitle, value: 'Vurgu' },
+                  { title: sc.topicTag || 'Önemli Ayrıntı', value: 'Detay' },
+                ]
+              : undefined,
+          duration: partDur,
+          transition: altTrans.transition,
+          transitionDuration: altTrans.durationSec,
+          topicTag: sc.topicTag,
+          speechMatch: sc.speechMatch,
+          visualSelectionReason:
+            'Konuşma kesilmeden ekrandaki statik süreyi kırmak için tamamlayıcı görsel değişim eklendi.',
+          matchConfidence: 'high',
+          matchConfidenceScore: 0.85,
+        });
+      }
+    }
+    livenessSplits += 1;
+  }
+  if (livenessSplits > 0) {
+    fixesApplied.push(
+      `${livenessSplits} uzun sabit sahne konuşma kesilmeden ritmik görsel değişimlere bölündü.`
+    );
+  }
+
+  // 4. Final anti-repetition, clip slice deduplication, and forbidden word sweep
+  let repeatFixes = 0;
+  const seenSliceSig = new Set<string>();
+  for (let i = 0; i < livelyScenes.length; i++) {
+    const sc = livelyScenes[i];
+    const cleanTitle = sc.title ? sanitizeForbiddenWords(sc.title, params.rulebook) : sc.title;
+    const cleanSub = sc.subtitle ? sanitizeForbiddenWords(sc.subtitle, params.rulebook) : sc.subtitle;
+    if (
+      (sc.title && findForbiddenWordsInText(params.rulebook, sc.title).length > 0) ||
+      (sc.subtitle && findForbiddenWordsInText(params.rulebook, sc.subtitle).length > 0)
+    ) {
+      fixesApplied.push(`Sahne ${i + 1} içindeki yasaklı ifade temizlendi.`);
+    }
+    sc.title = cleanTitle;
+    sc.subtitle = cleanSub;
+    if (sc.kicker) sc.kicker = sanitizeForbiddenWords(sc.kicker, params.rulebook);
+
+    // Prevent consecutive identical template IDs in same type & consecutive transitions
+    if (i > 0) {
+      const prev = livelyScenes[i - 1];
+      if (sc.type === prev.type && sc.templateId === prev.templateId) {
+        const sType = (sc.type as SceneType) || 'media';
+        sc.templateId = pickRoleBasedTemplate({
+          role: sType === 'cta' ? 'closing_cta' : sType === 'title' ? 'hook' : 'emphasis_card',
+          sceneType: sType,
+          videoStyle: params.videoStyle,
+          isShort,
+          prevTemplateId: prev.templateId,
+          prevSceneType: prev.type as SceneType,
+          cursor: i + 3,
+        });
+        repeatFixes += 1;
+      }
+      if (sc.transition && sc.transition === prev.transition) {
+        const tr = pickEnergyAlignedTransition({
+          energy: sc.isSilentGameplay ? 'high' : 'medium',
+          isShort,
+          videoStyle: params.videoStyle,
+          prevTransition: prev.transition,
+          cursor: i + 2,
+        });
+        sc.transition = tr.transition;
+        sc.transitionDuration = tr.durationSec;
+        repeatFixes += 1;
+      }
+    }
+
+    // Track exact duplicate clip slices
+    if (sc.type === 'media' && sc.mediaSlots?.length === 1) {
+      const sl = sc.mediaSlots[0];
+      const item = params.visualItems.find((v) => v.id === sl.mediaId);
+      if (item?.kind === 'video') {
+        const sig = `${sl.mediaId}:${Math.round((sl.startOffset ?? 0) * 2)}`;
+        if (seenSliceSig.has(sig)) {
+          const unused = params.virtualClips.find(
+            (vc) => !seenSliceSig.has(`${vc.mediaId}:${Math.round(vc.startSec * 2)}`)
+          );
+          if (unused) {
+            sl.mediaId = unused.mediaId;
+            sl.fileName = unused.fileName;
+            sl.startOffset = unused.startSec;
+            sl.contentTag = unused.contentTag;
+            seenSliceSig.add(`${unused.mediaId}:${Math.round(unused.startSec * 2)}`);
+            fixesApplied.push(`Sahne ${i + 1}'deki tekrar video kesiti farklı anla değiştirildi.`);
+          }
+        } else {
+          seenSliceSig.add(sig);
+        }
+      }
+    }
+  }
+  if (repeatFixes > 0) {
+    fixesApplied.push(`${repeatFixes} arka arkaya şablon/geçiş tekrarı giderildi.`);
+  }
+
+  // Compute clear plain-Turkish editorial rationale summary for "AI Kurgu Özeti"
+  const totalDur = round3(livelyScenes.reduce((s, sc) => s + (sc.duration ?? 4), 0));
+  const avgSceneSec = round3(totalDur / Math.max(1, livelyScenes.length));
+  const silentClipsCount = livelyScenes.filter((s) => s.isSilentGameplay).length;
+  const typoScenesCount = livelyScenes.filter(
+    (s) => s.type === 'cards' || s.type === 'list' || s.type === 'stat'
+  ).length;
+
+  const editorialNotes: string[] = [
+    `Açılış & Ritim: İlk sahne ${round3(livelyScenes[0]?.duration ?? 2.5)} sn ile kanca atar; ortalama sahne temposu ${avgSceneSec} sn (${isShort ? '9:16 Dikey Hızlı Akış' : '16:9 Yatay Dinamik Akış'}).`,
+    `Konu–Görsel Uyumu: 4 sinyalli eşleşme (etiket, Türkçe kök/eşanlam, medya türü, yönelim-kronoloji) + ${typoScenesCount} rol tabanlı bilgi/kart sahnesi${silentClipsCount > 0 ? ` · ${silentClipsCount} nefes/oynanış arası` : ''}.`,
+    fixesApplied.length > 0
+      ? `Tek Turlu Mantık Denetimi: ${fixesApplied.join(' ')}`
+      : 'Tek Turlu Mantık Denetimi: Tüm sahnelerde akış kırılması, tekrar veya konu uyuşmazlığı saptanmadı.',
+  ];
+
+  return {
+    plan: {
+      ...params.draft,
+      scenes: livelyScenes,
+    },
+    fixesApplied,
+    editorialNotes,
+  };
+}

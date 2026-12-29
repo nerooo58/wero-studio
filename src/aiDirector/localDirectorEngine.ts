@@ -39,6 +39,12 @@ import {
   QAAuditReport,
   VirtualVideoClip,
 } from './types';
+import {
+  detectEditorialRoleFromText,
+  pickEnergyAlignedTransition,
+  pickRoleBasedTemplate,
+  scoreVisualFourSignals,
+} from './semanticMatcher';
 
 function inferLocalContentTag(
   text: string,
@@ -690,44 +696,12 @@ function pickLocalPaletteId(style: DirectorVideoStyle, prompt: string): string {
   return style === 'shorts_fast' ? 'kehribar-koyu' : 'gece-studyo';
 }
 
-const SINGLE_MEDIA_TEMPLATE_POOL = [1, 2, 3, 5, 6, 8, 10, 11, 12];
-const TITLE_OPENING_TEMPLATES: Record<DirectorVideoStyle, number[]> = {
-  energetic_youtube: [1, 10, 14, 6],
-  shorts_fast: [18, 11, 10, 1],
-  documentary: [6, 9, 7, 4],
-  tutorial: [15, 6, 3, 7],
-};
-const CTA_TEMPLATES: Record<DirectorVideoStyle, number> = {
-  energetic_youtube: 1,
-  shorts_fast: 2,
-  documentary: 3,
-  tutorial: 4,
-};
-
-function pickUniqueTemplate(pool: number[], prevId: number | undefined, cursor: number): number {
-  for (let i = 0; i < pool.length; i++) {
-    const candidate = pool[(cursor + i) % pool.length];
-    if (candidate !== prevId) return candidate;
-  }
-  return pool[cursor % pool.length];
-}
-
-function pickUniqueTransition(pool: TransitionType[], prev: string | undefined, cursor: number): TransitionType {
-  for (let i = 0; i < pool.length; i++) {
-    const candidate = pool[(cursor + i) % pool.length];
-    if (candidate !== prev) return candidate;
-  }
-  return pool[cursor % pool.length];
-}
-
 /**
- * Builds a complete, cohesive, story-driven DirectorPlanRaw entirely offline (0 API):
- * - Opening high-energy hook clip + punchy title template
- * - Topic-synced development (static screen/info visuals for explanation, action clips for excitement)
- * - Natural breathing gaps & silent gameplay moments (never splitting continuous narration!)
- * - Clean prompt-aligned closing CTA
- * - Zero back-to-back repeated templates or transitions
- * - Per-scene matchConfidence & aiEnhanceCandidate tags for Hybrid mode
+ * Builds a complete, cohesive, retention-paced DirectorPlanRaw offline (0 API):
+ * - Deep PromptRulebook compliance (format hints, tempo, energy curve, duration bounds, bans)
+ * - Attention Curve: Strong Opening Hook -> Lively Topic Development (visual beats every 1.6-3.4s in 9:16 or 3.2-6.5s in 16:9 WITHOUT splitting audio) -> Breathing/Gameplay Interludes -> Pre-Finale Climax -> Clean CTA
+ * - Strict 4-Signal Visual Matching & Chronology (never forces random gameplay under explanations)
+ * - Role-Based Template & Energy-Aligned Transition Selection (zero consecutive duplicates)
  */
 export function buildLocalDirectorPlan(params: {
   visualItems: MediaItem[];
@@ -741,10 +715,18 @@ export function buildLocalDirectorPlan(params: {
   rulebook: PromptRulebook;
   existingSubtitles?: SubtitleSegment[];
 }): DirectorPlanRaw {
-  const isShort = params.format === '9:16' || params.videoStyle === 'shorts_fast';
-  const transitions =
-    LOCAL_TRANSITIONS_BY_STYLE[params.videoStyle] || LOCAL_TRANSITIONS_BY_STYLE.energetic_youtube;
-  const baseDur = isShort ? 3.4 : params.videoStyle === 'documentary' ? 5.0 : 4.4;
+  const isShort =
+    params.format === '9:16' ||
+    params.rulebook.detectedFormatHint === '9:16' ||
+    params.videoStyle === 'shorts_fast';
+  const baseDur = isShort ? 2.6 : params.videoStyle === 'documentary' ? 5.6 : 4.5;
+  const targetBeatSec = isShort
+    ? 2.5
+    : params.videoStyle === 'documentary'
+      ? 6.0
+      : params.rulebook.tempo === 'fast'
+        ? 3.8
+        : 4.8;
   const subtitles = params.existingSubtitles ?? [];
 
   const copyInsights = buildLocalCopyInsights({
@@ -757,120 +739,118 @@ export function buildLocalDirectorPlan(params: {
     isShort,
   });
 
+  const allowSilentBreaks =
+    !params.rulebook.noSilentBreaks &&
+    !/(?:hiç\s+boşluk|kesintisiz\s+konuşma|nefes\s+boşluğu\s+olmasın)/i.test(params.userPrompt || '');
   const isFast =
     params.rulebook.tempo === 'fast' ||
-    /(?:hızlı|kesintisiz|tempolu|durmadan|peş\s*peşe|shorts\s*hızlı)/i.test(params.userPrompt || '');
-  const hasVideo = params.visualItems.some((v) => v.kind === 'video');
+    /(?:durmadan|peş\s*peşe|sürekli\s+konuşma)/i.test(params.userPrompt || '');
 
-  // Helper: extract full spoken text for a specific SpeechClip
-  const getClipSpeechText = (clip: SpeechClip): string => {
-    const segs = subtitles
-      .filter((s) => s.clipId === clip.id)
+  // Helper: extract spoken text for a specific SpeechClip (and optionally a time sub-window inside it)
+  const getClipSpeechText = (clip: SpeechClip, winOffsetStart = 0, winOffsetEnd?: number): string => {
+    const absStart = clip.timelineStartSec + winOffsetStart;
+    const absEnd =
+      winOffsetEnd !== undefined
+        ? clip.timelineStartSec + winOffsetEnd
+        : clip.timelineStartSec + clip.durationSec;
+
+    const clipSegs = subtitles
+      .filter(
+        (s) =>
+          (s.clipId === clip.id || (s.endSec > clip.timelineStartSec && s.startSec < clip.timelineStartSec + clip.durationSec)) &&
+          s.endSec > absStart - 0.15 &&
+          s.startSec < absEnd + 0.15
+      )
       .sort((a, b) => a.startSec - b.startSec);
-    if (segs.length > 0) {
-      return segs
+
+    if (clipSegs.length > 0) {
+      return clipSegs
         .map((s) => s.words.map((w) => w.text).join(' '))
         .join(' ')
         .trim();
     }
-    const overlap = subtitles.filter(
-      (s) => s.endSec > clip.timelineStartSec && s.startSec < clip.timelineStartSec + clip.durationSec
-    );
-    return overlap
+
+    const fallbackClipSegs = subtitles
+      .filter((s) => s.clipId === clip.id)
+      .sort((a, b) => a.startSec - b.startSec);
+    return fallbackClipSegs
       .map((s) => s.words.map((w) => w.text).join(' '))
       .join(' ')
       .trim();
   };
 
-  // Helper: strict semantic score between a speech/topic blob and a media clip or image card
-  const scoreVisualAgainstTopic = (
-    topicText: string,
-    candidate: {
-      kind: 'image' | 'video';
-      contentTag?: string;
-      keywords?: string[];
-      summary?: string;
-      visualKindHint?: 'action' | 'static_screen' | 'balanced';
-      energyLevel?: 'low' | 'medium' | 'high';
-    }
-  ): number => {
-    const lowerTopic = topicText.toLocaleLowerCase('tr-TR');
-    const isExplanatoryTopic = /(?:nasıl|neden|ayar|kod|sistem|menü|lobi|örnek|çünkü|adım|bilgi|yapay|geliştir|arayüz|ekran|anlat|özellik|tasarım|studio)/.test(
-      lowerTopic
-    );
-    const isActionTopic = /(?:bomba|patla|vur|öl|komik|gül|şok|efsane|koş|kaç|kazan|final|boss|aksiyon|oyna)/.test(
-      lowerTopic
-    );
-
-    const kwPool = Array.from(
-      new Set([
-        ...(candidate.keywords ?? []),
-        ...extractLocalKeywords(`${candidate.contentTag ?? ''} ${candidate.summary ?? ''}`),
-      ])
-    );
-    const kwScore = computeKeywordOverlapScore([topicText], kwPool);
-    const tagLower = (candidate.contentTag ?? '').toLocaleLowerCase('tr-TR');
-    const tagHit = tagLower.length >= 3 && lowerTopic.includes(tagLower.split('/')[0]) ? 0.35 : 0;
-
-    let styleAlignment = 0;
-    if (isExplanatoryTopic) {
-      if (candidate.visualKindHint === 'static_screen' || candidate.kind === 'image') {
-        styleAlignment += 0.24;
-      } else if (candidate.visualKindHint === 'action' && kwScore === 0 && tagHit === 0) {
-        // Strictly penalize gameplay videos during UI/AI/code explanations!
-        styleAlignment -= 0.4;
-      }
-    } else if (isActionTopic) {
-      if (candidate.visualKindHint === 'action' || candidate.energyLevel === 'high') {
-        styleAlignment += 0.26;
-      } else if (candidate.kind === 'image' && kwScore === 0) {
-        styleAlignment -= 0.15;
-      }
-    }
-
-    return kwScore * 0.65 + tagHit + styleAlignment;
-  };
-
   const remainingImages = params.visualItems.filter((v) => v.kind === 'image');
+  const videoDurationById = new Map<string, number>();
+  for (const v of params.visualItems) {
+    if (v.kind === 'video' && v.duration && Number.isFinite(v.duration)) {
+      videoDurationById.set(v.id, v.duration);
+    }
+  }
+  const lastUsedSourceRatioByMedia = new Map<string, number>();
+
   const usedClipIds = new Set<string>();
   const usedImageIds = new Set<string>();
   const scenes: DirectorPlanSceneRaw[] = [];
   let prevTemplateId: number | undefined;
+  let prevSceneType: DirectorPlanSceneRaw['type'] | undefined;
   let prevTransition: string | undefined;
   let tCursor = 0;
-  let typoToggle = 0;
 
-  // Pick a clean non-media typography scene for spoken topics that have NO matching uploaded visual
+  // Pick a clean, role-mapped typography scene for spoken topics/beats without matching media
   const buildCleanTopicTypographyScene = (paramsTopic: {
     speechClip?: SpeechClip;
     topicText: string;
     dur: number;
     idx: number;
+    subWinStartSec?: number;
+    subWinEndSec?: number;
     reason: string;
+    isChapterShift?: boolean;
   }): DirectorPlanSceneRaw => {
-    const trans = pickUniqueTransition(transitions, prevTransition, paramsTopic.idx);
+    const { role, sceneTypeHint, listStyleHint } = detectEditorialRoleFromText(paramsTopic.topicText);
+    const transChoice = pickEnergyAlignedTransition({
+      energy: params.rulebook.tempo === 'fast' ? 'high' : 'medium',
+      isChapterShift: paramsTopic.isChapterShift,
+      isShort,
+      videoStyle: params.videoStyle,
+      prevTransition,
+      cursor: paramsTopic.idx,
+    });
+    const trans = transChoice.transition;
+
+    const winStart = paramsTopic.subWinStartSec ?? paramsTopic.speechClip?.timelineStartSec ?? 0;
+    const winEnd =
+      paramsTopic.subWinEndSec ??
+      (paramsTopic.speechClip ? paramsTopic.speechClip.timelineStartSec + paramsTopic.speechClip.durationSec : winStart + 5);
+
     const summaryCap = sanitizeForbiddenWords(
-      summarizeSubtitleWindowForScene(
-        subtitles,
-        paramsTopic.speechClip?.timelineStartSec ?? 0,
-        (paramsTopic.speechClip?.timelineStartSec ?? 0) + (paramsTopic.speechClip?.durationSec ?? 5),
-        params.rulebook,
-        68
-      ) || copyInsights.subHeadline,
+      summarizeSubtitleWindowForScene(subtitles, winStart, winEnd, params.rulebook, 68) ||
+        copyInsights.subHeadline,
       params.rulebook
     );
 
-    const hasStat = typoToggle % 3 === 1 && copyInsights.stats.length > 0;
-    const useCards = !hasStat && typoToggle % 2 === 0;
-    typoToggle += 1;
+    // Avoid repeating the exact same non-media sceneType back-to-back unless semantics strongly require stat
+    let chosenType = sceneTypeHint;
+    if (chosenType === prevSceneType && chosenType === 'cards') chosenType = 'list';
+    else if (chosenType === prevSceneType && chosenType === 'list') chosenType = 'cards';
 
-    if (hasStat) {
-      const st = copyInsights.stats[0];
-      prevTemplateId = 1;
+    if (chosenType === 'stat' && copyInsights.stats.length > 0) {
+      const st = copyInsights.stats[paramsTopic.idx % copyInsights.stats.length];
+      const tpl = pickRoleBasedTemplate({
+        role,
+        sceneType: 'stat',
+        videoStyle: params.videoStyle,
+        isShort,
+        prevTemplateId,
+        prevSceneType: prevSceneType as any,
+        cursor: paramsTopic.idx,
+      });
+      prevTemplateId = tpl;
+      prevSceneType = 'stat';
       prevTransition = trans;
       return {
         type: 'stat',
-        templateId: 1,
+        templateId: tpl,
         kicker: 'ÖNE ÇIKAN VERİ',
         title: st.label,
         subtitle: summaryCap,
@@ -881,82 +861,116 @@ export function buildLocalDirectorPlan(params: {
         showBar: true,
         duration: round3(paramsTopic.dur),
         transition: trans,
-        transitionDuration: 0.45,
+        transitionDuration: transChoice.durationSec,
         speechClipIds: paramsTopic.speechClip ? [paramsTopic.speechClip.id] : undefined,
         speechMatch: summaryCap,
         visualSelectionReason: paramsTopic.reason,
+        matchConfidence: 'high',
+        matchConfidenceScore: 0.86,
+        aiEnhanceCandidate: true,
+      };
+    }
+
+    if (chosenType === 'cards') {
+      const tpl = pickRoleBasedTemplate({
+        role,
+        sceneType: 'cards',
+        videoStyle: params.videoStyle,
+        isShort,
+        prevTemplateId,
+        prevSceneType: prevSceneType as any,
+        cursor: paramsTopic.idx,
+      });
+      prevTemplateId = tpl;
+      prevSceneType = 'cards';
+      prevTransition = trans;
+      const pts =
+        copyInsights.actionPoints.length >= 2
+          ? copyInsights.actionPoints.slice(0, 3)
+          : ['Ana Fikir', 'Kritik Detay', 'Somut Sonuç'];
+      return {
+        type: 'cards',
+        templateId: tpl,
+        kicker: role === 'comparison' ? 'KARŞILAŞTIRMA' : 'ANA NOKTALAR',
+        title: summaryCap || copyInsights.shortHeadline,
+        subtitle: copyInsights.subHeadline,
+        duration: round3(paramsTopic.dur),
+        transition: trans,
+        transitionDuration: transChoice.durationSec,
+        speechClipIds: paramsTopic.speechClip ? [paramsTopic.speechClip.id] : undefined,
+        speechMatch: summaryCap,
+        visualSelectionReason: paramsTopic.reason,
+        cards: pts.map((pt, ci) => ({
+          label: role === 'comparison' ? (ci === 0 ? 'ÖNCE' : ci === 1 ? 'SONRA' : 'SONUÇ') : `0${ci + 1}`,
+          title: pt,
+          description: copyInsights.keywords[ci]
+            ? `${copyInsights.keywords[ci]} odaklı bölüm`
+            : 'Öne çıkan temel vurgu',
+        })),
         matchConfidence: 'high',
         matchConfidenceScore: 0.85,
         aiEnhanceCandidate: true,
       };
     }
 
-    if (useCards) {
-      const tpl = prevTemplateId === 4 ? 2 : 4;
-      prevTemplateId = tpl;
-      prevTransition = trans;
-      const pts =
-        copyInsights.actionPoints.length >= 2
-          ? copyInsights.actionPoints.slice(0, 3)
-          : ['Ana Fikir', 'Kritik Detay', 'Uygulama Adımı'];
-      return {
-        type: 'cards',
-        templateId: tpl,
-        kicker: 'KONU ÖZETİ',
-        title: summaryCap || copyInsights.shortHeadline,
-        subtitle: copyInsights.subHeadline,
-        duration: round3(paramsTopic.dur),
-        transition: trans,
-        transitionDuration: 0.45,
-        speechClipIds: paramsTopic.speechClip ? [paramsTopic.speechClip.id] : undefined,
-        speechMatch: summaryCap,
-        visualSelectionReason: paramsTopic.reason,
-        cards: pts.map((pt, ci) => ({
-          label: `0${ci + 1}`,
-          title: pt,
-          description: copyInsights.keywords[ci] ? `${copyInsights.keywords[ci]} odaklı bölüm` : 'Temel vurgu',
-        })),
-        matchConfidence: 'high',
-        matchConfidenceScore: 0.84,
-        aiEnhanceCandidate: true,
-      };
-    }
-
-    const listTpl = prevTemplateId === 1 ? 2 : 1;
+    const listTpl = pickRoleBasedTemplate({
+      role,
+      sceneType: 'list',
+      videoStyle: params.videoStyle,
+      isShort,
+      prevTemplateId,
+      prevSceneType: prevSceneType as any,
+      cursor: paramsTopic.idx,
+    });
     prevTemplateId = listTpl;
+    prevSceneType = 'list';
     prevTransition = trans;
     const items = (
       copyInsights.actionPoints.length >= 2
         ? copyInsights.actionPoints.slice(0, 4)
-        : ['Giriş ve Bağlam', 'Öne Çıkan Detaylar', 'Kısa Değerlendirme']
+        : ['Giriş ve Bağlam', 'Temel Ayrıntı', 'Uygulama ve Sonuç']
     ).map((pt, li) => ({
       title: pt,
-      value: `#${li + 1}`,
+      value: listStyleHint === 'comparison' ? (li % 2 === 0 ? 'Artı' : 'Öneri') : `${li + 1}. Adım`,
     }));
     return {
       type: 'list',
       templateId: listTpl,
-      style: 'numbered',
-      kicker: 'ADIM ADIM',
+      style: listStyleHint ?? 'numbered',
+      kicker: role === 'comparison' ? 'KIYASLAMA' : 'ADIM ADIM',
       title: summaryCap || copyInsights.shortHeadline,
       subtitle: copyInsights.subHeadline,
       duration: round3(paramsTopic.dur),
       transition: trans,
-      transitionDuration: 0.45,
+      transitionDuration: transChoice.durationSec,
       speechClipIds: paramsTopic.speechClip ? [paramsTopic.speechClip.id] : undefined,
       speechMatch: summaryCap,
       visualSelectionReason: paramsTopic.reason,
       items,
       matchConfidence: 'high',
-      matchConfidenceScore: 0.83,
+      matchConfidenceScore: 0.84,
       aiEnhanceCandidate: true,
     };
   };
 
-  // --- ACT 1: SCENE-FIRST OPENING HOOK ---
-  const openerTpl = TITLE_OPENING_TEMPLATES[params.videoStyle][0] ?? 1;
-  const openerDur = isShort ? 2.4 : 2.9;
-  const openerTrans = pickUniqueTransition(transitions, prevTransition, 0);
+  // --- ACT 1: ATTENTION HOOK (First 3–8 seconds must grab immediately!) ---
+  const openerTpl = pickRoleBasedTemplate({
+    role: 'hook',
+    sceneType: 'title',
+    videoStyle: params.videoStyle,
+    isShort,
+    prevTemplateId,
+    prevSceneType: prevSceneType as any,
+    cursor: 0,
+  });
+  const openerDur = isShort ? 2.1 : params.videoStyle === 'documentary' ? 2.9 : 2.5;
+  const openerTransChoice = pickEnergyAlignedTransition({
+    energy: 'high',
+    isShort,
+    videoStyle: params.videoStyle,
+    prevTransition,
+    cursor: 0,
+  });
   scenes.push({
     type: 'title',
     templateId: openerTpl,
@@ -966,175 +980,301 @@ export function buildLocalDirectorPlan(params: {
         : params.videoStyle === 'documentary'
           ? 'DOSYA'
           : isShort
-            ? 'ŞOK AN'
+            ? 'KAÇIRMA'
             : 'BAŞLIYORUZ',
     title: copyInsights.shortHeadline,
     subtitle: copyInsights.subHeadline,
     duration: openerDur,
-    transition: openerTrans,
-    transitionDuration: isShort ? 0.35 : 0.5,
+    transition: openerTransChoice.transition,
+    transitionDuration: openerTransChoice.durationSec,
     textAnimation: isShort ? 'wordBounce' : 'maskSlide',
     motionStyle: isShort ? 'sharp' : 'smooth',
-    visualSelectionReason: 'İzleyiciyi ilk saniyelerde yakalayan açılış kancası.',
+    visualSelectionReason: 'İlk saniyelerde izleyici dikkatini yakalayan yüksek etkili açılış kancası.',
     matchConfidence: 'high',
-    matchConfidenceScore: 0.88,
+    matchConfidenceScore: 0.9,
     aiEnhanceCandidate: true,
   });
   prevTemplateId = openerTpl;
-  prevTransition = openerTrans;
+  prevSceneType = 'title';
+  prevTransition = openerTransChoice.transition;
   tCursor = round3(tCursor + openerDur);
 
-  // Optional silent high-energy cold-open gameplay teaser ONLY if we have high-energy action video & NOT fast-continuous
-  const highEnergyClips = [...params.virtualClips]
-    .filter((vc) => !vc.hasSpeech && ((vc.energyScore ?? 0) >= 0.68 || vc.energyLevel === 'high'))
+  // Rank high-energy clips (excluding prompt-banned tags) & reserve #1 or #2 for pre-finale climax!
+  const excludeTagsLower = (params.rulebook.excludeVisualTags ?? []).map((t) =>
+    t.toLocaleLowerCase('tr-TR')
+  );
+  const eligibleEnergyClips = [...params.virtualClips]
+    .filter((vc) => {
+      if (vc.hasSpeech) return false;
+      const tagL = (vc.contentTag ?? '').toLocaleLowerCase('tr-TR');
+      if (excludeTagsLower.some((ex) => tagL.includes(ex))) return false;
+      return (vc.energyScore ?? 0) >= 0.62 || vc.energyLevel === 'high';
+    })
     .sort((a, b) => (b.energyScore ?? 0.5) - (a.energyScore ?? 0.5));
 
-  if (!params.rulebook.skipAllVisuals && !isFast && highEnergyClips.length > 0 && params.speechClips.length > 0) {
-    const teaser = highEnergyClips[0];
-    usedClipIds.add(teaser.id);
-    const teaserDur = round3(Math.max(2.4, Math.min(isShort ? 3.0 : 3.8, teaser.durationSec)));
-    const teaserTrans = pickUniqueTransition(transitions, prevTransition, scenes.length);
-    const teaserTpl = isShort ? 12 : 11;
+  // Reserve one top climax clip for pre-finale if >= 2 exist (or single clip if > 1 speech clip)
+  let reservedClimaxClip: VirtualVideoClip | undefined;
+  let openingTeaserClip: VirtualVideoClip | undefined;
+  if (eligibleEnergyClips.length >= 2) {
+    openingTeaserClip = eligibleEnergyClips[0];
+    reservedClimaxClip = eligibleEnergyClips[1];
+  } else if (eligibleEnergyClips.length === 1) {
+    if (params.speechClips.length >= 2) {
+      reservedClimaxClip = eligibleEnergyClips[0];
+    } else {
+      openingTeaserClip = eligibleEnergyClips[0];
+    }
+  }
+
+  // Place short cold-open high-energy teaser inside the opening 3–6s when appropriate
+  if (
+    openingTeaserClip &&
+    !params.rulebook.skipAllVisuals &&
+    allowSilentBreaks &&
+    !isFast &&
+    params.speechClips.length > 0
+  ) {
+    usedClipIds.add(openingTeaserClip.id);
+    const teaserDur = round3(Math.max(2.1, Math.min(isShort ? 2.6 : 3.4, openingTeaserClip.durationSec)));
+    const teaserTrans = pickEnergyAlignedTransition({
+      energy: 'high',
+      isShort,
+      videoStyle: params.videoStyle,
+      prevTransition,
+      cursor: scenes.length,
+    });
+    const teaserTpl = pickRoleBasedTemplate({
+      role: 'hook',
+      sceneType: 'media',
+      videoStyle: params.videoStyle,
+      isShort,
+      visualKindHint: openingTeaserClip.visualKindHint,
+      prevTemplateId,
+      prevSceneType: prevSceneType as any,
+      cursor: scenes.length,
+    });
     scenes.push({
       type: 'media',
       templateId: teaserTpl,
-      title: cleanDisplayTitle(teaser.displayName, params.mediaNotes[teaser.mediaId]?.note, teaser.contentTag || 'Öne Çıkan An'),
-      subtitle: teaser.description,
+      title: cleanDisplayTitle(
+        openingTeaserClip.displayName,
+        params.mediaNotes[openingTeaserClip.mediaId]?.note,
+        openingTeaserClip.contentTag || 'Öne Çıkan An'
+      ),
+      subtitle: openingTeaserClip.description,
       duration: teaserDur,
-      transition: teaserTrans,
-      transitionDuration: isShort ? 0.32 : 0.45,
-      topicTag: teaser.contentTag || 'oynanış',
+      transition: teaserTrans.transition,
+      transitionDuration: teaserTrans.durationSec,
+      topicTag: openingTeaserClip.contentTag || 'oynanış',
       isSilentGameplay: true,
-      speechMatch: 'Konuşmasız yüksek enerjili açılış kesiti',
-      visualSelectionReason: 'Konuşma başlamadan önce yüksek enerjili oynanış kancası ile dikkat çekildi.',
+      speechMatch: 'Konuşma öncesi yüksek enerjili kanca kesiti',
+      visualSelectionReason:
+        'İlk 3–6 saniyede dikkati kilitlemek için en yüksek enerjili kesitlerden biri açılış kancasına yerleştirildi.',
       fit: 'contain',
       layout: 'framed',
       showCaption: false,
-      matchConfidence: teaser.confidenceLevel ?? 'high',
-      matchConfidenceScore: teaser.confidenceScore ?? 0.82,
+      matchConfidence: openingTeaserClip.confidenceLevel ?? 'high',
+      matchConfidenceScore: openingTeaserClip.confidenceScore ?? 0.86,
       mediaSlots: [
         {
-          mediaId: teaser.mediaId,
-          fileName: teaser.fileName,
-          startOffset: teaser.startSec,
+          mediaId: openingTeaserClip.mediaId,
+          fileName: openingTeaserClip.fileName,
+          startOffset: openingTeaserClip.startSec,
           muteVideo: false,
-          contentTag: teaser.contentTag,
+          contentTag: openingTeaserClip.contentTag,
         },
       ],
     });
     prevTemplateId = teaserTpl;
-    prevTransition = teaserTrans;
+    prevSceneType = 'media';
+    prevTransition = teaserTrans.transition;
     tCursor = round3(tCursor + teaserDur);
   }
 
-  // Track where each SpeechClip lands directly from its owning scene start time!
+  // Track where each SpeechClip lands directly from its owning scene start time
   const clipStartBySceneMap = new Map<string, number>();
-  const MIN_STRICT_MATCH_SCORE = 0.28;
+  const MIN_STRICT_MATCH_SCORE = 0.25;
 
-  // --- ACT 2: SPEECH-BOUND TOPIC SCENES + SILENT HIGH-ENERGY INTERLUDES ---
+  // --- ACT 2: LIVELY SPEECH-BOUND DEVELOPMENT + CHRONOLOGICAL 4-SIGNAL VISUALS ---
   if (params.speechClips.length > 0) {
     for (let si = 0; si < params.speechClips.length; si++) {
       const clip = params.speechClips[si];
-      const topicText = getClipSpeechText(clip) || clip.name || params.userPrompt;
+      const clipNarrativeProgress =
+        params.speechClips.length > 1 ? (si + 0.5) / params.speechClips.length : 0.45;
       const clipPlayStartSec = round3(tCursor + (si === 0 ? 0.12 : 0.2));
       clipStartBySceneMap.set(clip.id, clipPlayStartSec);
 
       // Required scene span to hold this unbroken speech segment comfortably
-      const requiredSceneSpan = round3(Math.max(2.6, clip.durationSec + 0.45));
+      const requiredSceneSpan = round3(Math.max(2.4, clip.durationSec + 0.42));
 
-      type VisualCandidate =
-        | { kind: 'video'; clip: VirtualVideoClip; score: number }
-        | { kind: 'image'; item: MediaItem; card?: MediaContentCard; score: number };
+      // Enforce Visual Liveness Rule WITHOUT cutting continuous SpeechClip audio!
+      // 16:9 changes visuals every ~3.2-6.5s; 9:16 Shorts changes every ~1.8-3.4s.
+      const maxBeatLen = isShort ? 3.4 : 6.6;
+      const idealSubCount =
+        requiredSceneSpan > maxBeatLen
+          ? Math.min(8, Math.max(2, Math.ceil(requiredSceneSpan / targetBeatSec)))
+          : 1;
+      const perSubDur = round3(Math.max(isShort ? 1.8 : 2.5, requiredSceneSpan / idealSubCount));
 
-      const candidates: VisualCandidate[] = [];
-      if (!params.rulebook.skipAllVisuals && params.visualItems.length > 0) {
-        for (const vc of params.virtualClips) {
-          if (usedClipIds.has(vc.id)) continue;
-          const sc = scoreVisualAgainstTopic(topicText, {
-            kind: 'video',
-            contentTag: vc.contentTag,
-            keywords: vc.keywords,
-            summary: vc.description,
-            visualKindHint: vc.visualKindHint,
-            energyLevel: vc.energyLevel,
-          });
-          if (sc >= MIN_STRICT_MATCH_SCORE) {
-            candidates.push({ kind: 'video', clip: vc, score: sc });
+      const usedPickSignaturesThisClip = new Set<string>();
+
+      for (let sub = 0; sub < idealSubCount; sub++) {
+        const subOffsetStart = sub * perSubDur;
+        const subOffsetEnd = Math.min(clip.durationSec, (sub + 1) * perSubDur);
+        const subTopicText =
+          getClipSpeechText(clip, subOffsetStart, subOffsetEnd) ||
+          getClipSpeechText(clip) ||
+          clip.name ||
+          params.userPrompt;
+        const subNarrativeProgress = Math.min(
+          0.95,
+          clipNarrativeProgress + (sub / Math.max(1, idealSubCount)) * 0.14
+        );
+
+        type VisualCandidate =
+          | { kind: 'video'; clip: VirtualVideoClip; score: number; reason: string }
+          | { kind: 'image'; item: MediaItem; card?: MediaContentCard; score: number; reason: string };
+
+        const candidates: VisualCandidate[] = [];
+        if (!params.rulebook.skipAllVisuals && params.visualItems.length > 0) {
+          for (const vc of params.virtualClips) {
+            if (usedClipIds.has(vc.id)) continue;
+            if (reservedClimaxClip && vc.id === reservedClimaxClip.id) continue;
+            if (usedPickSignaturesThisClip.has(`vc:${vc.id}`)) continue;
+            const res = scoreVisualFourSignals({
+              topicText: subTopicText,
+              subtopics: params.rulebook.subtopics,
+              format: params.format,
+              sceneNarrativeProgress: subNarrativeProgress,
+              rulebook: params.rulebook,
+              candidate: {
+                kind: 'video',
+                displayName: vc.displayName,
+                contentTag: vc.contentTag,
+                keywords: vc.keywords,
+                summary: vc.description,
+                visualKindHint: vc.visualKindHint,
+                energyLevel: vc.energyLevel,
+                confidenceLevel: vc.confidenceLevel,
+                confidenceScore: vc.confidenceScore,
+                startSec: vc.startSec,
+                sourceDurationSec: videoDurationById.get(vc.mediaId),
+              },
+              lastUsedSourceTimeRatio: lastUsedSourceRatioByMedia.get(vc.mediaId),
+            });
+            if (res.totalScore >= MIN_STRICT_MATCH_SCORE) {
+              candidates.push({ kind: 'video', clip: vc, score: res.totalScore, reason: res.reasonText });
+            }
           }
-        }
-        for (const img of remainingImages) {
-          if (usedImageIds.has(img.id)) continue;
-          const card = params.contentCards.find((c) => c.mediaId === img.id);
-          const sc = scoreVisualAgainstTopic(topicText, {
-            kind: 'image',
-            contentTag: card?.contentTag,
-            keywords: card?.keywords,
-            summary: card?.summary ?? params.mediaNotes[img.id]?.note,
-            visualKindHint: card?.visualKindHint,
-            energyLevel: card?.energyLevel,
-          });
-          if (sc >= MIN_STRICT_MATCH_SCORE) {
-            candidates.push({ kind: 'image', item: img, card, score: sc });
+          for (const img of remainingImages) {
+            if (usedImageIds.has(img.id)) continue;
+            if (usedPickSignaturesThisClip.has(`img:${img.id}`)) continue;
+            const card = params.contentCards.find((c) => c.mediaId === img.id);
+            const res = scoreVisualFourSignals({
+              topicText: subTopicText,
+              subtopics: params.rulebook.subtopics,
+              format: params.format,
+              sceneNarrativeProgress: subNarrativeProgress,
+              rulebook: params.rulebook,
+              candidate: {
+                kind: 'image',
+                displayName: card?.displayName ?? img.name,
+                contentTag: card?.contentTag,
+                keywords: card?.keywords,
+                summary: card?.summary ?? params.mediaNotes[img.id]?.note,
+                visualKindHint: card?.visualKindHint,
+                energyLevel: card?.energyLevel,
+                confidenceLevel: card?.confidenceLevel,
+                confidenceScore: card?.confidenceScore,
+                width: img.width,
+                height: img.height,
+              },
+            });
+            if (res.totalScore >= MIN_STRICT_MATCH_SCORE) {
+              candidates.push({ kind: 'image', item: img, card, score: res.totalScore, reason: res.reasonText });
+            }
           }
+          candidates.sort((a, b) => b.score - a.score);
         }
-        candidates.sort((a, b) => b.score - a.score);
-      }
 
-      // Distribute long unbroken speech segment across 1–2 matched scenes (or clean typography fallback)
-      const subSceneCount =
-        requiredSceneSpan >= 11 && candidates.length >= 2
-          ? Math.min(3, candidates.length)
-          : requiredSceneSpan >= 14
-            ? 2
-            : 1;
-
-      const perSubDur = round3(Math.max(2.5, requiredSceneSpan / subSceneCount));
-      for (let sub = 0; sub < subSceneCount; sub++) {
-        const pick = candidates[sub];
         const attachedIds = sub === 0 ? [clip.id] : undefined;
+        const pick = candidates[0];
 
         if (!pick) {
           scenes.push(
             buildCleanTopicTypographyScene({
               speechClip: sub === 0 ? clip : undefined,
-              topicText,
+              topicText: subTopicText,
               dur: perSubDur,
               idx: scenes.length,
+              subWinStartSec: clip.timelineStartSec + subOffsetStart,
+              subWinEndSec: clip.timelineStartSec + subOffsetEnd,
+              isChapterShift: sub === 0 && si > 0,
               reason:
                 params.visualItems.length === 0
-                  ? 'Görsel eklenmediği için konuşma konusuna uygun temiz şablon seçildi.'
-                  : 'Bu bölümdeki konuşma konusuyla eşleşen yüklenen medya bulunmadığından alakasız oynanış yerine temiz tipografi şablonu kullanıldı.',
+                  ? 'Görsel yüklenmediği için konuşma konusuna uygun rol tabanlı tipografi seçildi.'
+                  : 'Bu bölümdeki konuşmayla yüksek güvenli görsel eşleşmediğinden alakasız medya yerine rol tabanlı net tipografi/kart sahnesi üretildi.',
             })
           );
           tCursor = round3(tCursor + perSubDur);
           continue;
         }
 
-        const trans = pickUniqueTransition(transitions, prevTransition, scenes.length);
         if (pick.kind === 'video') {
           const vc = pick.clip;
           usedClipIds.add(vc.id);
-          const tpl = pickUniqueTemplate(SINGLE_MEDIA_TEMPLATE_POOL, prevTemplateId, scenes.length);
-          const dur = round3(Math.max(perSubDur, Math.min(30, vc.durationSec)));
+          usedPickSignaturesThisClip.add(`vc:${vc.id}`);
+          const srcDur = videoDurationById.get(vc.mediaId);
+          if (srcDur && srcDur > 1) {
+            lastUsedSourceRatioByMedia.set(vc.mediaId, Math.max(0, Math.min(1, vc.startSec / srcDur)));
+          }
+
+          const transChoice = pickEnergyAlignedTransition({
+            energy: vc.energyLevel ?? 'medium',
+            isChapterShift: sub === 0 && si > 0,
+            isShort,
+            videoStyle: params.videoStyle,
+            prevTransition,
+            cursor: scenes.length,
+          });
+          const tpl = pickRoleBasedTemplate({
+            role: 'media_showcase',
+            sceneType: 'media',
+            videoStyle: params.videoStyle,
+            isShort,
+            visualKindHint: vc.visualKindHint,
+            prevTemplateId,
+            prevSceneType: prevSceneType as any,
+            cursor: scenes.length,
+          });
+          const dur =
+            idealSubCount === 1
+              ? round3(Math.max(perSubDur, Math.min(isShort ? 4.2 : 7.5, vc.durationSec)))
+              : perSubDur;
+
           scenes.push({
             type: 'media',
             templateId: tpl,
-            title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || 'Anlatım Kesiti'),
+            title: cleanDisplayTitle(
+              vc.displayName,
+              params.mediaNotes[vc.mediaId]?.note,
+              vc.contentTag || 'Anlatım Kesiti'
+            ),
             subtitle: vc.description,
             duration: dur,
-            transition: trans,
-            transitionDuration: isShort ? 0.34 : 0.48,
+            transition: transChoice.transition,
+            transitionDuration: transChoice.durationSec,
             topicTag: vc.contentTag,
             speechClipIds: attachedIds,
-            speechMatch: compactDisplayText(topicText, 76),
-            visualSelectionReason: `Konuşma konusu ile "${vc.contentTag || 'video'}" görsel etiketi %${Math.round(Math.min(99, pick.score * 100))} eşleştiği için seçildi.`,
+            speechMatch: compactDisplayText(subTopicText, 76),
+            visualSelectionReason: `4-sinyal eşleşme (%${Math.round(Math.min(99, pick.score * 100))}): ${pick.reason}.`,
             isSilentGameplay: false,
-            fit: vc.visualKindHint === 'static_screen' ? 'contain' : 'contain',
+            fit: 'contain',
             layout: 'framed',
             showCaption: true,
-            matchConfidence: pick.score >= 0.5 ? 'high' : 'uncertain',
-            matchConfidenceScore: Math.min(0.95, round3(0.45 + pick.score * 0.5)),
-            aiEnhanceCandidate: pick.score < 0.55,
+            matchConfidence: pick.score >= 0.48 ? 'high' : 'uncertain',
+            matchConfidenceScore: Math.min(0.96, round3(0.42 + pick.score * 0.52)),
+            aiEnhanceCandidate: pick.score < 0.54,
             mediaSlots: [
               {
                 mediaId: vc.mediaId,
@@ -1146,14 +1286,33 @@ export function buildLocalDirectorPlan(params: {
             ],
           });
           prevTemplateId = tpl;
-          prevTransition = trans;
+          prevSceneType = 'media';
+          prevTransition = transChoice.transition;
           tCursor = round3(tCursor + dur);
         } else {
           const { item: img, card } = pick;
           usedImageIds.add(img.id);
+          usedPickSignaturesThisClip.add(`img:${img.id}`);
           const isPortrait = Boolean(img.height && img.width && img.height > img.width);
-          const tplPool = isPortrait ? [4, 6, 2, 3, 12] : SINGLE_MEDIA_TEMPLATE_POOL;
-          const tpl = pickUniqueTemplate(tplPool, prevTemplateId, scenes.length);
+          const transChoice = pickEnergyAlignedTransition({
+            energy: card?.energyLevel ?? 'medium',
+            isChapterShift: sub === 0 && si > 0,
+            isShort,
+            videoStyle: params.videoStyle,
+            prevTransition,
+            cursor: scenes.length,
+          });
+          const tpl = pickRoleBasedTemplate({
+            role: 'media_showcase',
+            sceneType: 'media',
+            videoStyle: params.videoStyle,
+            isShort,
+            isPortraitMedia: isPortrait,
+            visualKindHint: card?.visualKindHint ?? 'static_screen',
+            prevTemplateId,
+            prevSceneType: prevSceneType as any,
+            cursor: scenes.length,
+          });
           const meta = params.mediaNotes[img.id];
           scenes.push({
             type: 'media',
@@ -1161,18 +1320,18 @@ export function buildLocalDirectorPlan(params: {
             title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || 'Görsel'),
             subtitle: card?.summary || meta?.note || 'Görsel detay',
             duration: perSubDur,
-            transition: trans,
-            transitionDuration: isShort ? 0.35 : 0.48,
+            transition: transChoice.transition,
+            transitionDuration: transChoice.durationSec,
             topicTag: card?.contentTag,
             speechClipIds: attachedIds,
-            speechMatch: compactDisplayText(topicText, 76),
-            visualSelectionReason: `Konuşmadaki anlatımla "${card?.contentTag || 'görsel'}" içeriği doğrudan eşleştiği için yerleştirildi.`,
+            speechMatch: compactDisplayText(subTopicText, 76),
+            visualSelectionReason: `4-sinyal eşleşme (%${Math.round(Math.min(99, pick.score * 100))}): ${pick.reason}.`,
             fit: 'contain',
             layout: 'framed',
             showCaption: true,
-            matchConfidence: pick.score >= 0.48 ? 'high' : 'uncertain',
-            matchConfidenceScore: Math.min(0.95, round3(0.45 + pick.score * 0.5)),
-            aiEnhanceCandidate: pick.score < 0.55,
+            matchConfidence: pick.score >= 0.45 ? 'high' : 'uncertain',
+            matchConfidenceScore: Math.min(0.96, round3(0.42 + pick.score * 0.52)),
+            aiEnhanceCandidate: pick.score < 0.54,
             mediaSlots: [
               {
                 mediaId: img.id,
@@ -1183,40 +1342,69 @@ export function buildLocalDirectorPlan(params: {
             ],
           });
           prevTemplateId = tpl;
-          prevTransition = trans;
+          prevSceneType = 'media';
+          prevTransition = transChoice.transition;
           tCursor = round3(tCursor + perSubDur);
         }
       }
 
-      // Insert ONE crisp silent high-energy gameplay interlude AFTER this speech topic when available & not fast-continuous
+      // Insert crisp silent high-energy gameplay/reaction interlude between speech blocks
       const nextUnusedHigh = params.virtualClips.find(
         (vc) =>
           !usedClipIds.has(vc.id) &&
+          (!reservedClimaxClip || vc.id !== reservedClimaxClip.id) &&
           vc.keepOriginalAudio !== false &&
-          ((vc.energyScore ?? 0) >= 0.58 || vc.energyLevel === 'high' || vc.visualKindHint === 'action')
+          !excludeTagsLower.some((ex) => (vc.contentTag ?? '').toLocaleLowerCase('tr-TR').includes(ex)) &&
+          ((vc.energyScore ?? 0) >= 0.56 || vc.energyLevel === 'high' || vc.visualKindHint === 'action')
       );
-      if (nextUnusedHigh && !isFast && !params.rulebook.skipAllVisuals && si < params.speechClips.length - 1) {
+      if (
+        nextUnusedHigh &&
+        allowSilentBreaks &&
+        !isFast &&
+        !params.rulebook.skipAllVisuals &&
+        si < params.speechClips.length - 1
+      ) {
         usedClipIds.add(nextUnusedHigh.id);
-        const breakDur = round3(Math.max(2.8, Math.min(isShort ? 4.0 : 5.2, nextUnusedHigh.durationSec)));
-        const breakTrans = pickUniqueTransition(transitions, prevTransition, scenes.length);
-        const breakTpl = pickUniqueTemplate(SINGLE_MEDIA_TEMPLATE_POOL, prevTemplateId, scenes.length);
+        const breakDur = round3(Math.max(2.2, Math.min(isShort ? 3.2 : 4.8, nextUnusedHigh.durationSec)));
+        const breakTrans = pickEnergyAlignedTransition({
+          energy: 'high',
+          isShort,
+          videoStyle: params.videoStyle,
+          prevTransition,
+          cursor: scenes.length,
+        });
+        const breakTpl = pickRoleBasedTemplate({
+          role: 'media_showcase',
+          sceneType: 'media',
+          videoStyle: params.videoStyle,
+          isShort,
+          visualKindHint: 'action',
+          prevTemplateId,
+          prevSceneType: prevSceneType as any,
+          cursor: scenes.length,
+        });
         scenes.push({
           type: 'media',
           templateId: breakTpl,
-          title: cleanDisplayTitle(nextUnusedHigh.displayName, params.mediaNotes[nextUnusedHigh.mediaId]?.note, nextUnusedHigh.contentTag || 'Oynanış Anı'),
+          title: cleanDisplayTitle(
+            nextUnusedHigh.displayName,
+            params.mediaNotes[nextUnusedHigh.mediaId]?.note,
+            nextUnusedHigh.contentTag || 'Oynanış Anı'
+          ),
           subtitle: nextUnusedHigh.description,
           duration: breakDur,
-          transition: breakTrans,
-          transitionDuration: isShort ? 0.32 : 0.45,
+          transition: breakTrans.transition,
+          transitionDuration: breakTrans.durationSec,
           topicTag: nextUnusedHigh.contentTag || 'oynanış',
           isSilentGameplay: true,
-          speechMatch: 'Konuşmasız oynanış / tepki molası (orijinal ses + müzik)',
-          visualSelectionReason: 'Konu geçişinde yüksek enerjili oynanış anı kendi orijinal sesiyle izleyiciye nefes alanı açması için eklendi.',
+          speechMatch: 'Konuşmasız yüksek enerjili oynanış / tepki molası (orijinal ses + müzik)',
+          visualSelectionReason:
+            'Anlatım blokları arasında izleyiciye nefes alanı açan tempolu oynanış/tepki molası olarak yerleştirildi.',
           fit: 'contain',
           layout: 'framed',
           showCaption: false,
           matchConfidence: nextUnusedHigh.confidenceLevel ?? 'high',
-          matchConfidenceScore: nextUnusedHigh.confidenceScore ?? 0.85,
+          matchConfidenceScore: nextUnusedHigh.confidenceScore ?? 0.86,
           mediaSlots: [
             {
               mediaId: nextUnusedHigh.mediaId,
@@ -1228,77 +1416,119 @@ export function buildLocalDirectorPlan(params: {
           ],
         });
         prevTemplateId = breakTpl;
-        prevTransition = breakTrans;
+        prevSceneType = 'media';
+        prevTransition = breakTrans.transition;
         tCursor = round3(tCursor + breakDur);
       }
     }
 
-    // Add up to 1 closing silent high-energy highlight before CTA if unused video highlight remains
-    const closingHighlight = params.virtualClips.find(
-      (vc) =>
-        !usedClipIds.has(vc.id) &&
-        vc.keepOriginalAudio !== false &&
-        ((vc.energyScore ?? 0) >= 0.6 || vc.energyLevel === 'high')
-    );
-    if (closingHighlight && !isFast && !params.rulebook.skipAllVisuals) {
-      usedClipIds.add(closingHighlight.id);
-      const hlDur = round3(Math.max(2.8, Math.min(isShort ? 3.8 : 5.0, closingHighlight.durationSec)));
-      const hlTrans = pickUniqueTransition(transitions, prevTransition, scenes.length);
-      const hlTpl = pickUniqueTemplate(SINGLE_MEDIA_TEMPLATE_POOL, prevTemplateId, scenes.length);
+    // --- PRE-FINALE CLIMAX: Place our reserved highest-energy funny/exciting highlight shortly before CTA ---
+    const preFinaleClip =
+      (reservedClimaxClip && !usedClipIds.has(reservedClimaxClip.id) ? reservedClimaxClip : undefined) ??
+      params.virtualClips.find(
+        (vc) =>
+          !usedClipIds.has(vc.id) &&
+          vc.keepOriginalAudio !== false &&
+          !excludeTagsLower.some((ex) => (vc.contentTag ?? '').toLocaleLowerCase('tr-TR').includes(ex)) &&
+          ((vc.energyScore ?? 0) >= 0.56 || vc.energyLevel === 'high')
+      );
+
+    if (preFinaleClip && allowSilentBreaks && !isFast && !params.rulebook.skipAllVisuals) {
+      usedClipIds.add(preFinaleClip.id);
+      const hlDur = round3(Math.max(2.4, Math.min(isShort ? 3.4 : 4.8, preFinaleClip.durationSec)));
+      const hlTrans = pickEnergyAlignedTransition({
+        energy: 'high',
+        isShort,
+        videoStyle: params.videoStyle,
+        prevTransition,
+        cursor: scenes.length,
+      });
+      const hlTpl = pickRoleBasedTemplate({
+        role: 'media_showcase',
+        sceneType: 'media',
+        videoStyle: params.videoStyle,
+        isShort,
+        visualKindHint: 'action',
+        prevTemplateId,
+        prevSceneType: prevSceneType as any,
+        cursor: scenes.length,
+      });
       scenes.push({
         type: 'media',
         templateId: hlTpl,
-        title: cleanDisplayTitle(closingHighlight.displayName, params.mediaNotes[closingHighlight.mediaId]?.note, closingHighlight.contentTag || 'Öne Çıkan An'),
-        subtitle: closingHighlight.description,
+        title: cleanDisplayTitle(
+          preFinaleClip.displayName,
+          params.mediaNotes[preFinaleClip.mediaId]?.note,
+          preFinaleClip.contentTag || 'Doruk Anı'
+        ),
+        subtitle: preFinaleClip.description,
         duration: hlDur,
-        transition: hlTrans,
-        transitionDuration: 0.42,
-        topicTag: closingHighlight.contentTag || 'oynanış',
+        transition: hlTrans.transition,
+        transitionDuration: hlTrans.durationSec,
+        topicTag: preFinaleClip.contentTag || 'oynanış',
         isSilentGameplay: true,
-        speechMatch: 'Kapanış öncesi konuşmasız yüksek enerjili kesit',
-        visualSelectionReason: 'Kapanış çağrısından önce tempoyu zirveye taşıyan konuşmasız kesit olarak yerleştirildi.',
+        speechMatch: 'Final öncesi doruk / eğlenceli yüksek enerjili kesit',
+        visualSelectionReason:
+          'İzleyiciyi finale yüksek enerjiyle taşımak için en güçlü/eğlenceli kesit kapanış öncesine yerleştirildi.',
         fit: 'contain',
         layout: 'framed',
         showCaption: false,
         matchConfidence: 'high',
-        matchConfidenceScore: 0.85,
+        matchConfidenceScore: 0.9,
         mediaSlots: [
           {
-            mediaId: closingHighlight.mediaId,
-            fileName: closingHighlight.fileName,
-            startOffset: closingHighlight.startSec,
+            mediaId: preFinaleClip.mediaId,
+            fileName: preFinaleClip.fileName,
+            startOffset: preFinaleClip.startSec,
             muteVideo: false,
-            contentTag: closingHighlight.contentTag,
+            contentTag: preFinaleClip.contentTag,
           },
         ],
       });
       prevTemplateId = hlTpl;
-      prevTransition = hlTrans;
+      prevSceneType = 'media';
+      prevTransition = hlTrans.transition;
       tCursor = round3(tCursor + hlDur);
     }
   } else if (params.visualItems.length > 0 && !params.rulebook.skipAllVisuals) {
-    // Pure visual montage (NO speech files): showcase top extracted video clips & images cleanly
+    // Pure visual montage (NO speech files): showcase top extracted clips chronologically & lively paced
     const clipsSorted = [...params.virtualClips].sort((a, b) => a.startSec - b.startSec);
-    for (const vc of clipsSorted.slice(0, 6)) {
-      const dur = round3(Math.max(2.5, Math.min(isShort ? 4.5 : 8.5, vc.durationSec)));
-      const trans = pickUniqueTransition(transitions, prevTransition, scenes.length);
-      const tpl = pickUniqueTemplate(SINGLE_MEDIA_TEMPLATE_POOL, prevTemplateId, scenes.length);
+    for (const vc of clipsSorted.slice(0, 7)) {
+      const dur = round3(Math.max(isShort ? 2.0 : 2.8, Math.min(isShort ? 3.4 : 6.4, vc.durationSec)));
+      const transChoice = pickEnergyAlignedTransition({
+        energy: vc.energyLevel ?? 'medium',
+        isShort,
+        videoStyle: params.videoStyle,
+        prevTransition,
+        cursor: scenes.length,
+      });
+      const tpl = pickRoleBasedTemplate({
+        role: scenes.length === 1 ? 'hook' : 'media_showcase',
+        sceneType: 'media',
+        videoStyle: params.videoStyle,
+        isShort,
+        visualKindHint: vc.visualKindHint,
+        prevTemplateId,
+        prevSceneType: prevSceneType as any,
+        cursor: scenes.length,
+      });
       scenes.push({
         type: 'media',
         templateId: tpl,
         title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || 'Kesit'),
         subtitle: vc.description,
         duration: dur,
-        transition: trans,
-        transitionDuration: 0.45,
+        transition: transChoice.transition,
+        transitionDuration: transChoice.durationSec,
         topicTag: vc.contentTag,
         isSilentGameplay: true,
-        visualSelectionReason: 'Dış ses olmadığı için videonun öne çıkan yüksek enerjili bölümü orijinal sesiyle eklendi.',
+        visualSelectionReason:
+          'Dış ses olmadığı için videonun kronolojik ve enerjik kesitleri orijinal sesiyle eklendi.',
         fit: 'contain',
         layout: 'framed',
         showCaption: true,
         matchConfidence: vc.confidenceLevel ?? 'high',
-        matchConfidenceScore: vc.confidenceScore ?? 0.8,
+        matchConfidenceScore: vc.confidenceScore ?? 0.82,
         mediaSlots: [
           {
             mediaId: vc.mediaId,
@@ -1310,22 +1540,40 @@ export function buildLocalDirectorPlan(params: {
         ],
       });
       prevTemplateId = tpl;
-      prevTransition = trans;
+      prevSceneType = 'media';
+      prevTransition = transChoice.transition;
       tCursor = round3(tCursor + dur);
     }
     for (const img of remainingImages.slice(0, 4)) {
       const card = params.contentCards.find((c) => c.mediaId === img.id);
-      const trans = pickUniqueTransition(transitions, prevTransition, scenes.length);
-      const tpl = pickUniqueTemplate(SINGLE_MEDIA_TEMPLATE_POOL, prevTemplateId, scenes.length);
+      const transChoice = pickEnergyAlignedTransition({
+        energy: card?.energyLevel ?? 'medium',
+        isShort,
+        videoStyle: params.videoStyle,
+        prevTransition,
+        cursor: scenes.length,
+      });
+      const tpl = pickRoleBasedTemplate({
+        role: 'media_showcase',
+        sceneType: 'media',
+        videoStyle: params.videoStyle,
+        isShort,
+        isPortraitMedia: Boolean(img.height && img.width && img.height > img.width),
+        visualKindHint: card?.visualKindHint ?? 'static_screen',
+        prevTemplateId,
+        prevSceneType: prevSceneType as any,
+        cursor: scenes.length,
+      });
       const meta = params.mediaNotes[img.id];
+      const dur = round3(baseDur);
       scenes.push({
         type: 'media',
         templateId: tpl,
         title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || 'Görsel'),
         subtitle: card?.summary || meta?.note || 'Görsel sahne',
-        duration: round3(baseDur),
-        transition: trans,
-        transitionDuration: 0.45,
+        duration: dur,
+        transition: transChoice.transition,
+        transitionDuration: transChoice.durationSec,
         topicTag: card?.contentTag,
         visualSelectionReason: 'Görsel içerik akışa dengeli sırayla yerleştirildi.',
         fit: 'contain',
@@ -1343,24 +1591,50 @@ export function buildLocalDirectorPlan(params: {
         ],
       });
       prevTemplateId = tpl;
-      prevTransition = trans;
-      tCursor = round3(tCursor + baseDur);
+      prevSceneType = 'media';
+      prevTransition = transChoice.transition;
+      tCursor = round3(tCursor + dur);
     }
   } else {
-    // Text-only project (no speech & no visuals)
-    scenes.push(
-      buildCleanTopicTypographyScene({
-        topicText: params.userPrompt || 'Ana Konu',
-        dur: 4.4,
-        idx: scenes.length,
-        reason: 'Yüklenen medya/ses olmadığı için hikâye kartlarıyla özet oluşturuldu.',
-      })
-    );
-    tCursor = round3(tCursor + 4.4);
+    // Text-only project (no speech & no visuals): expand across mainTopic + subtopics into lively scenes
+    const topicSegments =
+      params.rulebook.subtopics && params.rulebook.subtopics.length >= 2
+        ? params.rulebook.subtopics.slice(0, 4)
+        : [params.rulebook.mainTopic || params.userPrompt || 'Ana Konu'];
+
+    for (let ti = 0; ti < topicSegments.length; ti++) {
+      const segDur = isShort ? 2.6 : 4.2;
+      scenes.push(
+        buildCleanTopicTypographyScene({
+          topicText: topicSegments[ti],
+          dur: segDur,
+          idx: scenes.length,
+          isChapterShift: ti > 0,
+          reason: 'Prompttaki alt başlık ve anlatım rolüne uygun tipografi/kart sahnesi üretildi.',
+        })
+      );
+      tCursor = round3(tCursor + segDur);
+    }
   }
 
-  // --- ACT 3: CLEAN CLOSING CTA ---
-  const ctaTpl = CTA_TEMPLATES[params.videoStyle] ?? 1;
+  // --- ACT 3: CLEAN, ROLE-MATCHED CLOSING CTA ---
+  const ctaTpl = pickRoleBasedTemplate({
+    role: 'closing_cta',
+    sceneType: 'cta',
+    videoStyle: params.videoStyle,
+    isShort,
+    prevTemplateId,
+    prevSceneType: prevSceneType as any,
+    cursor: scenes.length,
+  });
+  const ctaTransChoice = pickEnergyAlignedTransition({
+    energy: 'low',
+    isChapterShift: true,
+    isShort,
+    videoStyle: params.videoStyle,
+    prevTransition,
+    cursor: scenes.length,
+  });
   scenes.push({
     type: 'cta',
     templateId: ctaTpl,
@@ -1369,25 +1643,22 @@ export function buildLocalDirectorPlan(params: {
     channelName: params.rulebook.channelHandle || 'Wero Studio',
     handle: params.rulebook.channelHandle || '',
     buttonText: copyInsights.ctaButton,
-    duration: isShort ? 2.6 : 3.2,
-    transition: 'fade',
-    transitionDuration: 0.5,
-    visualSelectionReason: 'İzleyiciyi etkileşime davet eden kapanış sahnesi.',
+    duration: isShort ? 2.3 : 3.0,
+    transition: ctaTransChoice.transition,
+    transitionDuration: ctaTransChoice.durationSec,
+    visualSelectionReason: 'Net kapanış mesajı ve izleyici etkileşimi için rol uyumlu CTA sahnesi.',
     matchConfidence: 'high',
-    matchConfidenceScore: 0.9,
+    matchConfidenceScore: 0.92,
     aiEnhanceCandidate: true,
   });
 
-  // Derive audioPlacements strictly FROM scene start coordinates (Scene-First, zero 0:00 back-to-back forcing!)
+  // Derive audioPlacements strictly FROM owning scene start coordinates (Scene-First, zero 0:00 back-to-back forcing!)
   const audioPlacements: PlannedAudioPlacement[] = [];
   let fallbackAudioCursor = openerDur;
   for (const clip of params.speechClips) {
     const boundStart = clipStartBySceneMap.get(clip.id);
     const chosenStart = round3(
-      Math.max(
-        fallbackAudioCursor,
-        boundStart !== undefined ? boundStart : fallbackAudioCursor
-      )
+      Math.max(fallbackAudioCursor, boundStart !== undefined ? boundStart : fallbackAudioCursor)
     );
     audioPlacements.push({
       clipId: clip.id,
@@ -1396,11 +1667,12 @@ export function buildLocalDirectorPlan(params: {
       timelineStartSec: chosenStart,
       reason: 'Sahne akışındaki ilgili konunun başlangıcına yerleştirildi',
     });
-    fallbackAudioCursor = round3(chosenStart + clip.durationSec + 0.3);
+    fallbackAudioCursor = round3(chosenStart + clip.durationSec + 0.28);
   }
 
-  // Respect explicit target duration from rulebook only if user requested one
-  if (params.rulebook.targetDurationSec && params.rulebook.targetDurationSec >= 6 && scenes.length >= 2) {
+  // Respect explicit target duration / range from rulebook cleanly
+  const targetGoal = params.rulebook.targetDurationSec;
+  if (targetGoal && targetGoal >= 6 && scenes.length >= 2) {
     const curr = scenes.reduce((s, sc) => s + (sc.duration ?? baseDur), 0);
     const lastSpeechEnd =
       audioPlacements.length > 0 && params.speechClips.length > 0
@@ -1408,7 +1680,7 @@ export function buildLocalDirectorPlan(params: {
             ...audioPlacements.map((ap, i) => ap.timelineStartSec + (params.speechClips[i]?.durationSec ?? 0))
           )
         : 0;
-    const goal = Math.max(lastSpeechEnd + 0.5, params.rulebook.targetDurationSec);
+    const goal = Math.max(lastSpeechEnd + 0.5, targetGoal);
     if (curr > 0 && goal > curr + 2.0) {
       const ratio = Math.min(1.8, goal / curr);
       for (let i = 0; i < scenes.length; i++) {
@@ -1425,16 +1697,16 @@ export function buildLocalDirectorPlan(params: {
   });
 
   return {
-    summary: `Sahne öncelikli kurgu planı (${enrichedScenes.length} sahne, ${audioPlacements.length} konuşma bölümü).`,
+    summary: `Profesyonel kurgu planı (${enrichedScenes.length} sahne, ${audioPlacements.length} konuşma bölümü).`,
     recommendedPaletteId: pickLocalPaletteId(params.videoStyle, params.userPrompt),
     recommendedBgMotion: params.videoStyle === 'documentary' ? 'lightRings' : 'risingParticles',
     recommendedShowWaveform: params.speechClips.length > 0 && params.visualItems.length === 0,
     recommendedBgMusicVolume: params.speechClips.length > 0 ? 0.22 : 0.44,
     recommendedBgMusicAutoDuck: true,
     recommendedSubtitlePosition: 'bottom',
-    recommendedSubtitlePreset: params.format === '9:16' ? 'shorts_bold' : 'clean_bar',
-    recommendedSubtitleWordsPerLine: params.format === '9:16' ? 3 : 5,
-    recommendedSubtitleFontSize: params.format === '9:16' ? 54 : 44,
+    recommendedSubtitlePreset: isShort ? 'shorts_bold' : 'clean_bar',
+    recommendedSubtitleWordsPerLine: isShort ? 3 : 5,
+    recommendedSubtitleFontSize: isShort ? 54 : 44,
     audioPlacements,
     scenes: enrichedScenes,
   };
@@ -1572,8 +1844,7 @@ export function runLocalQAAuditAndRepair(params: {
   const fixesApplied = [...critFix.fixesApplied];
 
   // Step 3: De-duplicate back-to-back identical templates & transitions + enforce forbidden word strip
-  const transitions =
-    LOCAL_TRANSITIONS_BY_STYLE[params.videoStyle] || LOCAL_TRANSITIONS_BY_STYLE.energetic_youtube;
+  const isShort = params.format === '9:16' || params.videoStyle === 'shorts_fast';
   let varietyFixes = 0;
   for (let i = 0; i < nextDraft.scenes.length; i++) {
     const sc = nextDraft.scenes[i];
@@ -1582,14 +1853,28 @@ export function runLocalQAAuditAndRepair(params: {
     if (i > 0) {
       const prev = nextDraft.scenes[i - 1];
       if (sc.type === prev.type && sc.templateId === prev.templateId) {
-        sc.templateId =
-          sc.type === 'media'
-            ? pickUniqueTemplate(SINGLE_MEDIA_TEMPLATE_POOL, prev.templateId, i)
-            : ((sc.templateId ?? 1) % 8) + 1;
+        const sType = (sc.type || 'media') as 'title' | 'media' | 'cards' | 'list' | 'stat' | 'cta';
+        sc.templateId = pickRoleBasedTemplate({
+          role: sType === 'cta' ? 'closing_cta' : sType === 'title' ? 'hook' : 'emphasis_card',
+          sceneType: sType,
+          videoStyle: params.videoStyle,
+          isShort,
+          prevTemplateId: prev.templateId,
+          prevSceneType: prev.type as 'title' | 'media' | 'cards' | 'list' | 'stat' | 'cta',
+          cursor: i,
+        });
         varietyFixes += 1;
       }
       if (sc.transition && sc.transition === prev.transition) {
-        sc.transition = pickUniqueTransition(transitions, prev.transition, i);
+        const tr = pickEnergyAlignedTransition({
+          energy: sc.isSilentGameplay ? 'high' : 'medium',
+          isShort,
+          videoStyle: params.videoStyle,
+          prevTransition: prev.transition,
+          cursor: i,
+        });
+        sc.transition = tr.transition;
+        sc.transitionDuration = tr.durationSec;
         varietyFixes += 1;
       }
     }

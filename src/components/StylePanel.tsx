@@ -42,7 +42,7 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
   return (
     <div className="p-4 space-y-3">
       {/* Format, Resolution & FPS Card */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-4">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-4 space-y-4">
         <div className="space-y-2.5">
           <span className="block text-xs font-semibold text-[#9AA5BA]">Video Boyutu</span>
           <div className="grid grid-cols-2 gap-2">
@@ -60,8 +60,8 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
                   onClick={() => onChange({ ...settings, format: opt.id })}
                   className={`min-h-[54px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
                     active
-                      ? 'bg-[#1A2438] border-[#3B82F6] text-[#F4F6FA]'
-                      : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+                      ? 'bg-[#162338] border-[#3B82F6] text-[#F4F6FA]'
+                      : 'bg-[#0B0E15] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
                   }`}
                 >
                   <div className="text-xs font-semibold">{opt.title}</div>
@@ -90,8 +90,8 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
                   onClick={() => onChange({ ...settings, exportResolution: res.id })}
                   className={`min-h-[52px] px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
                     active
-                      ? 'bg-[#1A2438] border-[#3B82F6] text-[#F4F6FA]'
-                      : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+                      ? 'bg-[#162338] border-[#3B82F6] text-[#F4F6FA]'
+                      : 'bg-[#0B0E15] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
                   }`}
                 >
                   <div className="text-xs font-semibold">{res.label}</div>
@@ -121,8 +121,8 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
                   onClick={() => onChange({ ...settings, exportFps: fpsOpt.value })}
                   className={`min-h-[50px] px-2 py-2 rounded-xl border text-center transition-all cursor-pointer ${
                     active
-                      ? 'bg-[#1A2438] border-[#3B82F6] text-[#F4F6FA]'
-                      : 'bg-[#0D1016] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+                      ? 'bg-[#162338] border-[#3B82F6] text-[#F4F6FA]'
+                      : 'bg-[#0B0E15] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
                   }`}
                 >
                   <div className="text-xs font-bold tabular-nums">{fpsOpt.label}</div>
@@ -135,7 +135,7 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
       </div>
 
       {/* Preset Themes Card */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-4 space-y-3">
         <span className="block text-xs font-semibold text-[#9AA5BA]">Hazır Temalar</span>
         <div className="space-y-1.5">
           {THEME_PALETTES.map((palette) => {
@@ -147,8 +147,8 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
                 onClick={() => onChange({ ...settings, palette })}
                 className={`w-full min-h-[42px] flex items-center justify-between gap-3 px-3 rounded-xl border transition-all cursor-pointer ${
                   active
-                    ? 'bg-[#1A2438] border-[#3B82F6]'
-                    : 'bg-[#0D1016] border-white/[0.08] hover:border-white/[0.16]'
+                    ? 'bg-[#162338] border-[#3B82F6]'
+                    : 'bg-[#0B0E15] border-white/[0.08] hover:border-white/[0.16]'
                 }`}
               >
                 <span className="text-xs font-semibold text-[#F4F6FA]">{palette.name}</span>
@@ -181,7 +181,7 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
       </div>
 
       {/* Custom Colors Card */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-3">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-4 space-y-3">
         <span className="block text-xs font-semibold text-[#9AA5BA]">Özel Renkler</span>
         <div className="space-y-2.5">
           {(
@@ -213,7 +213,7 @@ export function StylePanel({ settings, audioItems, onChange }: StylePanelProps) 
       </div>
 
       {/* Background & Audio Card */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#171B24] p-4 space-y-4">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-4 space-y-4">
         <div>
           <label htmlFor="bg-motion-select" className="block text-xs font-semibold text-[#9AA5BA] mb-2">
             Arka Plan Hareketi

@@ -726,6 +726,9 @@ async function tryWebCodecsExport(
     firstTimestampBehavior: 'offset',
   });
 
+  const effectiveAudioSampleRate =
+    mixedAudio?.buffer.sampleRate ?? audioSampleRate;
+
   let videoErr: Error | null = null;
   let audioErr: Error | null = null;
   const defaultFrameDurUs = Math.round(1_000_000 / schedule.fps);
@@ -734,7 +737,7 @@ async function tryWebCodecsExport(
   let emittedVideoCount = 0;
 
   let lastAudioChunkTsUs: number | null = null;
-  const defaultAudioBlockUs = Math.round((1024 / audioSampleRate) * 1_000_000);
+  const defaultAudioBlockUs = Math.round((1024 / effectiveAudioSampleRate) * 1_000_000);
 
   const videoEncoder = new VideoEncoder({
     output: (chunk, meta) => {
@@ -798,9 +801,6 @@ async function tryWebCodecsExport(
       },
     });
   }
-
-  const effectiveAudioSampleRate =
-    mixedAudio?.buffer.sampleRate ?? audioSampleRate;
 
   try {
     videoEncoder.configure(videoProbe.config);
@@ -1010,6 +1010,10 @@ async function tryWebCodecsExport(
       if (audioErr) throw audioErr;
     }
 
+    // Release multi-minute stereo Float32 PCM buffer before MP4 muxer allocates final output buffer
+    mixedChannels.length = 0;
+    mixedAudio = null;
+
     // Detect silent encoder truncation (e.g. mobile GPU stalled at 4s out of 16s)
     const minRequiredFrames = Math.max(1, Math.floor(schedule.totalFrames * 0.92));
     const minRequiredEndUs = Math.round(schedule.encodedDurationSec * 1_000_000 * 0.88);
@@ -1043,6 +1047,7 @@ async function tryWebCodecsExport(
       fileName: `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.mp4`,
     };
   } finally {
+    mixedAudio = null;
     videoPool.disposeAll();
     releaseRendererScratchBuffers();
     canvas.width = 0;
@@ -1352,7 +1357,10 @@ async function exportWithMediaRecorderFallback(
             const targetTime = Math.max(0, (directive.startOffset || 0) + active.localTime);
             const maxDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : null;
             const wrappedTarget = maxDur ? Math.min(maxDur - 0.05, targetTime) : targetTime;
-            if (Math.abs(v.currentTime - wrappedTarget) > 0.2 && (!maxDur || targetTime < maxDur)) {
+            if (
+              Math.abs(v.currentTime - wrappedTarget) > 0.2 &&
+              (!maxDur || targetTime < maxDur || v.currentTime < maxDur - 0.08)
+            ) {
               try {
                 v.currentTime = wrappedTarget;
               } catch {

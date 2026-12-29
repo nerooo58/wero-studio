@@ -62,6 +62,38 @@ import {
   VirtualVideoClip,
 } from './types';
 
+const VISION_JUNK_VALUES = new Set([
+  'undefined',
+  'null',
+  'n/a',
+  'na',
+  'none',
+  'tbd',
+  'lorem',
+  'lorem ipsum',
+  'bilinmiyor',
+  'yok',
+  '-',
+  '—',
+]);
+
+function compactDisplayText(raw: string, maxLen: number): string {
+  const s = raw.replace(/\s+/g, ' ').trim();
+  if (s.length <= maxLen) return s;
+  const sliced = s.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.45) ? sliced.slice(0, lastSpace) : sliced;
+  return cut.replace(/[.,;:\-–—]+$/g, '').trim();
+}
+
+function sanitizeVisionField(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = compactDisplayText(raw, maxLen);
+  if (!cleaned) return '';
+  if (VISION_JUNK_VALUES.has(cleaned.toLocaleLowerCase('tr-TR'))) return '';
+  return cleaned;
+}
+
 function detectSpeechPauseMarkers(segments: SubtitleSegment[]): SpeechPauseMarker[] {
   const words = segments.flatMap((s) => s.words).sort((a, b) => a.startSec - b.startSec);
   if (words.length < 2) return [];
@@ -1028,16 +1060,17 @@ export async function runClipExtractorAgent(params: {
         );
         const dur = round3(end - start);
         if (dur < 1.5) continue;
+        const rawDesc = sanitizeVisionField(rc?.description, 140);
         const desc =
-          typeof rc?.description === 'string' && rc.description.trim()
-            ? rc.description.trim().slice(0, 140)
-            : `${dispName} (${formatSecTimestamp(start)}-${formatSecTimestamp(end)})`;
+          rawDesc || `${dispName} (${formatSecTimestamp(start)}-${formatSecTimestamp(end)})`;
+        const rawTag = sanitizeVisionField(rc?.contentTag, 40);
         const tag =
-          typeof rc?.contentTag === 'string' && rc.contentTag.trim()
-            ? rc.contentTag.trim().slice(0, 40)
-            : inferFallbackContentTag(`${dispName} ${meta?.note ?? ''} ${desc}`, 'video');
+          rawTag || inferFallbackContentTag(`${dispName} ${meta?.note ?? ''} ${desc}`, 'video');
         const kws = Array.isArray(rc?.keywords)
-          ? rc!.keywords!.map((k) => String(k || '').trim()).filter(Boolean).slice(0, 6)
+          ? rc!.keywords!
+              .map((k) => sanitizeVisionField(k, 32))
+              .filter((k) => k.length > 1)
+              .slice(0, 6)
           : extractSimpleKeywords(`${tag} ${desc} ${meta?.note ?? ''}`);
         const energyLevel: 'low' | 'medium' | 'high' =
           rc?.energyLevel === 'high' || rc?.energyLevel === 'low' || rc?.energyLevel === 'medium'
@@ -1045,12 +1078,9 @@ export async function runClipExtractorAgent(params: {
             : /bomba|patla|komik|gül|aksiyon|kazan/.test(tag.toLocaleLowerCase('tr-TR'))
               ? 'high'
               : 'medium';
+        const rawEmotion = sanitizeVisionField(rc?.emotion, 32);
         const emotion =
-          typeof rc?.emotion === 'string' && rc.emotion.trim()
-            ? rc.emotion.trim().slice(0, 32)
-            : energyLevel === 'high'
-              ? 'heyecanlı'
-              : 'dengeli';
+          rawEmotion || (energyLevel === 'high' ? 'heyecanlı' : 'dengeli');
         const keepOriginalAudio =
           typeof rc?.keepOriginalAudio === 'boolean'
             ? rc.keepOriginalAudio
@@ -1067,9 +1097,7 @@ export async function runClipExtractorAgent(params: {
           durationSec: dur,
           description: desc,
           reason:
-            typeof rc?.reason === 'string' && rc.reason.trim()
-              ? rc.reason.trim().slice(0, 180)
-              : 'Kurgu promptuna en uygun an',
+            sanitizeVisionField(rc?.reason, 180) || 'Kurgu promptuna en uygun an',
           hasSpeech: Boolean(rc?.hasSpeech ?? speechInfo.hasSpeech),
           contentTag: tag,
           keywords: kws,
@@ -1159,19 +1187,23 @@ export async function runClipExtractorAgent(params: {
         fraction: 0.85 + 0.14 * ((bIdx + 0.5) / Math.max(1, totalBatches)),
       });
 
-      const imgFrames = (
-        await Promise.all(
-          batch.map(async (item) => {
-            const base64Jpeg = await renderImageUrlToJpegBase64(item.url, 280);
-            if (!base64Jpeg) return null;
-            const dispName = params.mediaNotes[item.id]?.displayName?.trim() || item.name;
-            return {
-              label: `[Görsel mediaId="${item.id}" | ad="${dispName}"]`,
-              base64Jpeg,
-            };
-          })
-        )
-      ).filter((x): x is NonNullable<typeof x> => Boolean(x));
+      const imgFrames: MultimodalFrame[] = [];
+      for (const item of batch) {
+        throwIfAborted(params.signal);
+        try {
+          const base64Jpeg = await renderImageUrlToJpegBase64(item.url, 280);
+          if (!base64Jpeg) continue;
+          const dispName = params.mediaNotes[item.id]?.displayName?.trim() || item.name;
+          imgFrames.push({
+            label: `[Görsel mediaId="${item.id}" | ad="${dispName}"]`,
+            base64Jpeg,
+          });
+        } catch {
+          // Skip broken/unreadable image without breaking the batch
+        }
+      }
+
+      if (imgFrames.length === 0) continue;
 
       try {
         const imgListLines = batch.map((it) => {
@@ -1218,15 +1250,15 @@ export async function runClipExtractorAgent(params: {
           const meta = params.mediaNotes[target.id];
           const dName = meta?.displayName?.trim() || target.name;
           const summary =
-            typeof rt?.summary === 'string' && rt.summary.trim()
-              ? rt.summary.trim().slice(0, 140)
-              : meta?.note?.trim() || dName;
+            sanitizeVisionField(rt?.summary, 140) || meta?.note?.trim() || dName;
           const tag =
-            typeof rt?.contentTag === 'string' && rt.contentTag.trim()
-              ? rt.contentTag.trim().slice(0, 40)
-              : inferFallbackContentTag(`${dName} ${summary}`, 'image');
+            sanitizeVisionField(rt?.contentTag, 40) ||
+            inferFallbackContentTag(`${dName} ${summary}`, 'image');
           const kws = Array.isArray(rt?.keywords)
-            ? rt!.keywords!.map((k) => String(k || '').trim()).filter(Boolean).slice(0, 6)
+            ? rt!.keywords!
+                .map((k) => sanitizeVisionField(k, 32))
+                .filter((k) => k.length > 1)
+                .slice(0, 6)
             : extractSimpleKeywords(`${tag} ${summary}`);
           const energyLevel: 'low' | 'medium' | 'high' =
             rt?.energyLevel === 'high' || rt?.energyLevel === 'low' || rt?.energyLevel === 'medium'
@@ -1235,11 +1267,8 @@ export async function runClipExtractorAgent(params: {
                 ? 'high'
                 : 'medium';
           const emotion =
-            typeof rt?.emotion === 'string' && rt.emotion.trim()
-              ? rt.emotion.trim().slice(0, 32)
-              : energyLevel === 'high'
-                ? 'heyecanlı'
-                : 'bilgilendirici';
+            sanitizeVisionField(rt?.emotion, 32) ||
+            (energyLevel === 'high' ? 'heyecanlı' : 'bilgilendirici');
           allContentCards.push({
             id: createId('card'),
             mediaId: target.id,
@@ -1508,15 +1537,16 @@ export async function runDesignerAgent(params: {
   }
 
   const systemInstruction = [
-    'Sen Wero Studio Kurgu Tasarımcısı (Hikâye & Zaman Çizelgesi Mimarı) Ajanısın.',
-    'ÖNCE SAHNE AKIŞINI KUR (SESİ 0:00’DAN ZORLA DİZME!): Her sahneyi bir hikâye bölümü gibi düşün: Açılış Kancası → Konu Bölümleri → Konuşmasız Yüksek Enerjili Oynanış/Eğlence Molası → Kapanış CTA.',
-    'ALTIN KURALLAR:',
+    'Sen Wero Studio Kurgu Tasarımcısı (Profesyonel Kurgu & Dikkat Eğrisi Mimarı) Ajanısın.',
+    'ÖNCE HİKÂYE & DİKKAT EĞRİSİNİ KUR (SESİ 0:00’DAN ZORLA DİZME!): Açılış Kancası (ilk 3–8 sn çok vurucu) → Ritmik Gelişme & Nefes/Oynanış Molaları → Final Öncesi Doruk/Komik An → Sıkı Kapanış CTA.',
+    'PROFESYONEL KURGU KURALLARI:',
     '1. SADECE geçerli JSON nesnesi döndür.',
-    '2. SAHNE ÖNCE GELİR: Önce sahne sırasını ve süresini kur; her sahnede ya bir konuşma klibini (`speechClipIds: ["clip_..."]` ve `audioPlacements` ile o sahnenin başlangıç saniyesine yakın) çal YA DA `isSilentGameplay: true` ile yüksek enerjili video kesitini kendi orijinal sesiyle (`muteVideo: false`) oynat!',
-    '3. BİREBİR KONU-GÖRÜNTÜ EŞLEŞMESİ: Konuşma metni neyi anlatıyorsa ekranda SADECE o içerik etiketine (`contentTag` + `keywords`) gerçek olarak uyan görsel/kesit göster! O an anlatılan konuya uyan HİÇBİR medya yoksa asla alakasız oynanış videosu koyma — onun yerine temiz `title`, `cards`, `list` veya `stat` şablonu kullan!',
-    '4. BÖLÜNMEZ KONU BÜTÜNLÜĞÜ: Aynı konuyu anlatan bitişik konuşma bölümünü gereksiz yere bölme; sessiz oynanış/nefes boşluklarını konu aralarına veya sonrasına koy. Toplam süre konuşmadan biraz daha uzun/ferah olabilir.',
-    '5. `visualSelectionReason` alanına her sahnede neden o görseli/şablonu seçtiğini kısa 1 cümleyle yaz (özet ekranında gösterilecek).',
-    '6. Prompttaki format, hedef süre, tempo, üslup, bölüm sırası ve yasaklı/zorunlu kelime kurallarının TAMAMINA uy; arka plan müziği için `recommendedBgMusicAutoDuck: true` ayarla.',
+    '2. GÖRSEL CANLILIK (SESİ KESMEDEN!): Uzun bir konuşma sırasında ekran ASLA 8–10 saniye donmasın! Yatay 16:9 videoda her ~3–7 sn, dikey 9:16 Shorts’ta her ~1.5–3.5 sn aralığında görsel/kesit/kart/vurgulu şablon değiştir. DİKKAT: `speechClipIds` dizisini SADECE o konuşma bloğunun ilk sahnesine bağla (`audioPlacements` kesintisiz oynar), sonraki görsel değişim sahnelerini aynı konuşmanın üstüne `speechClipIds` eklemeden ardışık diz — konuşma sesini ASLA bölme!',
+    '3. 4 SİNYALLİ KONU–GÖRÜNTÜ + KRONOLOJİ EŞLEŞMESİ: Her sahnede şu 4 sinyali birlikte tart: (a) gerçek görsel etiket/Vision özeti, (b) konuşma kök anlamı/eşanlamı, (c) medya doğası (arayüz/ekran/kod anlatılırken statik ekran/kartlar, aksiyon/komik anda hareketli kesit), (d) yönelim uyumu + hikâye kronolojisi (menü/lobi → geliştirme → oynanış → doruk/kazanma → kapanış).',
+    '4. KATİ BELİRSİZLİK KURALI: Anlatılan konuya gerçekten uyan görsel/kesit yoksa ASLA rastgele alakasız oynanış videosu koyma! Onun yerine rolüne uygun temiz `cards` (karşılaştırma/vurgulu), `list` (adım adım) veya `stat` (sayısal veri) sahnesi üret.',
+    '5. ROL TABANLI ŞABLON & TEMPOYA UYGUN GEÇİŞ: Şablonu sahnenin rolüne göre seç (`hook`, `comparison`, `step_list`, `stat_highlight`, `emphasis_card`, `closing_cta`). Yüksek enerjili/komik anlar ve Shorts için keskin geçişler (`whipPan`, `zoomPunch`, `shutterFlash`, `spinWhip`), büyük bölüm geçişleri ve sakin anlatımlar için sinematik geçişler (`fade`, `focusShift`, `dipToBlack`, `lightLeak`) kullan; art arda aynı şablonu veya geçişi tekrarlama.',
+    '6. `visualSelectionReason` alanına neden bu görseli/şablonu seçtiğini izleyici mantığıyla net 1 cümle Türkçe yaz ("AI Kurgu Özeti" panelinde gösterilecek).',
+    '7. Prompttaki format, hedef süre/aralık, tempo, üslup, bölüm sırası ve yasaklı/zorunlu kelime kurallarının TAMAMINA uy; arka plan müziği için `recommendedBgMusicAutoDuck: true` ayarla.',
     'JSON ŞEMASI:',
     `{
   "summary": "Plan özeti",
@@ -2231,25 +2261,32 @@ export async function runHybridClipEnricherAgent(params: {
       throwIfAborted(params.signal);
       const vid = params.videoItems.find((v) => v.id === mediaId);
       if (!vid) continue;
-      const grabbed = await extractFramesAtTimestamps({
-        url: vid.url,
-        timestampsSec: mediaClips.map((c) => ({
-          clipId: c.id,
-          timeSec:
-            typeof c.peakTimeSec === 'number' && Number.isFinite(c.peakTimeSec)
-              ? c.peakTimeSec
-              : round3((c.startSec + c.endSec) / 2),
-          label: `[VideoKesit clipId="${c.id}" mediaId="${c.mediaId}" ${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s] ${c.displayName}`,
-        })),
-        maxDim: 240,
-        signal: params.signal,
-      });
-      for (const f of grabbed) {
-        batchFrames.push({
-          label: f.label,
-          base64Jpeg: f.base64Jpeg,
-          timeSec: f.timeSec,
+      try {
+        const grabbed = await extractFramesAtTimestamps({
+          url: vid.url,
+          timestampsSec: mediaClips.map((c) => ({
+            clipId: c.id,
+            timeSec:
+              typeof c.peakTimeSec === 'number' && Number.isFinite(c.peakTimeSec)
+                ? c.peakTimeSec
+                : round3((c.startSec + c.endSec) / 2),
+            label: `[VideoKesit clipId="${c.id}" mediaId="${c.mediaId}" ${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s] ${c.displayName}`,
+          })),
+          maxDim: 240,
+          signal: params.signal,
         });
+        for (const f of grabbed) {
+          batchFrames.push({
+            label: f.label,
+            base64Jpeg: f.base64Jpeg,
+            timeSec: f.timeSec,
+          });
+        }
+      } catch {
+        if (params.signal?.aborted) {
+          throw new Error('İşlem iptal edildi.');
+        }
+        // Skip unreadable video frame grab without aborting other clips in this batch
       }
     }
 
@@ -2285,7 +2322,7 @@ export async function runHybridClipEnricherAgent(params: {
 
     const userPrompt = [
       params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
-      params.userPrompt.trim() ? `KONU/PROMPT: ${params.userPrompt.trim().slice(0, 320)}` : '',
+      params.userPrompt.trim() ? `KONU/PROMPT: ${compactDisplayText(params.userPrompt, 320)}` : '',
       speechPreview ? `KONUŞMA ÖZETİ:\n${speechPreview}` : '',
       clipLines ? `BU GRUPTAKİ VİDEO KESİTLERİ (${batchClips.length}):\n${clipLines}` : '',
       imgLines ? `BU GRUPTAKİ GÖRSELLER (${batchImages.length}):\n${imgLines}` : '',
@@ -2321,20 +2358,21 @@ export async function runHybridClipEnricherAgent(params: {
           if (!item?.clipId) continue;
           const clip = nextClips.find((c) => c.id === item.clipId);
           if (!clip) continue;
-          const tag = typeof item.contentTag === 'string' ? item.contentTag.trim().slice(0, 36) : '';
-          const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 140) : '';
+          const tag = sanitizeVisionField(item.contentTag, 40);
+          const summary = sanitizeVisionField(item.summary, 140);
           const keywords = Array.isArray(item.keywords)
             ? item.keywords
-                .filter((k): k is string => typeof k === 'string' && k.trim().length > 1)
+                .map((k) => sanitizeVisionField(k, 32))
+                .filter((k) => k.length > 1)
                 .slice(0, 5)
             : [];
-          const emotion = typeof item.emotion === 'string' ? item.emotion.trim().slice(0, 24) : '';
+          const emotion = sanitizeVisionField(item.emotion, 28);
           const visualHint: 'action' | 'static_screen' | 'balanced' =
             item.visualType === 'arayüz'
               ? 'static_screen'
               : item.visualType === 'oynanış'
                 ? 'action'
-                : inferVisualKindHintFromTag(`${tag} ${summary}`);
+                : inferVisualKindHintFromTag(`${tag || clip.contentTag || ''} ${summary || clip.description}`);
 
           if (tag) clip.contentTag = tag;
           if (summary) clip.description = summary;
@@ -2375,20 +2413,21 @@ export async function runHybridClipEnricherAgent(params: {
           if (!item?.mediaId) continue;
           const imgCard = nextCards.find((c) => c.mediaId === item.mediaId && c.kind === 'image');
           if (!imgCard) continue;
-          const tag = typeof item.contentTag === 'string' ? item.contentTag.trim().slice(0, 36) : '';
-          const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 140) : '';
+          const tag = sanitizeVisionField(item.contentTag, 40);
+          const summary = sanitizeVisionField(item.summary, 140);
           const keywords = Array.isArray(item.keywords)
             ? item.keywords
-                .filter((k): k is string => typeof k === 'string' && k.trim().length > 1)
+                .map((k) => sanitizeVisionField(k, 32))
+                .filter((k) => k.length > 1)
                 .slice(0, 5)
             : [];
-          const emotion = typeof item.emotion === 'string' ? item.emotion.trim().slice(0, 24) : '';
+          const emotion = sanitizeVisionField(item.emotion, 28);
           const visualHint: 'action' | 'static_screen' | 'balanced' =
             item.visualType === 'arayüz'
               ? 'static_screen'
               : item.visualType === 'oynanış'
                 ? 'action'
-                : inferVisualKindHintFromTag(`${tag} ${summary}`);
+                : inferVisualKindHintFromTag(`${tag || imgCard.contentTag} ${summary || imgCard.summary}`);
 
           if (tag) imgCard.contentTag = tag;
           if (summary) imgCard.summary = summary;
@@ -2515,19 +2554,21 @@ export async function runHybridDesignerRefinerAgent(params: {
   }));
 
   const systemInstruction = [
-    'Sen Wero Studio Hibrit Kurgu Tasarımcısı (Hızlı Senkron İnce Ayar) Ajanısın.',
-    'Yerel tasarımcı tüm zaman çizelgesini, nefes boşluklarını, şablonları, geçişleri ve müzik dengesini ZATEN kurdu.',
-    'Sadece konuşma konusu ile ekrandaki görsel/kesit eşleşmesini daha isabetli hale getirmek için GEREKLİ SAHNELERE küçük `scenePatches` döndür. Her sahneyi yeniden yazma!',
+    'Sen Wero Studio Hibrit Kurgu Tasarımcısı (Konu–Görsel & Kronoloji İnce Ayar) Ajanısın.',
+    'Yerel tasarımcı tüm dikkat eğrisini, görsel canlılık ritmini, nefes boşluklarını, rol tabanlı şablonları ve müzik dengesini ZATEN kurdu.',
+    'Görevin: Özellikle "uncertain" veya belirsiz sahnelerde konuşma metniyle ekrandaki görselin 4 sinyalli uyumunu ve hikâye kronolojisini (menü/lobi → açıklama → oynanış → doruk → kapanış) kontrol edip YALNIZCA daha isabetli eşleşme gereken sahnelere küçük `scenePatches` döndürmek.',
     'KURALLAR:',
-    '1. SADECE `scenePatches` içinde değiştirmek istediğin `sceneIndex` için `mediaSlots` (geçerli mediaId + startOffset), `topicTag`, `speechMatch` veya kısa `title`/`subtitle` uyarlaması ver.',
-    '2. `type`, `templateId`, `duration`, `transition` değerlerini DEĞİŞTİRME; boş slot bırakma; ses yerleşimi zaten iyi ise `audioPlacements` gönderme.',
-    '3. SADECE geçerli JSON döndür:',
+    '1. SADECE `scenePatches` içinde değiştirmek istediğin `sceneIndex` için `mediaSlots` (geçerli mediaId + startOffset), `topicTag`, `speechMatch`, `visualSelectionReason` veya kısa `title`/`subtitle` uyarlaması ver.',
+    '2. Konuşma ile görsel arasında gerçek anlam bağı yoksa asla rastgele oynanış videosu atama; yerel kart/tipografi düzenine dokunma.',
+    '3. `type`, `templateId`, `duration`, `transition` değerlerini DEĞİŞTİRME; boş slot bırakma; ses yerleşimi zaten iyi ise `audioPlacements` gönderme. Yasaklı kelimelere kesinlikle uy.',
+    '4. SADECE geçerli JSON döndür:',
     `{
   "scenePatches": [
     {
       "sceneIndex": 1,
       "topicTag": "AI/geliştirme",
       "speechMatch": "AI altyapısından bahsedilen cümle",
+      "visualSelectionReason": "Konuşmadaki yapay zeka vurgusu ile arayüz ekranı doğrudan eşleştiği için seçildi.",
       "mediaSlots": [{ "mediaId": "...", "muteVideo": true, "startOffset": 4.2 }]
     }
   ]

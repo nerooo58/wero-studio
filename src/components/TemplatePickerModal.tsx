@@ -112,10 +112,10 @@ export function TemplatePickerModal({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#9AA5BA]">
+            <h3 className="font-display text-xs font-bold tracking-wide text-[#CBD5E1]">
               {title}
             </h3>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tabular-nums bg-white/[0.06] text-[#B8C2D6]">
+            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold tabular-nums bg-white/[0.06] text-[#9AA5BA]">
               {items.length}
             </span>
           </div>
@@ -146,10 +146,10 @@ export function TemplatePickerModal({
                 }
                 onClose();
               }}
-              className={`group p-2.5 rounded-xl border text-left flex flex-col transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
+              className={`group p-2.5 rounded-xl border text-left flex flex-col transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
                 isSelected
-                  ? 'bg-[#1A2438] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
-                  : 'bg-[#171B24] border-white/[0.08] hover:border-[#3B82F6]/60 hover:bg-[#1C2230]'
+                  ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/45'
+                  : 'bg-[#151A26] border-white/[0.08] hover:border-[#3B82F6]/55 hover:bg-[#1D2536]'
               }`}
             >
               <TemplateThumbnail type={currentType} id={tpl.id} active={isSelected} />
@@ -198,14 +198,14 @@ export function TemplatePickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-5"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-labelledby="template-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-4xl max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#11141B] border border-white/[0.1] shadow-[0_32px_88px_rgba(0,0,0,0.75)] overflow-hidden"
+        className="w-full sm:max-w-4xl max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#0F131C] border border-white/[0.08] shadow-[0_32px_88px_rgba(0,0,0,0.8)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -213,7 +213,7 @@ export function TemplatePickerModal({
           <div className="min-w-0">
             <h2
               id="template-modal-title"
-              className="text-base sm:text-lg font-bold text-[#F4F6FA] truncate"
+              className="font-display text-base sm:text-lg font-bold text-[#F4F6FA] truncate"
             >
               {isChangeMode ? categoryMeta.label : 'Sahne Ekle'}
             </h2>
@@ -227,15 +227,15 @@ export function TemplatePickerModal({
             type="button"
             onClick={onClose}
             aria-label="Kapat"
-            className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1E2431] shrink-0 transition-colors cursor-pointer"
+            className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1D2536] shrink-0 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Main Category Tabs (add mode) */}
+        {/* Main Category Pill Tabs (add mode) */}
         {!isChangeMode && (
-          <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#0D1016] overflow-x-auto shrink-0">
+          <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#0B0E15] overflow-x-auto no-scrollbar shrink-0">
             <div className="flex items-center gap-2 min-w-max">
               {CATEGORIES.map((type) => {
                 const active = activeType === type;
@@ -244,16 +244,16 @@ export function TemplatePickerModal({
                     key={type}
                     type="button"
                     onClick={() => handleSelectType(type)}
-                    className={`min-h-[40px] px-4 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 ${
+                    className={`min-h-[40px] px-4 rounded-full text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 border ${
                       active
-                        ? 'bg-[#3B82F6] text-white shadow-[0_2px_10px_rgba(59,130,246,0.3)]'
-                        : 'bg-[#171B24] text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#1F2532] border border-white/[0.06]'
+                        ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
+                        : 'bg-[#151A26] text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#1D2536] border-white/[0.08]'
                     }`}
                   >
                     <span>{SCENE_TYPE_META[type].shortLabel}</span>
                     <span
-                      className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
-                        active ? 'bg-white/20 text-white' : 'bg-white/[0.06] text-[#7D889E]'
+                      className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                        active ? 'bg-white/20 text-white' : 'bg-white/[0.06] text-[#8792A8]'
                       }`}
                     >
                       {TEMPLATE_CATALOG[type].length}
@@ -265,8 +265,8 @@ export function TemplatePickerModal({
           </div>
         )}
 
-        {/* Sub-category Filter Tabs (always visible for quick filtering) */}
-        <div className="px-4 sm:px-5 py-2.5 border-b border-white/[0.07] bg-[#131720] overflow-x-auto shrink-0">
+        {/* Sub-category Pill Filter Tabs */}
+        <div className="px-4 sm:px-5 py-2.5 border-b border-white/[0.08] bg-[#0B0E15] overflow-x-auto no-scrollbar shrink-0">
           <div className="flex items-center gap-1.5 min-w-max">
             {subCategories.map((sub) => {
               const active = safeSubId === sub.id;
@@ -276,16 +276,16 @@ export function TemplatePickerModal({
                   type="button"
                   onClick={() => handleSelectSub(sub.id)}
                   title={sub.description}
-                  className={`min-h-[34px] px-3 rounded-lg text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 border ${
+                  className={`min-h-[36px] px-3.5 rounded-full text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 border ${
                     active
-                      ? 'bg-[#3B82F6]/18 text-[#93C5FD] border-[#3B82F6]/60 shadow-[inset_0_0_0_1px_rgba(59,130,246,0.18)]'
-                      : 'bg-[#181D28] text-[#9AA5BA] border-white/[0.06] hover:text-[#E2E8F0] hover:bg-[#1F2635] hover:border-white/[0.14]'
+                      ? 'bg-[#162338] text-[#93C5FD] border-[#3B82F6]'
+                      : 'bg-[#151A26] text-[#9AA5BA] border-white/[0.08] hover:text-[#E2E8F0] hover:bg-[#1D2536] hover:border-white/[0.16]'
                   }`}
                 >
                   <span>{sub.label}</span>
                   <span
-                    className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
-                      active ? 'bg-[#3B82F6]/30 text-[#DBEAFE]' : 'bg-white/[0.05] text-[#6F7B91]'
+                    className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                      active ? 'bg-[#3B82F6]/30 text-[#DBEAFE]' : 'bg-white/[0.06] text-[#8792A8]'
                     }`}
                   >
                     {sub.count}

@@ -2206,18 +2206,18 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
   const current = templates.find((t) => t.id === selectedId) ?? templates[0];
 
   const renderGroup = (label: string, items: typeof templates, isNewGroup = false) => (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8C98AB]">
+        <span className="text-[11px] font-semibold tracking-wide text-[#9AA5BA]">
           {label} ({items.length})
         </span>
         {isNewGroup && (
-          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#3B82F6]/15 text-[#60A5FA]">
-            YENİ
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#3B82F6]/15 text-[#60A5FA]">
+            Yeni
           </span>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-2 gap-2">
         {items.map((tpl) => {
           const active = tpl.id === current.id;
           return (
@@ -2226,24 +2226,24 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
               type="button"
               onClick={() => onSelect(tpl.id)}
               title={tpl.shortDesc}
-              className={`p-1.5 rounded-lg border text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
+              className={`p-2 rounded-xl border text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
                 active
-                  ? 'bg-[#1A2436] border-[#3B82F6]'
-                  : 'bg-[#0F1218] border-[#252B36] hover:border-[#3A4458]'
+                  ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/40'
+                  : 'bg-[#0B0E15] border-white/[0.08] hover:border-white/[0.18] hover:bg-[#151A26]'
               }`}
             >
               <TemplateThumbnail type={sceneType} id={tpl.id} active={active} />
-              <div className="mt-1.5 flex items-center gap-1 min-w-0">
+              <div className="mt-1.5 flex items-center gap-1.5 min-w-0">
                 <span
                   className={`text-[10px] font-mono tabular-nums shrink-0 ${
-                    active ? 'text-[#60A5FA]' : 'text-[#6B7689]'
+                    active ? 'text-[#60A5FA]' : 'text-[#8792A8]'
                   }`}
                 >
                   {String(tpl.id).padStart(2, '0')}
                 </span>
                 <span
                   className={`text-[11px] font-medium truncate ${
-                    active ? 'text-[#F3F6FA]' : 'text-[#CBD5E1]'
+                    active ? 'text-[#F4F6FA]' : 'text-[#CBD5E1]'
                   }`}
                 >
                   {tpl.name}
@@ -2259,7 +2259,7 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
   return (
     <div className="space-y-3">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs font-medium text-[#94A0B4]">
+        <span className="text-xs font-semibold text-[#9AA5BA]">
           Şablon Seçimi ({templates.length} tasarım)
         </span>
         <span className="text-[11px] font-mono tabular-nums text-[#60A5FA] whitespace-nowrap">
@@ -2267,8 +2267,8 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
         </span>
       </div>
 
-      {/* Sub-category filter tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      {/* Sub-category filter pills */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
         {subCategories.map((sub) => {
           const active = safeSubId === sub.id;
           return (
@@ -2277,10 +2277,10 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
               type="button"
               onClick={() => setActiveSub(sub.id)}
               title={sub.description}
-              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer flex items-center gap-1 ${
+              className={`min-h-[34px] px-3 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer flex items-center gap-1.5 ${
                 active
-                  ? 'bg-[#3B82F6]/18 text-[#93C5FD] border-[#3B82F6]/60'
-                  : 'bg-[#12161F] text-[#8C98AB] border-white/[0.06] hover:text-[#E2E8F0] hover:border-white/[0.14]'
+                  ? 'bg-[#162338] text-[#93C5FD] border-[#3B82F6]'
+                  : 'bg-[#151A26] text-[#9AA5BA] border-white/[0.08] hover:text-[#E2E8F0] hover:border-white/[0.16]'
               }`}
             >
               <span>{sub.label}</span>

@@ -207,8 +207,9 @@ function fitTextLayout(
 
   let lo = Math.max(8, Math.floor(minFontSize));
   let hi = Math.max(lo, Math.round(maxFontSize));
+  ctx.font = `${weight} ${lo}px ${family}`;
   let best: FittedTextLayout = {
-    lines: [cleanText],
+    lines: wrapTextLines(ctx, cleanText, safeMaxW, maxLines),
     fontSize: lo,
     lineHeight: lo * ratio,
     font: `${weight} ${lo}px ${family}`,
@@ -1004,7 +1005,7 @@ function ctaSubscribeCard(scene: CtaScene, sctx: SceneRenderContext): void {
   });
 
   // Channel name + handle
-  const chLayout = fitTextLayout(ctx, scene.channelName || 'Kanal Adınız', cardW - 100, isPortrait ? 52 : 50, 26, {
+  const chLayout = fitTextLayout(ctx, scene.channelName || 'Wero Studio', cardW - 100, isPortrait ? 52 : 50, 26, {
     weight: 900,
     maxLines: 1,
   });
@@ -1135,10 +1136,12 @@ function ctaNextVideoSlots(scene: CtaScene, sctx: SceneRenderContext): void {
     ctx.fillStyle = palette.text;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(scene.channelName || 'Kanal Adınız', avX + 64, barY - 10, 210);
+    ctx.fillText(scene.channelName || 'Wero Studio', avX + 64, barY - 10, 210);
     ctx.font = `600 17px ${FONT_MONO}`;
     ctx.fillStyle = palette.accent;
-    ctx.fillText(scene.handle || '@kanal', avX + 64, barY + 18, 210);
+    if (scene.handle.trim()) {
+      ctx.fillText(scene.handle, avX + 64, barY + 18, 210);
+    }
 
     drawGlowingCtaButton(sctx, scene.buttonText || 'Abone Ol', cx + 190, barY, {
       scale: easeOutBack(progress(localTime, 0.34, 0.56), 1.15),
@@ -1174,7 +1177,7 @@ function ctaNextVideoSlots(scene: CtaScene, sctx: SceneRenderContext): void {
     ctx.fillStyle = palette.muted;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.fillText(scene.channelName || 'Kanal Adınız', cx, bottomY - 56);
+    ctx.fillText(scene.channelName || 'Wero Studio', cx, bottomY - 56);
   }
 
   ctx.restore();
@@ -1238,7 +1241,7 @@ function ctaBigChannelLines(scene: CtaScene, sctx: SceneRenderContext): void {
 
   // Giant auto-fitted channel name with subtle glow
   const nameP = easeOutQuint(progress(localTime, 0.16, 0.6));
-  const nl = fitTextLayout(ctx, scene.channelName || 'Kanal Adınız', fullW - 32, isPortrait ? 102 : 128, 42, {
+  const nl = fitTextLayout(ctx, scene.channelName || 'Wero Studio', fullW - 32, isPortrait ? 102 : 128, 42, {
     weight: 900,
     maxLines: 2,
     lineHeightRatio: 1.05,
@@ -1325,7 +1328,7 @@ function ctaRipplingRing(scene: CtaScene, sctx: SceneRenderContext): void {
   ctx.restore();
 
   const infoY = hubY + orbitR + (isPortrait ? 58 : 42);
-  const cl = fitTextLayout(ctx, scene.channelName || 'Kanal Adınız', width - 140, isPortrait ? 58 : 54, 28, {
+  const cl = fitTextLayout(ctx, scene.channelName || 'Wero Studio', width - 140, isPortrait ? 58 : 54, 28, {
     weight: 900,
     maxLines: 1,
   });
@@ -1660,7 +1663,7 @@ function ctaScrollingMarquee(scene: CtaScene, sctx: SceneRenderContext): void {
     uppercase: !scene.handle.trim(),
   });
 
-  const cl = fitTextLayout(ctx, scene.channelName || 'Kanal Adınız', cardW - 96, isPortrait ? 62 : 66, 30, {
+  const cl = fitTextLayout(ctx, scene.channelName || 'Wero Studio', cardW - 96, isPortrait ? 62 : 66, 30, {
     weight: 900,
     maxLines: 1,
   });
@@ -1732,7 +1735,7 @@ function ctaMinimalMonogram(scene: CtaScene, sctx: SceneRenderContext): void {
 
   // Minimal editorial text
   const textY = sy + sq + 56;
-  const cl = fitTextLayout(ctx, scene.channelName || 'Kanal Adınız', width - 160, isPortrait ? 52 : 50, 26, {
+  const cl = fitTextLayout(ctx, scene.channelName || 'Wero Studio', width - 160, isPortrait ? 52 : 50, 26, {
     weight: 900,
     maxLines: 1,
   });
@@ -1811,7 +1814,7 @@ function ctaClosingFrame(scene: CtaScene, sctx: SceneRenderContext): void {
   ctx.fillStyle = palette.muted;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(scene.channelName || 'Kanal Adınız', cx, cy + 48, frameW - 100);
+  ctx.fillText(scene.channelName || 'Wero Studio', cx, cy + 48, frameW - 100);
 
   drawGlowingCtaButton(sctx, scene.buttonText || 'Abone Ol', cx, Math.min(insetY + frameH - 76, cy + 148), {
     scale: easeOutBack(progress(localTime, 0.34, 0.56), 1.2),

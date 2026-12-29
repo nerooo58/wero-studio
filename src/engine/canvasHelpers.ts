@@ -52,17 +52,14 @@ export function drawRoundedRect(
   ctx.closePath();
 }
 
-export function wrapTextLines(
+function measureAllWrappedLines(
   ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-  maxLines = 4
-): string[] {
-  const trimmed = (text || '').trim();
-  if (!trimmed) return [];
-
+  trimmed: string,
+  maxWidth: number
+): { lines: string[]; widest: number } {
   const paragraphs = trimmed.split('\n');
   const lines: string[] = [];
+  let widest = 0;
 
   for (const para of paragraphs) {
     const words = para.split(/\s+/).filter(Boolean);
@@ -74,19 +71,117 @@ export function wrapTextLines(
       if (ctx.measureText(candidate).width <= maxWidth) {
         current = candidate;
       } else {
+        widest = Math.max(widest, ctx.measureText(current).width);
         lines.push(current);
         current = words[i];
-        if (lines.length >= maxLines) break;
       }
     }
-    if (lines.length < maxLines) {
-      lines.push(current);
-    } else {
+    widest = Math.max(widest, ctx.measureText(current).width);
+    lines.push(current);
+  }
+
+  return { lines, widest };
+}
+
+export function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines = 4
+): string[] {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return [];
+  const { lines } = measureAllWrappedLines(ctx, trimmed, maxWidth);
+  return lines.slice(0, maxLines);
+}
+
+/**
+ * Smart text layout fitter: preserves every word by progressively scaling down the canvas font
+ * whenever text would wrap past `maxLines` or overflow `maxWidth`.
+ */
+export function fitWrappedTextFontAndLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines = 4
+): {
+  lines: string[];
+  font: string;
+  originalFont: string;
+  lineHeight: number;
+  offsetY: number;
+} {
+  const originalFont = ctx.font;
+  const trimmed = (text || '').trim();
+  if (!trimmed) {
+    return { lines: [], font: originalFont, originalFont, lineHeight, offsetY: 0 };
+  }
+
+  const safeMaxW = Math.max(36, maxWidth);
+  const safeMaxLines = Math.max(1, maxLines);
+  const initial = measureAllWrappedLines(ctx, trimmed, safeMaxW);
+  if (initial.lines.length <= safeMaxLines && initial.widest <= safeMaxW * 1.02) {
+    return {
+      lines: initial.lines,
+      font: originalFont,
+      originalFont,
+      lineHeight,
+      offsetY: 0,
+    };
+  }
+
+  const pxMatch = /(\d+(?:\.\d+)?)px/i.exec(originalFont);
+  if (!pxMatch) {
+    return {
+      lines: initial.lines.slice(0, safeMaxLines),
+      font: originalFont,
+      originalFont,
+      lineHeight,
+      offsetY: 0,
+    };
+  }
+
+  const origPx = Number.parseFloat(pxMatch[1]);
+  const scaleSteps = [0.92, 0.85, 0.78, 0.71, 0.64, 0.56];
+  let bestLines = initial.lines;
+  let bestFont = originalFont;
+  let bestLh = lineHeight;
+
+  for (const scale of scaleSteps) {
+    const nextPx = Math.max(12, Math.round(origPx * scale));
+    const nextFont = originalFont.replace(pxMatch[0], `${nextPx}px`);
+    ctx.font = nextFont;
+    const measured = measureAllWrappedLines(ctx, trimmed, safeMaxW);
+    bestLines = measured.lines;
+    bestFont = nextFont;
+    bestLh = lineHeight * (nextPx / Math.max(1, origPx));
+    if (measured.lines.length <= safeMaxLines && measured.widest <= safeMaxW * 1.02) {
       break;
     }
   }
 
-  return lines.slice(0, maxLines);
+  const extraTruncated =
+    bestLines.length > safeMaxLines
+      ? [
+          ...bestLines.slice(0, safeMaxLines - 1),
+          bestLines.slice(safeMaxLines - 1).join(' '),
+        ]
+      : bestLines;
+
+  // Keep original vertical footprint centered softly when scaled smaller
+  const origBlockH = Math.min(safeMaxLines, initial.lines.length) * lineHeight;
+  const nextBlockH = extraTruncated.length * bestLh;
+  const offsetY = Math.max(0, (origBlockH - nextBlockH) * 0.25);
+
+  ctx.font = originalFont;
+  return {
+    lines: extraTruncated,
+    font: bestFont,
+    originalFont,
+    lineHeight: bestLh,
+    offsetY,
+  };
 }
 
 export type WrappedTextHook = (
@@ -130,17 +225,21 @@ export function drawWrappedText(
   const baseline = options?.baseline ?? 'top';
   const maxLines = options?.maxLines ?? 4;
 
-  const lines = wrapTextLines(ctx, text, maxWidth, maxLines);
-  if (lines.length === 0) return 0;
+  const fitted = fitWrappedTextFontAndLines(ctx, text, maxWidth, lineHeight, maxLines);
+  if (fitted.lines.length === 0) return 0;
 
+  const safeMaxW = Math.max(36, maxWidth);
+  ctx.save();
+  ctx.font = fitted.font;
   ctx.textAlign = align;
   ctx.textBaseline = baseline;
 
-  lines.forEach((line, index) => {
-    ctx.fillText(line, x, y + index * lineHeight);
+  fitted.lines.forEach((line, index) => {
+    ctx.fillText(line, x, y + fitted.offsetY + index * fitted.lineHeight, safeMaxW * 1.04);
   });
+  ctx.restore();
 
-  return lines.length * lineHeight;
+  return fitted.lines.length * fitted.lineHeight;
 }
 
 export interface DrawMediaRect {

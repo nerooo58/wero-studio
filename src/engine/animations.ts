@@ -4,7 +4,11 @@ import {
   TextAnimation,
   ThemePalette,
 } from '../types';
-import { getLuminance, hexToRgba, wrapTextLines } from './canvasHelpers';
+import {
+  fitWrappedTextFontAndLines,
+  getLuminance,
+  hexToRgba,
+} from './canvasHelpers';
 export {
   ALL_TRANSITIONS,
   DIRECTIONAL_TRANSITIONS,
@@ -208,9 +212,19 @@ export function drawAnimatedTextLines(
     delayFrac?: number;
   }
 ): number {
-  const lines = wrapTextLines(ctx, text, maxWidth, options.maxLines ?? 4);
+  const fitted = fitWrappedTextFontAndLines(
+    ctx,
+    text,
+    maxWidth,
+    lineHeight,
+    options.maxLines ?? 4
+  );
+  const lines = fitted.lines;
   if (lines.length === 0) return 0;
 
+  const fittedLh = fitted.lineHeight;
+  const drawY = y + fitted.offsetY;
+  const safeMaxW = Math.max(36, maxWidth);
   const align = options.align ?? 'left';
   const baseline = options.baseline ?? 'top';
   const anim = options.textAnimation;
@@ -218,15 +232,16 @@ export function drawAnimatedTextLines(
   const localP = clamp01((options.phase.enterRaw - delayFrac) / Math.max(0.2, 1 - delayFrac));
 
   ctx.save();
+  ctx.font = fitted.font;
   ctx.textAlign = align;
   ctx.textBaseline = baseline;
 
   if (anim === 'normal') {
     lines.forEach((line, idx) => {
-      ctx.fillText(line, x, y + idx * lineHeight);
+      ctx.fillText(line, x, drawY + idx * fittedLh, safeMaxW * 1.04);
     });
     ctx.restore();
-    return lines.length * lineHeight;
+    return lines.length * fittedLh;
   }
 
   if (anim === 'typewriter') {
@@ -237,7 +252,7 @@ export function drawAnimatedTextLines(
       const part = remaining > 0 ? line.slice(0, remaining) : '';
       remaining -= line.length + 1;
       if (part) {
-        ctx.fillText(part, x, y + idx * lineHeight);
+        ctx.fillText(part, x, drawY + idx * fittedLh, safeMaxW * 1.04);
       }
       const showCursor =
         remaining < 0 &&
@@ -248,42 +263,42 @@ export function drawAnimatedTextLines(
         const cx =
           align === 'center' ? x + w / 2 + 4 : align === 'right' ? x + 4 : x + w + 4;
         ctx.fillStyle = options.accentColor;
-        ctx.fillRect(cx, y + idx * lineHeight + 2, 5, lineHeight * 0.78);
+        ctx.fillRect(cx, drawY + idx * fittedLh + 2, 5, fittedLh * 0.78);
       }
     });
     ctx.restore();
-    return lines.length * lineHeight;
+    return lines.length * fittedLh;
   }
 
   if (anim === 'maskSlide') {
     const prevAlpha = ctx.globalAlpha;
     lines.forEach((line, idx) => {
       const lp = applyMotionEasing(clamp01((localP - idx * 0.14) / 0.78), options.motionStyle);
-      const ly = y + idx * lineHeight;
+      const ly = drawY + idx * fittedLh;
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, ly - lineHeight * 0.2, ctx.canvas.width, lineHeight * 1.25);
+      ctx.rect(0, ly - fittedLh * 0.2, ctx.canvas.width, fittedLh * 1.25);
       ctx.clip();
       ctx.globalAlpha = prevAlpha * clamp01(lp * 1.2);
-      ctx.fillText(line, x, ly + (1 - lp) * (lineHeight * 0.85));
+      ctx.fillText(line, x, ly + (1 - lp) * (fittedLh * 0.85), safeMaxW * 1.04);
       ctx.restore();
     });
     ctx.restore();
-    return lines.length * lineHeight;
+    return lines.length * fittedLh;
   }
 
   if (anim === 'expandFade') {
     const prevAlpha = ctx.globalAlpha;
     const ep = easeOutExpo(localP);
     const scale = 0.86 + 0.14 * ep;
-    const blockH = lines.length * lineHeight;
+    const blockH = lines.length * fittedLh;
     ctx.save();
     ctx.globalAlpha = prevAlpha * ep;
-    ctx.translate(x, y + blockH / 2);
+    ctx.translate(x, drawY + blockH / 2);
     ctx.scale(scale, 0.94 + 0.06 * ep);
-    ctx.translate(-x, -(y + blockH / 2));
+    ctx.translate(-x, -(drawY + blockH / 2));
     lines.forEach((line, idx) => {
-      ctx.fillText(line, x, y + idx * lineHeight);
+      ctx.fillText(line, x, drawY + idx * fittedLh, safeMaxW * 1.04);
     });
     ctx.restore();
     ctx.restore();
@@ -306,7 +321,7 @@ export function drawAnimatedTextLines(
         options.motionStyle === 'smooth' ? 'bouncy' : options.motionStyle
       );
       const wordW = ctx.measureText(word).width;
-      const ly = y + idx * lineHeight;
+      const ly = drawY + idx * fittedLh;
       ctx.save();
       ctx.globalAlpha = prevAlpha * clamp01(wp * 1.3);
       ctx.translate(cursorX + wordW / 2, ly + (1 - wp) * 34);
@@ -319,7 +334,7 @@ export function drawAnimatedTextLines(
   });
 
   ctx.restore();
-  return lines.length * lineHeight;
+  return lines.length * fittedLh;
 }
 
 /**

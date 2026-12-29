@@ -68,11 +68,11 @@ export function StudioSelect({
         onClick={() => setOpen(true)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className="w-full min-h-[44px] rounded-xl bg-[#0D1016] border border-white/[0.1] hover:border-white/[0.2] hover:bg-[#121620] disabled:opacity-45 disabled:cursor-not-allowed px-3 py-2 flex items-center justify-between gap-2.5 text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
+        className="w-full min-h-[44px] rounded-xl bg-[#0B0E15] border border-white/[0.08] hover:border-white/[0.18] hover:bg-[#151A26] disabled:opacity-45 disabled:cursor-not-allowed px-3 py-2 flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           {(selectedOption?.icon || triggerIcon) && (
-            <span className="w-7 h-7 rounded-lg bg-[#171C27] border border-white/[0.08] flex items-center justify-center text-[#60A5FA] shrink-0">
+            <span className="w-7 h-7 rounded-lg bg-[#151A26] border border-white/[0.08] flex items-center justify-center text-[#60A5FA] shrink-0">
               {selectedOption?.icon || triggerIcon}
             </span>
           )}
@@ -81,7 +81,7 @@ export function StudioSelect({
               {selectedOption?.label ?? placeholder}
             </div>
             {selectedOption?.description && (
-              <div className="text-[11px] text-[#78839B] truncate">
+              <div className="text-[11px] text-[#8792A8] truncate">
                 {selectedOption.description}
               </div>
             )}
@@ -90,7 +90,7 @@ export function StudioSelect({
 
         <div className="flex items-center gap-2 shrink-0">
           {selectedOption?.badge && (
-            <span className="px-2 py-0.5 rounded-md bg-[#171C27] border border-white/[0.06] text-[10px] font-mono text-[#9AA5BA]">
+            <span className="px-2 py-0.5 rounded-md bg-[#151A26] border border-white/[0.06] text-[10px] font-mono text-[#9AA5BA]">
               {selectedOption.badge}
             </span>
           )}
@@ -100,14 +100,14 @@ export function StudioSelect({
 
       {open && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-5"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-5"
           role="dialog"
           aria-modal="true"
           aria-labelledby={headingId}
           onClick={() => setOpen(false)}
         >
           <div
-            className="w-full sm:max-w-lg max-h-[82dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#11141B] border border-white/[0.1] shadow-[0_32px_88px_rgba(0,0,0,0.75)] overflow-hidden"
+            className="w-full sm:max-w-lg max-h-[82dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#0F131C] border border-white/[0.08] shadow-[0_32px_88px_rgba(0,0,0,0.8)] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Sheet Header */}
@@ -115,7 +115,7 @@ export function StudioSelect({
               <div className="min-w-0">
                 <h2
                   id={headingId}
-                  className="text-base font-bold text-[#F4F6FA] truncate"
+                  className="font-display text-base font-bold text-[#F4F6FA] truncate"
                 >
                   {title}
                 </h2>
@@ -127,7 +127,7 @@ export function StudioSelect({
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Kapat"
-                className="w-10 h-10 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1E2431] shrink-0 transition-colors cursor-pointer"
+                className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1D2536] shrink-0 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -135,14 +135,14 @@ export function StudioSelect({
 
             {/* Optional Group Filter Bar */}
             {hasGroups && (
-              <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 bg-[#0D1016]/70">
+              <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 bg-[#0B0E15]">
                 <button
                   type="button"
                   onClick={() => setActiveGroup('all')}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`min-h-[36px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                     activeGroup === 'all'
                       ? 'bg-[#3B82F6] text-white'
-                      : 'bg-[#171B24] text-[#9AA5BA] hover:text-white border border-white/[0.07]'
+                      : 'bg-[#151A26] text-[#9AA5BA] hover:text-white border border-white/[0.07]'
                   }`}
                 >
                   Tümü ({options.length})
@@ -155,10 +155,10 @@ export function StudioSelect({
                       key={grp}
                       type="button"
                       onClick={() => setActiveGroup(grp)}
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      className={`min-h-[36px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                         isAct
                           ? 'bg-[#3B82F6] text-white'
-                          : 'bg-[#171B24] text-[#9AA5BA] hover:text-white border border-white/[0.07]'
+                          : 'bg-[#151A26] text-[#9AA5BA] hover:text-white border border-white/[0.07]'
                       }`}
                     >
                       {grp} ({count})
@@ -203,8 +203,8 @@ export function StudioSelect({
                                 }}
                                 className={`w-full min-h-[52px] px-3.5 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
                                   active
-                                    ? 'bg-[#1A2438] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
-                                    : 'bg-[#171B24] border-white/[0.08] hover:border-white/[0.2] hover:bg-[#1C2230]'
+                                    ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
+                                    : 'bg-[#151A26] border-white/[0.08] hover:border-white/[0.18] hover:bg-[#1D2536]'
                                 }`}
                               >
                                 <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -213,7 +213,7 @@ export function StudioSelect({
                                       className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
                                         active
                                           ? 'bg-[#3B82F6]/20 border-[#3B82F6]/40 text-[#93C5FD]'
-                                          : 'bg-[#0D1016] border-white/[0.08] text-[#8792A8]'
+                                          : 'bg-[#0B0E15] border-white/[0.08] text-[#8792A8]'
                                       }`}
                                     >
                                       {opt.icon}
@@ -229,7 +229,7 @@ export function StudioSelect({
                                         {opt.label}
                                       </span>
                                       {opt.badge && (
-                                        <span className="px-1.5 py-0.5 rounded bg-[#0D1016] text-[10px] font-mono text-[#8792A8] shrink-0">
+                                        <span className="px-1.5 py-0.5 rounded bg-[#0B0E15] text-[10px] font-mono text-[#8792A8] shrink-0">
                                           {opt.badge}
                                         </span>
                                       )}
@@ -275,8 +275,8 @@ export function StudioSelect({
                         }}
                         className={`w-full min-h-[52px] px-3.5 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
                           active
-                            ? 'bg-[#1A2438] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
-                            : 'bg-[#171B24] border-white/[0.08] hover:border-white/[0.2] hover:bg-[#1C2230]'
+                            ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/35'
+                            : 'bg-[#151A26] border-white/[0.08] hover:border-white/[0.18] hover:bg-[#1D2536]'
                         }`}
                       >
                         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -285,7 +285,7 @@ export function StudioSelect({
                               className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
                                 active
                                   ? 'bg-[#3B82F6]/20 border-[#3B82F6]/40 text-[#93C5FD]'
-                                  : 'bg-[#0D1016] border-white/[0.08] text-[#8792A8]'
+                                  : 'bg-[#0B0E15] border-white/[0.08] text-[#8792A8]'
                               }`}
                             >
                               {opt.icon}
@@ -301,7 +301,7 @@ export function StudioSelect({
                                 {opt.label}
                               </span>
                               {opt.badge && (
-                                <span className="px-1.5 py-0.5 rounded bg-[#0D1016] text-[10px] font-mono text-[#8792A8] shrink-0">
+                                <span className="px-1.5 py-0.5 rounded bg-[#0B0E15] text-[10px] font-mono text-[#8792A8] shrink-0">
                                   {opt.badge}
                                 </span>
                               )}

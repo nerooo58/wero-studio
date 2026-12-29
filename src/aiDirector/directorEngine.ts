@@ -27,6 +27,7 @@ import {
   prepareLocalAudioClips,
   runLocalQAAuditAndRepair,
 } from './localDirectorEngine';
+import { runCoherenceSelfAuditPass } from './coherenceAudit';
 import { compactDisplayText } from './localCopywriter';
 import {
   runClipExtractorAgent,
@@ -239,11 +240,12 @@ function buildDirectorPrompt(params: {
       : '   - Uzun videolarda `startOffset` ile en vurucu ana atla; dış ses konuşuyorsa `muteVideo: true` yap.',
     '   - Ham kamera/telefon dosya adlarını ("IMG_1234", "VID_2025...", "Screenshot_...") ASLA sahne başlığı olarak yazma.',
     '   - Ekran görüntüsü/arayüz/yazı içeren veya hedef oranla ters yönelimli medyalarda `layout: "framed"`, `fit: "contain"` kullan; aynı yönelimli sinematik görsel/videolarda `layout: "fullscreen"`, `fit: "cover"` kullan (altyazı varsa `showCaption: false`).',
-    '5. SÜRE, TEMPO VE KONUŞMA KESİM UYUMU:',
-    '   - ASLA tüm sahnelere aynı sabit süreyi verme! İçeriğe ve role göre DİNAMİK süre (2-30 sn) ver.',
-    '   - Ses dosyaları varsa toplam sahne süresi ses süresine eşit/çok yakın olsun ve sahne değişimleri konuşma cümle bitimlerine denk gelsin.',
+    '5. SÜRE, GÖRSEL CANLILIK, DİKKAT EĞRİSİ VE KONUŞMA UYUMU:',
+    '   - İlk 3–8 sn güçlü kanca ile açılmalı, final hemen öncesi en enerjik kesitlerden biri gelmeli, kapanış CTA kısa ve net olmalı.',
+    '   - Konuşma sesini ASLA bölme; ancak uzun konuşmalarda ekran donmasın (16:9 her ~3–7 sn, 9:16 Shorts her ~1.5–3.5 sn görsel/kart değiştir; `speechClipIds` yalnız bloğun ilk sahnesinde kalsın).',
+    '   - Konuya gerçek uyumu olmayan rastgele oynanış videosu KOYMA; rolüne uygun temiz cards/list/stat şablonu seç.',
     '6. GEÇİŞ, ANİMASYON, PALET, SES DALGASI, MÜZİK VE ALTYAZI:',
-    '   - Sahnelerin ruhuna göre `transition`, `transitionDuration` (0.25-1.2 sn), `transitionDirection`, `motionStyle` ve `textAnimation` çeşitlendir.',
+    '   - Sahnelerin ruhuna göre `transition`, `transitionDuration` (0.25-1.2 sn), `transitionDirection`, `motionStyle` ve `textAnimation` çeşitlendir (aksiyonda keskin, bölüm değişiminde sinematik).',
     '   - `recommendedPaletteId`, `recommendedBgMotion`, `recommendedShowWaveform`, `recommendedBgMusicVolume`, `recommendedBgMusicAutoDuck`, `recommendedSubtitlePreset`, `recommendedSubtitlePosition`, `recommendedSubtitleWordsPerLine`, `recommendedSubtitleFontSize` alanlarını eksiksiz ayarla.',
     'JSON ŞEMASI:',
     `{
@@ -1920,6 +1922,34 @@ export async function runAIDirectorPipeline(
     pushHandoffNote(`Prompt kuralı uygulandı: ${swept.strippedCount} yasaklı ifade temizlendi.`);
   }
 
+  // ===== STEP 5.5: Single-Pass Viewer Coherence Self-Audit (All Modes, Loop-Free) =====
+  let coherenceEditorialNotes: string[] = [];
+  if (parsedRaw) {
+    const preAuditPlaced = applyDesignerAudioPlacements(
+      speechClips,
+      allSubtitles,
+      parsedRaw.audioPlacements
+    );
+    const coherenceRes = runCoherenceSelfAuditPass({
+      draft: parsedRaw,
+      format: options.format,
+      videoStyle: options.videoStyle,
+      rulebook,
+      visualItems,
+      mediaNotes: options.mediaNotes,
+      contentCards,
+      virtualClips,
+      speechClips: preAuditPlaced.speechClips,
+      subtitles: preAuditPlaced.subtitles,
+    });
+    parsedRaw = coherenceRes.plan;
+    coherenceEditorialNotes = coherenceRes.editorialNotes;
+    if (coherenceRes.fixesApplied.length > 0) {
+      repairPassUsed = true;
+      pushHandoffNote(`Tek Turlu Mantık Denetimi: ${coherenceRes.fixesApplied.join(' ')}`);
+    }
+  }
+
   // ===== STEP 6: Ana Kurgu Yönetmeni Faithful Execution & Drift-Proof Subtitle Lock =====
   throwIfAborted(options.signal);
   agentStatuses.director = 'active';
@@ -1989,6 +2019,7 @@ export async function runAIDirectorPipeline(
     builtScenes: result.scenes,
     rawScenes: plannedScenesList,
     subtitles: result.subtitles,
+    editorialNotes: coherenceEditorialNotes,
   });
 
   const finalResult: DirectorPlanResult = {
@@ -2108,8 +2139,9 @@ function buildDiagnosticSummary(params: {
   builtScenes: DirectorPlanResult['scenes'];
   rawScenes: DirectorPlanSceneRaw[];
   subtitles: SubtitleSegment[];
+  editorialNotes?: string[];
 }): AIDiagnosticSummary {
-  const { mode, contentCards, virtualClips, builtScenes, rawScenes, subtitles } = params;
+  const { mode, contentCards, virtualClips, builtScenes, rawScenes, subtitles, editorialNotes } = params;
   const mediaTags: AIDiagnosticMediaEntry[] = [];
   const seenMedia = new Set<string>();
 
@@ -2201,5 +2233,6 @@ function buildDiagnosticSummary(params: {
     totalVisualAssetsCount: mediaTags.length,
     mediaTags,
     scenes,
+    ...(editorialNotes && editorialNotes.length > 0 ? { editorialNotes } : {}),
   };
 }
