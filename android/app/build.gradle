@@ -8,16 +8,16 @@ def readPackageInfo() {
     if (pkgFile.exists()) {
         return new JsonSlurper().parseText(pkgFile.getText('UTF-8'))
     }
-    return [version: '1.0.39', versionCode: 40]
+    return [version: '1.0.40', versionCode: 41]
 }
 
 def pkg = readPackageInfo()
 def resolvedVersionName = project.hasProperty('versionName')
         ? project.property('versionName').toString()
-        : (pkg.version ?: '1.0.39').toString()
+        : (pkg.version ?: '1.0.40').toString()
 def resolvedVersionCode = project.hasProperty('versionCode')
         ? project.property('versionCode').toInteger()
-        : ((pkg.versionCode ?: 40) as int)
+        : ((pkg.versionCode ?: 41) as int)
 
 def envKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: 'release.keystore'
 def resolvedKeystoreFile = file(envKeystorePath)
@@ -42,6 +42,11 @@ android {
             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
     }
 
     kotlinOptions {
@@ -82,6 +87,10 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    def media3Version = "1.5.1"
+    implementation "androidx.media3:media3-transformer:$media3Version"
+    implementation "androidx.media3:media3-effect:$media3Version"
+    implementation "androidx.media3:media3-common:$media3Version"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

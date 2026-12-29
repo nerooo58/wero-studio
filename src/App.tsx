@@ -409,6 +409,7 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [mediaVersion, setMediaVersion] = useState(0);
   const [exportState, setExportState] = useState<ExportState>(INITIAL_EXPORT_STATE);
+  const [nativeExportTestOpen, setNativeExportTestOpen] = useState(false);
   const [storageNotice, setStorageNotice] = useState<{
     id: number;
     tone: 'error' | 'warning';
@@ -2936,6 +2937,7 @@ export default function App() {
                 audioItems={audioItems}
                 onChange={setSettings}
                 onSelectTheme={handleSelectTheme}
+                onOpenNativeExportTest={() => setNativeExportTestOpen(true)}
               />
             )}
           </div>
@@ -3032,6 +3034,7 @@ export default function App() {
                   audioItems={audioItems}
                   onChange={setSettings}
                   onSelectTheme={handleSelectTheme}
+                  onOpenNativeExportTest={() => setNativeExportTestOpen(true)}
                 />
               )}
             </div>
@@ -3181,8 +3184,15 @@ export default function App() {
         format={settings.format}
         resolution={settings.exportResolution ?? '1080p'}
         fps={settings.exportFps ?? 30}
+        mediaItems={mediaItems}
+        nativeTestOpen={nativeExportTestOpen}
+        onOpenNativeTest={() => setNativeExportTestOpen(true)}
+        onCloseNativeTest={() => setNativeExportTestOpen(false)}
         onCancel={handleCancelExport}
-        onClose={() => setExportState(INITIAL_EXPORT_STATE)}
+        onClose={() => {
+          setNativeExportTestOpen(false);
+          setExportState(INITIAL_EXPORT_STATE);
+        }}
         onShareNative={(uri, name) => {
           reopenNativeVideoShare(uri, name).catch(() => {});
         }}

@@ -1,8 +1,8 @@
 {
   "name": "wero-studio",
   "private": true,
-  "version": "1.0.39",
-  "versionCode": 40,
+  "version": "1.0.40",
+  "versionCode": 41,
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
