@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { discoverGeminiGenerateModels } from '../subtitles/geminiTranscriber';
+import { GEMINI_MODEL } from '../subtitles/geminiTranscriber';
 import { transcribeWithGroqWhisper } from '../subtitles/groqTranscriber';
 import { decodeMediaToMonoAnalysisBuffer } from '../subtitles/audioAnalysis';
 import { MediaItem } from '../types';
@@ -72,47 +72,71 @@ export function classifyCredentialError(
   err: unknown
 ): 'invalid' | 'daily_limit' | 'cooldown' | null {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
-  if (
+
+  // Explicit invalid / unauthorized key markers
+  const hasExplicitInvalidKey =
     msg.includes('401') ||
     msg.includes('403') ||
     msg.includes('api_key_invalid') ||
     msg.includes('invalid api key') ||
-    msg.includes('yetkisiz') ||
-    msg.includes('geçersiz') ||
+    msg.includes('invalid_api_key') ||
+    msg.includes('api key not valid') ||
+    msg.includes('api key expired') ||
+    msg.includes('permission_denied') ||
     msg.includes('unauthorized') ||
-    msg.includes('forbidden')
-  ) {
+    msg.includes('forbidden') ||
+    msg.includes('yetkisiz') ||
+    msg.includes('geçersiz api anahtar') ||
+    msg.includes('anahtar geçersiz');
+
+  if (hasExplicitInvalidKey) {
     return 'invalid';
   }
+
+  // 404 (not found / unsupported endpoint or model) MUST NEVER mark a key as exhausted
   if (
-    msg.includes('per day') ||
-    msg.includes('per_day') ||
-    msg.includes('daily') ||
-    msg.includes('rpd') ||
-    msg.includes('günlük') ||
-    msg.includes('billing') ||
-    msg.includes('insufficient_quota') ||
-    msg.includes('quota exceeded') ||
-    (msg.includes('resource_exhausted') && !msg.includes('per minute') && !msg.includes('rpm'))
+    msg.includes('404') ||
+    msg.includes('not_found') ||
+    msg.includes('not found') ||
+    msg.includes('unsupported gemini api path')
   ) {
+    return null;
+  }
+
+  // 400 (Bad Request / Invalid Argument) without explicit invalid-key marker MUST NEVER exhaust a key
+  if (
+    (msg.includes('400') || msg.includes('bad request') || msg.includes('invalid_argument') || msg.includes('invalid argument')) &&
+    !hasExplicitInvalidKey
+  ) {
+    return null;
+  }
+
+  // Distinguish transient per-minute limits (RPM/TPM -> short cooldown) from genuine daily quota exhaustion
+  const hasDailySignal =
+    /per[_ ]?day|\bperday\b|daily|\brpd\b|\btpd\b|günlük|billing|insufficient_quota|exceeded your current quota|generaterequestsperday/.test(
+      msg
+    );
+  const hasPerMinuteSignal =
+    /per[_ -]?minute|requests[_ ]?per[_ ]?minute|tokens[_ ]?per[_ ]?minute|requestsperminute|tokensperminute|\brpm\b|\btpm\b|dakikalık|rate[_ ]?limit|too many requests|try again in/.test(
+      msg
+    );
+
+  if (hasPerMinuteSignal && !hasDailySignal) {
+    return 'cooldown';
+  }
+  if (hasDailySignal) {
     return 'daily_limit';
   }
   if (
     msg.includes('429') ||
     msg.includes('quota') ||
-    msg.includes('rate limit') ||
-    msg.includes('rate_limit') ||
-    msg.includes('tokens per minute') ||
-    msg.includes('requests per minute') ||
-    msg.includes('per minute') ||
-    msg.includes('dakikalık') ||
     msg.includes('resource_exhausted') ||
     msg.includes('sınır') ||
     msg.includes('kota')
   ) {
     return 'cooldown';
   }
-  if (msg.includes('zaman aşım') || msg.includes('timeout') || msg.includes('aborted')) {
+  if (msg.includes('zaman aşım') || msg.includes('timeout') || msg.includes('timed out')) {
     return 'cooldown';
   }
   return null;
@@ -445,12 +469,15 @@ export function formatProviderError(
   if (
     lower.includes('api_key_invalid') ||
     lower.includes('invalid api key') ||
-    lower.includes('api key') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api key expired') ||
     lower.includes('401') ||
     lower.includes('403') ||
-    lower.includes('yetkisiz')
+    lower.includes('yetkisiz') ||
+    lower.includes('geçersiz api anahtar')
   ) {
-    return `${agentPrefix}${label} API anahtarı geçersiz veya eksik. Lütfen AI Ayarları bölümünden kontrol edin.`;
+    return `${agentPrefix}${label} API anahtarı geçersiz veya yetkisiz. Lütfen AI Ayarları bölümünden kontrol edin.`;
   }
   if (
     lower.includes('429') ||
@@ -459,7 +486,7 @@ export function formatProviderError(
     lower.includes('resource_exhausted') ||
     lower.includes('sınır')
   ) {
-    return `${agentPrefix}${label} ücretsiz istek/kota sınırı doldu. Kısa süre bekleyip tekrar deneyin veya bu ajan için farklı bir anahtar girin.`;
+    return `${agentPrefix}${label} istek/kota sınırı (429): ${raw}`;
   }
   if (
     lower.includes('failed to fetch') ||
@@ -579,28 +606,10 @@ export async function callGeminiMultimodal(params: {
   usage: { inputTokens: number; outputTokens: number; estimated: boolean };
 }> {
   const cleanKey = params.apiKey.trim();
-  const tier: AgentModelTier = params.modelTier ?? 'strong';
   const requestTimeoutMs = params.timeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS;
-  let models: string[];
-  try {
-    models = await raceWithAbortAndTimeout(
-      discoverGeminiGenerateModels(cleanKey, params.signal, tier),
-      12_000,
-      'Gemini model taraması',
-      params.signal
-    );
-  } catch (err) {
-    if (params.signal?.aborted) throw new Error('İşlem iptal edildi.');
-    if (isFatalCredentialError(err)) throw err;
-    models =
-      tier === 'light'
-        ? ['gemini-2.5-flash-lite', 'gemini-2.5-flash']
-        : ['gemini-2.5-flash', 'gemini-2.5-pro'];
-  }
-
   const ai = new GoogleGenAI({ apiKey: cleanKey });
   let lastError: unknown = null;
-  const primaryModel = models[0] || '';
+  const primaryModel = GEMINI_MODEL;
 
   const hasFrames = Boolean(params.frames && params.frames.length > 0);
   const multimodalContents = hasFrames
@@ -618,9 +627,8 @@ export async function callGeminiMultimodal(params: {
       ]
     : params.userPrompt;
 
-  // Try up to 3 candidate models ([primary, cross-family fallback, safety light]);
-  // abort immediately on invalid credentials, while allowing per-model 429/timeout to try the next tier on the same key.
-  const candidateModels = models.slice(0, 3);
+  // Use ONLY the single configured Gemini model (gemini-3.5-flash-lite) across all Gemini calls
+  const candidateModels = [GEMINI_MODEL];
   for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
     const model = candidateModels[modelIdx];
     const hasNextCandidate = modelIdx + 1 < candidateModels.length;
@@ -1015,8 +1023,16 @@ export async function invokeAgentLLM(params: {
   }
 
   if (attempts.length === 0) {
+    const disabledNotes = getSessionDisabledKeyNotes(params.session);
+    const reasonSuffix =
+      disabledNotes.length > 0
+        ? ` (${disabledNotes
+            .slice(0, 3)
+            .map((k) => `${k.label} [${k.maskedKey}]: ${k.reason}`)
+            .join('; ')})`
+        : '';
     throw new Error(
-      `${getAgentLabel(params.agentId)} — Havuzdaki tüm uyumlu API anahtarları limitte veya geçersiz.`
+      `${getAgentLabel(params.agentId)} — Havuzdaki tüm uyumlu API anahtarları geçici/kalıcı devre dışı${reasonSuffix}.`
     );
   }
 
@@ -1773,15 +1789,8 @@ export async function extractSafeVideoSpeechSummary(params: {
       if (!marked) {
         markKeyWorkingInSession(params.session, 'groq', cred.apiKey, false);
       }
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      if (
-        isFatalCredentialError(err) ||
-        msg.includes('bağlanılamadı') ||
-        msg.includes('zaman aşım')
-      ) {
-        continue;
-      }
-      break;
+      // Continue trying remaining healthy Groq keys in the pool before falling back locally
+      continue;
     }
   }
 

@@ -507,7 +507,9 @@ async function sendGroqChunkRequest(options: {
       throw new Error('Groq API anahtarı geçersiz veya yetkisiz. Lütfen anahtarınızı kontrol edin.');
     }
     if (response.status === 429) {
-      throw new Error('Groq ücretsiz istek sınırı doldu. Biraz bekleyip tekrar deneyin.');
+      throw new Error(
+        `Groq ücretsiz istek sınırı doldu (429)${errText ? `: ${errText}` : '. Biraz bekleyip tekrar deneyin.'}`
+      );
     }
     if (response.status === 413) {
       throw new Error('Ses parçası sunucu boyut sınırını aştı. Lütfen tekrar deneyin.');

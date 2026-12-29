@@ -1,8 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  classifyCredentialError,
   createAgentSessionContext,
   getSessionDisabledKeyNotes,
+  invokeAgentLLM,
+  isKeyExhaustedInSession,
   markKeyExhaustedIfFatal,
 } from '../src/aiDirector/agentProviders';
 import {
@@ -16,6 +19,12 @@ import {
   summarizeVideoFallbackReason,
 } from '../src/aiDirector/multiAgentOrchestrator';
 import { buildPromptRulebook } from '../src/aiDirector/promptRulebook';
+import { buildDefaultAgentConfigs } from '../src/aiDirector/settings';
+import {
+  GEMINI_MODEL,
+  discoverGeminiGenerateModels,
+  rankGeminiModels,
+} from '../src/subtitles/geminiTranscriber';
 import type { MediaItem } from '../src/types';
 
 function makeVideo(id: string, name: string, duration: number): MediaItem {
@@ -102,6 +111,143 @@ describe('Fallback visibility & exhausted key reporting', () => {
         'hatalı veya yetkisiz'
       )
     );
+    assert.ok(
+      summarizeVideoFallbackReason(new Error('404 model not found'), emptySession).includes('404')
+    );
+  });
+
+  it('404/400 hatalarında anahtarı exhaustedKeys içine atmaz; RPM 429’u soğumaya, günlük kotayı daily_limit’e alır', () => {
+    const session = createAgentSessionContext();
+
+    assert.equal(classifyCredentialError(new Error('404 Unsupported Gemini API path')), null);
+    assert.equal(classifyCredentialError(new Error('400 Bad Request: invalid JSON schema')), null);
+    assert.equal(
+      markKeyExhaustedIfFatal(session, 'gemini', 'AIzaSyDEMO_404', new Error('404 Not Found'), {
+        keyId: 'k-404',
+        label: 'Gemini 404',
+      }),
+      false
+    );
+    assert.equal(
+      markKeyExhaustedIfFatal(session, 'gemini', 'AIzaSyDEMO_400', new Error('400 INVALID_ARGUMENT'), {
+        keyId: 'k-400',
+        label: 'Gemini 400',
+      }),
+      false
+    );
+    assert.equal(getSessionDisabledKeyNotes(session).length, 0);
+
+    // 429 RPM / TPM -> transient cooldown, NOT daily_limit
+    const rpmErr = new Error(
+      '429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric GenerateRequests per minute'
+    );
+    assert.equal(classifyCredentialError(rpmErr), 'cooldown');
+    assert.equal(
+      markKeyExhaustedIfFatal(session, 'gemini', 'AIzaSyDEMO_RPM', rpmErr, {
+        keyId: 'k-rpm',
+        label: 'Gemini RPM',
+      }),
+      true
+    );
+    const rpmNote = getSessionDisabledKeyNotes(session).find((n) => n.keyId === 'k-rpm');
+    assert.equal(rpmNote?.status, 'cooldown');
+
+    // Daily quota -> sidelined for entire run
+    const dailyErr = new Error(
+      '429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric GenerateRequestsPerDay per day'
+    );
+    assert.equal(classifyCredentialError(dailyErr), 'daily_limit');
+  });
+
+  it('Gemini tarafında yalnızca gemini-3.5-flash-lite modelini döndürür', async () => {
+    assert.equal(GEMINI_MODEL, 'gemini-3.5-flash-lite');
+    assert.deepEqual(rankGeminiModels(['gemini-2.5-pro', 'gemini-3.5-flash-lite'], 'strong'), [
+      'gemini-3.5-flash-lite',
+    ]);
+    assert.deepEqual(await discoverGeminiGenerateModels('AIzaSyDEMO', undefined, 'light'), [
+      'gemini-3.5-flash-lite',
+    ]);
+    assert.deepEqual(await discoverGeminiGenerateModels('AIzaSyDEMO', undefined, 'strong'), [
+      'gemini-3.5-flash-lite',
+    ]);
+  });
+
+  it('sabitlenen anahtar 429/404 verdiğinde yerel yedeğe düşmeden önce havuzdaki sağlıklı anahtarı dener', async () => {
+    const origFetch = globalThis.fetch;
+    const seenAuthHeaders: string[] = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const auth = headers.Authorization || headers.authorization || '';
+      if (url.includes('/openai/v1/models')) {
+        return new Response(
+          JSON.stringify({ data: [{ id: 'llama-3.3-70b-versatile', active: true }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/openai/v1/chat/completions')) {
+        seenAuthHeaders.push(auth);
+        if (auth.includes('gsk_KEY_PINNED')) {
+          return new Response(
+            JSON.stringify({ error: { message: '429 Rate limit reached on tokens per minute (TPM)' } }),
+            { status: 429, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '{"ok":true}' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const configs = buildDefaultAgentConfigs();
+      configs.designer.provider = 'groq';
+      const session = createAgentSessionContext();
+      const res = await invokeAgentLLM({
+        agentId: 'designer',
+        configs,
+        allowFallback: false,
+        apiPool: [
+          {
+            id: 'p1',
+            label: 'Groq Sabit',
+            provider: 'groq',
+            apiKey: 'gsk_KEY_PINNED_1111',
+            enabled: true,
+            pinnedAgentId: 'designer',
+            createdAt: 1,
+          },
+          {
+            id: 'p2',
+            label: 'Groq Havuz 2',
+            provider: 'groq',
+            apiKey: 'gsk_KEY_SECOND_2222',
+            enabled: true,
+            createdAt: 2,
+          },
+        ],
+        systemInstruction: 'JSON döndür',
+        userPrompt: 'Test',
+        session,
+      });
+
+      assert.equal(res.text, '{"ok":true}');
+      assert.equal(seenAuthHeaders.some((h) => h.includes('gsk_KEY_PINNED_1111')), true);
+      assert.equal(seenAuthHeaders.some((h) => h.includes('gsk_KEY_SECOND_2222')), true);
+      assert.equal(isKeyExhaustedInSession(session, 'groq', 'gsk_KEY_PINNED_1111'), true);
+      assert.equal(
+        getSessionDisabledKeyNotes(session).find((k) => k.keyId === 'p1')?.status,
+        'cooldown'
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });
 

@@ -41,6 +41,7 @@ import {
   runQAInspectorAgent,
   runTranscriberAgent,
   splitAudioTranscriptsIntoTopicClips,
+  summarizeVideoFallbackReason,
 } from './multiAgentOrchestrator';
 import {
   applyDesignerAudioPlacements,
@@ -1213,12 +1214,12 @@ export async function runAIDirectorPipeline(
         agentNotes.clipExtractor = clipRes.note;
         pushHandoffNote(`Kesit & Etiketleyici: ${clipRes.note}`);
       }
-    } catch {
+    } catch (err) {
       if (options.signal?.aborted) {
         throw new Error('İşlem iptal edildi.');
       }
       agentStatuses.clipExtractor = 'delegated';
-      const msg = 'Hata sonrası medya analizi Ana Kurgu Yönetmenine devredildi.';
+      const msg = summarizeVideoFallbackReason(err, session);
       agentNotes.clipExtractor = msg;
       pushHandoffNote(`Kesit & Etiketleyici: ${msg}`);
       pushFallbackNotice({
@@ -1421,12 +1422,12 @@ export async function runAIDirectorPipeline(
         pushHandoffNote(`Kurgu Tasarımcısı: ${designRes.borrowedNote}`);
         pushModelSwitchIfAny('designer', 'Kurgu Tasarımcısı', designRes.borrowedNote);
       }
-    } catch {
+    } catch (err) {
       if (options.signal?.aborted) {
         throw new Error('İşlem iptal edildi.');
       }
       agentStatuses.designer = 'delegated';
-      const msg = 'Uygun yedek anahtar çalışmadı; planlama Ana Yönetmene devredildi.';
+      const msg = summarizeVideoFallbackReason(err, session);
       agentNotes.designer = msg;
       pushHandoffNote(`Kurgu Tasarımcısı: ${msg}`);
       pushFallbackNotice({
@@ -1515,7 +1516,7 @@ export async function runAIDirectorPipeline(
       agentStatuses.director = 'done';
     } catch (err) {
       if (isHybrid) {
-        const msg = 'AI planlama yanıt vermedi; Hibrit mod yerel planla devam etti.';
+        const msg = summarizeVideoFallbackReason(err, session);
         parsedRaw = buildBaselineLocalDraft();
         modelUsed = 'local-hybrid-fallback';
         pushHandoffNote(msg);
@@ -2146,13 +2147,12 @@ export async function runAIDirectorPipeline(
         pushHandoffNote(`Metin & Kanca Yazarı: ${copyRes.borrowedNote}`);
         pushModelSwitchIfAny('copywriter', 'Metin & Kanca Yazarı', copyRes.borrowedNote);
       }
-    } catch {
+    } catch (err) {
       if (options.signal?.aborted) {
         throw new Error('İşlem iptal edildi.');
       }
       agentStatuses.copywriter = 'delegated';
-      const msg =
-        'Uygun yedek anahtar çalışmadı; yerel başlık ve yazılar korundu.';
+      const msg = summarizeVideoFallbackReason(err, session);
       agentNotes.copywriter = msg;
       pushHandoffNote(`Metin & Kanca Yazarı: ${msg}`);
       pushFallbackNotice({

@@ -333,23 +333,12 @@ export interface TranscriberAgentResult {
 
 function isRetryableGroqWhisperError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
-  return (
-    msg.includes('429') ||
-    msg.includes('401') ||
-    msg.includes('403') ||
-    msg.includes('quota') ||
-    msg.includes('rate') ||
-    msg.includes('limit') ||
-    msg.includes('sınır') ||
-    msg.includes('kota') ||
-    msg.includes('geçersiz') ||
-    msg.includes('yetkisiz') ||
-    msg.includes('bağlanılamadı') ||
-    msg.includes('failed to fetch') ||
-    msg.includes('network') ||
-    msg.includes('load failed') ||
-    msg.includes('timeout')
-  );
+  if (msg.includes('iptal edildi')) return false;
+  if (msg.includes('medya dosyası okunamadı') || msg.includes('ses parçası sunucu boyut sınırını')) {
+    return false;
+  }
+  // Retry across all other healthy Groq keys in the pool on any key/rate/server/model error
+  return true;
 }
 
 export async function runTranscriberAgent(params: {
@@ -868,15 +857,54 @@ export function summarizeVideoFallbackReason(
     return `API anahtarları kullanılamadı — ${top.join(', ')}${extra}.`;
   }
 
-  if (/429|quota|daily|günlük|resource_exhausted/.test(lower)) {
-    return /daily|günlük|per day|rpd/.test(lower)
+  if (
+    lower.includes('404') ||
+    lower.includes('not_found') ||
+    lower.includes('not found') ||
+    lower.includes('unsupported gemini api path')
+  ) {
+    const detail = compactDisplayText(rawMsg, 110);
+    return detail
+      ? `${detail} — yerel yedekle devam edildi.`
+      : 'API uç noktası veya model bulunamadı (404); yerel yedekle devam edildi.';
+  }
+  if (
+    lower.includes('400') ||
+    lower.includes('bad request') ||
+    lower.includes('invalid_argument') ||
+    lower.includes('invalid argument')
+  ) {
+    if (
+      lower.includes('api_key_invalid') ||
+      lower.includes('invalid api key') ||
+      lower.includes('api key not valid')
+    ) {
+      return 'API anahtarı hatalı veya yetkisiz; yerel yedekle devam edildi.';
+    }
+    const detail = compactDisplayText(rawMsg, 110);
+    return detail
+      ? `${detail} — yerel yedekle devam edildi.`
+      : 'Geçersiz API isteği (400); yerel yedekle devam edildi.';
+  }
+  if (/429|quota|daily|günlük|resource_exhausted|rpm|tpm|rate[_ ]?limit/.test(lower)) {
+    const isDaily = /per[_ ]?day|\bperday\b|daily|\brpd\b|\btpd\b|günlük|billing|insufficient_quota/.test(
+      lower
+    );
+    const isPerMin = /per[_ -]?minute|rpm|tpm|dakikalık|rate[_ ]?limit|too many requests/.test(
+      lower
+    );
+    return isDaily && !isPerMin
       ? 'Günlük API kotası doldu; yerel kesitlerle devam edildi.'
       : 'Dakikalık API limiti (soğuma); yerel kesitlerle devam edildi.';
   }
-  if (/timeout|zaman aşım|aborted/.test(lower)) {
+  if (/timeout|zaman aşım|timed out/.test(lower)) {
     return 'API zaman aşımına uğradı; yerel kesitlerle devam edildi.';
   }
-  if (/401|403|api key|invalid|yetkisiz|hatalı/.test(lower)) {
+  if (
+    /401|403|api_key_invalid|invalid api key|api key not valid|yetkisiz|geçersiz api anahtar/.test(
+      lower
+    )
+  ) {
     return 'API anahtarı hatalı veya yetkisiz; yerel kesitlerle devam edildi.';
   }
   if (/anahtar|key/.test(lower) && /bulunamadı|yok|tanımlı/.test(lower)) {
@@ -2492,8 +2520,7 @@ export async function runQAInspectorAgent(params: {
       throw new Error('İşlem iptal edildi.');
     }
     // If QA AI keys are exhausted/unavailable, deterministic checks still protect the video!
-    delegatedNote =
-      'Uygun yedek anahtar çalışmadı; otomatik kural denetimi ile devam edildi.';
+    delegatedNote = summarizeVideoFallbackReason(err, params.session);
   }
 
   // Merge deterministic + AI issues without duplicating nearly identical messages
@@ -3252,7 +3279,7 @@ export async function runHybridDesignerRefinerAgent(params: {
       plan: params.localPlan,
       patchedCount: 0,
       summaryText: 'Yerel kurgu planı korundu.',
-      fallbackNote: 'API havuzu yoğun olduğu için yerel kurgu iskeleti doğrudan kullanıldı.',
+      fallbackNote: summarizeVideoFallbackReason(err, params.session),
     };
   }
 }
