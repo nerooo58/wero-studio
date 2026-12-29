@@ -187,3 +187,24 @@ export function formatFileSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+export function formatAspectRatio(width?: number, height?: number): string {
+  if (!width || !height || width <= 0 || height <= 0) return '';
+  const ratio = width / height;
+  if (Math.abs(ratio - 16 / 9) < 0.06) return '16:9';
+  if (Math.abs(ratio - 9 / 16) < 0.06) return '9:16';
+  if (Math.abs(ratio - 1) < 0.05) return '1:1';
+  if (Math.abs(ratio - 4 / 3) < 0.06) return '4:3';
+  if (Math.abs(ratio - 3 / 4) < 0.06) return '3:4';
+  if (Math.abs(ratio - 4 / 5) < 0.05) return '4:5';
+  if (Math.abs(ratio - 21 / 9) < 0.1) return '21:9';
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const w = Math.round(width);
+  const h = Math.round(height);
+  const d = gcd(w, h) || 1;
+  const rw = Math.round(w / d);
+  const rh = Math.round(h / d);
+  if (rw <= 32 && rh <= 32) return `${rw}:${rh}`;
+  return `${ratio.toFixed(2)}:1`;
+}
+

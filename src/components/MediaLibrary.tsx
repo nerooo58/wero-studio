@@ -8,7 +8,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { MediaItem, MediaKind } from '../types';
-import { formatFileSize, formatTime } from '../engine/easing';
+import { formatAspectRatio, formatFileSize, formatTime } from '../engine/easing';
 
 interface MediaLibraryProps {
   items: MediaItem[];
@@ -94,6 +94,10 @@ export function MediaLibrary({
           Ses (.mp3, .wav) · Görsel (.png, .jpg) · Video (.mp4, .webm)
         </span>
       </button>
+
+      <p className="px-1 text-[11px] leading-relaxed text-[#7C8596]">
+        İçe aktarılan dosyalar yalnızca bu projeye eklenir, cihaz galerisine yazılmaz. Galeriye kaydetmek için <strong className="text-[#CBD5E1] font-medium">Dışa Aktar</strong>’ı kullanın.
+      </p>
 
       {items.length === 0 ? (
         <div className="rounded-2xl border border-[#1E222B] bg-[#13161C] p-6 text-center">
@@ -211,7 +215,11 @@ export function MediaLibrary({
                           </div>
                           <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#7C8596]">
                             {item.width && item.height
-                              ? `${item.width}×${item.height}`
+                              ? `${item.width}×${item.height}${
+                                  formatAspectRatio(item.width, item.height)
+                                    ? ` (${formatAspectRatio(item.width, item.height)})`
+                                    : ''
+                                }`
                               : item.kind === 'video'
                               ? 'Video'
                               : 'Görsel'}

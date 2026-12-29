@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { RefObject, useEffect, useState } from 'react';
 import { MediaItem } from '../types';
 
 interface PosterEntry {
@@ -17,13 +17,18 @@ interface PosterJob {
 const MAX_POSTER_WIDTH = 288;
 const MAX_POSTER_HEIGHT = 288;
 const POSTER_JPEG_QUALITY = 0.72;
+const POSTER_TIMEOUT_MS = 2200;
+const POSTER_RESUME_IDLE_MS = 700;
 
 const posterCache = new Map<string, PosterEntry>();
 const posterListeners = new Map<string, Set<(url: string | null) => void>>();
+const failedPosterIds = new Set<string>();
 const queuedIds = new Set<string>();
 const jobQueue: PosterJob[] = [];
 let activeJobId: string | null = null;
 let queueRunning = false;
+let postersPaused = false;
+let resumeTimerId: number | null = null;
 
 function scheduleNextTask(cb: () => void): void {
   if (typeof window === 'undefined') {
@@ -34,9 +39,9 @@ function scheduleNextTask(cb: () => void): void {
     requestIdleCallback?: (fn: () => void, opts?: { timeout?: number }) => number;
   };
   if (typeof win.requestIdleCallback === 'function') {
-    win.requestIdleCallback(cb, { timeout: 250 });
+    win.requestIdleCallback(cb, { timeout: 1200 });
   } else {
-    window.setTimeout(cb, 32);
+    window.setTimeout(cb, 250);
   }
 }
 
@@ -81,13 +86,14 @@ function releaseTempVideoAndCanvas(
 
 function capturePosterSequentially(job: PosterJob): Promise<PosterEntry | null> {
   return new Promise<PosterEntry | null>((resolve) => {
-    if (typeof document === 'undefined' || !job.sourceUrl) {
+    if (typeof document === 'undefined' || !job.sourceUrl || postersPaused) {
       resolve(null);
       return;
     }
 
     let settled = false;
     let timerId = 0;
+    let fallbackTimerId = 0;
     let video: HTMLVideoElement | null = document.createElement('video');
     let canvas: HTMLCanvasElement | null = document.createElement('canvas');
 
@@ -95,6 +101,7 @@ function capturePosterSequentially(job: PosterJob): Promise<PosterEntry | null> 
       if (settled) return;
       settled = true;
       if (timerId) window.clearTimeout(timerId);
+      if (fallbackTimerId) window.clearTimeout(fallbackTimerId);
       try {
         resolve(entry);
       } finally {
@@ -169,16 +176,20 @@ function capturePosterSequentially(job: PosterJob): Promise<PosterEntry | null> 
       }
     };
 
+    // At most 1 short seek per video; if it stalls, fail silently to placeholder icon.
     let attemptedSeek = false;
     video.preload = 'metadata';
     video.muted = true;
     video.playsInline = true;
 
     video.onloadedmetadata = () => {
-      if (settled || !video) return;
+      if (settled || !video || postersPaused) {
+        finish(null);
+        return;
+      }
       const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : job.durationHint ?? 0;
-      const targetSec = dur > 0.35 ? Math.min(0.6, dur * 0.12) : 0;
-      if (targetSec > 0.05) {
+      const targetSec = dur > 0.35 ? Math.min(0.4, dur * 0.08) : 0;
+      if (targetSec > 0.05 && !attemptedSeek) {
         attemptedSeek = true;
         try {
           video.currentTime = targetSec;
@@ -198,17 +209,17 @@ function capturePosterSequentially(job: PosterJob): Promise<PosterEntry | null> 
       if (settled) return;
       if (!attemptedSeek) {
         drawAndExportFrame();
-      } else {
-        // Fallback if seek event is delayed on older WebViews
-        window.setTimeout(() => {
+      } else if (!fallbackTimerId) {
+        // One short fallback timer if seek event lags on older WebViews
+        fallbackTimerId = window.setTimeout(() => {
           if (!settled) drawAndExportFrame();
-        }, 180);
+        }, 120);
       }
     };
 
     video.onerror = () => finish(null);
 
-    timerId = window.setTimeout(() => finish(null), 4500);
+    timerId = window.setTimeout(() => finish(null), POSTER_TIMEOUT_MS);
     try {
       video.src = job.sourceUrl;
       video.load();
@@ -219,7 +230,7 @@ function capturePosterSequentially(job: PosterJob): Promise<PosterEntry | null> 
 }
 
 function drainQueue(): void {
-  if (queueRunning) return;
+  if (queueRunning || postersPaused) return;
   const next = jobQueue.shift();
   if (!next) return;
 
@@ -228,6 +239,16 @@ function drainQueue(): void {
   queuedIds.delete(next.mediaId);
 
   scheduleNextTask(() => {
+    if (postersPaused || activeJobId !== next.mediaId) {
+      if (activeJobId === next.mediaId && !posterCache.has(next.mediaId) && !failedPosterIds.has(next.mediaId)) {
+        queuedIds.add(next.mediaId);
+        jobQueue.unshift(next);
+      }
+      activeJobId = null;
+      queueRunning = false;
+      return;
+    }
+
     const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
     capturePosterSequentially(next)
       .then((entry) => {
@@ -238,6 +259,7 @@ function drainQueue(): void {
             if (existing?.isObjectUrl && existing.url !== entry.url) {
               URL.revokeObjectURL(existing.url);
             }
+            failedPosterIds.delete(next.mediaId);
             posterCache.set(next.mediaId, entry);
             notifyListeners(next.mediaId, entry.url);
             const ms = Math.round(
@@ -247,16 +269,42 @@ function drainQueue(): void {
           } else if (entry.isObjectUrl) {
             URL.revokeObjectURL(entry.url);
           }
+        } else if (!postersPaused && activeJobId === next.mediaId) {
+          failedPosterIds.add(next.mediaId);
         }
       })
       .finally(() => {
         activeJobId = null;
         queueRunning = false;
-        if (jobQueue.length > 0) {
+        if (!postersPaused && jobQueue.length > 0) {
           drainQueue();
         }
       });
   });
+}
+
+/**
+ * Suspends poster extraction while media files are actively being imported so
+ * hardware decoders and I/O never compete with import/metadata reading.
+ */
+export function setPosterExtractionPaused(paused: boolean): void {
+  postersPaused = paused;
+  if (resumeTimerId !== null && typeof window !== 'undefined') {
+    window.clearTimeout(resumeTimerId);
+    resumeTimerId = null;
+  }
+  if (!paused && jobQueue.length > 0 && typeof window !== 'undefined') {
+    resumeTimerId = window.setTimeout(() => {
+      resumeTimerId = null;
+      if (!postersPaused && jobQueue.length > 0) {
+        drainQueue();
+      }
+    }, POSTER_RESUME_IDLE_MS);
+  }
+}
+
+export function isPosterExtractionPaused(): boolean {
+  return postersPaused;
 }
 
 export function getCachedVideoPoster(mediaId: string): string | null {
@@ -265,7 +313,14 @@ export function getCachedVideoPoster(mediaId: string): string | null {
 
 export function requestVideoPoster(item: MediaItem): void {
   if (item.kind !== 'video' || !item.url) return;
-  if (posterCache.has(item.id) || queuedIds.has(item.id) || activeJobId === item.id) return;
+  if (
+    posterCache.has(item.id) ||
+    failedPosterIds.has(item.id) ||
+    queuedIds.has(item.id) ||
+    activeJobId === item.id
+  ) {
+    return;
+  }
   queuedIds.add(item.id);
   jobQueue.push({
     mediaId: item.id,
@@ -273,11 +328,14 @@ export function requestVideoPoster(item: MediaItem): void {
     sourceUrl: item.url,
     durationHint: item.duration,
   });
-  drainQueue();
+  if (!postersPaused) {
+    drainQueue();
+  }
 }
 
 export function revokeVideoPoster(mediaId: string): void {
   queuedIds.delete(mediaId);
+  failedPosterIds.delete(mediaId);
   if (activeJobId === mediaId) {
     activeJobId = null;
   }
@@ -302,8 +360,13 @@ export function revokeVideoPoster(mediaId: string): void {
 
 export function clearAllVideoPosters(): void {
   queuedIds.clear();
+  failedPosterIds.clear();
   jobQueue.length = 0;
   activeJobId = null;
+  if (resumeTimerId !== null && typeof window !== 'undefined') {
+    window.clearTimeout(resumeTimerId);
+    resumeTimerId = null;
+  }
   posterCache.forEach((entry) => {
     if (entry.isObjectUrl) {
       try {
@@ -319,11 +382,16 @@ export function clearAllVideoPosters(): void {
 
 /**
  * React hook returning a lightweight cached single-frame poster image URL for a video.
- * Never mounts a live <video> element in media lists or timelines.
+ * Defers capture until the element is actually visible in the viewport (when targetRef
+ * is passed) and never runs while media import is active or before metadata exists.
  */
-export function useVideoPoster(item: MediaItem | null | undefined): string | null {
+export function useVideoPoster(
+  item: MediaItem | null | undefined,
+  targetRef?: RefObject<Element | null>
+): string | null {
   const mediaId = item?.kind === 'video' ? item.id : null;
   const sourceUrl = item?.kind === 'video' ? item.url : null;
+  const hasMetadata = Boolean(item?.width && item?.height && item?.duration);
   const [posterUrl, setPosterUrl] = useState<string | null>(() =>
     mediaId ? getCachedVideoPoster(mediaId) : null
   );
@@ -345,18 +413,41 @@ export function useVideoPoster(item: MediaItem | null | undefined): string | nul
     const listener = (url: string | null) => setPosterUrl(url);
     subs.add(listener);
 
-    if (!cached) {
+    let observer: IntersectionObserver | null = null;
+    const maybeRequest = () => {
+      if (cached || failedPosterIds.has(mediaId)) return;
       requestVideoPoster(item);
+    };
+
+    if (!cached && !failedPosterIds.has(mediaId) && hasMetadata) {
+      const el = targetRef?.current;
+      if (el && typeof IntersectionObserver !== 'undefined') {
+        observer = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              maybeRequest();
+              observer?.disconnect();
+              observer = null;
+            }
+          },
+          { rootMargin: '80px' }
+        );
+        observer.observe(el);
+      } else {
+        maybeRequest();
+      }
     }
 
     return () => {
+      observer?.disconnect();
       const cur = posterListeners.get(mediaId);
       if (cur) {
         cur.delete(listener);
         if (cur.size === 0) posterListeners.delete(mediaId);
       }
     };
-  }, [mediaId, sourceUrl, item?.name, item?.duration]);
+  }, [mediaId, sourceUrl, hasMetadata, item?.name, item?.duration, targetRef]);
 
   return posterUrl;
 }
+

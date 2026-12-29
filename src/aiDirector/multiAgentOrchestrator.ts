@@ -25,6 +25,7 @@ import {
   resolveAudioDurationSafe,
   round3,
   throwIfAborted,
+  yieldToMain,
 } from './agentProviders';
 import {
   buildCompactCatalogPromptBlock,
@@ -1268,6 +1269,7 @@ export async function runClipExtractorAgent(params: {
     });
 
     throwIfAborted(params.signal);
+    await yieldToMain();
 
     // Safe timestamped speech inspection (skips full PCM decode if video is too large for phone RAM)
     params.onVideoProgress?.({
@@ -1636,6 +1638,7 @@ export async function runClipExtractorAgent(params: {
         } catch {
           // Skip broken/unreadable image without breaking the batch
         }
+        await yieldToMain();
       }
 
       if (imgFrames.length === 0) {
@@ -1741,6 +1744,7 @@ export async function runClipExtractorAgent(params: {
       } finally {
         imgFrames.length = 0;
         completedBatches += 1;
+        await yieldToMain();
       }
     };
 
@@ -3241,6 +3245,7 @@ export async function runHybridClipEnricherAgent(params: {
         }
         // Skip unreadable video frame grab without aborting other clips in this batch
       }
+      await yieldToMain();
     }
 
     for (const imgCard of batchImages) {
@@ -3258,6 +3263,7 @@ export async function runHybridClipEnricherAgent(params: {
       } catch {
         // Non-fatal
       }
+      await yieldToMain();
     }
 
     if (batchFrames.length === 0) continue;
@@ -3456,6 +3462,7 @@ export async function runHybridClipEnricherAgent(params: {
     } finally {
       // Immediately release batch JPEG strings from tablet RAM before decoding the next batch
       batchFrames.length = 0;
+      await yieldToMain();
     }
   }
 

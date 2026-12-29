@@ -29,7 +29,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { formatTime } from '../engine/easing';
+import { formatAspectRatio, formatTime } from '../engine/easing';
 import { useVideoPoster } from '../engine/videoPosterCache';
 import { MediaItem, ThemePalette, VideoFormat } from '../types';
 import { StudioSelect } from '../components/StudioSelect';
@@ -45,20 +45,20 @@ const VideoPosterThumbnail = memo(function VideoPosterThumbnail({
   item: MediaItem;
   alt: string;
 }) {
-  const posterUrl = useVideoPoster(item);
-  if (posterUrl) {
-    return (
-      <img
-        src={posterUrl}
-        alt={alt}
-        className="w-full h-full object-cover"
-        decoding="async"
-      />
-    );
-  }
+  const containerRef = useRef<HTMLDivElement>(null);
+  const posterUrl = useVideoPoster(item, containerRef);
   return (
-    <div className="w-full h-full flex items-center justify-center bg-[#0D1016] text-[#34D399]/80">
-      <Film className="w-5 h-5" />
+    <div ref={containerRef} className="w-full h-full flex items-center justify-center bg-[#0D1016] text-[#34D399]/80">
+      {posterUrl ? (
+        <img
+          src={posterUrl}
+          alt={alt}
+          className="w-full h-full object-cover"
+          decoding="async"
+        />
+      ) : (
+        <Film className="w-5 h-5" />
+      )}
     </div>
   );
 });
@@ -832,7 +832,11 @@ export function AIDirectorModal({
     const ext = getExtBadge(item.name);
     const sizeText = formatFileSize(item.size);
     const durText = item.duration && item.duration > 0 ? formatTime(item.duration) : item.kind === 'image' ? 'Görsel' : '';
-    const dimText = item.width && item.height ? `${item.width}×${item.height}` : '';
+    const ratioText = formatAspectRatio(item.width, item.height);
+    const dimText =
+      item.width && item.height
+        ? `${item.width}×${item.height}${ratioText ? ` (${ratioText})` : ''}`
+        : '';
 
     return (
       <div

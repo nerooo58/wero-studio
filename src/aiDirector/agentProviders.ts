@@ -1153,8 +1153,104 @@ export function extractJsonObjectLoose<T = Record<string, unknown>>(rawText: str
   return null;
 }
 
+export function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+function bytesToBase64Chunked(bytes: Uint8Array): string | null {
+  try {
+    if (typeof btoa === 'function') {
+      const CHUNK_SIZE = 0x2000;
+      const chunks: string[] = [];
+      for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+        const slice = bytes.subarray(i, i + CHUNK_SIZE);
+        chunks.push(String.fromCharCode(...slice));
+      }
+      return btoa(chunks.join(''));
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(bytes).toString('base64');
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function blobToBase64Async(blob: Blob): Promise<string | null> {
+  if (typeof FileReader !== 'undefined') {
+    const viaReader = await new Promise<string | null>((resolve) => {
+      try {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            const comma = reader.result.indexOf(',');
+            resolve(comma >= 0 ? reader.result.slice(comma + 1) : null);
+          } else {
+            resolve(null);
+          }
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (viaReader) return viaReader;
+  }
+
+  try {
+    const buffer = await blob.arrayBuffer();
+    return bytesToBase64Chunked(new Uint8Array(buffer));
+  } catch {
+    return null;
+  }
+}
+
+async function canvasToJpegBase64OnceAsync(
+  canvas: HTMLCanvasElement,
+  quality: number
+): Promise<string | null> {
+  if (typeof canvas.toBlob === 'function') {
+    const blob = await new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob((res) => resolve(res), 'image/jpeg', quality);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (blob) {
+      return blobToBase64Async(blob);
+    }
+  }
+  try {
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    const comma = dataUrl.indexOf(',');
+    return comma >= 0 ? dataUrl.slice(comma + 1) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function encodeCanvasToJpegBase64Async(
+  canvas: HTMLCanvasElement,
+  primaryQuality: number,
+  fallbackQuality: number,
+  maxBase64Len: number
+): Promise<string | null> {
+  let base64 = await canvasToJpegBase64OnceAsync(canvas, primaryQuality);
+  if (base64 && base64.length > maxBase64Len) {
+    const smaller = await canvasToJpegBase64OnceAsync(canvas, fallbackQuality);
+    if (smaller) base64 = smaller;
+  }
+  return base64;
+}
+
 export async function renderImageUrlToJpegBase64(url: string, maxDim = 360): Promise<string | null> {
   if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
+  const clampedMaxDim = Math.min(512, Math.max(16, maxDim));
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -1177,33 +1273,32 @@ export async function renderImageUrlToJpegBase64(url: string, maxDim = 360): Pro
     };
     const timer = window.setTimeout(() => finish(null), 2000);
     img.onload = () => {
-      const canvas = document.createElement('canvas');
-      try {
-        const w = img.naturalWidth || img.width || 1;
-        const h = img.naturalHeight || img.height || 1;
-        const scale = Math.min(1, maxDim / Math.max(w, h));
-        const cw = Math.max(16, Math.round(w * scale));
-        const ch = Math.max(16, Math.round(h * scale));
-        canvas.width = cw;
-        canvas.height = ch;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
+      window.clearTimeout(timer);
+      void (async () => {
+        const canvas = document.createElement('canvas');
+        try {
+          const w = img.naturalWidth || img.width || 1;
+          const h = img.naturalHeight || img.height || 1;
+          const scale = Math.min(1, clampedMaxDim / Math.max(w, h));
+          const cw = Math.max(16, Math.round(w * scale));
+          const ch = Math.max(16, Math.round(h * scale));
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            finish(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, cw, ch);
+          const base64 = await encodeCanvasToJpegBase64Async(canvas, 0.64, 0.46, 115_000);
+          finish(base64);
+        } catch {
           finish(null);
-          return;
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
         }
-        ctx.drawImage(img, 0, 0, cw, ch);
-        let dataUrl = canvas.toDataURL('image/jpeg', 0.64);
-        if (dataUrl.length > 115_000) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.46);
-        }
-        const comma = dataUrl.indexOf(',');
-        finish(comma >= 0 ? dataUrl.slice(comma + 1) : null);
-      } catch {
-        finish(null);
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
+      })();
     };
     img.onerror = () => finish(null);
     img.src = url;
@@ -1222,8 +1317,9 @@ function computeSignatureDiff(a: Uint8Array | null, b: Uint8Array): number {
 /**
  * Memory-safe sequential timeline frame sampler for videos up to 1 hour (3600s).
  * Never duplicates video blobs in RAM; seeks one tiny `<video>` element across
- * evenly spaced timestamps, downscales frames to <=320px JPEG, measures lightweight
- * scene-change scores, and immediately frees all video/canvas resources.
+ * evenly spaced timestamps (capped at 12 frames), downscales frames to <=512px JPEG
+ * asynchronously, measures lightweight scene-change scores, and immediately frees
+ * all video/canvas resources.
  */
 export async function extractVideoTimelineFrames(params: {
   url: string;
@@ -1241,7 +1337,7 @@ export async function extractVideoTimelineFrames(params: {
     };
   }
 
-  const maxDim = params.maxDim ?? 320;
+  const maxDim = Math.min(512, Math.max(16, params.maxDim ?? 320));
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
@@ -1308,15 +1404,13 @@ export async function extractVideoTimelineFrames(params: {
     const wasCappedAtOneHour = rawDuration > MAX_VIDEO_ANALYSIS_SEC;
     const durationSec = Math.min(MAX_VIDEO_ANALYSIS_SEC, rawDuration);
 
-    // Adaptive sample count to stay light on phone RAM even for 60-minute videos
+    // Adaptive sample count capped at 12 frames to avoid tablet UI stalls & RAM spikes
     const targetFrameCount =
       durationSec <= 25
         ? Math.max(4, Math.min(8, Math.round(durationSec / 3)))
         : durationSec <= 180
           ? 10
-          : durationSec <= 900
-            ? 14
-            : 16;
+          : 12;
 
     const sampleTimes: number[] = [];
     for (let i = 0; i < targetFrameCount; i++) {
@@ -1364,7 +1458,10 @@ export async function extractVideoTimelineFrames(params: {
         }
       });
 
-      if (!seekOk || !ctx || !canvas) continue;
+      if (!seekOk || !ctx || !canvas) {
+        await yieldToMain();
+        continue;
+      }
       try {
         const w = video.videoWidth || 320;
         const h = video.videoHeight || 180;
@@ -1387,24 +1484,26 @@ export async function extractVideoTimelineFrames(params: {
           prevSig = sig;
         }
 
-        let dataUrl = canvas.toDataURL('image/jpeg', 0.6);
-        if (dataUrl.length > 95_000) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.44);
-        }
-        const comma = dataUrl.indexOf(',');
-        if (comma >= 0) {
+        const base64Jpeg = await encodeCanvasToJpegBase64Async(canvas, 0.6, 0.44, 95_000);
+        if (base64Jpeg) {
           const tsLabel = formatSecTimestamp(timeSec);
           const changeHint = sceneChangeScore >= 18 ? ' • Sahne değişimi yüksek' : '';
           frames.push({
             label: `[${params.labelPrefix} @ ${tsLabel} (${timeSec.toFixed(1)}s)${changeHint}]`,
-            base64Jpeg: dataUrl.slice(comma + 1),
+            base64Jpeg,
             timeSec,
             sceneChangeScore,
           });
         }
       } catch {
         // Skip unreadable frame without aborting whole video
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
+      await yieldToMain();
     }
 
     return { durationSec: round3(durationSec), frames, wasCappedAtOneHour };
@@ -1421,7 +1520,8 @@ export async function extractVideoTimelineFrames(params: {
 
 /**
  * Lightweight frame sampler for Hybrid mode: seeks ONLY to pre-selected clip peak timestamps
- * (typically 1 small 240px JPEG per short clip) and immediately disposes decoder resources.
+ * (typically 1 small <=512px JPEG per short clip, encoded asynchronously) and immediately
+ * disposes decoder resources.
  */
 export async function extractFramesAtTimestamps(params: {
   url: string;
@@ -1433,7 +1533,7 @@ export async function extractFramesAtTimestamps(params: {
     return [];
   }
 
-  const maxDim = params.maxDim ?? 240;
+  const maxDim = Math.min(512, Math.max(16, params.maxDim ?? 240));
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
@@ -1513,7 +1613,10 @@ export async function extractFramesAtTimestamps(params: {
         }
       });
 
-      if (!seekOk || !ctx || !canvas) continue;
+      if (!seekOk || !ctx || !canvas) {
+        await yieldToMain();
+        continue;
+      }
       try {
         const w = video.videoWidth || 240;
         const h = video.videoHeight || 135;
@@ -1523,22 +1626,24 @@ export async function extractFramesAtTimestamps(params: {
         canvas.width = cw;
         canvas.height = ch;
         ctx.drawImage(video, 0, 0, cw, ch);
-        let dataUrl = canvas.toDataURL('image/jpeg', 0.56);
-        if (dataUrl.length > 75_000) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.42);
-        }
-        const comma = dataUrl.indexOf(',');
-        if (comma >= 0) {
+        const base64Jpeg = await encodeCanvasToJpegBase64Async(canvas, 0.56, 0.42, 75_000);
+        if (base64Jpeg) {
           results.push({
             clipId: entry.clipId,
             label: entry.label,
-            base64Jpeg: dataUrl.slice(comma + 1),
+            base64Jpeg,
             timeSec: t,
           });
         }
       } catch {
         // Skip unreadable frame safely
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
+      await yieldToMain();
     }
 
     return results;

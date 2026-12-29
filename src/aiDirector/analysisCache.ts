@@ -121,11 +121,13 @@ function uint8ToBase64(bytes: Uint8Array | null | undefined): string | undefined
   if (!bytes || bytes.length === 0) return undefined;
   try {
     if (typeof btoa === 'function') {
-      let binary = '';
-      for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
+      const CHUNK_SIZE = 0x2000;
+      const chunks: string[] = [];
+      for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+        const slice = bytes.subarray(i, i + CHUNK_SIZE);
+        chunks.push(String.fromCharCode(...slice));
       }
-      return btoa(binary);
+      return btoa(chunks.join(''));
     }
     if (typeof Buffer !== 'undefined') {
       return Buffer.from(bytes).toString('base64');

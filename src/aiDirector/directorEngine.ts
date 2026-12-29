@@ -17,6 +17,7 @@ import {
   resolveAudioDurationSafe,
   round3,
   throwIfAborted,
+  yieldToMain,
 } from './agentProviders';
 import {
   buildCompactCatalogPromptBlock,
@@ -1031,6 +1032,9 @@ export async function runAIDirectorPipeline(
       );
     }
 
+    await yieldToMain();
+    throwIfAborted(options.signal);
+
     if (clipExtractorEnabled && clipExtractorPoolHealthy) {
       const totalVisionCount = virtualClips.length + imageItems.length;
       emit({
@@ -1320,12 +1324,18 @@ export async function runAIDirectorPipeline(
       percent: 45,
     });
 
+    await yieldToMain();
+    throwIfAborted(options.signal);
+
     const localBaselinePlan = buildBaselineLocalDraft();
     parsedRaw = localBaselinePlan;
     providerUsed = directorCred?.provider ?? 'gemini';
     modelUsed = 'local-engine';
     designerPlanSummary = localBaselinePlan.summary;
     agentsSummary.designer = localBaselinePlan.summary;
+
+    await yieldToMain();
+    throwIfAborted(options.signal);
 
     if (designerEnabled) {
       emit({
@@ -1610,6 +1620,8 @@ export async function runAIDirectorPipeline(
       localWorkNote: 'Yerel QA: Teknik hatalar ve altyazı satır kırılımları ücretsiz onarıldı',
       percent: 58,
     });
+    await yieldToMain();
+    throwIfAborted(options.signal);
     const preHybridQa = runLocalQAAuditAndRepair({
       raw: parsedRaw,
       visualItems,
@@ -1626,6 +1638,8 @@ export async function runAIDirectorPipeline(
     parsedRaw = preHybridQa.draft;
     allSubtitles = preHybridQa.subtitles;
     qaReport = preHybridQa.qaReport;
+    await yieldToMain();
+    throwIfAborted(options.signal);
     if (preHybridQa.fixesApplied.length > 0) {
       repairPassUsed = true;
       pushHandoffNote(`Yerel QA ön temizlik: ${preHybridQa.fixesApplied.length} teknik madde düzeltildi.`);
@@ -2068,6 +2082,7 @@ export async function runAIDirectorPipeline(
   }
 
   // ===== STEP 5: Metin & Kanca Yazarı Ajan (polishes copy WITHOUT altering plan order/durations/media) =====
+  await yieldToMain();
   throwIfAborted(options.signal);
   if (copywriterEnabled && parsedRaw && !isLocalOnly && hasHealthyPoolForPlanning) {
     agentStatuses.copywriter = 'active';
@@ -2229,6 +2244,7 @@ export async function runAIDirectorPipeline(
   }
 
   // ===== STEP 6: Ana Kurgu Yönetmeni Faithful Execution & Drift-Proof Subtitle Lock =====
+  await yieldToMain();
   throwIfAborted(options.signal);
   agentStatuses.director = 'active';
   emit({

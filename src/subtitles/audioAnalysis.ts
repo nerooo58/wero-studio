@@ -31,6 +31,7 @@ interface CachedAudioEntry {
 
 const audioBufferEntries = new Map<string, CachedAudioEntry>();
 const audioBufferCache = new Map<string, AudioBuffer>();
+const inFlightAudioDecodes = new Map<string, Promise<AudioBuffer>>();
 
 function getAudioCacheBudgetBytes(): number {
   const isTouchMobile =
@@ -101,6 +102,7 @@ export function getCachedAudioBuffer(mediaId: string): AudioBuffer | null {
 export function clearCachedAudioBuffer(mediaId: string): void {
   audioBufferEntries.delete(mediaId);
   audioBufferCache.delete(mediaId);
+  inFlightAudioDecodes.delete(mediaId);
 }
 
 /**
@@ -134,29 +136,43 @@ export async function decodeMediaToAudioBuffer(
     return existing;
   }
 
-  const response = await fetch(mediaUrl);
-  if (!response.ok) {
-    throw new Error('Ses dosyası okunamadı.');
+  const inFlight = inFlightAudioDecodes.get(mediaId);
+  if (inFlight) {
+    return inFlight;
   }
-  const arrayBuffer = await response.arrayBuffer();
 
-  const ctx = getTempAudioContext();
+  const task = (async (): Promise<AudioBuffer> => {
+    const response = await fetch(mediaUrl);
+    if (!response.ok) {
+      throw new Error('Ses dosyası okunamadı.');
+    }
+    const arrayBuffer = await response.arrayBuffer();
+
+    const ctx = getTempAudioContext();
+    try {
+      // Pass arrayBuffer directly to avoid a 2x peak RAM spike from arrayBuffer.slice(0)
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+      const bytes = estimateAudioBufferBytes(decoded);
+      audioBufferEntries.set(mediaId, {
+        buffer: decoded,
+        bytes,
+        lastUsed: performance.now(),
+      });
+      audioBufferCache.set(mediaId, decoded);
+      evictAudioCacheIfNeeded(mediaId);
+      return decoded;
+    } catch {
+      throw new Error('Bu medya dosyasının sesi çözümlenemedi.');
+    } finally {
+      ctx.close().catch(() => {});
+    }
+  })();
+
+  inFlightAudioDecodes.set(mediaId, task);
   try {
-    // Pass arrayBuffer directly to avoid a 2x peak RAM spike from arrayBuffer.slice(0)
-    const decoded = await ctx.decodeAudioData(arrayBuffer);
-    const bytes = estimateAudioBufferBytes(decoded);
-    audioBufferEntries.set(mediaId, {
-      buffer: decoded,
-      bytes,
-      lastUsed: performance.now(),
-    });
-    audioBufferCache.set(mediaId, decoded);
-    evictAudioCacheIfNeeded(mediaId);
-    return decoded;
-  } catch {
-    throw new Error('Bu medya dosyasının sesi çözümlenemedi.');
+    return await task;
   } finally {
-    ctx.close().catch(() => {});
+    inFlightAudioDecodes.delete(mediaId);
   }
 }
 

@@ -423,26 +423,135 @@ export async function loadAllMediaRecords(): Promise<StoredMediaRecord[]> {
   }
 }
 
-export function formatStorageErrorMessage(err: unknown, itemLabel?: string): string {
-  const target = itemLabel ? `"${itemLabel}" ` : 'Medya ';
+export interface StorageEstimateSummary {
+  availableBytes: number;
+  quotaBytes: number;
+  usageBytes: number;
+}
+
+export interface StorageSpaceCheckResult {
+  ok: boolean;
+  availableBytes?: number;
+  quotaBytes?: number;
+  usageBytes?: number;
+  reason?: 'depolama dolu' | 'cihaz belleği sınırı';
+}
+
+export async function estimateAvailableStorage(): Promise<StorageEstimateSummary | null> {
+  try {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.storage ||
+      typeof navigator.storage.estimate !== 'function'
+    ) {
+      return null;
+    }
+    const est = await navigator.storage.estimate();
+    const quota = typeof est?.quota === 'number' && Number.isFinite(est.quota) ? est.quota : 0;
+    const usage = typeof est?.usage === 'number' && Number.isFinite(est.usage) ? est.usage : 0;
+    if (quota <= 0 || usage < 0) return null;
+    return {
+      availableBytes: Math.max(0, quota - usage),
+      quotaBytes: quota,
+      usageBytes: usage,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function checkStorageSpaceForBlob(fileSizeBytes: number): Promise<StorageSpaceCheckResult> {
+  const est = await estimateAvailableStorage();
+  if (!est) return { ok: true };
+  const safeSize = Math.max(0, Number.isFinite(fileSizeBytes) ? fileSizeBytes : 0);
+  const safetyMarginBytes = Math.max(
+    16 * 1024 * 1024,
+    Math.min(64 * 1024 * 1024, Math.round(safeSize * 0.1))
+  );
+  if (est.availableBytes < 12 * 1024 * 1024 || est.availableBytes < safeSize + safetyMarginBytes) {
+    return {
+      ok: false,
+      availableBytes: est.availableBytes,
+      quotaBytes: est.quotaBytes,
+      usageBytes: est.usageBytes,
+      reason: 'depolama dolu',
+    };
+  }
+  return {
+    ok: true,
+    availableBytes: est.availableBytes,
+    quotaBytes: est.quotaBytes,
+    usageBytes: est.usageBytes,
+  };
+}
+
+export function getShortStorageFailureReason(err: unknown): string {
   const name =
     err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
   const rawMessage = err instanceof Error ? err.message : '';
-  const lower = `${name} ${rawMessage}`.toLowerCase();
+  const lower = `${name} ${rawMessage}`.toLocaleLowerCase('tr-TR');
 
-  if (lower.includes('quota') || lower.includes('full') || lower.includes('space') || lower.includes('dolu')) {
-    return `${target}cihaz depolama alanı dolu olduğu için kalıcı olarak kaydedilemedi. Uygulama yeniden açılırsa bu dosya kaybolabilir.`;
+  if (
+    lower.includes('quota') ||
+    lower.includes('full') ||
+    lower.includes('space') ||
+    lower.includes('dolu') ||
+    lower.includes('disk')
+  ) {
+    return 'depolama dolu';
   }
-  if (lower.includes('abort')) {
-    return `${target}cihaz hafızasına yazma işlemi kesildi. Uygulama yeniden açılırsa bu dosya kaybolabilir.`;
+  if (
+    lower.includes('rangeerror') ||
+    lower.includes('datacloneerror') ||
+    lower.includes('notreadableerror') ||
+    lower.includes('unknownerror') ||
+    lower.includes('memory') ||
+    lower.includes('bellek') ||
+    lower.includes('too large') ||
+    lower.includes('allocation') ||
+    lower.includes('limit') ||
+    lower.includes('sınır')
+  ) {
+    return 'cihaz belleği sınırı';
   }
-  if (lower.includes('indexeddb kullanılamıyor')) {
-    return `${target}yerel veritabanı kullanılamadığı için kaydedilemedi. Uygulama yeniden açılırsa bu dosya kaybolabilir.`;
+  if (lower.includes('abort') || lower.includes('kesildi')) {
+    return 'yazma kesildi';
   }
-  return `${target}cihaz hafızasına kaydedilemedi${rawMessage ? ` (${rawMessage})` : ''}. Uygulama yeniden açılırsa bu dosya kaybolabilir.`;
+  if (lower.includes('indexeddb kullanılamıyor') || lower.includes('veritabanı')) {
+    return 'yerel veritabanı erişilemedi';
+  }
+  return 'bilinmeyen hata';
+}
+
+export function formatStorageErrorMessage(err: unknown, itemLabel?: string): string {
+  const target = itemLabel ? `"${itemLabel}" ` : 'Medya ';
+  const shortReason = getShortStorageFailureReason(err);
+  const rawMessage = err instanceof Error ? err.message : '';
+
+  if (shortReason === 'depolama dolu') {
+    return `${target}cihaz depolama alanı dolu olduğu için kalıcı kaydedilemedi. Dosya bu oturumda geçici olarak çalışmaya devam eder; uygulama kapanırsa kaybolabilir.`;
+  }
+  if (shortReason === 'cihaz belleği sınırı') {
+    return `${target}cihaz belleği veya tarayıcı boyut sınırı nedeniyle kalıcı kaydedilemedi. Dosya mevcut oturumda geçici olarak kullanılabilir; uygulama kapanırsa kaybolabilir.`;
+  }
+  if (shortReason === 'yazma kesildi') {
+    return `${target}cihaz hafızasına yazma işlemi kesildiği için kalıcı kaydedilemedi. Dosya bu oturumda kullanılabilir; uygulama yeniden açılırsa kaybolabilir.`;
+  }
+  if (shortReason === 'yerel veritabanı erişilemedi') {
+    return `${target}yerel veritabanı kullanılamadığı için kalıcı kaydedilemedi. Dosya mevcut oturumda kullanılabilir; uygulama yeniden açılırsa kaybolabilir.`;
+  }
+  return `${target}bilinmeyen bir hata nedeniyle kalıcı kaydedilemedi${rawMessage ? ` (${rawMessage})` : ''}. Dosya bu oturumda çalışmaya devam eder; uygulama kapanırsa kaybolabilir.`;
 }
 
 export async function saveMediaRecord(record: StoredMediaRecord): Promise<void> {
+  const spaceCheck = await checkStorageSpaceForBlob(record.size);
+  if (!spaceCheck.ok) {
+    const quotaErr = new Error(formatStorageErrorMessage({ name: 'QuotaExceededError' }, record.name));
+    quotaErr.name = 'QuotaExceededError';
+    console.warn('[WeroStorage] Kritik depolama alanı nedeniyle yazma atlandı:', record.name, spaceCheck);
+    throw quotaErr;
+  }
+
   try {
     const db = await openStudioDb();
     const tx = db.transaction(STORE_MEDIA, 'readwrite');

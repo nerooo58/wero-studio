@@ -4,6 +4,7 @@ import {
   FolderOpen,
   Layers,
   LayoutGrid,
+  Loader2,
   Music,
   Palette,
   Sliders,
@@ -31,7 +32,11 @@ import { exportVideoRealTime } from './engine/exporter';
 import { reopenNativeVideoShare, saveAndShareExportedVideo } from './engine/nativeExport';
 import { AudioBeatMap, analyzeAudioBeats, snapScenesToMusicBeats } from './engine/beatAnalyzer';
 import { detectMediaFocalPoint } from './engine/smartFraming';
-import { clearAllVideoPosters, revokeVideoPoster } from './engine/videoPosterCache';
+import {
+  clearAllVideoPosters,
+  revokeVideoPoster,
+  setPosterExtractionPaused,
+} from './engine/videoPosterCache';
 import { MediaAssetEntry } from './scenes/common';
 import {
   clearDeletedMediaFromScene,
@@ -93,11 +98,13 @@ import {
   ExportedVideoMeta,
   ProjectEditorPrefs,
   SavedProjectRecord,
+  checkStorageSpaceForBlob,
   deleteExportedVideoRecord,
   deleteMediaRecord,
   deleteProjectRecord,
   formatStorageErrorMessage,
   getActiveProjectId,
+  getShortStorageFailureReason,
   loadAllExportedVideoMetas,
   loadAllMediaRecords,
   loadAllProjects,
@@ -178,6 +185,132 @@ function unloadPreviewVideo(video: HTMLVideoElement): void {
   } catch {
     // ignore cleanup failures on detached video elements
   }
+}
+
+interface MediaMetaProbeResult {
+  width?: number;
+  height?: number;
+  duration?: number;
+}
+
+/**
+ * Single-pass lightweight header metadata reader for newly imported files.
+ * Never seeks video frames, never decodes PCM audio, never alters the original blob.
+ */
+function readMediaMetadataOnce(
+  item: MediaItem,
+  registerCancel: (cleanup: (() => void) | null) => void
+): Promise<MediaMetaProbeResult> {
+  return new Promise<MediaMetaProbeResult>((resolve) => {
+    if (typeof document === 'undefined' || !item.url) {
+      resolve({});
+      return;
+    }
+
+    let settled = false;
+    let timerId = 0;
+
+    let finish = (res: MediaMetaProbeResult = {}) => {
+      if (settled) return;
+      settled = true;
+      if (timerId) window.clearTimeout(timerId);
+      registerCancel(null);
+      resolve(res);
+    };
+
+    if (item.kind === 'video') {
+      const probe = document.createElement('video');
+      probe.preload = 'metadata';
+      probe.muted = true;
+      probe.playsInline = true;
+
+      const origFinish = finish;
+      finish = (res: MediaMetaProbeResult = {}) => {
+        if (settled) return;
+        unloadPreviewVideo(probe);
+        origFinish(res);
+      };
+
+      registerCancel(() => finish({}));
+      probe.onloadedmetadata = () => {
+        const dur = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : undefined;
+        finish({
+          width: probe.videoWidth || undefined,
+          height: probe.videoHeight || undefined,
+          duration: dur,
+        });
+      };
+      probe.onerror = () => finish({});
+      timerId = window.setTimeout(() => finish({}), 3500);
+      try {
+        probe.src = item.url;
+        probe.load();
+      } catch {
+        finish({});
+      }
+      return;
+    }
+
+    if (item.kind === 'audio') {
+      const probe = new Audio();
+      probe.preload = 'metadata';
+
+      const origFinish = finish;
+      finish = (res: MediaMetaProbeResult = {}) => {
+        if (settled) return;
+        try {
+          probe.onloadedmetadata = null;
+          probe.onerror = null;
+          probe.removeAttribute('src');
+          probe.load();
+        } catch {
+          // ignore
+        }
+        origFinish(res);
+      };
+
+      registerCancel(() => finish({}));
+      probe.onloadedmetadata = () => {
+        const dur = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : undefined;
+        finish({ duration: dur });
+      };
+      probe.onerror = () => finish({});
+      timerId = window.setTimeout(() => finish({}), 2500);
+      try {
+        probe.src = item.url;
+        probe.load();
+      } catch {
+        finish({});
+      }
+      return;
+    }
+
+    // Image header read
+    const img = new Image();
+    const origFinish = finish;
+    finish = (res: MediaMetaProbeResult = {}) => {
+      if (settled) return;
+      img.onload = null;
+      img.onerror = null;
+      try {
+        img.removeAttribute('src');
+      } catch {
+        // ignore
+      }
+      origFinish(res);
+    };
+
+    registerCancel(() => finish({}));
+    img.onload = () => {
+      finish({
+        width: img.naturalWidth || undefined,
+        height: img.naturalHeight || undefined,
+      });
+    };
+    img.onerror = () => finish({});
+    timerId = window.setTimeout(() => finish({}), 2500);
+    img.src = item.url;
+  });
 }
 
 const inFlightBeatAnalyses = new Map<string, Promise<AudioBeatMap | null>>();
@@ -282,6 +415,35 @@ export default function App() {
     message: string;
   } | null>(null);
   const storageNoticeTimerRef = useRef<number | null>(null);
+  const [importProgress, setImportProgress] = useState<{
+    fileName: string;
+    stepLabel: string;
+    currentIndex: number;
+    totalCount: number;
+    elapsedSec: number;
+    cancelling?: boolean;
+  } | null>(null);
+  const importActiveRef = useRef<boolean>(false);
+  const importCancelRef = useRef<boolean>(false);
+  const importStartedAtRef = useRef<number>(0);
+  const activeImportCleanupRef = useRef<(() => void) | null>(null);
+  const isImporting = importProgress !== null;
+
+  useEffect(() => {
+    if (!isImporting) return;
+    const id = window.setInterval(() => {
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - importStartedAtRef.current) / 1000));
+      setImportProgress((prev) => (prev ? { ...prev, elapsedSec } : null));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [isImporting]);
+
+  const handleCancelImport = useCallback(() => {
+    importCancelRef.current = true;
+    activeImportCleanupRef.current?.();
+    activeImportCleanupRef.current = null;
+    setImportProgress((prev) => (prev ? { ...prev, stepLabel: 'İptal ediliyor…', cancelling: true } : null));
+  }, []);
 
   const dismissStorageNotice = useCallback(() => {
     if (storageNoticeTimerRef.current !== null) {
@@ -300,7 +462,7 @@ export default function App() {
       storageNoticeTimerRef.current = window.setTimeout(() => {
         storageNoticeTimerRef.current = null;
         setStorageNotice(null);
-      }, 10000);
+      }, 14000);
     },
     []
   );
@@ -309,6 +471,15 @@ export default function App() {
     return () => {
       if (storageNoticeTimerRef.current !== null) {
         window.clearTimeout(storageNoticeTimerRef.current);
+      }
+      for (const m of latestRef.current.mediaItems) {
+        if (m.url && m.url.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(m.url);
+          } catch {
+            // ignore
+          }
+        }
       }
     };
   }, []);
@@ -920,9 +1091,10 @@ export default function App() {
     }
   }, [masterAudioItem]);
 
-  // Pre-decode AudioBuffers only for active speech clips and background music, freeing unused ones.
-  // Beat detection runs lazily via lightweight mono low-rate analysis ONLY when bgMusicMediaId is set.
+  // Pre-decode AudioBuffers only for active speech clips and background music (never during import, never for videos).
+  // Beat detection runs lazily via lightweight mono low-rate analysis ONLY when bgMusicMediaId is explicitly selected.
   useEffect(() => {
+    if (importActiveRef.current || isImporting) return;
     const neededIds = new Set<string>(speechClips.map((c) => c.mediaId));
     if (settings.bgMusicMediaId) {
       neededIds.add(settings.bgMusicMediaId);
@@ -949,7 +1121,7 @@ export default function App() {
 
     for (const mid of neededIds) {
       const item = mediaItems.find((m) => m.id === mid);
-      if (!item || getCachedAudioBuffer(mid)) continue;
+      if (!item || item.kind !== 'audio' || getCachedAudioBuffer(mid)) continue;
       decodeMediaToAudioBuffer(item.id, item.url)
         .then(() => {
           if (cancelled) return;
@@ -960,7 +1132,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [speechClips, settings.bgMusicMediaId, settings.bgMusicBeatSnap, mediaItems]);
+  }, [speechClips, settings.bgMusicMediaId, settings.bgMusicBeatSnap, mediaItems, isImporting]);
 
   // Live playback rAF loop (supports multi-clip speech scheduling, background music + legacy master audio)
   useEffect(() => {
@@ -1677,59 +1849,174 @@ export default function App() {
     };
   }, [flushCurrentProjectSave]);
 
-  // Real local media upload with single ObjectURL + awaited sequential IndexedDB Blob save (zero alteration)
+  // Single-pass lightweight local media upload: header metadata only (zero poster seek, zero PCM decode) + safe IndexedDB persistence
   const handleUploadFiles = useCallback(
     async (files: FileList | File[]): Promise<MediaItem[]> => {
-      const list = Array.from(files);
+      const list = Array.from(files).filter((file) => Boolean(detectMediaKind(file)));
+      if (list.length === 0) return [];
+
       const addedItems: MediaItem[] = [];
-      const failedNames: string[] = [];
-      let lastError: unknown = null;
+      const failedItems: Array<{ name: string; reason: string; detailMessage: string }> = [];
       let firstAudioId: string | undefined;
 
-      for (const file of list) {
-        const kind = detectMediaKind(file);
-        if (!kind) continue;
+      importActiveRef.current = true;
+      importCancelRef.current = false;
+      importStartedAtRef.current = Date.now();
+      setPosterExtractionPaused(true);
 
-        const id = createId('media');
-        const url = URL.createObjectURL(file);
-        const item: MediaItem = {
-          id,
-          name: file.name,
-          kind,
-          mimeType: file.type,
-          url,
-          size: file.size,
-          lastModified: typeof file.lastModified === 'number' ? file.lastModified : undefined,
-        };
-
-        addedItems.push(item);
-
-        if (kind === 'audio' && !firstAudioId) {
-          firstAudioId = id;
+      const cleanupCancelledItem = (itemId: string, objectUrl: string) => {
+        setMediaItems((prev) => prev.filter((m) => m.id !== itemId));
+        const entry = mediaMapRef.current.get(itemId);
+        if (entry?.kind === 'video' && entry.element instanceof HTMLVideoElement) {
+          unloadPreviewVideo(entry.element);
+        } else if (entry?.kind === 'image' && entry.element instanceof HTMLImageElement) {
+          try {
+            entry.element.removeAttribute('src');
+          } catch {
+            // ignore
+          }
         }
-
-        // Keep only metadata + single ObjectURL in React state (never duplicate Blob)
-        setMediaItems((prev) => [...prev, item]);
-        hydrateMediaElement(item, true);
-
-        const saveStartedAt = getPerfNow();
+        mediaMapRef.current.delete(itemId);
         try {
-          await saveMediaRecord({
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // ignore
+        }
+      };
+
+      try {
+        for (let idx = 0; idx < list.length; idx++) {
+          if (importCancelRef.current) break;
+          const file = list[idx];
+          const kind = detectMediaKind(file);
+          if (!kind) continue;
+
+          const id = createId('media');
+          // Strictly create a single objectURL per imported file
+          const url = URL.createObjectURL(file);
+          const item: MediaItem = {
             id,
             name: file.name,
             kind,
             mimeType: file.type,
+            url,
             size: file.size,
-            blob: file,
-            createdAt: Date.now(),
+            lastModified: typeof file.lastModified === 'number' ? file.lastModified : undefined,
+          };
+
+          // Show file immediately in the list while header metadata & storage complete
+          setMediaItems((prev) => [...prev, item]);
+          setImportProgress({
+            fileName: file.name,
+            stepLabel: 'Dosya bilgisi alınıyor…',
+            currentIndex: idx + 1,
+            totalCount: list.length,
+            elapsedSec: Math.max(0, Math.floor((Date.now() - importStartedAtRef.current) / 1000)),
+          });
+
+          const metaStartedAt = getPerfNow();
+          const meta = await readMediaMetadataOnce(item, (cleanup) => {
+            activeImportCleanupRef.current = cleanup;
           });
           console.info(
-            `[WeroImport] IndexedDB kayıt (${kind}): ${file.name} — ${Math.round(getPerfNow() - saveStartedAt)} ms`
+            `[WeroImport] Meta (${kind}): ${file.name} — ${Math.round(getPerfNow() - metaStartedAt)} ms`
           );
-        } catch (err) {
-          failedNames.push(file.name);
-          lastError = err;
+
+          if (importCancelRef.current) {
+            cleanupCancelledItem(id, url);
+            break;
+          }
+
+          const enrichedItem: MediaItem = {
+            ...item,
+            width: meta.width ?? item.width,
+            height: meta.height ?? item.height,
+            duration: meta.duration ?? item.duration,
+          };
+
+          if (meta.width || meta.height || meta.duration !== undefined) {
+            setMediaItems((prev) =>
+              prev.map((m) => (m.id === id ? enrichedItem : m))
+            );
+          }
+
+          // Check free storage before writing large media blobs to IndexedDB; never crash if full
+          const spaceCheck = await checkStorageSpaceForBlob(file.size);
+          if (importCancelRef.current) {
+            cleanupCancelledItem(id, url);
+            break;
+          }
+
+          if (!spaceCheck.ok) {
+            const quotaErr = new Error(
+              formatStorageErrorMessage({ name: 'QuotaExceededError' }, file.name)
+            );
+            quotaErr.name = 'QuotaExceededError';
+            console.warn('[WeroImport] Yetersiz depolama alanı — yalnızca oturumda tutuluyor:', file.name);
+            failedItems.push({
+              name: file.name,
+              reason: spaceCheck.reason ?? 'depolama dolu',
+              detailMessage: quotaErr.message,
+            });
+          } else {
+            setImportProgress({
+              fileName: file.name,
+              stepLabel: 'Kaydediliyor…',
+              currentIndex: idx + 1,
+              totalCount: list.length,
+              elapsedSec: Math.max(0, Math.floor((Date.now() - importStartedAtRef.current) / 1000)),
+            });
+
+            const saveStartedAt = getPerfNow();
+            try {
+              await saveMediaRecord({
+                id,
+                name: file.name,
+                kind,
+                mimeType: file.type,
+                size: file.size,
+                duration: enrichedItem.duration,
+                width: enrichedItem.width,
+                height: enrichedItem.height,
+                blob: file,
+                createdAt: Date.now(),
+              });
+              console.info(
+                `[WeroImport] IndexedDB kayıt (${kind}): ${file.name} — ${Math.round(getPerfNow() - saveStartedAt)} ms`
+              );
+            } catch (err) {
+              failedItems.push({
+                name: file.name,
+                reason: getShortStorageFailureReason(err),
+                detailMessage:
+                  err instanceof Error && err.message
+                    ? err.message
+                    : formatStorageErrorMessage(err, file.name),
+              });
+            }
+
+            if (importCancelRef.current) {
+              cleanupCancelledItem(id, url);
+              deleteMediaRecord(id).catch(() => {});
+              break;
+            }
+          }
+
+          // Keep item usable in the active session via its single objectURL even if permanent DB write failed
+          addedItems.push(enrichedItem);
+          if (kind === 'audio' && !firstAudioId) {
+            firstAudioId = id;
+          }
+          // Images can be cached in memory lightly for instant preview without touching videos/audio
+          if (kind === 'image') {
+            hydrateMediaElement(enrichedItem, false);
+          }
         }
+      } finally {
+        activeImportCleanupRef.current = null;
+        importActiveRef.current = false;
+        setImportProgress(null);
+        setPosterExtractionPaused(false);
       }
 
       if (firstAudioId) {
@@ -1738,18 +2025,17 @@ export default function App() {
         );
       }
 
-      if (failedNames.length === 1) {
+      if (failedItems.length === 1) {
+        showStorageNotice(failedItems[0].detailMessage, 'error');
+      } else if (failedItems.length > 1) {
+        const sampleSummary = failedItems
+          .slice(0, 3)
+          .map((f) => `${f.name} (${f.reason})`)
+          .join(', ');
+        const extraCount =
+          failedItems.length > 3 ? ` ve ${failedItems.length - 3} dosya daha` : '';
         showStorageNotice(
-          lastError instanceof Error && lastError.message
-            ? lastError.message
-            : formatStorageErrorMessage(lastError, failedNames[0]),
-          'error'
-        );
-      } else if (failedNames.length > 1) {
-        const sampleNames = failedNames.slice(0, 2).join(', ');
-        const extraCount = failedNames.length > 2 ? ` ve ${failedNames.length - 2} dosya daha` : '';
-        showStorageNotice(
-          `${failedNames.length} medya (${sampleNames}${extraCount}) cihaz hafızasına kalıcı olarak kaydedilemedi. Depolama dolu olabilir; uygulama yeniden açılırsa bu dosyalar kaybolabilir.`,
+          `${failedItems.length} dosya kalıcı olarak kaydedilemedi (${sampleSummary}${extraCount}). Bu dosyalar mevcut oturumda geçici olarak çalışmaya devam eder; uygulama kapanırsa yeniden eklemeniz gerekebilir.`,
           'error'
         );
       }
@@ -1814,6 +2100,12 @@ export default function App() {
     if (cached?.kind === 'video' && cached.element instanceof HTMLVideoElement) {
       audioEngine.setVideoAudioGain(cached.element, 0);
       unloadPreviewVideo(cached.element);
+    } else if (cached?.kind === 'image' && cached.element instanceof HTMLImageElement) {
+      try {
+        cached.element.removeAttribute('src');
+      } catch {
+        // ignore
+      }
     }
     mediaMapRef.current.delete(mediaId);
     previewVideoSeekTargetRef.current.delete(mediaId);
@@ -1823,7 +2115,11 @@ export default function App() {
     previewVideoMetaQueuedIdsRef.current.delete(mediaId);
     revokeVideoPoster(mediaId);
     if (targetUrl) {
-      URL.revokeObjectURL(targetUrl);
+      try {
+        URL.revokeObjectURL(targetUrl);
+      } catch {
+        // ignore
+      }
     }
     focalQueueRef.current = focalQueueRef.current.filter((job) => job.id !== mediaId);
     focalQueuedIdsRef.current.delete(mediaId);
@@ -2961,6 +3257,43 @@ export default function App() {
         onApplyPlan={handleApplyAIDirectorPlan}
         onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
       />
+
+      {importProgress && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 left-1/2 z-[96] flex w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 items-center gap-3 rounded-xl border border-[#06B6D4]/45 bg-[#0B1016]/95 px-4 py-2.5 text-xs text-[#E2E8F0] shadow-2xl backdrop-blur-md"
+        >
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#22D3EE]" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="truncate font-semibold text-[#F8FAFC]">
+                {importProgress.fileName}
+              </span>
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[#67E8F9]">
+                {importProgress.currentIndex}/{importProgress.totalCount}
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#94A3B8]">
+              <span className="truncate">{importProgress.stepLabel}</span>
+              <span className="shrink-0 font-mono tabular-nums text-[#64748B]">
+                · {importProgress.elapsedSec} sn
+              </span>
+            </div>
+            <div className="mt-0.5 text-[10px] text-[#7C8A9E] truncate">
+              Yalnızca projeye eklenir · Galeriye kayıt Dışa Aktar ile yapılır
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={importProgress.cancelling}
+            onClick={handleCancelImport}
+            className="shrink-0 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-[#F8FAFC] transition hover:border-red-400/50 hover:bg-red-500/15 hover:text-red-200 disabled:opacity-50 cursor-pointer"
+          >
+            İptal
+          </button>
+        </div>
+      )}
 
       {storageNotice && (
         <div
