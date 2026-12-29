@@ -115,7 +115,7 @@ export function TemplatePickerModal({
             <h3 className="font-display text-xs font-bold tracking-wide text-[#CBD5E1]">
               {title}
             </h3>
-            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold tabular-nums bg-white/[0.06] text-[#9AA5BA]">
+            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold tabular-nums bg-white/[0.06] text-[#98A0AF]">
               {items.length}
             </span>
           </div>
@@ -124,7 +124,7 @@ export function TemplatePickerModal({
           )}
         </div>
         {isNewSection && (
-          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide bg-[#3B82F6]/15 text-[#60A5FA] border border-[#3B82F6]/30 shrink-0">
+          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide bg-[#06B6D4]/15 text-[#22D3EE] border border-[#06B6D4]/30 shrink-0">
             10 YENİ ŞABLON
           </span>
         )}
@@ -146,17 +146,17 @@ export function TemplatePickerModal({
                 }
                 onClose();
               }}
-              className={`group p-2.5 rounded-xl border text-left flex flex-col transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
+              className={`group p-2.5 rounded-xl border text-left flex flex-col transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] ${
                 isSelected
-                  ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/45'
-                  : 'bg-[#151A26] border-white/[0.08] hover:border-[#3B82F6]/55 hover:bg-[#1D2536]'
+                  ? 'bg-[#112026] border-[#06B6D4] ring-1 ring-[#06B6D4]/45'
+                  : 'bg-[#13161C] border-[#1E222B] hover:border-[#06B6D4]/55 hover:bg-[#1B1F27]'
               }`}
             >
               <TemplateThumbnail type={currentType} id={tpl.id} active={isSelected} />
               <div className="mt-2.5 flex items-center justify-between gap-1 min-w-0">
                 <span
                   className={`text-[11px] font-mono font-semibold tabular-nums shrink-0 ${
-                    isSelected ? 'text-[#60A5FA]' : 'text-[#68738A]'
+                    isSelected ? 'text-[#22D3EE]' : 'text-[#68738A]'
                   }`}
                 >
                   {String(tpl.id).padStart(2, '0')}
@@ -168,12 +168,12 @@ export function TemplatePickerModal({
                     </span>
                   )}
                   {showNewBadge && (
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#3B82F6]/15 text-[#60A5FA]">
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#06B6D4]/15 text-[#22D3EE]">
                       YENİ
                     </span>
                   )}
                   {isSelected && (
-                    <span className="w-4 h-4 rounded-full bg-[#3B82F6] inline-flex items-center justify-center">
+                    <span className="w-4 h-4 rounded-full bg-[#06B6D4] inline-flex items-center justify-center">
                       <Check className="w-2.5 h-2.5 text-white" />
                     </span>
                   )}
@@ -181,12 +181,12 @@ export function TemplatePickerModal({
               </div>
               <div
                 className={`mt-1 text-xs font-semibold leading-snug truncate ${
-                  isSelected ? 'text-[#F4F6FA]' : 'text-[#DCE2EE]'
+                  isSelected ? 'text-[#F2F4F7]' : 'text-[#DCE2EE]'
                 }`}
               >
                 {tpl.name}
               </div>
-              <div className="mt-0.5 text-[11px] leading-snug text-[#8792A8] line-clamp-2">
+              <div className="mt-0.5 text-[11px] leading-snug text-[#8A92A2] line-clamp-2">
                 {tpl.shortDesc}
               </div>
             </button>
@@ -205,19 +205,19 @@ export function TemplatePickerModal({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-4xl max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#0F131C] border border-white/[0.08] shadow-[0_32px_88px_rgba(0,0,0,0.8)] overflow-hidden"
+        className="w-full sm:max-w-4xl max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#0D0F13] border border-[#1E222B] shadow-[0_32px_88px_rgba(0,0,0,0.8)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+        <div className="px-5 py-4 border-b border-[#1E222B] flex items-center justify-between gap-4 shrink-0">
           <div className="min-w-0">
             <h2
               id="template-modal-title"
-              className="font-display text-base sm:text-lg font-bold text-[#F4F6FA] truncate"
+              className="font-display text-base sm:text-lg font-bold text-[#F2F4F7] truncate"
             >
               {isChangeMode ? categoryMeta.label : 'Sahne Ekle'}
             </h2>
-            <p className="mt-0.5 text-xs text-[#8792A8] truncate">
+            <p className="mt-0.5 text-xs text-[#8A92A2] truncate">
               {isChangeMode
                 ? `Alt sekme seçerek ${allTemplates.length} şablon arasından hızlıca bulun`
                 : `Kategori ve alt sekme seçerek ${allTemplates.length} şablondan birine dokunun`}
@@ -227,7 +227,7 @@ export function TemplatePickerModal({
             type="button"
             onClick={onClose}
             aria-label="Kapat"
-            className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1D2536] shrink-0 transition-colors cursor-pointer"
+            className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8A92A2] hover:text-white hover:bg-[#1B1F27] shrink-0 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -235,7 +235,7 @@ export function TemplatePickerModal({
 
         {/* Main Category Pill Tabs (add mode) */}
         {!isChangeMode && (
-          <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#0B0E15] overflow-x-auto no-scrollbar shrink-0">
+          <div className="px-4 sm:px-5 py-3 border-b border-[#1E222B] bg-[#08090B] overflow-x-auto no-scrollbar shrink-0">
             <div className="flex items-center gap-2 min-w-max">
               {CATEGORIES.map((type) => {
                 const active = activeType === type;
@@ -246,14 +246,14 @@ export function TemplatePickerModal({
                     onClick={() => handleSelectType(type)}
                     className={`min-h-[40px] px-4 rounded-full text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2 border ${
                       active
-                        ? 'bg-[#3B82F6] text-white border-[#3B82F6]'
-                        : 'bg-[#151A26] text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#1D2536] border-white/[0.08]'
+                        ? 'bg-[#06B6D4] text-[#051014] border-[#06B6D4]'
+                        : 'bg-[#13161C] text-[#98A0AF] hover:text-[#F2F4F7] hover:bg-[#1B1F27] border-[#1E222B]'
                     }`}
                   >
                     <span>{SCENE_TYPE_META[type].shortLabel}</span>
                     <span
                       className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
-                        active ? 'bg-white/20 text-white' : 'bg-white/[0.06] text-[#8792A8]'
+                        active ? 'bg-white/20 text-white' : 'bg-white/[0.06] text-[#8A92A2]'
                       }`}
                     >
                       {TEMPLATE_CATALOG[type].length}
@@ -266,7 +266,7 @@ export function TemplatePickerModal({
         )}
 
         {/* Sub-category Pill Filter Tabs */}
-        <div className="px-4 sm:px-5 py-2.5 border-b border-white/[0.08] bg-[#0B0E15] overflow-x-auto no-scrollbar shrink-0">
+        <div className="px-4 sm:px-5 py-2.5 border-b border-[#1E222B] bg-[#08090B] overflow-x-auto no-scrollbar shrink-0">
           <div className="flex items-center gap-1.5 min-w-max">
             {subCategories.map((sub) => {
               const active = safeSubId === sub.id;
@@ -278,14 +278,14 @@ export function TemplatePickerModal({
                   title={sub.description}
                   className={`min-h-[36px] px-3.5 rounded-full text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 border ${
                     active
-                      ? 'bg-[#162338] text-[#93C5FD] border-[#3B82F6]'
-                      : 'bg-[#151A26] text-[#9AA5BA] border-white/[0.08] hover:text-[#E2E8F0] hover:bg-[#1D2536] hover:border-white/[0.16]'
+                      ? 'bg-[#112026] text-[#67E8F9] border-[#06B6D4]'
+                      : 'bg-[#13161C] text-[#98A0AF] border-[#1E222B] hover:text-[#E2E8F0] hover:bg-[#1B1F27] hover:border-[#343B4A]'
                   }`}
                 >
                   <span>{sub.label}</span>
                   <span
                     className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
-                      active ? 'bg-[#3B82F6]/30 text-[#DBEAFE]' : 'bg-white/[0.06] text-[#8792A8]'
+                      active ? 'bg-[#06B6D4]/30 text-[#CFFAFE]' : 'bg-white/[0.06] text-[#8A92A2]'
                     }`}
                   >
                     {sub.count}

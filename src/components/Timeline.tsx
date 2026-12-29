@@ -1,13 +1,17 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Copy,
+  Film,
   GripVertical,
+  Mic,
+  Music,
   Plus,
   Sparkles,
+  Subtitles,
   Trash2,
 } from 'lucide-react';
 import type { AIDiagnosticSummary } from '../aiDirector/types';
@@ -27,6 +31,7 @@ interface TimelineProps {
   onDeleteScene: (sceneId: string) => void;
   onMoveScene: (sceneId: string, direction: -1 | 1) => void;
   onReorderScene: (fromIndex: number, toIndex: number) => void;
+  onSeek?: (timeSec: number) => void;
   currentTime?: number;
   totalDuration?: number;
   speechClipCount?: number;
@@ -34,16 +39,16 @@ interface TimelineProps {
   subtitleCount?: number;
 }
 
-const CATEGORY_COLORS: Record<SceneType, string> = {
-  title: 'bg-[#3B82F6]',
-  media: 'bg-[#10B981]',
-  cards: 'bg-[#F59E0B]',
-  list: 'bg-[#8B5CF6]',
-  stat: 'bg-[#06B6D4]',
-  cta: 'bg-[#F43F5E]',
+const SCENE_TRACK_COLOR: Record<SceneType, string> = {
+  title: '#3B82F6',
+  media: '#10B981',
+  cards: '#F59E0B',
+  list: '#A855F7',
+  stat: '#06B6D4',
+  cta: '#F43F5E',
 };
 
-function formatSummaryClock(sec: number): string {
+function formatClock(sec: number): string {
   const s = Math.max(0, Math.round(sec));
   const m = Math.floor(s / 60);
   const r = s % 60;
@@ -61,8 +66,9 @@ export function Timeline({
   onDeleteScene,
   onMoveScene,
   onReorderScene,
-  currentTime,
-  totalDuration,
+  onSeek,
+  currentTime = 0,
+  totalDuration = 0,
   speechClipCount = 0,
   hasBgMusic = false,
   subtitleCount = 0,
@@ -71,95 +77,90 @@ export function Timeline({
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
 
+  const safeTotal = Math.max(
+    totalDuration || 0,
+    timings.length > 0 ? timings[timings.length - 1].end : 0
+  );
+  const playheadPct =
+    safeTotal > 0 ? Math.max(0, Math.min(100, (currentTime / safeTotal) * 100)) : 0;
+
+  const rulerTicks = useMemo(() => {
+    const dur = Math.max(10, Math.ceil(safeTotal));
+    const step = dur <= 30 ? 5 : dur <= 90 ? 10 : dur <= 240 ? 30 : 60;
+    const ticks: number[] = [];
+    for (let t = 0; t <= dur; t += step) {
+      ticks.push(t);
+    }
+    return ticks;
+  }, [safeTotal]);
+
+  const handleRulerClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!onSeek || safeTotal <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    onSeek(ratio * safeTotal);
+  };
+
   return (
     <section
-      aria-label="Sahne Zaman Çizelgesi"
-      className="shrink-0 lg:border-t border-white/[0.08] bg-[#0F131C] px-3 sm:px-5 py-3.5"
+      aria-label="Çoklu Zaman Çizelgesi"
+      className="shrink-0 w-full bg-[#0B0D10] lg:border-t border-[#1E222B] flex flex-col select-none"
     >
-      <div className="flex items-center justify-between gap-2.5 mb-3">
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <span className="w-2 h-2 rounded-full bg-[#3B82F6] shrink-0" aria-hidden="true" />
-          <span className="font-display text-sm font-bold text-[#F4F6FA] whitespace-nowrap">
+      {/* Compact Timeline Toolbar + Elegant AI Summary Strip */}
+      <div className="h-11 shrink-0 px-3 sm:px-4 border-b border-[#1A1D24] bg-[#0D0F13] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="font-display text-xs font-bold tracking-tight text-[#E5E7EB] whitespace-nowrap">
             Zaman Çizelgesi
           </span>
-          <span className="px-2 py-0.5 rounded-md bg-[#151A26] border border-white/[0.06] text-[11px] font-mono tabular-nums text-[#9AA5BA] whitespace-nowrap">
+          <span className="text-[11px] font-mono tabular-nums text-[#7C8596] whitespace-nowrap">
             {timings.length} sahne
           </span>
+
           {aiDiagnosticSummary && (
             <button
               type="button"
               onClick={() => setSummaryOpen((v) => !v)}
               aria-expanded={summaryOpen}
-              className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-lg border border-[#3B82F6]/30 bg-[#162338] hover:bg-[#1E2E4A] text-[11px] font-semibold text-[#93C5FD] transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[28px] px-2.5 rounded-md bg-[#06B6D4]/12 hover:bg-[#06B6D4]/20 border border-[#06B6D4]/30 text-[11px] font-semibold text-[#22D3EE] transition-colors whitespace-nowrap cursor-pointer"
             >
-              <Sparkles className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <Sparkles className="w-3 h-3 shrink-0" />
               <span>AI Kurgu Özeti</span>
               {summaryOpen ? (
-                <ChevronUp className="w-3.5 h-3.5" />
+                <ChevronUp className="w-3 h-3 shrink-0" />
               ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
+                <ChevronDown className="w-3 h-3 shrink-0" />
               )}
             </button>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenAddModal}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Sahne Ekle</span>
-        </button>
-      </div>
-
-      {/* Multi-channel overview strip + sharp playhead progress bar */}
-      <div className="mb-3 rounded-xl border border-white/[0.06] bg-[#0B0E15] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium">
-          <span className="inline-flex items-center gap-1.5 text-[#93C5FD]">
-            <span className="w-2 h-2 rounded-sm bg-[#3B82F6]" aria-hidden="true" />
-            <span>Video</span>
-          </span>
-          <span className={`inline-flex items-center gap-1.5 ${speechClipCount > 0 ? 'text-[#6EE7B7]' : 'text-[#64748B]'}`}>
-            <span className={`w-2 h-2 rounded-sm ${speechClipCount > 0 ? 'bg-[#10B981]' : 'bg-[#334155]'}`} aria-hidden="true" />
-            <span>Konuşma{speechClipCount > 0 ? ` (${speechClipCount})` : ''}</span>
-          </span>
-          <span className={`inline-flex items-center gap-1.5 ${hasBgMusic ? 'text-[#FCD34D]' : 'text-[#64748B]'}`}>
-            <span className={`w-2 h-2 rounded-sm ${hasBgMusic ? 'bg-[#F59E0B]' : 'bg-[#334155]'}`} aria-hidden="true" />
-            <span>Müzik{hasBgMusic ? ' Açık' : ''}</span>
-          </span>
-          <span className={`inline-flex items-center gap-1.5 ${subtitleCount > 0 ? 'text-[#A5B4FC]' : 'text-[#64748B]'}`}>
-            <span className={`w-2 h-2 rounded-sm ${subtitleCount > 0 ? 'bg-[#818CF8]' : 'bg-[#334155]'}`} aria-hidden="true" />
-            <span>Altyazı{subtitleCount > 0 ? ` (${subtitleCount})` : ''}</span>
-          </span>
-        </div>
-
-        {typeof totalDuration === 'number' && totalDuration > 0 && (
-          <div className="flex items-center gap-2.5 min-w-[140px] flex-1 max-w-[260px]">
-            <div className="relative flex-1 h-1.5 rounded-full bg-[#1C2333] overflow-hidden">
-              <div
-                className="absolute inset-y-0 left-0 rounded-full bg-[#3B82F6]"
-                style={{
-                  width: `${Math.max(0, Math.min(100, ((currentTime ?? 0) / Math.max(0.01, totalDuration)) * 100))}%`,
-                }}
-              />
-            </div>
-            <span className="text-[10px] font-mono tabular-nums text-[#9AA5BA] shrink-0">
-              {formatTime(currentTime ?? 0)} / {formatTime(totalDuration)}
+        <div className="flex items-center gap-2 shrink-0">
+          {safeTotal > 0 && (
+            <span className="hidden sm:inline font-mono text-[11px] tabular-nums text-[#8A92A2] whitespace-nowrap">
+              {formatTime(currentTime)} / {formatTime(safeTotal)}
             </span>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={onOpenAddModal}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[30px] px-3 rounded-md bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+            <span>Sahne Ekle</span>
+          </button>
+        </div>
       </div>
 
+      {/* Collapsible Compact AI Kurgu Özeti Drawer */}
       {summaryOpen && aiDiagnosticSummary && (
-        <div className="mb-3 rounded-xl border border-white/[0.08] bg-[#0B0E15] p-3.5 max-h-[240px] overflow-y-auto space-y-3">
+        <div className="border-b border-[#1E222B] bg-[#08090B] px-3 sm:px-4 py-3 max-h-[200px] overflow-y-auto space-y-2.5">
           {aiDiagnosticSummary.editorialNotes && aiDiagnosticSummary.editorialNotes.length > 0 && (
-            <div className="rounded-xl bg-[#151A26] border border-white/[0.06] px-3 py-2.5 space-y-1.5">
-              <div className="text-xs font-semibold text-[#93C5FD]">
-                Kurgu Mantığı &amp; Tek Turlu Tutarlılık Denetimi
+            <div className="rounded-lg bg-[#111317] border border-[#1E222B] px-3 py-2 space-y-1">
+              <div className="text-[11px] font-bold text-[#22D3EE]">
+                Kurgu Mantığı &amp; Tutarlılık Notları
               </div>
               {aiDiagnosticSummary.editorialNotes.map((note, idx) => (
-                <div key={`ed-note-${idx}`} className="text-xs text-[#CBD5E1] leading-relaxed">
+                <div key={`ed-note-${idx}`} className="text-xs text-[#C8CDD6] leading-relaxed">
                   · {note}
                 </div>
               ))}
@@ -167,227 +168,328 @@ export function Timeline({
           )}
 
           {aiDiagnosticSummary.mediaTags.length > 0 && (
-            <div>
-              <div className="text-[11px] font-semibold text-[#9AA5BA] mb-2">
-                Medya &amp; Kesit Görsel Etiketleri ({aiDiagnosticSummary.mediaTags.length})
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {aiDiagnosticSummary.mediaTags.map((m, i) => (
-                  <div
-                    key={`${m.mediaId}-${i}`}
-                    title={m.summary}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#151A26] border border-white/[0.07] text-[11px] text-[#E2E8F0] max-w-full"
-                  >
-                    <span className="font-semibold text-[#60A5FA]">{m.contentTag}</span>
-                    <span className="text-[#64748B] mx-1">·</span>
-                    <span className="text-[#CBD5E1]">{m.displayName}</span>
-                    {m.summary && (
-                      <span className="text-[#94A3B8]"> — {m.summary}</span>
-                    )}
-                  </div>
-                ))}
-              </div>
+            <div className="flex flex-wrap gap-1.5">
+              {aiDiagnosticSummary.mediaTags.map((m, i) => (
+                <div
+                  key={`${m.mediaId}-${i}`}
+                  title={m.summary}
+                  className="px-2 py-1 rounded bg-[#13161C] border border-[#222732] text-[11px] text-[#E5E7EB] max-w-full"
+                >
+                  <span className="font-semibold text-[#22D3EE]">{m.contentTag}</span>
+                  <span className="text-[#5C6473] mx-1">·</span>
+                  <span>{m.displayName}</span>
+                  {m.summary && <span className="text-[#8A92A2]"> — {m.summary}</span>}
+                </div>
+              ))}
             </div>
           )}
 
           {aiDiagnosticSummary.scenes.length > 0 && (
-            <div>
-              <div className="text-[11px] font-semibold text-[#9AA5BA] mb-2">
-                Sahne Konuşma &amp; Görsel Seçim Nedenleri ({aiDiagnosticSummary.scenes.length})
-              </div>
-              <div className="space-y-1.5">
-                {aiDiagnosticSummary.scenes.map((sc) => {
-                  const targetTiming = timings[sc.sceneIndex];
-                  return (
-                    <button
-                      key={`diag-scene-${sc.sceneIndex}`}
-                      type="button"
-                      onClick={() => {
-                        if (targetTiming) {
-                          onSelectScene(targetTiming.scene, targetTiming.start);
-                        }
-                      }}
-                      className="w-full text-left px-3 py-2 rounded-xl bg-[#151A26] hover:bg-[#1D2536] border border-white/[0.06] transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-mono text-[#60A5FA] shrink-0">
-                          {formatSummaryClock(sc.startSec)}–{formatSummaryClock(sc.endSec)}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+              {aiDiagnosticSummary.scenes.map((sc) => {
+                const targetTiming = timings[sc.sceneIndex];
+                return (
+                  <button
+                    key={`diag-scene-${sc.sceneIndex}`}
+                    type="button"
+                    onClick={() => {
+                      if (targetTiming) onSelectScene(targetTiming.scene, targetTiming.start);
+                    }}
+                    className="w-full text-left px-2.5 py-2 rounded-lg bg-[#111317] hover:bg-[#191D25] border border-[#1E222B] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span className="font-mono text-[#22D3EE] shrink-0">
+                        {formatClock(sc.startSec)}–{formatClock(sc.endSec)}
+                      </span>
+                      <span className="font-semibold text-[#F2F4F7] truncate">
+                        {sc.sceneIndex + 1}. {sc.title}
+                      </span>
+                      {sc.isSilentGameplay && (
+                        <span className="text-[10px] font-semibold text-[#34D399] shrink-0">
+                          Sessiz
                         </span>
-                        <span className="font-semibold text-[#F4F6FA] truncate">
-                          Sahne {sc.sceneIndex + 1}: {sc.title}
-                        </span>
-                        {sc.isSilentGameplay && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold shrink-0">
-                            Sessiz Aksiyon
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-[#9AA5BA] mt-1 leading-relaxed">
-                        <span className="text-[#CBD5E1]">Konuşma:</span> {sc.speechSummary || 'Konuşmasız sahne'}
-                        <span className="text-[#64748B] mx-1.5">|</span>
-                        <span className="text-[#CBD5E1]">Seçim:</span> {sc.selectionReason}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-[#8A92A2] mt-0.5 truncate">
+                      {sc.speechSummary || 'Konuşmasız'} · {sc.selectionReason}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
       )}
 
-      {timings.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0B0E15] px-5 py-7 flex flex-col sm:flex-row items-center justify-center gap-3 text-center">
-          <span className="text-sm text-[#9AA5BA]">
-            Henüz sahne eklenmedi
-          </span>
-          <button
-            type="button"
-            onClick={onOpenAddModal}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#151A26] hover:bg-[#1D2536] border border-white/[0.08] text-xs font-semibold text-[#F4F6FA] transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-4 h-4 text-[#60A5FA]" />
-            <span>Sahne Ekle</span>
-          </button>
+      {/* Multi-Track NLE Grid (Left Track Headers + Right Ruler & Lanes) */}
+      <div className="flex min-h-0">
+        {/* Track Header Column */}
+        <div className="hidden sm:flex flex-col w-[96px] lg:w-[116px] shrink-0 border-r border-[#1E222B] bg-[#0D0F13]">
+          {/* Ruler Spacer */}
+          <div className="h-6 border-b border-[#1A1D24] px-2.5 flex items-center text-[10px] font-mono text-[#5F6777]">
+            SÜRE
+          </div>
+          {/* V1 Video Track Header */}
+          <div className="h-[88px] border-b border-[#1A1D24] px-2.5 flex items-center gap-2 text-[11px] font-semibold text-[#93C5FD]">
+            <Film className="w-3.5 h-3.5 text-[#3B82F6] shrink-0" />
+            <span className="truncate">Sahneler</span>
+          </div>
+          {/* A1 Speech Track Header */}
+          <div className="h-7 border-b border-[#1A1D24] px-2.5 flex items-center gap-2 text-[10px] font-semibold text-[#6EE7B7]">
+            <Mic className="w-3 h-3 text-[#10B981] shrink-0" />
+            <span className="truncate">Konuşma</span>
+          </div>
+          {/* A2 Music Track Header */}
+          <div className="h-7 border-b border-[#1A1D24] px-2.5 flex items-center gap-2 text-[10px] font-semibold text-[#FCD34D]">
+            <Music className="w-3 h-3 text-[#F59E0B] shrink-0" />
+            <span className="truncate">Müzik</span>
+          </div>
+          {/* T1 Subtitle Track Header */}
+          <div className="h-7 px-2.5 flex items-center gap-2 text-[10px] font-semibold text-[#D8B4FE]">
+            <Subtitles className="w-3 h-3 text-[#A855F7] shrink-0" />
+            <span className="truncate">Altyazı</span>
+          </div>
         </div>
-      ) : (
-        <div className="flex items-stretch gap-3 overflow-x-auto pb-1.5">
-          {timings.map((item, idx) => {
-            const isSelected = item.scene.id === selectedSceneId;
-            const isCurrent = item.scene.id === activeSceneId;
-            const isDragTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
-            const meta = SCENE_TYPE_META[item.scene.type];
-            const tplMeta = getTemplateMeta(item.scene.type, item.scene.templateId || 1);
 
-            return (
-              <div
-                key={item.scene.id}
-                draggable
-                onDragStart={() => setDragIndex(idx)}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (dragOverIndex !== idx) setDragOverIndex(idx);
-                }}
-                onDragLeave={() => {
-                  if (dragOverIndex === idx) setDragOverIndex(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (dragIndex !== null && dragIndex !== idx) {
-                    onReorderScene(dragIndex, idx);
-                  }
-                  setDragIndex(null);
-                  setDragOverIndex(null);
-                }}
-                onDragEnd={() => {
-                  setDragIndex(null);
-                  setDragOverIndex(null);
-                }}
-                className={`group shrink-0 w-56 rounded-xl border transition-colors flex flex-col justify-between overflow-hidden cursor-pointer ${
-                  isSelected
-                    ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/40'
-                    : isCurrent
-                    ? 'bg-[#151D2C] border-white/[0.18]'
-                    : 'bg-[#151A26] border-white/[0.08] hover:border-white/[0.16]'
-                } ${isDragTarget ? 'ring-2 ring-[#3B82F6]' : ''} ${
-                  dragIndex === idx ? 'opacity-50' : ''
-                }`}
-                onClick={() => onSelectScene(item.scene, item.start)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectScene(item.scene, item.start);
-                  }
-                }}
+        {/* Right Scrollable Track Area */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Time Ruler with Interactive Scrub & Cyan Playhead Cap */}
+          <div
+            onClick={handleRulerClick}
+            className="relative h-6 border-b border-[#1A1D24] bg-[#08090B] px-2 flex items-end cursor-pointer"
+            title="Konuma gitmek için tıkla"
+          >
+            <div className="relative w-full h-full">
+              {rulerTicks.map((t, i) => {
+                const leftPct = safeTotal > 0 ? Math.min(99, (t / Math.max(1, safeTotal)) * 100) : (i / Math.max(1, rulerTicks.length - 1)) * 100;
+                return (
+                  <div
+                    key={t}
+                    className="absolute bottom-0 flex flex-col items-start pointer-events-none"
+                    style={{ left: `${leftPct}%` }}
+                  >
+                    <span className="text-[9px] font-mono tabular-nums text-[#6B7280] leading-none mb-0.5 pl-0.5">
+                      {formatClock(t)}
+                    </span>
+                    <span className="w-px h-1.5 bg-[#323846]" />
+                  </div>
+                );
+              })}
+
+              {/* Cyan Playhead Marker Cap */}
+              {safeTotal > 0 && (
+                <div
+                  className="absolute top-0 bottom-0 w-0.5 bg-[#06B6D4] pointer-events-none z-10"
+                  style={{ left: `${playheadPct}%` }}
+                >
+                  <span className="absolute -top-0.5 -left-[4px] w-2.5 h-2.5 rotate-45 bg-[#06B6D4] rounded-[1px]" />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* V1: Video / Scene Clips Lane */}
+          <div className="relative h-[88px] border-b border-[#1A1D24] bg-[#0B0D10] overflow-x-auto no-scrollbar px-2 py-1.5 flex items-stretch gap-1.5">
+            {timings.length === 0 ? (
+              <button
+                type="button"
+                onClick={onOpenAddModal}
+                className="w-full h-full rounded-lg border border-dashed border-[#272D38] hover:border-[#06B6D4]/60 bg-[#0F1116] flex items-center justify-center gap-2 text-xs font-medium text-[#8A92A2] hover:text-white transition-colors cursor-pointer"
               >
-                {/* Top category accent bar */}
-                <div className={`h-1 w-full ${CATEGORY_COLORS[item.scene.type]}`} />
+                <Plus className="w-4 h-4 text-[#22D3EE]" />
+                <span>İlk sahneyi ekle</span>
+              </button>
+            ) : (
+              timings.map((item, idx) => {
+                const isSelected = item.scene.id === selectedSceneId;
+                const isCurrent = item.scene.id === activeSceneId;
+                const isDragTarget =
+                  dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+                const meta = SCENE_TYPE_META[item.scene.type];
+                const tplMeta = getTemplateMeta(item.scene.type, item.scene.templateId || 1);
+                const trackColor = SCENE_TRACK_COLOR[item.scene.type];
 
-                <div className="p-3 pb-2 flex-1 flex flex-col justify-between gap-2.5">
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <GripVertical
-                          className="w-3.5 h-3.5 text-[#586278] group-hover:text-[#9AA5BA] shrink-0 hidden sm:block"
+                return (
+                  <div
+                    key={item.scene.id}
+                    draggable
+                    onDragStart={() => setDragIndex(idx)}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (dragOverIndex !== idx) setDragOverIndex(idx);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverIndex === idx) setDragOverIndex(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragIndex !== null && dragIndex !== idx) {
+                        onReorderScene(dragIndex, idx);
+                      }
+                      setDragIndex(null);
+                      setDragOverIndex(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragIndex(null);
+                      setDragOverIndex(null);
+                    }}
+                    onClick={() => onSelectScene(item.scene, item.start)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectScene(item.scene, item.start);
+                      }
+                    }}
+                    className={`group relative shrink-0 w-44 sm:w-48 rounded-lg flex flex-col justify-between overflow-hidden cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-[#16222B] ring-2 ring-[#06B6D4] z-10'
+                        : isCurrent
+                          ? 'bg-[#151820] border border-[#3E4656]'
+                          : 'bg-[#13161C] border border-[#222732] hover:border-[#3A4252]'
+                    } ${isDragTarget ? 'ring-2 ring-[#22D3EE]' : ''} ${
+                      dragIndex === idx ? 'opacity-50' : ''
+                    }`}
+                  >
+                    {/* Soft CapCut-style Left/Right Trim Handle Bars on Selected Clip */}
+                    {isSelected && (
+                      <>
+                        <span
                           aria-hidden="true"
-                        />
-                        <span className="text-[11px] font-mono font-semibold tabular-nums text-[#8792A8]">
-                          {String(idx + 1).padStart(2, '0')}
+                          className="absolute inset-y-0 left-0 w-1.5 bg-[#06B6D4] flex items-center justify-center"
+                        >
+                          <span className="w-0.5 h-5 rounded-full bg-[#051014]/70" />
                         </span>
-                        <span className="text-[11px] font-medium text-[#B4BDD0] truncate">
-                          {meta.shortLabel}
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-y-0 right-0 w-1.5 bg-[#06B6D4] flex items-center justify-center"
+                        >
+                          <span className="w-0.5 h-5 rounded-full bg-[#051014]/70" />
+                        </span>
+                      </>
+                    )}
+
+                    {/* Top Scene Color Stripe */}
+                    <div
+                      className="h-1 w-full shrink-0"
+                      style={{ backgroundColor: trackColor }}
+                    />
+
+                    {/* Clip Info */}
+                    <div className={`px-2.5 pt-1 min-w-0 flex-1 ${isSelected ? 'px-3.5' : ''}`}>
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <GripVertical
+                            className="w-3 h-3 text-[#525A6A] shrink-0 hidden sm:block"
+                            aria-hidden="true"
+                          />
+                          <span className="text-[10px] font-mono font-semibold tabular-nums text-[#8A92A2]">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="text-[10px] font-medium text-[#C8CDD6] truncate">
+                            {meta.shortLabel}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono tabular-nums text-[#8A92A2] shrink-0">
+                          {item.scene.duration}s
                         </span>
                       </div>
-                      <span className="px-1.5 py-0.5 rounded-md bg-[#0B0E15] text-[10px] font-mono tabular-nums text-[#CBD5E1] shrink-0">
-                        {item.scene.duration} sn
-                      </span>
+                      <div className="mt-0.5 text-xs font-semibold text-[#F2F4F7] truncate">
+                        {item.scene.title || meta.label}
+                      </div>
                     </div>
 
-                    <div className="mt-2 text-sm font-semibold text-[#F4F6FA] truncate">
-                      {item.scene.title || meta.label}
-                    </div>
-                    <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#78839B] truncate">
-                      {formatTime(item.start)}–{formatTime(item.end)} · {tplMeta.name}
+                    {/* Quick Clip Actions */}
+                    <div
+                      className={`px-1.5 pb-1 flex items-center justify-between gap-0.5 ${
+                        isSelected ? 'px-2.5' : ''
+                      }`}
+                      onClick={(e) => e.stopPropagation()}
+                      title={tplMeta.name}
+                    >
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => onMoveScene(item.scene.id, -1)}
+                          aria-label="Sola Taşı"
+                          className="w-6 h-6 rounded inline-flex items-center justify-center text-[#8A92A2] hover:text-white hover:bg-white/10 disabled:opacity-25 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === timings.length - 1}
+                          onClick={() => onMoveScene(item.scene.id, 1)}
+                          aria-label="Sağa Taşı"
+                          className="w-6 h-6 rounded inline-flex items-center justify-center text-[#8A92A2] hover:text-white hover:bg-white/10 disabled:opacity-25 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onDuplicateScene(item.scene.id)}
+                          aria-label="Sahneyi Çoğalt"
+                          className="w-6 h-6 rounded inline-flex items-center justify-center text-[#8A92A2] hover:text-white hover:bg-white/10 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteScene(item.scene.id)}
+                          aria-label="Sahneyi Sil"
+                          className="w-6 h-6 rounded inline-flex items-center justify-center text-[#8A92A2] hover:text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                   </div>
+                );
+              })
+            )}
+          </div>
 
-                  {/* Controls row: Reorder on left, Copy + Delete separated on right */}
-                  <div
-                    className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-1"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => onMoveScene(item.scene.id, -1)}
-                        title="Sola Taşı"
-                        aria-label="Sola Taşı"
-                        className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-[#0B0E15] text-[#9AA5BA] hover:text-white hover:bg-[#1D2536] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === timings.length - 1}
-                        onClick={() => onMoveScene(item.scene.id, 1)}
-                        title="Sağa Taşı"
-                        aria-label="Sağa Taşı"
-                        className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-[#0B0E15] text-[#9AA5BA] hover:text-white hover:bg-[#1D2536] disabled:opacity-25 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onDuplicateScene(item.scene.id)}
-                        title="Çoğalt"
-                        aria-label="Sahneyi Çoğalt"
-                        className="w-10 h-10 inline-flex items-center justify-center rounded-lg text-[#9AA5BA] hover:text-white hover:bg-[#1D2536] transition-colors cursor-pointer"
-                      >
-                        <Copy className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteScene(item.scene.id)}
-                        title="Sil"
-                        aria-label="Sahneyi Sil"
-                        className="w-10 h-10 inline-flex items-center justify-center rounded-lg text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
+          {/* A1: Speech Audio Lane */}
+          <div className="relative h-7 border-b border-[#1A1D24] bg-[#090B0E] px-2 flex items-center">
+            {speechClipCount > 0 ? (
+              <div className="w-full h-5 rounded bg-[#10B981]/20 border border-[#10B981]/45 px-2 flex items-center justify-between text-[10px] font-medium text-[#6EE7B7]">
+                <span className="truncate">Konuşma Sesi · {speechClipCount} parça</span>
+                <span className="font-mono tabular-nums shrink-0">{formatTime(safeTotal)}</span>
               </div>
-            );
-          })}
+            ) : (
+              <span className="text-[10px] text-[#4E5666] px-1">Konuşma kanalı boş</span>
+            )}
+          </div>
+
+          {/* A2: Background Music Lane */}
+          <div className="relative h-7 border-b border-[#1A1D24] bg-[#090B0E] px-2 flex items-center">
+            {hasBgMusic ? (
+              <div className="w-full h-5 rounded bg-[#F59E0B]/18 border border-[#F59E0B]/45 px-2 flex items-center justify-between text-[10px] font-medium text-[#FCD34D]">
+                <span className="truncate">Arka Plan Müziği · Otomatik Kısma</span>
+                <span className="font-mono tabular-nums shrink-0">Açık</span>
+              </div>
+            ) : (
+              <span className="text-[10px] text-[#4E5666] px-1">Müzik kanalı boş</span>
+            )}
+          </div>
+
+          {/* T1: Subtitle Lane */}
+          <div className="relative h-7 bg-[#090B0E] px-2 flex items-center">
+            {subtitleCount > 0 ? (
+              <div className="w-full h-5 rounded bg-[#A855F7]/18 border border-[#A855F7]/45 px-2 flex items-center justify-between text-[10px] font-medium text-[#E9D5FF]">
+                <span className="truncate">Altyazı · {subtitleCount} blok</span>
+                <span className="font-mono tabular-nums shrink-0">Senkron</span>
+              </div>
+            ) : (
+              <span className="text-[10px] text-[#4E5666] px-1">Altyazı kanalı boş</span>
+            )}
+          </div>
         </div>
-      )}
+      </div>
     </section>
   );
 }

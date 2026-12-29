@@ -21,7 +21,7 @@ export function TemplateThumbnail({
   id: number;
   active: boolean;
 }) {
-  const accent = active ? '#60A5FA' : '#64748B';
+  const accent = active ? '#22D3EE' : '#64748B';
   const fill = active ? 'rgba(59,130,246,0.22)' : 'rgba(148,163,184,0.14)';
   const line = active ? '#E2E8F0' : '#94A3B8';
 
@@ -2161,13 +2161,216 @@ export function TemplateThumbnail({
             <circle cx="24" cy="14" r="4.5" fill={accent} />
           </>
         );
-      case 20:
-      default: // Shorts Hızlı Loop
+      case 20: // Shorts Hızlı Loop
         return (
           <>
             <circle cx="24" cy="14" r="8" fill="none" stroke={accent} strokeWidth="1.8" strokeDasharray="34 10" />
             <polygon points="30,8 34,11 29,12" fill={accent} />
             <rect x="17" y="12" width="14" height="4" rx="1" fill={line} />
+          </>
+        );
+      case 21: // Abone + Zil Paneli
+        return (
+          <>
+            <rect x="5" y="6" width="38" height="16" rx="3" fill={fill} stroke={accent} strokeWidth="1" />
+            <circle cx="11.5" cy="14" r="3.5" fill={line} />
+            <rect x="17" y="11" width="13" height="6" rx="3" fill={accent} />
+            <path d="M35.5 10.5 A2.5 2.5 0 0 1 38 13 L39 16 L32 16 L33 13 A2.5 2.5 0 0 1 35.5 10.5" fill={accent} />
+          </>
+        );
+      case 22: // Bunu da İzle Kartı
+        return (
+          <>
+            <rect x="4" y="6" width="22" height="16" rx="2" fill={fill} stroke={accent} strokeWidth="1.1" />
+            <polygon points="13,11 19,14 13,17" fill={accent} />
+            <rect x="7" y="19" width="10" height="1.5" rx="0.7" fill={accent} />
+            <rect x="29" y="8" width="15" height="3" rx="1" fill={line} />
+            <rect x="29" y="13" width="11" height="2" rx="1" fill={fill} />
+            <rect x="29" y="17.5" width="13" height="4" rx="2" fill={accent} />
+          </>
+        );
+      case 23: // İkili Bölüm Önerisi
+        return (
+          <>
+            <rect x="4" y="5" width="18.5" height="12.5" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+            <rect x="25.5" y="7" width="18.5" height="12.5" rx="2" fill={fill} stroke={line} strokeWidth="0.9" />
+            <polygon points="12,9.5 16,11.2 12,13" fill={accent} />
+            <polygon points="33.5,11.5 37.5,13.2 33.5,15" fill={line} />
+            <rect x="16" y="21.5" width="16" height="3.5" rx="1.7" fill={accent} />
+          </>
+        );
+      case 24: // Yorumda Soruyu Yanıtla
+        return (
+          <>
+            <rect x="7" y="4" width="34" height="15" rx="4" fill={fill} stroke={accent} strokeWidth="1.1" />
+            <polygon points="18,19 22,23 26,19" fill={accent} />
+            <rect x="12" y="8.5" width="24" height="2.8" rx="1" fill={line} />
+            <circle cx="31" cy="14.5" r="1.1" fill={accent} />
+            <circle cx="34.5" cy="14.5" r="1.1" fill={accent} opacity="0.7" />
+            <circle cx="38" cy="14.5" r="1.1" fill={accent} opacity="0.4" />
+          </>
+        );
+      case 25: // A/B Yorum Oylaması
+        return (
+          <>
+            <rect x="4" y="6" width="18" height="16" rx="2" fill={fill} stroke={accent} strokeWidth="1" />
+            <rect x="26" y="6" width="18" height="16" rx="2" fill={fill} stroke={line} strokeWidth="0.9" />
+            <rect x="7" y="17" width="11" height="2.5" rx="1" fill={accent} />
+            <rect x="29" y="17" width="7" height="2.5" rx="1" fill={line} />
+            <polygon points="24,10 27.5,14 24,18 20.5,14" fill="#0F172A" stroke={accent} strokeWidth="1.1" />
+          </>
+        );
+      case 26: // Sosyal Medya Hub
+        return (
+          <>
+            <rect x="4" y="5" width="14" height="18" rx="2" fill={fill} stroke={accent} strokeWidth="0.9" />
+            <circle cx="11" cy="11.5" r="3.5" fill={accent} />
+            <rect x="7" y="17.5" width="8" height="2.5" rx="1" fill={line} />
+            <rect x="21" y="5" width="23" height="5" rx="1.5" fill={fill} stroke={accent} strokeWidth="0.8" />
+            <rect x="21" y="11.5" width="23" height="5" rx="1.5" fill={fill} stroke={line} strokeWidth="0.7" />
+            <rect x="21" y="18" width="23" height="5" rx="1.5" fill={fill} stroke={line} strokeWidth="0.7" />
+          </>
+        );
+      case 27: // Kanal Kimliği Vitrini
+        return (
+          <>
+            <text x="29" y="21" fontSize="18" fontWeight="900" fill={accent} opacity="0.22">W</text>
+            <rect x="6" y="5" width="2.5" height="18" rx="1" fill={accent} />
+            <rect x="12" y="7" width="20" height="4.5" rx="1" fill={line} />
+            <rect x="12" y="13.5" width="14" height="2.5" rx="1" fill={fill} />
+            <rect x="12" y="18.5" width="12" height="4" rx="2" fill={accent} />
+          </>
+        );
+      case 28: // Bölüm Skor Özeti
+        return (
+          <>
+            <circle cx="14" cy="14" r="7.5" fill="none" stroke={accent} strokeWidth="2.2" strokeDasharray="36 12" />
+            <text x="10.2" y="16.2" fontSize="6" fontWeight="900" fill={line}>9.4</text>
+            <rect x="25" y="7" width="17" height="2.5" rx="1" fill={accent} />
+            <rect x="25" y="12.5" width="19" height="2.5" rx="1" fill={line} />
+            <rect x="25" y="18" width="14" height="2.5" rx="1" fill={accent} opacity="0.65" />
+          </>
+        );
+      case 29: // Devlog İlerleme Finali
+        return (
+          <>
+            <rect x="12" y="5" width="24" height="3.5" rx="1" fill={line} />
+            <line x1="8" y1="14" x2="40" y2="14" stroke={fill} strokeWidth="2.5" />
+            <line x1="8" y1="14" x2="28" y2="14" stroke={accent} strokeWidth="2.5" />
+            <circle cx="10" cy="14" r="3" fill={accent} />
+            <circle cx="24" cy="14" r="3" fill={accent} />
+            <circle cx="38" cy="14" r="3" fill={fill} stroke={line} strokeWidth="0.9" />
+            <rect x="16" y="20" width="16" height="3.5" rx="1.7" fill={accent} />
+          </>
+        );
+      case 30: // Bölünmüş Sinematik
+        return (
+          <>
+            <polygon points="28,2 46,2 46,26 22,26" fill={accent} opacity="0.34" />
+            <line x1="28" y1="2" x2="22" y2="26" stroke={line} strokeWidth="1.2" />
+            <rect x="5" y="9" width="15" height="4" rx="1" fill={line} />
+            <rect x="5" y="15" width="11" height="2.5" rx="1" fill={fill} />
+            <circle cx="35" cy="11" r="3.5" fill={line} />
+            <rect x="29" y="17.5" width="12" height="3.5" rx="1.7" fill={line} />
+          </>
+        );
+      case 31: // Köşe Çerçeveli Film
+        return (
+          <>
+            <rect x="2" y="2" width="44" height="2.8" fill="#020617" />
+            <rect x="2" y="23.2" width="44" height="2.8" fill="#020617" />
+            <path d="M7 10 V7 H10 M38 7 H41 V10 M7 18 V21 H10 M38 21 H41 V18" fill="none" stroke={accent} strokeWidth="1.3" />
+            <rect x="14" y="11.5" width="20" height="4.5" rx="1" fill={line} />
+          </>
+        );
+      case 32: // Dev Tipografi Kapanış
+        return (
+          <>
+            <rect x="6" y="5" width="32" height="6" rx="1" fill={line} />
+            <rect x="10" y="12.5" width="32" height="5.5" rx="1" fill="none" stroke={accent} strokeWidth="1.2" />
+            <rect x="13" y="20" width="22" height="1.8" rx="0.9" fill={accent} />
+          </>
+        );
+      case 33: // Geri Sayım Sayacı
+        return (
+          <>
+            <circle cx="15" cy="14" r="8" fill={fill} stroke={accent} strokeWidth="1.8" strokeDasharray="38 12" />
+            <text x="11.3" y="16.8" fontSize="8" fontWeight="900" fill={line}>05</text>
+            <rect x="27" y="8" width="15" height="3" rx="1" fill={line} />
+            <rect x="27" y="13" width="12" height="2.2" rx="1" fill={fill} />
+            <rect x="27" y="17.5" width="14" height="4" rx="2" fill={accent} />
+          </>
+        );
+      case 34: // Teşekkür Duvarı
+        return (
+          <>
+            <circle cx="22.2" cy="7.5" r="2.2" fill={accent} />
+            <circle cx="25.8" cy="7.5" r="2.2" fill={accent} />
+            <polygon points="20.4,8.2 27.6,8.2 24,12.2" fill={accent} />
+            <rect x="6" y="14.5" width="10.5" height="5.5" rx="2" fill={fill} stroke={accent} strokeWidth="0.8" />
+            <rect x="18.7" y="13.5" width="10.5" height="5.5" rx="2" fill={fill} stroke={line} strokeWidth="0.8" />
+            <rect x="31.5" y="14.5" width="10.5" height="5.5" rx="2" fill={fill} stroke={accent} strokeWidth="0.8" />
+          </>
+        );
+      case 35: // Kaydet & Paylaş Şeridi
+        return (
+          <>
+            <rect x="5" y="7" width="11" height="11" rx="2.5" fill={fill} stroke={accent} strokeWidth="1.1" />
+            <rect x="18.5" y="7" width="11" height="11" rx="2.5" fill={fill} stroke={line} strokeWidth="0.8" />
+            <rect x="32" y="7" width="11" height="11" rx="2.5" fill={fill} stroke={line} strokeWidth="0.8" />
+            <rect x="15" y="21" width="18" height="3.5" rx="1.7" fill={accent} />
+          </>
+        );
+      case 36: // Seri Takip Kartı
+        return (
+          <>
+            <rect x="5" y="4" width="38" height="20" rx="3" fill={fill} stroke={accent} strokeWidth="0.9" />
+            <line x1="11" y1="12" x2="37" y2="12" stroke={accent} strokeWidth="1.3" />
+            <circle cx="11" cy="12" r="2.2" fill={accent} />
+            <circle cx="20" cy="12" r="2.2" fill={accent} />
+            <circle cx="29" cy="12" r="2.2" fill={accent} />
+            <circle cx="37" cy="12" r="2.6" fill="#0F172A" stroke={accent} strokeWidth="1.2" />
+            <rect x="11" y="17.5" width="26" height="3.5" rx="1.5" fill={line} opacity="0.7" />
+          </>
+        );
+      case 37: // Canlı Yayın & Takvim
+        return (
+          <>
+            <rect x="5" y="5" width="38" height="18" rx="2.5" fill={fill} stroke={accent} strokeWidth="1" />
+            <circle cx="10" cy="9.5" r="2" fill="#EF4444" />
+            <rect x="27" y="7.8" width="12" height="3.5" rx="1.5" fill={accent} />
+            <rect x="9" y="14" width="28" height="3" rx="1" fill={line} />
+            <rect x="15" y="18.5" width="18" height="2.8" rx="1.4" fill={accent} />
+          </>
+        );
+      case 38: // Kısa Özet + Çağrı
+        return (
+          <>
+            <rect x="5" y="6" width="20" height="3.5" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+            <rect x="5" y="12" width="20" height="3.5" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+            <rect x="5" y="18" width="20" height="3.5" rx="1" fill={fill} stroke={accent} strokeWidth="0.7" />
+            <line x1="28.5" y1="5" x2="28.5" y2="23" stroke={accent} strokeWidth="1.2" />
+            <circle cx="37" cy="10.5" r="3.5" fill={line} />
+            <rect x="31.5" y="17" width="11" height="4" rx="2" fill={accent} />
+          </>
+        );
+      case 39: // Başarım Açıldı Finali
+        return (
+          <>
+            <rect x="4" y="6" width="40" height="16" rx="4" fill={fill} stroke={accent} strokeWidth="1.1" />
+            <circle cx="12.5" cy="14" r="5" fill={accent} opacity="0.28" stroke={accent} strokeWidth="1" />
+            <rect x="20.5" y="9" width="18" height="3" rx="1" fill={line} />
+            <rect x="20.5" y="14.5" width="19" height="2.8" rx="1.4" fill={accent} />
+          </>
+        );
+      case 40:
+      default: // Sade Sinematik Kararma
+        return (
+          <>
+            <circle cx="24" cy="14" r="9" fill={accent} opacity="0.12" />
+            <rect x="13" y="10" width="22" height="3.8" rx="1" fill={line} />
+            <line x1="17" y1="16.5" x2="31" y2="16.5" stroke={accent} strokeWidth="1.2" />
+            <rect x="18" y="19" width="12" height="2" rx="1" fill={fill} />
           </>
         );
     }
@@ -2208,11 +2411,11 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
   const renderGroup = (label: string, items: typeof templates, isNewGroup = false) => (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold tracking-wide text-[#9AA5BA]">
+        <span className="text-[11px] font-semibold tracking-wide text-[#98A0AF]">
           {label} ({items.length})
         </span>
         {isNewGroup && (
-          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#3B82F6]/15 text-[#60A5FA]">
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#06B6D4]/15 text-[#22D3EE]">
             Yeni
           </span>
         )}
@@ -2226,24 +2429,24 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
               type="button"
               onClick={() => onSelect(tpl.id)}
               title={tpl.shortDesc}
-              className={`p-2 rounded-xl border text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] ${
+              className={`p-2 rounded-xl border text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06B6D4] ${
                 active
-                  ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/40'
-                  : 'bg-[#0B0E15] border-white/[0.08] hover:border-white/[0.18] hover:bg-[#151A26]'
+                  ? 'bg-[#112026] border-[#06B6D4] ring-1 ring-[#06B6D4]/40'
+                  : 'bg-[#08090B] border-[#1E222B] hover:border-[#3A4252] hover:bg-[#13161C]'
               }`}
             >
               <TemplateThumbnail type={sceneType} id={tpl.id} active={active} />
               <div className="mt-1.5 flex items-center gap-1.5 min-w-0">
                 <span
                   className={`text-[10px] font-mono tabular-nums shrink-0 ${
-                    active ? 'text-[#60A5FA]' : 'text-[#8792A8]'
+                    active ? 'text-[#22D3EE]' : 'text-[#8A92A2]'
                   }`}
                 >
                   {String(tpl.id).padStart(2, '0')}
                 </span>
                 <span
                   className={`text-[11px] font-medium truncate ${
-                    active ? 'text-[#F4F6FA]' : 'text-[#CBD5E1]'
+                    active ? 'text-[#F2F4F7]' : 'text-[#CBD5E1]'
                   }`}
                 >
                   {tpl.name}
@@ -2259,10 +2462,10 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
   return (
     <div className="space-y-3">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs font-semibold text-[#9AA5BA]">
+        <span className="text-xs font-semibold text-[#98A0AF]">
           Şablon Seçimi ({templates.length} tasarım)
         </span>
-        <span className="text-[11px] font-mono tabular-nums text-[#60A5FA] whitespace-nowrap">
+        <span className="text-[11px] font-mono tabular-nums text-[#22D3EE] whitespace-nowrap">
           #{current.id} · {current.name}
         </span>
       </div>
@@ -2279,8 +2482,8 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
               title={sub.description}
               className={`min-h-[34px] px-3 rounded-full text-[11px] font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer flex items-center gap-1.5 ${
                 active
-                  ? 'bg-[#162338] text-[#93C5FD] border-[#3B82F6]'
-                  : 'bg-[#151A26] text-[#9AA5BA] border-white/[0.08] hover:text-[#E2E8F0] hover:border-white/[0.16]'
+                  ? 'bg-[#112026] text-[#67E8F9] border-[#06B6D4]'
+                  : 'bg-[#13161C] text-[#98A0AF] border-[#1E222B] hover:text-[#E2E8F0] hover:border-[#343B4A]'
               }`}
             >
               <span>{sub.label}</span>
@@ -2302,7 +2505,9 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
                     ? 'Stüdyo Özel Çoklu Listeler (31–40)'
                     : sceneType === 'stat'
                       ? 'Stüdyo Özel Çoklu İstatistik (31–40)'
-                      : 'Stüdyo Özel Açılışlar (31–40)',
+                      : sceneType === 'cta'
+                        ? 'Stüdyo Özel Kapanışlar (31–40)'
+                        : 'Stüdyo Özel Açılışlar (31–40)',
               studioTemplates,
               true
             )}
@@ -2316,7 +2521,9 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
                     ? 'Pro Çoklu Listeler (21–30)'
                     : sceneType === 'stat'
                       ? 'Pro Çoklu İstatistik (21–30)'
-                      : 'Pro Çoklu Alanlı (21–30)',
+                      : sceneType === 'cta'
+                        ? 'Pro Çoklu Kapanışlar (21–30)'
+                        : 'Pro Çoklu Alanlı (21–30)',
               proTemplates,
               studioTemplates.length === 0
             )}

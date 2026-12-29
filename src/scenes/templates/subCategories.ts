@@ -232,20 +232,20 @@ export const TEMPLATE_SUB_CATEGORIES: Record<SceneType, TemplateSubCategory[]> =
     {
       id: 'youtube_end',
       label: 'Abone & End Screen',
-      description: 'Abone ol, zil şeridi, sonraki video ekranları ve Shorts loop finalleri',
-      match: idIn([1, 2, 13, 15, 19, 20]),
+      description: 'Abone ol, zil şeridi, sonraki video ekranları, geri sayım ve seri takibi',
+      match: idIn([1, 2, 13, 15, 19, 20, 21, 22, 23, 33, 35, 36]),
     },
     {
       id: 'comment_poll',
       label: 'Yorum & Anket',
-      description: 'Bölüm oylaması, oyun anketi, skor tahmini ve topluluk yönlendirmesi',
-      match: idIn([10, 11, 12, 14, 18]),
+      description: 'Bölüm oylaması, soru balonu, A/B anket, skor ve yayın takvimi',
+      match: idIn([10, 11, 12, 14, 18, 24, 25, 37]),
     },
     {
       id: 'brand_outro',
       label: 'Marka & Jenerik',
-      description: 'Kanal adı, monogram, teşekkür bandı, özet ve jenerik kapanışları',
-      match: idIn([3, 4, 5, 6, 7, 8, 9, 16, 17]),
+      description: 'Kanal kimliği, sosyal hub, skor/devlog özeti, dev tipografi ve sinematik finaller',
+      match: idIn([3, 4, 5, 6, 7, 8, 9, 16, 17, 26, 27, 28, 29, 30, 31, 32, 34, 38, 39, 40]),
     },
   ],
 };

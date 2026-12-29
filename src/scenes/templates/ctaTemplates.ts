@@ -20,29 +20,31 @@ import {
   getWaveformSafeBottom,
   SceneRenderContext,
 } from '../common';
+import { renderCtaProTemplate } from './ctaProTemplates';
+import { renderCtaStudioTemplate } from './ctaStudioTemplates';
 
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to Kapanış / CTA)
  * ========================================================================== */
 
-function easeOutQuint(t: number): number {
+export function easeOutQuint(t: number): number {
   const x = clamp(t);
   return 1 - Math.pow(1 - x, 5);
 }
 
-function easeInCubic(t: number): number {
+export function easeInCubic(t: number): number {
   const x = clamp(t);
   return x * x * x;
 }
 
-function easeOutBack(t: number, overshoot = 1.70158): number {
+export function easeOutBack(t: number, overshoot = 1.70158): number {
   const x = clamp(t);
   const c1 = overshoot;
   const c3 = c1 + 1;
   return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
 }
 
-function isLightPalette(palette: ThemePalette): boolean {
+export function isLightPalette(palette: ThemePalette): boolean {
   return getLuminance(palette.background) > 0.56;
 }
 
@@ -60,7 +62,7 @@ function parseHexRgb(hex: string): [number, number, number] {
   return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
 }
 
-function mixHex(a: string, b: string, t: number): string {
+export function mixHex(a: string, b: string, t: number): string {
   const k = clamp(t);
   const [ar, ag, ab] = parseHexRgb(a);
   const [br, bg, bb] = parseHexRgb(b);
@@ -72,19 +74,19 @@ function mixHex(a: string, b: string, t: number): string {
     .padStart(2, '0')}`;
 }
 
-function safeUpperTr(text: string): string {
+export function safeUpperTr(text: string): string {
   return (text || '').toLocaleUpperCase('tr-TR');
 }
 
-function safeRadius(r: number, w: number, h: number): number {
+export function safeRadius(r: number, w: number, h: number): number {
   return Math.max(0, Math.min(r, Math.max(0, w) / 2, Math.max(0, h) / 2));
 }
 
-function safeArcRadius(r: number): number {
+export function safeArcRadius(r: number): number {
   return Math.max(0.1, Number.isFinite(r) ? r : 0.1);
 }
 
-function drawSafeRoundRect(
+export function drawSafeRoundRect(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -97,7 +99,7 @@ function drawSafeRoundRect(
   drawRoundedRect(ctx, x, y, sw, sh, safeRadius(r, sw, sh));
 }
 
-function getMonogram(name: string): string {
+export function getMonogram(name: string): string {
   return (
     ((name || '').trim() || 'W')
       .split(/\s+/)
@@ -107,7 +109,7 @@ function getMonogram(name: string): string {
   );
 }
 
-interface SemanticColors {
+export interface SemanticColors {
   emerald: string;
   crimson: string;
   amber: string;
@@ -117,7 +119,7 @@ interface SemanticColors {
   slate: string;
 }
 
-function getSemanticColors(palette: ThemePalette): SemanticColors {
+export function getSemanticColors(palette: ThemePalette): SemanticColors {
   const light = isLightPalette(palette);
   return {
     emerald: light ? '#059669' : '#22C55E',
@@ -130,7 +132,7 @@ function getSemanticColors(palette: ThemePalette): SemanticColors {
   };
 }
 
-interface CtaAnimState {
+export interface CtaAnimState {
   enterP: number;
   exitP: number;
   holdT: number;
@@ -142,7 +144,7 @@ interface CtaAnimState {
   safeMarginBottom: number;
 }
 
-function getCtaAnimState(sctx: SceneRenderContext, options?: { loopSeamless?: boolean }): CtaAnimState {
+export function getCtaAnimState(sctx: SceneRenderContext, options?: { loopSeamless?: boolean }): CtaAnimState {
   const { localTime, duration, phase, palette, height } = sctx;
   const safeDur = Math.max(0.6, duration);
   const enterP = easeOutQuint(progress(localTime, 0, Math.min(0.8, safeDur * 0.34)));
@@ -168,14 +170,14 @@ function getCtaAnimState(sctx: SceneRenderContext, options?: { loopSeamless?: bo
   };
 }
 
-interface FittedTextLayout {
+export interface FittedTextLayout {
   lines: string[];
   fontSize: number;
   lineHeight: number;
   font: string;
 }
 
-function fitTextLayout(
+export function fitTextLayout(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
@@ -241,7 +243,7 @@ function fitTextLayout(
   return best;
 }
 
-function drawFittedLines(
+export function drawFittedLines(
   ctx: CanvasRenderingContext2D,
   layout: FittedTextLayout,
   x: number,
@@ -266,7 +268,7 @@ function drawFittedLines(
   return startY + (layout.lines.length - 1) * layout.lineHeight;
 }
 
-function drawDiagonalSheen(
+export function drawDiagonalSheen(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -296,7 +298,7 @@ function drawDiagonalSheen(
   ctx.restore();
 }
 
-function drawBorderBeam(
+export function drawBorderBeam(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -325,7 +327,7 @@ function drawBorderBeam(
   ctx.restore();
 }
 
-function drawCtaSurface(
+export function drawCtaSurface(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -393,7 +395,7 @@ function drawCtaSurface(
   ctx.restore();
 }
 
-function drawCtaAtmosphere(
+export function drawCtaAtmosphere(
   sctx: SceneRenderContext,
   variant: 'grid' | 'radial' | 'minimal' = 'radial',
   accentOverride?: string
@@ -429,7 +431,7 @@ function drawCtaAtmosphere(
   ctx.restore();
 }
 
-function drawPill(
+export function drawPill(
   ctx: CanvasRenderingContext2D,
   text: string,
   cx: number,
@@ -497,7 +499,7 @@ function drawPill(
   return { w, h, x };
 }
 
-function drawGlowingCtaButton(
+export function drawGlowingCtaButton(
   sctx: SceneRenderContext,
   text: string,
   cx: number,
@@ -575,7 +577,7 @@ function drawGlowingCtaButton(
   return { w, h };
 }
 
-function drawAvatarEmblem(
+export function drawAvatarEmblem(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
@@ -663,7 +665,7 @@ function drawAvatarEmblem(
   ctx.restore();
 }
 
-function drawCornerTicks(
+export function drawCornerTicks(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -769,7 +771,7 @@ function drawEndScreenSlot(
   drawDiagonalSheen(ctx, x, y, w, h, 24, sp, '#FFFFFF', light ? 0.34 : 0.15);
 }
 
-function drawBellVector(
+export function drawBellVector(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -834,7 +836,7 @@ function drawBellVector(
   ctx.restore();
 }
 
-function drawThumbsUpVector(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, color: string): void {
+export function drawThumbsUpVector(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, color: string): void {
   ctx.save();
   ctx.translate(x, y);
   ctx.strokeStyle = color;
@@ -863,7 +865,7 @@ function drawThumbsUpVector(ctx: CanvasRenderingContext2D, x: number, y: number,
   ctx.restore();
 }
 
-function drawSparkle(
+export function drawSparkle(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -891,11 +893,19 @@ function drawSparkle(
 }
 
 /* ============================================================================
- *  DISPATCHER — All 20 CTA Templates
+ *  DISPATCHER — All 40 CTA Templates (Classic 1-10, Gaming 11-20, Pro 21-30, Studio 31-40)
  * ========================================================================== */
 
 export function renderCtaTemplate(scene: CtaScene, sctx: SceneRenderContext): void {
-  const id = Math.max(1, Math.min(20, scene.templateId || 1));
+  const id = Math.max(1, Math.min(40, scene.templateId || 1));
+  if (id >= 21 && id <= 30) {
+    renderCtaProTemplate(scene, sctx, id);
+    return;
+  }
+  if (id >= 31 && id <= 40) {
+    renderCtaStudioTemplate(scene, sctx, id);
+    return;
+  }
   switch (id) {
     case 1:
       ctaSubscribeCard(scene, sctx);

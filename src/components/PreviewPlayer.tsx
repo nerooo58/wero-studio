@@ -51,16 +51,16 @@ export function PreviewPlayer({
   const isPortrait = format === '9:16';
 
   return (
-    <div className="flex flex-col w-full h-full min-h-0 bg-[#06080D]">
-      {/* Centered strictly aspect-locked preview canvas stage */}
-      <div className="flex-1 min-h-0 w-full px-3 py-3 sm:px-6 sm:py-5 lg:px-8 lg:py-6 overflow-hidden flex items-center justify-center">
+    <div className="flex flex-col w-full h-full min-h-0 bg-[#050608]">
+      {/* Framed Matte-Black Reference Monitor Stage */}
+      <div className="flex-1 min-h-0 w-full px-3 py-2.5 sm:px-6 sm:py-4 lg:px-8 lg:py-5 overflow-hidden flex items-center justify-center">
         <div className="relative flex items-center justify-center w-full h-full overflow-hidden">
           <canvas
             ref={canvasRef}
             width={width}
             height={height}
             onClick={hasScenes ? onTogglePlay : undefined}
-            className={`block w-auto h-auto max-w-full max-h-full rounded-2xl bg-[#04060A] border border-white/[0.08] shadow-[0_24px_64px_rgba(0,0,0,0.65)] ${
+            className={`block w-auto h-auto max-w-full max-h-full rounded-md bg-black border border-[#222732] shadow-[0_20px_56px_rgba(0,0,0,0.8)] ${
               isPortrait ? 'aspect-[9/16]' : 'aspect-video'
             } ${hasScenes ? 'cursor-pointer' : ''}`}
             aria-label="Video önizleme ekranı"
@@ -68,19 +68,19 @@ export function PreviewPlayer({
 
           {!hasScenes && (
             <div className="absolute inset-0 flex items-center justify-center p-4 pointer-events-none">
-              <div className="pointer-events-auto rounded-2xl bg-[#0F131C] border border-white/[0.1] px-6 py-5 max-w-xs text-center shadow-2xl">
-                <p className="font-display text-sm font-bold text-[#F4F6FA]">
-                  Henüz sahne eklenmedi
+              <div className="pointer-events-auto rounded-xl bg-[#0D0F13] border border-[#252A34] px-6 py-5 max-w-xs text-center shadow-2xl">
+                <p className="font-display text-sm font-bold text-[#F2F4F7]">
+                  Monitör boş
                 </p>
-                <p className="mt-1 text-xs text-[#8792A8]">
-                  Başlamak için ilk sahnenizi seçin.
+                <p className="mt-1 text-xs text-[#8A92A2]">
+                  Kurguya başlamak için ilk sahneyi ekle
                 </p>
                 <button
                   type="button"
                   onClick={onOpenAddSceneModal}
-                  className="mt-4 inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  className="mt-4 inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-4 h-4 stroke-[2.5]" />
                   <span>Sahne Ekle</span>
                 </button>
               </div>
@@ -89,45 +89,42 @@ export function PreviewPlayer({
         </div>
       </div>
 
-      {/* Transport controls bar */}
-      <div className="shrink-0 border-t border-white/[0.08] bg-[#0F131C] px-3 sm:px-5 lg:px-6 py-2.5 sm:py-3 flex flex-col gap-2">
-        {/* Time scrubber row */}
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-xs tabular-nums text-[#E2E8F0] whitespace-nowrap shrink-0">
-            {formatTime(hasScenes ? currentTime : 0)}
-            <span className="text-[#68738A] mx-1">/</span>
-            <span className="text-[#8792A8]">{formatTime(totalDuration)}</span>
-          </span>
+      {/* Sleek Single-Bar NLE Transport Strip */}
+      <div className="shrink-0 border-t border-[#1A1D24] bg-[#0D0F13] px-3 sm:px-5 py-2 flex flex-col gap-1">
+        {/* Hairline Scrub Progress */}
+        <input
+          type="range"
+          min={0}
+          max={Math.max(0.1, totalDuration)}
+          step={0.05}
+          disabled={!hasScenes}
+          value={hasScenes ? Math.min(currentTime, totalDuration) : 0}
+          onChange={(e) => onSeek(Number(e.target.value))}
+          aria-label="Zaman kaydırıcı"
+          className="studio-slider w-full h-5 disabled:opacity-35"
+        />
 
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0.1, totalDuration)}
-            step={0.05}
-            disabled={!hasScenes}
-            value={hasScenes ? Math.min(currentTime, totalDuration) : 0}
-            onChange={(e) => onSeek(Number(e.target.value))}
-            aria-label="Zaman kaydırıcı"
-            className="studio-slider flex-1 min-w-0 disabled:opacity-40"
-          />
+        <div className="flex items-center justify-between gap-2 pb-0.5">
+          {/* Left: Sharp Tabular Timecode */}
+          <div className="font-mono text-xs tabular-nums whitespace-nowrap shrink-0 min-w-[96px]">
+            <span className="font-semibold text-[#22D3EE]">
+              {formatTime(hasScenes ? currentTime : 0)}
+            </span>
+            <span className="text-[#4B5363] mx-1.5">/</span>
+            <span className="text-[#8A92A2]">{formatTime(totalDuration)}</span>
+          </div>
 
-          <span className="hidden sm:inline font-mono text-[11px] tabular-nums text-[#78839B] whitespace-nowrap shrink-0">
-            {width}×{height}
-          </span>
-        </div>
-
-        {/* Playback button row */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+          {/* Center: Classic NLE Transport Buttons */}
+          <div className="flex items-center gap-1">
             <button
               type="button"
               disabled={!hasScenes}
               onClick={onRestart}
               title="Başa Sar"
               aria-label="Başa Sar"
-              className="w-10.5 h-10.5 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#151A26] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#98A0AF] hover:text-white hover:bg-[#1B1F27] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-4 h-4" />
+              <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -135,7 +132,7 @@ export function PreviewPlayer({
               onClick={onPrevScene}
               title="Önceki Sahne"
               aria-label="Önceki Sahne"
-              className="w-10.5 h-10.5 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#151A26] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#98A0AF] hover:text-white hover:bg-[#1B1F27] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <SkipBack className="w-4 h-4" />
             </button>
@@ -143,18 +140,13 @@ export function PreviewPlayer({
               type="button"
               disabled={!hasScenes}
               onClick={onTogglePlay}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#F4F6FA] hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed text-[#090C11] text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label={isPlaying && hasScenes ? 'Durdur' : 'Oynat'}
+              className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#F2F4F7] hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed text-[#08090B] transition-transform active:scale-95 shrink-0 cursor-pointer mx-1"
             >
               {isPlaying && hasScenes ? (
-                <>
-                  <Pause className="w-4 h-4 fill-current" />
-                  <span>Durdur</span>
-                </>
+                <Pause className="w-4 h-4 fill-current" />
               ) : (
-                <>
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Oynat</span>
-                </>
+                <Play className="w-4 h-4 fill-current ml-0.5" />
               )}
             </button>
             <button
@@ -163,42 +155,36 @@ export function PreviewPlayer({
               onClick={onNextScene}
               title="Sonraki Sahne"
               aria-label="Sonraki Sahne"
-              className="w-10.5 h-10.5 inline-flex items-center justify-center rounded-xl text-[#9AA5BA] hover:text-[#F4F6FA] hover:bg-[#151A26] disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#98A0AF] hover:text-white hover:bg-[#1B1F27] disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <SkipForward className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 min-w-0">
+          {/* Right: Audio Mute & Monitor Spec */}
+          <div className="flex items-center justify-end gap-2 min-w-[76px] sm:min-w-[96px]">
             {hasMasterAudio ? (
               <button
                 type="button"
                 onClick={onToggleMasterMute}
                 title={masterAudioMuted ? 'Sesi Aç' : 'Sesi Kapat'}
                 aria-label={masterAudioMuted ? 'Sesi Aç' : 'Sesi Kapat'}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`w-9 h-9 inline-flex items-center justify-center rounded-lg transition-colors shrink-0 cursor-pointer ${
                   masterAudioMuted
-                    ? 'bg-[#2A1B20] border-[#F87171]/35 text-[#FCA5A5]'
-                    : 'bg-[#151A26] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+                    ? 'bg-[#2A171B] text-[#FCA5A5]'
+                    : 'text-[#10B981] hover:bg-[#1B1F27]'
                 }`}
               >
                 {masterAudioMuted ? (
-                  <>
-                    <VolumeX className="w-4 h-4" />
-                    <span className="hidden sm:inline">Sessiz</span>
-                  </>
+                  <VolumeX className="w-4 h-4" />
                 ) : (
-                  <>
-                    <Volume2 className="w-4 h-4 text-[#10B981]" />
-                    <span className="hidden sm:inline">Ses Açık</span>
-                  </>
+                  <Volume2 className="w-4 h-4" />
                 )}
               </button>
-            ) : (
-              <span className="text-[11px] font-mono tabular-nums text-[#68738A] sm:hidden whitespace-nowrap">
-                {width}×{height}
-              </span>
-            )}
+            ) : null}
+            <span className="hidden md:inline font-mono text-[10px] tabular-nums text-[#677080] whitespace-nowrap">
+              {width}×{height}
+            </span>
           </div>
         </div>
       </div>

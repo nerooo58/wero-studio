@@ -40,15 +40,15 @@ export function ExportModal({
       aria-modal="true"
       aria-labelledby="export-modal-title"
     >
-      <div className="w-full max-w-md rounded-2xl bg-[#0F131C] border border-white/[0.08] p-6 shadow-[0_32px_88px_rgba(0,0,0,0.8)]">
+      <div className="w-full max-w-md rounded-2xl bg-[#0D0F13] border border-[#1E222B] p-6 shadow-[0_32px_88px_rgba(0,0,0,0.8)]">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 id="export-modal-title" className="font-display text-lg font-bold text-[#F4F6FA]">
+            <h2 id="export-modal-title" className="font-display text-lg font-bold text-[#F2F4F7]">
               {state.status === 'recording' && 'Video Hazırlanıyor'}
               {state.status === 'done' && (isNativeSaved ? 'Video Kaydedildi' : 'Video Hazır')}
               {state.status === 'error' && 'Dışa Aktarma Durduruldu'}
             </h2>
-            <p className="mt-1 text-xs font-mono tabular-nums text-[#8792A8]">
+            <p className="mt-1 text-xs font-mono tabular-nums text-[#8A92A2]">
               {width}×{height} · {fps} FPS · {extLabel} · {formatTime(state.totalDuration)}
             </p>
           </div>
@@ -57,7 +57,7 @@ export function ExportModal({
               type="button"
               onClick={onClose}
               aria-label="Kapat"
-              className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1D2536] transition-colors shrink-0 cursor-pointer"
+              className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8A92A2] hover:text-white hover:bg-[#1B1F27] transition-colors shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -70,24 +70,24 @@ export function ExportModal({
               <span>
                 {formatTime(state.currentTime)} / {formatTime(state.totalDuration)}
               </span>
-              <span className="font-semibold text-[#60A5FA]">
+              <span className="font-semibold text-[#22D3EE]">
                 %{Math.round(state.progress)}
               </span>
             </div>
-            <div className="h-2.5 w-full rounded-full bg-[#1E2433] overflow-hidden">
+            <div className="h-2.5 w-full rounded-full bg-[#1B1F27] overflow-hidden">
               <div
-                className="h-full rounded-full bg-[#3B82F6] transition-[width] duration-150"
+                className="h-full rounded-full bg-[#06B6D4] transition-[width] duration-150"
                 style={{ width: `${Math.min(100, Math.max(0, state.progress))}%` }}
               />
             </div>
-            <p className="mt-3.5 text-xs text-[#8792A8] leading-relaxed">
+            <p className="mt-3.5 text-xs text-[#8A92A2] leading-relaxed">
               Video kare kare yüksek hassasiyetle işleniyor. İşlem tamamlanana kadar bu ekranı açık tutun.
             </p>
             <div className="mt-6 flex justify-end">
               <button
                 type="button"
                 onClick={onCancel}
-                className="min-h-[42px] px-5 rounded-xl bg-[#151A26] border border-white/[0.1] text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors cursor-pointer"
+                className="min-h-[42px] px-5 rounded-xl bg-[#13161C] border border-[#252A34] text-sm font-semibold text-[#CBD5E1] hover:bg-[#222733] transition-colors cursor-pointer"
               >
                 İptal Et
               </button>
@@ -97,7 +97,7 @@ export function ExportModal({
 
         {state.status === 'done' && (
           <div className="mt-5">
-            <div className="rounded-xl bg-[#0B0E15] border border-white/[0.06] p-4 flex items-start gap-3">
+            <div className="rounded-xl bg-[#08090B] border border-[#1A1D24] p-4 flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-[#22C55E]/15 flex items-center justify-center shrink-0">
                 <CheckCircle2 className="w-4 h-4 text-[#4ADE80]" />
               </span>
@@ -111,7 +111,7 @@ export function ExportModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-4 rounded-xl bg-[#151A26] border border-white/[0.1] text-sm font-semibold text-[#CBD5E1] hover:bg-[#202634] transition-colors cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-[#13161C] border border-[#252A34] text-sm font-semibold text-[#CBD5E1] hover:bg-[#222733] transition-colors cursor-pointer"
               >
                 Kapat
               </button>
@@ -119,7 +119,7 @@ export function ExportModal({
                 <button
                   type="button"
                   onClick={() => onShareNative(state.nativeUri!, state.fileName)}
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-sm font-semibold transition-colors cursor-pointer"
                 >
                   <Share2 className="w-4 h-4" />
                   <span>Kaydet / Paylaş</span>
@@ -129,7 +129,7 @@ export function ExportModal({
                   <a
                     href={state.downloadUrl}
                     download={state.fileName}
-                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors"
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-sm font-semibold transition-colors"
                   >
                     <Download className="w-4 h-4" />
                     <span>Tekrar İndir</span>
@@ -142,7 +142,7 @@ export function ExportModal({
 
         {state.status === 'error' && (
           <div className="mt-5">
-            <div className="rounded-xl bg-[#0B0E15] border border-[#F87171]/20 p-4 flex items-start gap-3">
+            <div className="rounded-xl bg-[#08090B] border border-[#F87171]/20 p-4 flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-[#F87171]/15 flex items-center justify-center shrink-0">
                 <AlertCircle className="w-4 h-4 text-[#FCA5A5]" />
               </span>
@@ -154,7 +154,7 @@ export function ExportModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-5 rounded-xl bg-[#1D2536] hover:bg-[#273147] text-sm font-semibold text-[#F4F6FA] transition-colors cursor-pointer"
+                className="min-h-[42px] px-5 rounded-xl bg-[#1B1F27] hover:bg-[#252B36] text-sm font-semibold text-[#F2F4F7] transition-colors cursor-pointer"
               >
                 Tamam
               </button>

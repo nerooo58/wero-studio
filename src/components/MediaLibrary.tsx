@@ -49,7 +49,7 @@ export function MediaLibrary({
   const visualItems = items.filter((m) => m.kind === 'image' || m.kind === 'video');
 
   const renderIcon = (kind: MediaKind) => {
-    if (kind === 'audio') return <Music className="w-4 h-4 text-[#60A5FA]" />;
+    if (kind === 'audio') return <Music className="w-4 h-4 text-[#22D3EE]" />;
     if (kind === 'video') return <Film className="w-4 h-4 text-[#34D399]" />;
     return <ImageIcon className="w-4 h-4 text-[#FBBF24]" />;
   };
@@ -82,23 +82,23 @@ export function MediaLibrary({
         onDrop={handleDrop}
         className={`w-full rounded-2xl border border-dashed p-5 flex flex-col items-center text-center transition-colors cursor-pointer ${
           dragging
-            ? 'border-[#3B82F6] bg-[#3B82F6]/10'
-            : 'border-white/[0.14] bg-[#151A26] hover:border-[#3B82F6]/60 hover:bg-[#1A2131]'
+            ? 'border-[#06B6D4] bg-[#06B6D4]/10'
+            : 'border-[#2E3440] bg-[#13161C] hover:border-[#06B6D4]/60 hover:bg-[#191D25]'
         }`}
       >
-        <div className="w-11 h-11 rounded-xl bg-[#3B82F6]/15 flex items-center justify-center mb-2.5">
-          <Upload className="w-5 h-5 text-[#60A5FA]" />
+        <div className="w-11 h-11 rounded-xl bg-[#06B6D4]/15 flex items-center justify-center mb-2.5">
+          <Upload className="w-5 h-5 text-[#22D3EE]" />
         </div>
-        <span className="text-sm font-semibold text-[#F4F6FA]">Dosya Ekle</span>
-        <span className="mt-1 text-[11px] text-[#8792A8]">
+        <span className="text-sm font-semibold text-[#F2F4F7]">Dosya Ekle</span>
+        <span className="mt-1 text-[11px] text-[#8A92A2]">
           Ses (.mp3, .wav) · Görsel (.png, .jpg) · Video (.mp4, .webm)
         </span>
       </button>
 
       {items.length === 0 ? (
-        <div className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-6 text-center">
+        <div className="rounded-2xl border border-[#1E222B] bg-[#13161C] p-6 text-center">
           <p className="text-sm font-semibold text-[#DCE2EE]">Henüz medya yok</p>
-          <p className="mt-1 text-xs text-[#78839B]">
+          <p className="mt-1 text-xs text-[#7C8596]">
             Dosyalarınız hiç değiştirilmeden yerel olarak oynatılır.
           </p>
         </div>
@@ -120,17 +120,17 @@ export function MediaLibrary({
                   return (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-white/[0.08] bg-[#151A26] p-3.5 space-y-2.5"
+                      className="rounded-xl border border-[#1E222B] bg-[#13161C] p-3.5 space-y-2.5"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-xl bg-[#0B0E15] border border-white/[0.06] flex items-center justify-center shrink-0">
+                        <div className="w-10 h-10 rounded-xl bg-[#08090B] border border-[#1A1D24] flex items-center justify-center shrink-0">
                           {renderIcon(item.kind)}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold text-[#F4F6FA] truncate">
+                          <div className="text-xs font-semibold text-[#F2F4F7] truncate">
                             {item.name}
                           </div>
-                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#78839B]">
+                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#7C8596]">
                             {item.duration ? formatTime(item.duration) : '—'} ·{' '}
                             {formatFileSize(item.size)}
                           </div>
@@ -144,7 +144,7 @@ export function MediaLibrary({
                           className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                             isMaster
                               ? 'bg-[#10B981]/18 text-[#6EE7B7] border border-[#10B981]/45'
-                              : 'bg-[#0B0E15] text-[#CBD5E1] border border-white/[0.08] hover:bg-[#1D2536]'
+                              : 'bg-[#08090B] text-[#CBD5E1] border border-[#1E222B] hover:bg-[#1B1F27]'
                           }`}
                         >
                           {isMaster ? (
@@ -160,7 +160,7 @@ export function MediaLibrary({
                           type="button"
                           onClick={() => onDeleteMedia(item.id)}
                           aria-label={`${item.name} dosyasını kaldır`}
-                          className="min-h-[42px] px-3 rounded-xl bg-[#0B0E15] border border-white/[0.08] text-xs font-semibold text-[#9AA5BA] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 hover:border-[#F87171]/30 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          className="min-h-[42px] px-3 rounded-xl bg-[#08090B] border border-[#1E222B] text-xs font-semibold text-[#98A0AF] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 hover:border-[#F87171]/30 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>Kaldır</span>
@@ -177,7 +177,7 @@ export function MediaLibrary({
           {visualItems.length > 0 && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold text-[#60A5FA]">
+                <span className="text-xs font-semibold text-[#22D3EE]">
                   Görsel &amp; Video
                 </span>
                 <span className="text-[11px] font-mono tabular-nums text-[#68738A]">
@@ -191,10 +191,10 @@ export function MediaLibrary({
                   return (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-white/[0.08] bg-[#151A26] p-3.5 space-y-2.5"
+                      className="rounded-xl border border-[#1E222B] bg-[#13161C] p-3.5 space-y-2.5"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-14 h-10 rounded-lg overflow-hidden bg-black border border-white/[0.08] shrink-0 flex items-center justify-center">
+                        <div className="w-14 h-10 rounded-lg overflow-hidden bg-black border border-[#1E222B] shrink-0 flex items-center justify-center">
                           {item.kind === 'image' ? (
                             <img
                               src={item.url}
@@ -206,10 +206,10 @@ export function MediaLibrary({
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold text-[#F4F6FA] truncate">
+                          <div className="text-xs font-semibold text-[#F2F4F7] truncate">
                             {item.name}
                           </div>
-                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#78839B]">
+                          <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#7C8596]">
                             {item.width && item.height
                               ? `${item.width}×${item.height}`
                               : item.kind === 'video'
@@ -228,8 +228,8 @@ export function MediaLibrary({
                           onClick={() => onAssignToActiveScene(item.id)}
                           className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                             isAssigned
-                              ? 'bg-[#3B82F6]/20 text-[#93C5FD] border border-[#3B82F6]/45'
-                              : 'bg-[#0B0E15] text-[#CBD5E1] border border-white/[0.08] hover:bg-[#1D2536]'
+                              ? 'bg-[#06B6D4]/20 text-[#67E8F9] border border-[#06B6D4]/45'
+                              : 'bg-[#08090B] text-[#CBD5E1] border border-[#1E222B] hover:bg-[#1B1F27]'
                           }`}
                         >
                           {isAssigned ? (
@@ -245,7 +245,7 @@ export function MediaLibrary({
                           type="button"
                           onClick={() => onDeleteMedia(item.id)}
                           aria-label={`${item.name} dosyasını kaldır`}
-                          className="min-h-[42px] px-3 rounded-xl bg-[#0B0E15] border border-white/[0.08] text-xs font-semibold text-[#9AA5BA] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 hover:border-[#F87171]/30 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          className="min-h-[42px] px-3 rounded-xl bg-[#08090B] border border-[#1E222B] text-xs font-semibold text-[#98A0AF] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 hover:border-[#F87171]/30 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>Kaldır</span>

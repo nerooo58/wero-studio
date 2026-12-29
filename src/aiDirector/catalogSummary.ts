@@ -15,6 +15,7 @@ import { LIST_MULTI_FIELD_SCHEMAS } from '../scenes/listTemplateFields';
 import { getMediaSlotCount, getMediaSlotShortTag } from '../scenes/mediaSlots';
 import { MEDIA_MULTI_FIELD_SCHEMAS } from '../scenes/mediaTemplateFields';
 import { STAT_MULTI_FIELD_SCHEMAS } from '../scenes/statTemplateFields';
+import { CTA_MULTI_FIELD_SCHEMAS } from '../scenes/ctaTemplateFields';
 import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
 import { TITLE_MULTI_FIELD_SCHEMAS } from '../scenes/titleTemplateFields';
 import { SUBTITLE_PRESET_OPTIONS } from '../subtitles/types';
@@ -44,7 +45,7 @@ export function getTemplateMultiFieldSchema(
     case 'stat':
       return STAT_MULTI_FIELD_SCHEMAS[templateId] ?? null;
     case 'cta':
-      return null;
+      return CTA_MULTI_FIELD_SCHEMAS[templateId] ?? null;
   }
 }
 
@@ -86,7 +87,7 @@ export function buildLiveCatalogPromptBlock(): string {
     cards: 'KATEGORİ "cards" (Kartlar / Vurgu) — klasik (1-20): cards[{label,title,description}] | çoklu alanlı (21-40): extraFields',
     list: 'KATEGORİ "list" (Madde / Sıralama / Liste) — klasik (1-20): style(numbered|check|comparison),items[{title,value}] | çoklu alanlı (21-40): extraFields',
     stat: 'KATEGORİ "stat" (İstatistik / Sayaç) — klasik (1-20): value,prefix,suffix,decimals,barProgress,showBar,unitLabel | çoklu alanlı (21-40): extraFields',
-    cta: 'KATEGORİ "cta" (Kapanış / Çağrı) — alanlar: title,subtitle,channelName,handle,buttonText',
+    cta: 'KATEGORİ "cta" (Kapanış / Çağrı) — klasik (1-20): title,subtitle,channelName,handle,buttonText | çoklu alanlı (21-40): extraFields',
   };
 
   for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {

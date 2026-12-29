@@ -158,19 +158,19 @@ export function MyVideosModal({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-2xl max-h-[88dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#0F131C] border border-white/[0.1] shadow-[0_24px_64px_rgba(0,0,0,0.7)] overflow-hidden"
+        className="w-full sm:max-w-2xl max-h-[88dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#0D0F13] border border-[#252A34] shadow-[0_24px_64px_rgba(0,0,0,0.7)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 shrink-0">
+        <div className="px-5 py-4 border-b border-[#1E222B] flex items-center justify-between gap-4 shrink-0">
           <div className="min-w-0">
             <h2
               id="my-videos-title"
-              className="font-display text-base sm:text-lg font-bold text-[#F4F6FA] truncate"
+              className="font-display text-base sm:text-lg font-bold text-[#F2F4F7] truncate"
             >
               Videolarım
             </h2>
-            <p className="mt-0.5 text-xs text-[#8792A8] truncate">
+            <p className="mt-0.5 text-xs text-[#8A92A2] truncate">
               Projeleriniz, medyalarınız ve dışa aktarılan videolar cihazınıza otomatik kaydedilir
             </p>
           </div>
@@ -178,25 +178,25 @@ export function MyVideosModal({
             type="button"
             onClick={onClose}
             aria-label="Kapat"
-            className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1D2536] shrink-0 transition-colors cursor-pointer"
+            className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8A92A2] hover:text-white hover:bg-[#1B1F27] shrink-0 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Segmented Sub-tabs */}
-        <div className="px-4 sm:px-5 py-3 border-b border-white/[0.08] bg-[#0B0E15] shrink-0">
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#151A26] border border-white/[0.08]">
+        <div className="px-4 sm:px-5 py-3 border-b border-[#1E222B] bg-[#08090B] shrink-0">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#13161C] border border-[#1E222B]">
             <button
               type="button"
               onClick={() => setTab('exports')}
               className={`min-h-[42px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'exports'
-                  ? 'bg-[#1D2536] text-[#F4F6FA]'
-                  : 'text-[#8792A8] hover:text-[#F4F6FA]'
+                  ? 'bg-[#1B1F27] text-[#F2F4F7]'
+                  : 'text-[#8A92A2] hover:text-[#F2F4F7]'
               }`}
             >
-              <Film className="w-4 h-4 text-[#60A5FA] shrink-0" />
+              <Film className="w-4 h-4 text-[#22D3EE] shrink-0" />
               <span>Videolar ({exportedVideos.length})</span>
             </button>
             <button
@@ -204,8 +204,8 @@ export function MyVideosModal({
               onClick={() => setTab('projects')}
               className={`min-h-[42px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
                 tab === 'projects'
-                  ? 'bg-[#1D2536] text-[#F4F6FA]'
-                  : 'text-[#8792A8] hover:text-[#F4F6FA]'
+                  ? 'bg-[#1B1F27] text-[#F2F4F7]'
+                  : 'text-[#8A92A2] hover:text-[#F2F4F7]'
               }`}
             >
               <Layers className="w-4 h-4 text-[#34D399] shrink-0" />
@@ -216,13 +216,13 @@ export function MyVideosModal({
 
         {/* Embedded Video Player when watching a saved export */}
         {playingVideo && (
-          <div className="p-4 border-b border-white/[0.08] bg-[#06080D] shrink-0 space-y-2.5">
+          <div className="p-4 border-b border-[#1E222B] bg-[#050608] shrink-0 space-y-2.5">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#F4F6FA] truncate">
+                <div className="text-xs font-semibold text-[#F2F4F7] truncate">
                   {playingVideo.meta.title}
                 </div>
-                <div className="text-[11px] font-mono text-[#8792A8] truncate">
+                <div className="text-[11px] font-mono text-[#8A92A2] truncate">
                   {playingVideo.meta.format} · {formatTime(playingVideo.meta.duration)} ·{' '}
                   {formatFileSize(playingVideo.meta.size)}
                 </div>
@@ -230,12 +230,12 @@ export function MyVideosModal({
               <button
                 type="button"
                 onClick={closePlayer}
-                className="min-h-[38px] px-3.5 rounded-xl bg-[#151A26] hover:bg-[#1D2536] border border-white/[0.08] text-xs font-semibold text-[#CBD5E1] cursor-pointer shrink-0"
+                className="min-h-[38px] px-3.5 rounded-xl bg-[#13161C] hover:bg-[#1B1F27] border border-[#1E222B] text-xs font-semibold text-[#CBD5E1] cursor-pointer shrink-0"
               >
                 Oynatıcıyı Kapat
               </button>
             </div>
-            <div className="w-full flex items-center justify-center bg-black rounded-xl overflow-hidden border border-white/[0.08]">
+            <div className="w-full flex items-center justify-center bg-black rounded-xl overflow-hidden border border-[#1E222B]">
               <video
                 src={playingVideo.url}
                 controls
@@ -252,14 +252,14 @@ export function MyVideosModal({
           {tab === 'exports' && (
             <>
               {exportedVideos.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#151A26] p-7 text-center">
-                  <div className="w-11 h-11 rounded-xl bg-[#3B82F6]/15 flex items-center justify-center mx-auto mb-3">
-                    <Film className="w-5 h-5 text-[#60A5FA]" />
+                <div className="rounded-2xl border border-dashed border-[#2A2F3B] bg-[#13161C] p-7 text-center">
+                  <div className="w-11 h-11 rounded-xl bg-[#06B6D4]/15 flex items-center justify-center mx-auto mb-3">
+                    <Film className="w-5 h-5 text-[#22D3EE]" />
                   </div>
-                  <p className="text-sm font-semibold text-[#F4F6FA]">
+                  <p className="text-sm font-semibold text-[#F2F4F7]">
                     Henüz dışa aktarılmış video yok
                   </p>
-                  <p className="mt-1 text-xs text-[#8792A8] max-w-xs mx-auto">
+                  <p className="mt-1 text-xs text-[#8A92A2] max-w-xs mx-auto">
                     Dışa Aktar ile ürettiğiniz videolar burada saklanır ve istediğiniz zaman tekrar izleyip paylaşabilirsiniz.
                   </p>
                 </div>
@@ -270,19 +270,19 @@ export function MyVideosModal({
                     return (
                       <div
                         key={v.id}
-                        className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-4 space-y-3"
+                        className="rounded-2xl border border-[#1E222B] bg-[#13161C] p-4 space-y-3"
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="px-1.5 py-0.5 rounded-md bg-[#0B0E15] border border-white/[0.08] text-[10px] font-mono font-semibold text-[#93C5FD] shrink-0">
+                              <span className="px-1.5 py-0.5 rounded-md bg-[#08090B] border border-[#1E222B] text-[10px] font-mono font-semibold text-[#67E8F9] shrink-0">
                                 {v.format}
                               </span>
-                              <span className="text-sm font-semibold text-[#F4F6FA] truncate">
+                              <span className="text-sm font-semibold text-[#F2F4F7] truncate">
                                 {v.title}
                               </span>
                             </div>
-                            <div className="mt-1.5 text-[11px] font-mono tabular-nums text-[#8792A8] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <div className="mt-1.5 text-[11px] font-mono tabular-nums text-[#8A92A2] flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span>{formatTime(v.duration)}</span>
                               <span aria-hidden="true">·</span>
                               <span>{formatFileSize(v.size)}</span>
@@ -304,7 +304,7 @@ export function MyVideosModal({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleWatchVideo(v)}
-                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] disabled:opacity-50 text-[#051014] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <Play className="w-3.5 h-3.5 fill-current" />
                             <span>İzle</span>
@@ -314,16 +314,16 @@ export function MyVideosModal({
                             type="button"
                             disabled={isBusy}
                             onClick={() => handleShareClick(v)}
-                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#0B0E15] hover:bg-[#1C2436] border border-white/[0.08] disabled:opacity-50 text-[#E2E8F0] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#08090B] hover:bg-[#1B1F27] border border-[#1E222B] disabled:opacity-50 text-[#E2E8F0] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           >
                             {isNativeAndroid ? (
                               <>
-                                <Share2 className="w-3.5 h-3.5 text-[#60A5FA]" />
+                                <Share2 className="w-3.5 h-3.5 text-[#22D3EE]" />
                                 <span>Paylaş / Kaydet</span>
                               </>
                             ) : (
                               <>
-                                <Download className="w-3.5 h-3.5 text-[#60A5FA]" />
+                                <Download className="w-3.5 h-3.5 text-[#22D3EE]" />
                                 <span>İndir</span>
                               </>
                             )}
@@ -336,7 +336,7 @@ export function MyVideosModal({
                               onDeleteExportedVideo(v.id);
                             }}
                             aria-label={`${v.title} videosunu sil`}
-                            className="w-11 h-11 rounded-xl bg-[#0B0E15] border border-white/[0.08] text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] hover:border-[#F87171]/30 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                            className="w-11 h-11 rounded-xl bg-[#08090B] border border-[#1E222B] text-[#8A92A2] hover:text-[#FCA5A5] hover:bg-[#2D1B20] hover:border-[#F87171]/30 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -357,7 +357,7 @@ export function MyVideosModal({
                   onCreateProject();
                   onClose();
                 }}
-                className="w-full min-h-[44px] rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-[0_2px_10px_rgba(59,130,246,0.28)]"
+                className="w-full min-h-[44px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-none"
               >
                 <Plus className="w-4 h-4" />
                 <span>Yeni Video Projesi Başlat</span>
@@ -374,8 +374,8 @@ export function MyVideosModal({
                       key={p.id}
                       className={`rounded-2xl border p-4 space-y-3 transition-colors ${
                         isActive
-                          ? 'bg-[#172236] border-[#3B82F6] ring-1 ring-[#3B82F6]/30'
-                          : 'bg-[#151A26] border-white/[0.08]'
+                          ? 'bg-[#112026] border-[#06B6D4] ring-1 ring-[#06B6D4]/30'
+                          : 'bg-[#13161C] border-[#1E222B]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2.5">
@@ -391,12 +391,12 @@ export function MyVideosModal({
                                   if (e.key === 'Enter') commitRename(p.id);
                                   if (e.key === 'Escape') setEditingProjectId(null);
                                 }}
-                                className="flex-1 min-w-0 min-h-[42px] rounded-xl bg-[#0B0E15] border border-[#3B82F6] px-3 text-sm text-[#F4F6FA] focus:outline-none"
+                                className="flex-1 min-w-0 min-h-[42px] rounded-xl bg-[#08090B] border border-[#06B6D4] px-3 text-sm text-[#F2F4F7] focus:outline-none"
                               />
                               <button
                                 type="button"
                                 onClick={() => commitRename(p.id)}
-                                className="w-11 h-11 rounded-xl bg-[#3B82F6] text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
+                                className="w-11 h-11 rounded-xl bg-[#06B6D4] text-[#051014] inline-flex items-center justify-center shrink-0 cursor-pointer"
                                 aria-label="Adı Kaydet"
                               >
                                 <Check className="w-4 h-4" />
@@ -404,21 +404,21 @@ export function MyVideosModal({
                             </div>
                           ) : (
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="px-1.5 py-0.5 rounded-md bg-[#0B0E15] border border-white/[0.08] text-[10px] font-mono font-semibold text-[#93C5FD] shrink-0">
+                              <span className="px-1.5 py-0.5 rounded-md bg-[#08090B] border border-[#1E222B] text-[10px] font-mono font-semibold text-[#67E8F9] shrink-0">
                                 {p.settings.format}
                               </span>
-                              <span className="text-sm font-semibold text-[#F4F6FA] truncate">
+                              <span className="text-sm font-semibold text-[#F2F4F7] truncate">
                                 {p.name}
                               </span>
                               {isActive && (
-                                <span className="px-2 py-0.5 rounded-full bg-[#3B82F6]/20 text-[#93C5FD] text-[10px] font-semibold shrink-0">
+                                <span className="px-2 py-0.5 rounded-full bg-[#06B6D4]/20 text-[#67E8F9] text-[10px] font-semibold shrink-0">
                                   Açık
                                 </span>
                               )}
                             </div>
                           )}
 
-                          <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#8792A8] flex-wrap">
+                          <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#8A92A2] flex-wrap">
                             <span>{p.scenes.length} sahne</span>
                             <span aria-hidden="true">·</span>
                             <span>{formatTime(totalDur)}</span>
@@ -453,16 +453,16 @@ export function MyVideosModal({
                               onSelectProject(p.id);
                               onClose();
                             }}
-                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#0B0E15] hover:bg-[#1C2436] border border-white/[0.08] text-[#F4F6FA] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#08090B] hover:bg-[#1B1F27] border border-[#1E222B] text-[#F2F4F7] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           >
-                            <FolderOpen className="w-3.5 h-3.5 text-[#60A5FA]" />
+                            <FolderOpen className="w-3.5 h-3.5 text-[#22D3EE]" />
                             <span>Projeyi Aç</span>
                           </button>
                         ) : (
                           <button
                             type="button"
                             onClick={onClose}
-                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#3B82F6]/20 hover:bg-[#3B82F6]/30 border border-[#3B82F6]/40 text-[#93C5FD] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            className="flex-1 min-h-[42px] px-3 rounded-xl bg-[#06B6D4]/20 hover:bg-[#06B6D4]/30 border border-[#06B6D4]/40 text-[#67E8F9] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
                             <span>Projeye Dön / Aç</span>
@@ -477,7 +477,7 @@ export function MyVideosModal({
                           }}
                           title="Yeniden Adlandır"
                           aria-label="Projeyi Yeniden Adlandır"
-                          className="w-11 h-11 rounded-xl bg-[#0B0E15] border border-white/[0.08] text-[#9AA5BA] hover:text-white hover:bg-[#1C2436] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                          className="w-11 h-11 rounded-xl bg-[#08090B] border border-[#1E222B] text-[#98A0AF] hover:text-white hover:bg-[#1B1F27] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                         >
                           <Pencil className="w-4 h-4" />
                         </button>
@@ -487,7 +487,7 @@ export function MyVideosModal({
                           onClick={() => onDuplicateProject(p.id)}
                           title="Çoğalt"
                           aria-label="Projeyi Çoğalt"
-                          className="w-11 h-11 rounded-xl bg-[#0B0E15] border border-white/[0.08] text-[#9AA5BA] hover:text-white hover:bg-[#1C2436] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                          className="w-11 h-11 rounded-xl bg-[#08090B] border border-[#1E222B] text-[#98A0AF] hover:text-white hover:bg-[#1B1F27] inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                         >
                           <Copy className="w-4 h-4" />
                         </button>
@@ -497,7 +497,7 @@ export function MyVideosModal({
                           onClick={() => onDeleteProject(p.id)}
                           title="Sil"
                           aria-label="Projeyi Sil"
-                          className="w-11 h-11 rounded-xl bg-[#0B0E15] border border-white/[0.08] text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] hover:border-[#F87171]/30 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                          className="w-11 h-11 rounded-xl bg-[#08090B] border border-[#1E222B] text-[#8A92A2] hover:text-[#FCA5A5] hover:bg-[#2D1B20] hover:border-[#F87171]/30 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

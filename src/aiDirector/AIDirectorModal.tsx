@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatTime } from '../engine/easing';
-import { MediaItem, VideoFormat } from '../types';
+import { MediaItem, ThemePalette, VideoFormat } from '../types';
 import { StudioSelect } from '../components/StudioSelect';
 import { AgentOrchestrationScreen } from './AgentOrchestrationScreen';
 import { testApiPoolKey } from './agentProviders';
@@ -76,6 +76,8 @@ interface AIDirectorModalProps {
   onClose: () => void;
   mediaItems: MediaItem[];
   currentFormat: VideoFormat;
+  currentPalette?: ThemePalette;
+  defaultKeepTheme?: boolean;
   existingSubtitles?: SubtitleSegment[];
   onUploadFiles: (files: FileList | File[]) => MediaItem[];
   onDeleteMedia: (mediaId: string) => void;
@@ -101,6 +103,8 @@ export function AIDirectorModal({
   onClose,
   mediaItems,
   currentFormat,
+  currentPalette,
+  defaultKeepTheme = false,
   existingSubtitles,
   onUploadFiles,
   onDeleteMedia,
@@ -114,6 +118,7 @@ export function AIDirectorModal({
   const transcriptCacheRef = useRef<Map<string, AudioTranscriptEntry>>(new Map());
 
   const [view, setView] = useState<'studio' | 'settings'>('studio');
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [phase, setPhase] = useState<DirectorPhase>('idle');
   const [progress, setProgress] = useState<DirectorProgressUpdate | null>(null);
   const [displayPercent, setDisplayPercent] = useState<number>(0);
@@ -145,6 +150,13 @@ export function AIDirectorModal({
   );
   const [allowFallback, setAllowFallback] = useState<boolean>(initialPrefs.allowFallback);
   const [targetFormat, setTargetFormat] = useState<VideoFormat>(currentFormat);
+  const [keepCurrentTheme, setKeepCurrentTheme] = useState<boolean>(defaultKeepTheme);
+
+  useEffect(() => {
+    if (open) {
+      setKeepCurrentTheme(defaultKeepTheme);
+    }
+  }, [open, defaultKeepTheme]);
 
   // Optional background music selection among uploaded audio files
   const [bgMusicMediaId, setBgMusicMediaId] = useState<string>('');
@@ -692,7 +704,9 @@ export function AIDirectorModal({
       // Brief 100% completion effect, then save and open directly editable in Studio (NO auto-export)
       window.setTimeout(() => {
         if (controller.signal.aborted) return;
-        onApplyPlan(result, { applyPalette: Boolean(result.recommendedPaletteId) });
+        onApplyPlan(result, {
+          applyPalette: !keepCurrentTheme && Boolean(result.recommendedPaletteId),
+        });
         setPhase('idle');
         setProgress(null);
         setDisplayPercent(0);
@@ -753,8 +767,8 @@ export function AIDirectorModal({
         key={item.id}
         className={`rounded-xl border p-3 transition-colors ${
           selected
-            ? 'bg-[#151A26] border-white/[0.08]'
-            : 'bg-[#0B0E15] border-white/[0.04] opacity-60'
+            ? 'bg-[#13161C] border-[#1E222B]'
+            : 'bg-[#08090B] border-white/[0.04] opacity-60'
         }`}
       >
         <div className="flex items-start gap-3">
@@ -764,8 +778,8 @@ export function AIDirectorModal({
             aria-label={selected ? 'Kurgudan çıkar' : 'Kurguya ekle'}
             className={`mt-1 w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
               selected
-                ? 'bg-[#3B82F6] border-[#3B82F6] text-white'
-                : 'bg-[#0B0E15] border-white/[0.2] text-transparent hover:border-white/[0.4]'
+                ? 'bg-[#06B6D4] border-[#06B6D4] text-[#051014]'
+                : 'bg-[#08090B] border-white/[0.2] text-transparent hover:border-white/[0.4]'
             }`}
           >
             <Check className="w-4 h-4" />
@@ -776,7 +790,7 @@ export function AIDirectorModal({
             onClick={() => setPreviewMediaId(item.id)}
             title={item.kind === 'audio' ? 'Sesi Dinle ve İsimlendir' : 'Önizle ve İsimlendir'}
             aria-label={item.kind === 'audio' ? 'Sesi Dinle' : 'Medyayı Önizle'}
-            className="group relative w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-[#0B0E15] border border-white/[0.08] hover:border-[#3B82F6]/60 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+            className="group relative w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-[#08090B] border border-[#1E222B] hover:border-[#06B6D4]/60 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer transition-colors"
           >
             {item.kind === 'audio' ? (
               <div className="flex flex-col items-center justify-center gap-0.5 text-[#10B981]">
@@ -817,7 +831,7 @@ export function AIDirectorModal({
           <div className="flex-1 min-w-0 space-y-2">
             <div className="flex items-center gap-1.5 min-w-0">
               {orderIdx !== undefined && selected && (
-                <span className="px-2 py-0.5 rounded-md bg-[#3B82F6]/20 text-[#93C5FD] text-[10px] font-mono font-semibold tabular-nums shrink-0">
+                <span className="px-2 py-0.5 rounded-md bg-[#06B6D4]/20 text-[#67E8F9] text-[10px] font-mono font-semibold tabular-nums shrink-0">
                   #{orderIdx + 1}
                 </span>
               )}
@@ -827,14 +841,14 @@ export function AIDirectorModal({
                 onChange={(e) => handleUpdateNote(item.id, { displayName: e.target.value })}
                 aria-label="Dosya görünen adı"
                 placeholder={item.name}
-                className="flex-1 min-w-0 min-h-[38px] bg-[#0B0E15] border border-white/[0.08] focus:border-[#3B82F6] rounded-lg px-3 py-1.5 text-xs font-medium text-[#F4F6FA] outline-none transition-colors"
+                className="flex-1 min-w-0 min-h-[38px] bg-[#08090B] border border-[#1E222B] focus:border-[#06B6D4] rounded-lg px-3 py-1.5 text-xs font-medium text-[#F2F4F7] outline-none transition-colors"
               />
               <button
                 type="button"
                 onClick={() => setPreviewMediaId(item.id)}
                 title={item.kind === 'audio' ? 'Sesi Dinle ve Düzenle' : 'Büyüt ve İncele'}
                 aria-label={item.kind === 'audio' ? 'Sesi Dinle' : 'Görseli / Videoyu Aç'}
-                className="min-h-[38px] px-3 rounded-lg inline-flex items-center gap-1.5 bg-[#0B0E15] border border-white/[0.08] hover:border-[#3B82F6]/50 text-xs font-semibold text-[#93C5FD] hover:text-white transition-colors shrink-0 cursor-pointer"
+                className="min-h-[38px] px-3 rounded-lg inline-flex items-center gap-1.5 bg-[#08090B] border border-[#1E222B] hover:border-[#06B6D4]/50 text-xs font-semibold text-[#67E8F9] hover:text-white transition-colors shrink-0 cursor-pointer"
               >
                 <Eye className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">{item.kind === 'audio' ? 'Dinle' : 'Bak'}</span>
@@ -844,14 +858,14 @@ export function AIDirectorModal({
                 onClick={() => onDeleteMedia(item.id)}
                 title="Dosyayı Sil"
                 aria-label="Dosyayı Sil"
-                className="w-9 h-9 rounded-lg inline-flex items-center justify-center bg-[#0B0E15] border border-white/[0.06] text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 hover:border-[#EF4444]/30 transition-colors shrink-0 cursor-pointer"
+                className="w-9 h-9 rounded-lg inline-flex items-center justify-center bg-[#08090B] border border-[#1A1D24] text-[#8A92A2] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 hover:border-[#EF4444]/30 transition-colors shrink-0 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-[#8792A8]">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-[#8A92A2]">
                 {ext && (
                   <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[#CBD5E1]">
                     .{ext}
@@ -879,7 +893,7 @@ export function AIDirectorModal({
                   className={`min-h-[34px] px-3 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
                     bgMusicMediaId === item.id
                       ? 'bg-[#F59E0B]/15 border-[#F59E0B]/50 text-[#FCD34D]'
-                      : 'bg-[#0B0E15] border-white/[0.08] text-[#94A3B8] hover:text-white'
+                      : 'bg-[#08090B] border-[#1E222B] text-[#94A3B8] hover:text-white'
                   }`}
                 >
                   {bgMusicMediaId === item.id ? 'Arka Plan Müziği ✓' : 'Müzik Olarak Ayarla'}
@@ -898,7 +912,7 @@ export function AIDirectorModal({
                     ? 'Kısa not (ör. oynanis.mp4 — en komik patlama anı)'
                     : 'Kısa not (ör. anamenu.png — 2D çizim)'
               }
-              className="w-full min-h-[38px] bg-[#0B0E15] border border-white/[0.07] focus:border-[#3B82F6] rounded-lg px-3 py-1.5 text-xs text-[#CBD5E1] placeholder:text-[#64748B] outline-none transition-colors"
+              className="w-full min-h-[38px] bg-[#08090B] border border-[#1E222B] focus:border-[#06B6D4] rounded-lg px-3 py-1.5 text-xs text-[#CBD5E1] placeholder:text-[#64748B] outline-none transition-colors"
             />
           </div>
         </div>
@@ -912,7 +926,7 @@ export function AIDirectorModal({
     <div
       className={`fixed inset-0 z-50 flex items-center justify-center ${
         isFullscreenProgress
-          ? 'bg-[#090C11] p-0'
+          ? 'bg-[#08090B] p-0'
           : 'bg-black/80 p-2 sm:p-4'
       }`}
       role="dialog"
@@ -922,8 +936,8 @@ export function AIDirectorModal({
       <div
         className={`flex flex-col overflow-hidden ${
           isFullscreenProgress
-            ? 'w-full h-full max-w-none max-h-none rounded-none border-0 bg-[#090C11]'
-            : 'w-full max-w-4xl max-h-[94dvh] rounded-2xl bg-[#0F131C] border border-white/[0.08] shadow-[0_32px_96px_rgba(0,0,0,0.85)]'
+            ? 'w-full h-full max-w-none max-h-none rounded-none border-0 bg-[#08090B]'
+            : 'w-full max-w-4xl max-h-[94dvh] rounded-xl bg-[#0D0F13] border border-[#1E222B] shadow-[0_32px_96px_rgba(0,0,0,0.88)]'
         }`}
       >
         {/* Hidden multi-file uploader */}
@@ -937,17 +951,17 @@ export function AIDirectorModal({
         />
 
         {/* Header */}
-        <div className="shrink-0 px-4 sm:px-6 py-3.5 border-b border-white/[0.08] bg-[#0F131C] flex items-center justify-between gap-3">
+        <div className="shrink-0 px-4 sm:px-6 py-3.5 border-b border-[#1E222B] bg-[#0D0F13] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-xl bg-[#3B82F6]/15 border border-[#3B82F6]/30 flex items-center justify-center shrink-0 text-[#60A5FA]">
-              <Sparkles className="w-5 h-5" />
+            <span className="w-9 h-9 rounded-lg bg-[#06B6D4]/12 border border-[#06B6D4]/30 flex items-center justify-center shrink-0 text-[#22D3EE]">
+              <Sparkles className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 id="ai-director-title" className="font-display text-sm sm:text-base font-bold text-[#F4F6FA] truncate">
-                AI 6 Ajanlı Kurgu Stüdyosu
+              <h2 id="ai-director-title" className="font-display text-sm sm:text-base font-bold text-[#F2F4F7] truncate">
+                AI Yönetmen Stüdyosu
               </h2>
-              <p className="text-[11px] text-[#8792A8] truncate">
-                {activeAgentCount}/6 Ajan Aktif · {totalCatalogCount} şablon hazır
+              <p className="text-[11px] font-mono tabular-nums text-[#8A92A2] truncate">
+                {activeAgentCount}/6 ajan aktif · {totalCatalogCount} şablon hazır
               </p>
             </div>
           </div>
@@ -957,7 +971,7 @@ export function AIDirectorModal({
               type="button"
               onClick={handleCloseSafe}
               aria-label="Kapat"
-              className="w-11 h-11 inline-flex items-center justify-center rounded-xl bg-[#151A26] border border-white/[0.08] text-[#94A3B8] hover:text-white hover:border-white/[0.16] transition-colors cursor-pointer"
+              className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-[#13161C] border border-[#252A34] text-[#98A0AF] hover:text-white hover:bg-[#1B1F27] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -966,32 +980,33 @@ export function AIDirectorModal({
 
         {/* Clean 2-tab segmented navigation strip */}
         {!isBusy && (
-          <div className="shrink-0 px-4 sm:px-6 py-2.5 border-b border-white/[0.08] bg-[#0F131C]">
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
+          <div className="shrink-0 px-4 sm:px-6 py-2.5 border-b border-[#1E222B] bg-[#0A0B0E]">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#13161C] border border-[#1E222B]">
               <button
                 type="button"
                 onClick={() => setView('studio')}
-                className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                   view === 'studio'
-                    ? 'bg-[#1D2536] text-[#F4F6FA] shadow-sm'
-                    : 'text-[#8792A8] hover:text-[#E2E8F0]'
+                    ? 'bg-[#222733] text-[#F2F4F7]'
+                    : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                 }`}
               >
-                <Wand2 className="w-4 h-4 text-[#60A5FA] shrink-0" />
-                <span className="truncate">Kurgu Stüdyosu</span>
+                <Wand2 className="w-4 h-4 text-[#22D3EE] shrink-0" />
+                <span className="truncate">Kurgu Sihirbazı</span>
               </button>
               <button
                 type="button"
                 onClick={() => setView('settings')}
-                className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                   view === 'settings'
-                    ? 'bg-[#1D2536] text-[#F4F6FA] shadow-sm'
-                    : 'text-[#8792A8] hover:text-[#E2E8F0]'
+                    ? 'bg-[#222733] text-[#F2F4F7]'
+                    : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                 }`}
               >
                 <KeyRound className="w-4 h-4 shrink-0" />
                 <span className="truncate">API Havuzu &amp; Ajanlar</span>
                 <span
+                  aria-hidden="true"
                   className={`w-2 h-2 rounded-full shrink-0 ${
                     enabledGeminiCount > 0 && enabledGroqCount > 0
                       ? 'bg-[#22C55E]'
@@ -1010,18 +1025,18 @@ export function AIDirectorModal({
           className={
             isFullscreenProgress
               ? 'flex-1 min-h-0 overflow-hidden'
-              : 'flex-1 min-h-0 overflow-y-auto bg-[#090C11] p-4 sm:p-6 space-y-5'
+              : 'flex-1 min-h-0 overflow-y-auto bg-[#08090B] p-4 sm:p-6 space-y-5'
           }
         >
           {/* === CENTRALIZED API POOL + AGENT CONTROLS VIEW === */}
           {view === 'settings' && (
             <div className="space-y-5">
               {/* Security & Quota Tip Banner */}
-              <div className="rounded-2xl bg-[#151A26] border border-[#22C55E]/25 p-4 flex items-start gap-3">
+              <div className="rounded-2xl bg-[#13161C] border border-[#22C55E]/25 p-4 flex items-start gap-3">
                 <ShieldCheck className="w-5 h-5 text-[#4ADE80] shrink-0 mt-0.5" />
                 <div className="text-xs text-[#CBD5E1] leading-relaxed space-y-1">
                   <p>
-                    Tüm API anahtarları <strong className="text-[#F4F6FA]">yalnızca bu cihazda yerel saklanır</strong>, ekranda maskeli gösterilir ve kaynak koda/APK’ya asla gömülmez. Aktif olan her ajan havuzdaki tüm uyumlu ve sağlıklı anahtarları ortak kullanır.
+                    Tüm API anahtarları <strong className="text-[#F2F4F7]">yalnızca bu cihazda yerel saklanır</strong>, ekranda maskeli gösterilir ve kaynak koda/APK’ya asla gömülmez. Aktif olan her ajan havuzdaki tüm uyumlu ve sağlıklı anahtarları ortak kullanır.
                   </p>
                   <p className="text-[11px] text-[#94A3B8]">
                     Gerçek ek kota için anahtarların <strong className="text-[#CBD5E1]">farklı proje veya hesaplardan</strong> alınması gerekir.
@@ -1030,25 +1045,25 @@ export function AIDirectorModal({
               </div>
 
               {settingsSavedMsg && (
-                <div className="rounded-xl bg-[#3B82F6]/15 border border-[#3B82F6]/35 px-4 py-3 text-xs font-medium text-[#BFDBFE] flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#60A5FA] shrink-0" />
+                <div className="rounded-xl bg-[#06B6D4]/15 border border-[#06B6D4]/35 px-4 py-3 text-xs font-medium text-[#A5F3FC] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#22D3EE] shrink-0" />
                   <span>{settingsSavedMsg}</span>
                 </div>
               )}
 
               {/* Pool Summary & Add New Key Card */}
-              <div className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-4 sm:p-5 space-y-4">
+              <div className="rounded-2xl bg-[#13161C] border border-[#1E222B] p-4 sm:p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div>
-                    <h3 className="font-display text-sm font-bold text-[#F4F6FA]">
+                    <h3 className="font-display text-sm font-bold text-[#F2F4F7]">
                       Merkezi API Havuzu
                     </h3>
-                    <p className="text-xs text-[#8792A8] mt-0.5">
+                    <p className="text-xs text-[#8A92A2] mt-0.5">
                       Ses Çözümleyici yalnızca Groq, diğer aşamalar Gemini ve uyumlu yedekleri otomatik paylaşır.
                     </p>
                   </div>
                   <div className="flex items-center gap-2 text-xs font-mono tabular-nums shrink-0">
-                    <span className="px-2.5 py-1 rounded-lg bg-[#3B82F6]/15 border border-[#3B82F6]/30 text-[#93C5FD]">
+                    <span className="px-2.5 py-1 rounded-lg bg-[#06B6D4]/15 border border-[#06B6D4]/30 text-[#67E8F9]">
                       Gemini: {enabledGeminiCount}
                     </span>
                     <span className="px-2.5 py-1 rounded-lg bg-[#10B981]/15 border border-[#10B981]/30 text-[#6EE7B7]">
@@ -1065,7 +1080,7 @@ export function AIDirectorModal({
                     onChange={(e) => setNewPoolLabel(e.target.value)}
                     placeholder="Etiket (ör. Hesap 1, Proje 2)"
                     maxLength={32}
-                    className="sm:col-span-3 min-h-[42px] bg-[#0B0E15] border border-white/[0.08] focus:border-[#3B82F6] rounded-xl px-3 py-2 text-xs text-[#F4F6FA] placeholder:text-[#64748B] outline-none transition-colors"
+                    className="sm:col-span-3 min-h-[42px] bg-[#08090B] border border-[#1E222B] focus:border-[#06B6D4] rounded-xl px-3 py-2 text-xs text-[#F2F4F7] placeholder:text-[#64748B] outline-none transition-colors"
                   />
 
                   <div className="sm:col-span-3">
@@ -1115,13 +1130,13 @@ export function AIDirectorModal({
                         }}
                         placeholder="AIza... veya gsk_..."
                         autoComplete="off"
-                        className="w-full min-h-[42px] bg-[#0B0E15] border border-white/[0.08] focus:border-[#3B82F6] rounded-xl px-3 py-2 pr-10 text-xs font-mono text-[#F4F6FA] placeholder:text-[#64748B] outline-none transition-colors"
+                        className="w-full min-h-[42px] bg-[#08090B] border border-[#1E222B] focus:border-[#06B6D4] rounded-xl px-3 py-2 pr-10 text-xs font-mono text-[#F2F4F7] placeholder:text-[#64748B] outline-none transition-colors"
                       />
                       <button
                         type="button"
                         onClick={() => setRevealNewPoolKey((v) => !v)}
                         aria-label={revealNewPoolKey ? 'Anahtarı gizle' : 'Anahtarı göster'}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 inline-flex items-center justify-center text-[#8792A8] hover:text-white cursor-pointer"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 inline-flex items-center justify-center text-[#8A92A2] hover:text-white cursor-pointer"
                       >
                         {revealNewPoolKey ? (
                           <EyeOff className="w-4 h-4" />
@@ -1133,7 +1148,7 @@ export function AIDirectorModal({
                     <button
                       type="button"
                       onClick={handleAddPoolKey}
-                      className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs font-semibold shrink-0 cursor-pointer transition-colors"
                     >
                       <Plus className="w-4 h-4" />
                       <span>Ekle</span>
@@ -1151,16 +1166,16 @@ export function AIDirectorModal({
                 {/* Pool Keys List */}
                 <div className="space-y-2.5 pt-1">
                   {apiPool.length === 0 ? (
-                    <div className="rounded-xl bg-[#0B0E15] border border-dashed border-white/[0.12] px-4 py-6 text-center text-xs text-[#8792A8]">
+                    <div className="rounded-xl bg-[#08090B] border border-dashed border-[#2A2F3B] px-4 py-6 text-center text-xs text-[#8A92A2]">
                       Havuzda henüz API anahtarı yok. Ücretsiz Gemini veya Groq anahtarınızı yukarıdan ekleyin.
                     </div>
                   ) : (
                     apiPool.map((entry) => {
                       const isTesting = Boolean(testingPoolKeyIds[entry.id]);
                       const healthMeta = !entry.enabled
-                        ? { label: 'Pasif', cls: 'bg-white/[0.06] text-[#94A3B8] border-white/[0.1]' }
+                        ? { label: 'Pasif', cls: 'bg-white/[0.06] text-[#94A3B8] border-[#252A34]' }
                         : isTesting
-                          ? { label: 'Çalışıyor...', cls: 'bg-[#3B82F6]/15 text-[#93C5FD] border-[#3B82F6]/35' }
+                          ? { label: 'Çalışıyor...', cls: 'bg-[#06B6D4]/15 text-[#67E8F9] border-[#06B6D4]/35' }
                           : entry.lastTestStatus === 'invalid'
                             ? { label: 'Hatalı', cls: 'bg-[#EF4444]/15 text-[#FCA5A5] border-[#EF4444]/35' }
                             : entry.lastTestStatus === 'limited'
@@ -1172,25 +1187,25 @@ export function AIDirectorModal({
                           key={entry.id}
                           className={`rounded-xl border p-3.5 transition-colors space-y-2.5 ${
                             entry.enabled
-                              ? 'bg-[#0F131C] border-white/[0.08]'
-                              : 'bg-[#0B0E15] border-white/[0.04] opacity-65'
+                              ? 'bg-[#0D0F13] border-[#1E222B]'
+                              : 'bg-[#08090B] border-white/[0.04] opacity-65'
                           }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2.5">
                             <div className="flex flex-wrap items-center gap-2 min-w-0">
-                              <span className="text-xs sm:text-sm font-semibold text-[#F4F6FA] truncate max-w-[180px]">
+                              <span className="text-xs sm:text-sm font-semibold text-[#F2F4F7] truncate max-w-[180px]">
                                 {entry.label}
                               </span>
                               <span
                                 className={`px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${
                                   entry.provider === 'gemini'
-                                    ? 'bg-[#3B82F6]/18 text-[#93C5FD]'
+                                    ? 'bg-[#06B6D4]/18 text-[#67E8F9]'
                                     : 'bg-[#10B981]/18 text-[#6EE7B7]'
                                 }`}
                               >
                                 {entry.provider === 'gemini' ? 'Gemini' : 'Groq'}
                               </span>
-                              <span className="text-[11px] font-mono text-[#8792A8]">
+                              <span className="text-[11px] font-mono text-[#8A92A2]">
                                 {maskApiKey(entry.apiKey)}
                               </span>
                               <span
@@ -1205,7 +1220,7 @@ export function AIDirectorModal({
                                 type="button"
                                 disabled={isTesting}
                                 onClick={() => handleTestPoolKey(entry)}
-                                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg bg-[#151A26] border border-white/[0.08] hover:border-[#3B82F6]/50 text-xs font-semibold text-[#CBD5E1] cursor-pointer disabled:opacity-50 transition-colors"
+                                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg bg-[#13161C] border border-[#1E222B] hover:border-[#06B6D4]/50 text-xs font-semibold text-[#CBD5E1] cursor-pointer disabled:opacity-50 transition-colors"
                               >
                                 {isTesting ? (
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1223,8 +1238,8 @@ export function AIDirectorModal({
                                 onClick={() => handleTogglePoolKey(entry.id)}
                                 className={`relative w-11 h-6 rounded-full border transition-colors cursor-pointer shrink-0 ${
                                   entry.enabled
-                                    ? 'bg-[#3B82F6] border-[#60A5FA]/60'
-                                    : 'bg-[#0B0E15] border-white/[0.18]'
+                                    ? 'bg-[#06B6D4] border-[#22D3EE]/60'
+                                    : 'bg-[#08090B] border-[#3A4252]'
                                 }`}
                               >
                                 <span
@@ -1238,15 +1253,15 @@ export function AIDirectorModal({
                                 type="button"
                                 onClick={() => handleRemovePoolKey(entry.id)}
                                 aria-label={`${entry.label} sil`}
-                                className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-white/[0.08] bg-[#151A26] text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 hover:border-[#EF4444]/30 cursor-pointer transition-colors"
+                                className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-[#1E222B] bg-[#13161C] text-[#8A92A2] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 hover:border-[#EF4444]/30 cursor-pointer transition-colors"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-2 border-t border-white/[0.06]">
-                            <div className="flex items-center gap-2 text-[#8792A8] min-w-[210px] max-w-xs flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-2 border-t border-[#1A1D24]">
+                            <div className="flex items-center gap-2 text-[#8A92A2] min-w-[210px] max-w-xs flex-1">
                               <span className="shrink-0">Kullanım:</span>
                               <div className="flex-1 min-w-0">
                                 <StudioSelect
@@ -1299,12 +1314,12 @@ export function AIDirectorModal({
               </div>
 
               {/* Compact 6-Agent Role Controls (Switches & Preferred Provider) */}
-              <div className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-4 sm:p-5 space-y-3.5">
+              <div className="rounded-2xl bg-[#13161C] border border-[#1E222B] p-4 sm:p-5 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-display text-sm font-bold text-[#F4F6FA]">
+                  <h3 className="font-display text-sm font-bold text-[#F2F4F7]">
                     6 Ajan Görev &amp; Sağlayıcı Ayarları
                   </h3>
-                  <span className="text-xs font-mono tabular-nums text-[#8792A8]">
+                  <span className="text-xs font-mono tabular-nums text-[#8A92A2]">
                     {activeAgentCount}/6 aktif
                   </span>
                 </div>
@@ -1327,8 +1342,8 @@ export function AIDirectorModal({
                         key={def.id}
                         className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
                           isEnabled
-                            ? 'bg-[#0F131C] border-white/[0.08]'
-                            : 'bg-[#0B0E15] border-white/[0.04] opacity-70'
+                            ? 'bg-[#0D0F13] border-[#1E222B]'
+                            : 'bg-[#08090B] border-white/[0.04] opacity-70'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -1336,17 +1351,17 @@ export function AIDirectorModal({
                             <span
                               className={`w-6 h-6 rounded-lg border text-[11px] font-bold font-mono flex items-center justify-center shrink-0 mt-0.5 ${
                                 isEnabled
-                                  ? 'bg-[#3B82F6]/18 border-[#3B82F6]/35 text-[#93C5FD]'
-                                  : 'bg-white/[0.04] border-white/[0.08] text-[#64748B]'
+                                  ? 'bg-[#06B6D4]/18 border-[#06B6D4]/35 text-[#67E8F9]'
+                                  : 'bg-white/[0.04] border-[#1E222B] text-[#64748B]'
                               }`}
                             >
                               {def.order}
                             </span>
                             <div className="min-w-0">
-                              <h4 className="text-xs sm:text-sm font-semibold text-[#F4F6FA] truncate">
+                              <h4 className="text-xs sm:text-sm font-semibold text-[#F2F4F7] truncate">
                                 {def.shortName}
                               </h4>
-                              <p className="text-[11px] text-[#8792A8] leading-snug line-clamp-2 mt-0.5">
+                              <p className="text-[11px] text-[#8A92A2] leading-snug line-clamp-2 mt-0.5">
                                 {def.roleDesc}
                               </p>
                             </div>
@@ -1371,8 +1386,8 @@ export function AIDirectorModal({
                               }
                               className={`relative w-11 h-6 rounded-full border transition-colors cursor-pointer shrink-0 ${
                                 isEnabled
-                                  ? 'bg-[#3B82F6] border-[#60A5FA]/60'
-                                  : 'bg-[#0B0E15] border-white/[0.18]'
+                                  ? 'bg-[#06B6D4] border-[#22D3EE]/60'
+                                  : 'bg-[#08090B] border-[#3A4252]'
                               }`}
                             >
                               <span
@@ -1386,7 +1401,7 @@ export function AIDirectorModal({
 
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                           {canSwitchProvider ? (
-                            <div className="flex items-center p-0.5 rounded-lg bg-[#0B0E15] border border-white/[0.08] shrink-0">
+                            <div className="flex items-center p-0.5 rounded-lg bg-[#08090B] border border-[#1E222B] shrink-0">
                               {def.supportedProviders.map((prov) => {
                                 const active = draft.provider === prov;
                                 return (
@@ -1398,8 +1413,8 @@ export function AIDirectorModal({
                                     }
                                     className={`min-h-[32px] px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                                       active
-                                        ? 'bg-[#1D2536] text-[#F4F6FA]'
-                                        : 'text-[#8792A8] hover:text-[#CBD5E1]'
+                                        ? 'bg-[#1B1F27] text-[#F2F4F7]'
+                                        : 'text-[#8A92A2] hover:text-[#CBD5E1]'
                                     }`}
                                   >
                                     {prov === 'gemini' ? 'Gemini' : 'Groq'}
@@ -1408,7 +1423,7 @@ export function AIDirectorModal({
                               })}
                             </div>
                           ) : (
-                            <span className="px-2.5 py-1 rounded-lg bg-[#0B0E15] border border-white/[0.08] text-[11px] font-semibold text-[#6EE7B7] shrink-0">
+                            <span className="px-2.5 py-1 rounded-lg bg-[#08090B] border border-[#1E222B] text-[11px] font-semibold text-[#6EE7B7] shrink-0">
                               Groq Whisper
                             </span>
                           )}
@@ -1418,7 +1433,7 @@ export function AIDirectorModal({
                               badge.status === 'own'
                                 ? 'bg-[#22C55E]/15 text-[#4ADE80]'
                                 : badge.status === 'fallback'
-                                  ? 'bg-[#3B82F6]/15 text-[#93C5FD]'
+                                  ? 'bg-[#06B6D4]/15 text-[#67E8F9]'
                                   : badge.status === 'disabled'
                                     ? 'bg-[#F59E0B]/15 text-[#FBBF24]'
                                     : 'bg-white/[0.06] text-[#94A3B8]'
@@ -1437,7 +1452,7 @@ export function AIDirectorModal({
                   role="switch"
                   aria-checked={allowFallback}
                   onClick={() => setAllowFallback(!allowFallback)}
-                  className="w-full rounded-xl bg-[#0F131C] border border-white/[0.08] hover:border-white/[0.16] p-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                  className="w-full rounded-xl bg-[#0D0F13] border border-[#1E222B] hover:border-[#343B4A] p-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
                 >
                   <span className="text-xs text-[#CBD5E1] leading-relaxed">
                     Tercih edilen sağlayıcıdaki tüm anahtarlar limite girerse veya hata verirse (Whisper hariç) havuzdaki diğer uyumlu sağlayıcının sağlıklı anahtarlarına otomatik geç
@@ -1446,8 +1461,8 @@ export function AIDirectorModal({
                     aria-hidden="true"
                     className={`relative w-11 h-6 rounded-full border transition-colors shrink-0 ${
                       allowFallback
-                        ? 'bg-[#3B82F6] border-[#60A5FA]/60'
-                        : 'bg-[#0B0E15] border-white/[0.18]'
+                        ? 'bg-[#06B6D4] border-[#22D3EE]/60'
+                        : 'bg-[#08090B] border-[#3A4252]'
                     }`}
                   >
                     <span
@@ -1480,12 +1495,12 @@ export function AIDirectorModal({
           {/* === ERROR VIEW === */}
           {view === 'studio' && phase === 'error' && (
             <div className="py-4 space-y-4">
-              <div className="rounded-2xl bg-[#151A26] border border-[#F87171]/30 p-5 flex items-start gap-3.5">
+              <div className="rounded-2xl bg-[#13161C] border border-[#F87171]/30 p-5 flex items-start gap-3.5">
                 <span className="w-10 h-10 rounded-xl bg-[#F87171]/15 flex items-center justify-center shrink-0">
                   <AlertCircle className="w-5 h-5 text-[#FCA5A5]" />
                 </span>
                 <div className="space-y-1.5 min-w-0">
-                  <h3 className="font-display text-sm font-bold text-[#F4F6FA]">Kurgu Oluşturulamadı</h3>
+                  <h3 className="font-display text-sm font-bold text-[#F2F4F7]">Kurgu Oluşturulamadı</h3>
                   <p className="text-xs sm:text-sm text-[#CBD5E1] leading-relaxed">
                     {errorMessage}
                   </p>
@@ -1496,7 +1511,7 @@ export function AIDirectorModal({
                 <button
                   type="button"
                   onClick={() => setView('settings')}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#151A26] border border-white/[0.08] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:border-white/[0.16] cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#13161C] border border-[#1E222B] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:border-[#343B4A] cursor-pointer transition-colors"
                 >
                   <KeyRound className="w-4 h-4" />
                   <span>AI Ayarlarını Aç</span>
@@ -1504,14 +1519,14 @@ export function AIDirectorModal({
                 <button
                   type="button"
                   onClick={() => setPhase('idle')}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#151A26] border border-white/[0.08] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:border-white/[0.16] cursor-pointer transition-colors"
+                  className="min-h-[44px] px-4 rounded-xl bg-[#13161C] border border-[#1E222B] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:border-[#343B4A] cursor-pointer transition-colors"
                 >
                   Düzenlemeye Dön
                 </button>
                 <button
                   type="button"
                   onClick={handleStartGenerate}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs sm:text-sm font-semibold cursor-pointer transition-colors"
                 >
                   <RefreshCw className="w-4 h-4" />
                   <span>Tekrar Dene</span>
@@ -1520,301 +1535,207 @@ export function AIDirectorModal({
             </div>
           )}
 
-          {/* === MAIN SETUP VIEW (3 Clean Numbered Cards) === */}
+          {/* === 4-STEP WIZARD SETUP (1. Mod → 2. Prompt → 3. Ses & Medya → 4. Başlat) === */}
           {view === 'studio' && phase === 'idle' && (
-            <div className="space-y-4">
-              {/* Card 1: Run Mode Selector (Persisted) */}
-              <section className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-4 sm:p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-display text-sm font-bold text-[#F4F6FA]">
-                    1. Çalışma Modu
-                  </h3>
-                  {runMode === 'local_only' && (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#10B981]/15 border border-[#10B981]/30 text-[11px] font-semibold text-[#6EE7B7]">
-                      <WifiOff className="w-3.5 h-3.5" />
-                      <span>API gerekmez · Çevrimdışı</span>
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {DIRECTOR_RUN_MODES.map((mode) => {
-                    const selected = runMode === mode.id;
-                    const Icon =
-                      mode.id === 'hybrid'
-                        ? Cpu
-                        : mode.id === 'full_ai'
-                          ? Sparkles
-                          : WifiOff;
-                    return (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        onClick={() => setRunMode(mode.id)}
-                        className={`text-left rounded-xl p-3.5 border transition-colors cursor-pointer space-y-1.5 min-h-[76px] ${
-                          selected
-                            ? mode.id === 'local_only'
-                              ? 'bg-[#10B981]/12 border-[#10B981]/60 text-white'
-                              : mode.id === 'full_ai'
-                                ? 'bg-[#8B5CF6]/12 border-[#8B5CF6]/60 text-white'
-                                : 'bg-[#3B82F6]/15 border-[#3B82F6]/65 text-white'
-                            : 'bg-[#0B0E15] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
+            <div className="space-y-5">
+              {/* Clickable Horizontal Stepper */}
+              <nav aria-label="Kurgu Adımları" className="grid grid-cols-4 gap-2">
+                {(
+                  [
+                    { num: 1, title: 'Mod' },
+                    { num: 2, title: 'Prompt' },
+                    { num: 3, title: 'Ses & Medya' },
+                    { num: 4, title: 'Başlat' },
+                  ] as const
+                ).map((step) => {
+                  const active = wizardStep === step.num;
+                  const done = wizardStep > step.num;
+                  return (
+                    <button
+                      key={step.num}
+                      type="button"
+                      onClick={() => setWizardStep(step.num)}
+                      className={`min-h-[46px] px-2.5 sm:px-3.5 rounded-lg border text-left transition-colors cursor-pointer flex items-center gap-2 ${
+                        active
+                          ? 'bg-[#16222B] border-[#06B6D4] text-[#F2F4F7]'
+                          : done
+                            ? 'bg-[#13161C] border-[#10B981]/40 text-[#C8CDD6] hover:border-[#10B981]/70'
+                            : 'bg-[#0D0F13] border-[#1E222B] text-[#8A92A2] hover:border-[#343B4A] hover:text-[#E5E7EB]'
+                      }`}
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-md text-[11px] font-mono font-bold flex items-center justify-center shrink-0 ${
+                          active
+                            ? 'bg-[#06B6D4] text-[#051014]'
+                            : done
+                              ? 'bg-[#10B981]/20 text-[#34D399]'
+                              : 'bg-[#1B1F27] text-[#8A92A2]'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Icon
-                              className={`w-4 h-4 shrink-0 ${
-                                selected
-                                  ? mode.id === 'local_only'
-                                    ? 'text-[#34D399]'
-                                    : mode.id === 'full_ai'
-                                      ? 'text-[#C4B5FD]'
-                                      : 'text-[#60A5FA]'
-                                  : 'text-[#8792A8]'
-                              }`}
-                            />
-                            <span className="text-xs sm:text-sm font-bold truncate">{mode.label}</span>
-                          </div>
-                          <span
-                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
-                              selected
-                                ? mode.id === 'local_only'
-                                  ? 'bg-[#10B981]/25 text-[#6EE7B7]'
-                                  : mode.id === 'full_ai'
-                                    ? 'bg-[#8B5CF6]/25 text-[#DDD6FE]'
-                                    : 'bg-[#3B82F6]/25 text-[#93C5FD]'
-                                : 'bg-white/[0.06] text-[#94A3B8]'
-                            }`}
-                          >
-                            {mode.badge}
-                          </span>
-                        </div>
-                        <p className="text-[11px] leading-snug text-[#94A3B8]">
-                          {mode.shortDesc}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
+                        {done ? <Check className="w-3.5 h-3.5" /> : step.num}
+                      </span>
+                      <span className="text-xs font-semibold truncate">{step.title}</span>
+                    </button>
+                  );
+                })}
+              </nav>
 
               {/* Quick missing-key banner (hidden in local_only offline mode) */}
               {runMode !== 'local_only' && (!hasAnyDirectorKey || needsGroqInfo) && (
                 <button
                   type="button"
                   onClick={() => setView('settings')}
-                  className="w-full text-left rounded-2xl bg-[#F59E0B]/10 border border-[#F59E0B]/30 px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F59E0B]/15 transition-colors cursor-pointer"
+                  className="w-full text-left rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F59E0B]/15 transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <KeyRound className="w-4 h-4 text-[#FBBF24] shrink-0" />
                     <span className="text-xs text-[#FDE68A] leading-relaxed">
                       {!hasAnyDirectorKey
                         ? runMode === 'hybrid'
-                          ? 'API anahtarı henüz eklenmemiş. Hibrit mod yerel ajanlarla başlayabilir; AI desteği için ücretsiz Gemini ve/veya Groq anahtarı ekle.'
-                          : 'Tam AI modu için AI Ayarları bölümünden ücretsiz Gemini ve/veya Groq API anahtarı ekle.'
-                        : 'Groq anahtarı girilmediği için ses çözümleme adımı otomatik atlanır (istersen şimdi ekleyebilir veya Ses Çözümleyiciyi kapatabilirsin).'}
+                          ? 'API anahtarı yok. Hibrit mod yerel ajanlarla başlayabilir; AI desteği için ücretsiz Gemini/Groq anahtarı ekle.'
+                          : 'Tam AI modu için API Havuzundan ücretsiz Gemini ve/veya Groq anahtarı ekle.'
+                        : 'Groq anahtarı girilmediği için ses çözümleme adımı otomatik atlanır.'}
                     </span>
                   </div>
                   <span className="text-xs font-semibold text-[#FBBF24] shrink-0 whitespace-nowrap">Ayarla →</span>
                 </button>
               )}
 
-              {/* Card 2: Sources */}
-              <section className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-4 sm:p-5 space-y-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="font-display text-sm font-bold text-[#F4F6FA]">
-                      2. Kaynaklar (Ses · Görsel · Video)
-                    </h3>
-                    <p className="text-xs text-[#8792A8] mt-0.5">
-                      Orijinal dosyalarına dokunulmaz; adını netleştirip kısa not ekleyebilirsin.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#0B0E15] hover:bg-[#1D2536] border border-white/[0.1] text-xs font-semibold text-[#F4F6FA] cursor-pointer shrink-0 transition-colors"
-                  >
-                    <Upload className="w-4 h-4 text-[#60A5FA]" />
-                    <span>Dosya Ekle</span>
-                  </button>
-                </div>
-
-                {mediaItems.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="w-full rounded-xl border border-dashed border-white/[0.14] hover:border-[#3B82F6]/60 bg-[#0B0E15] py-8 px-4 flex flex-col items-center justify-center text-center gap-2 transition-colors cursor-pointer"
-                  >
-                    <span className="w-11 h-11 rounded-xl bg-[#3B82F6]/15 text-[#60A5FA] flex items-center justify-center">
-                      <Upload className="w-5 h-5" />
-                    </span>
-                    <div className="text-sm font-semibold text-[#E2E8F0]">
-                      Sınırsız ses, görsel ve video seç
+              {/* STEP 1: Mod Seçimi + Format + Tarz */}
+              {wizardStep === 1 && (
+                <div className="space-y-5">
+                  <section className="space-y-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h3 className="font-display text-base font-bold text-[#F2F4F7]">
+                        Çalışma Modunu Seç
+                      </h3>
+                      {runMode === 'local_only' && (
+                        <span className="text-[11px] font-medium text-[#34D399]">
+                          API gerekmez · Çevrimdışı
+                        </span>
+                      )}
                     </div>
-                    <div className="text-xs text-[#8792A8]">
-                      MP3, WAV, M4A · PNG, JPG, WEBP · MP4, WEBM
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {DIRECTOR_RUN_MODES.map((mode) => {
+                        const selected = runMode === mode.id;
+                        const Icon =
+                          mode.id === 'hybrid'
+                            ? Cpu
+                            : mode.id === 'full_ai'
+                              ? Sparkles
+                              : WifiOff;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => setRunMode(mode.id)}
+                            className={`text-left rounded-xl p-4 border transition-colors cursor-pointer space-y-2.5 min-h-[120px] flex flex-col justify-between ${
+                              selected
+                                ? mode.id === 'local_only'
+                                  ? 'bg-[#0F1E1A] border-[#10B981] text-white'
+                                  : 'bg-[#112026] border-[#06B6D4] text-white'
+                                : 'bg-[#0D0F13] border-[#1E222B] text-[#C8CDD6] hover:border-[#343B4A]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                                  selected
+                                    ? mode.id === 'local_only'
+                                      ? 'bg-[#10B981]/20 text-[#34D399]'
+                                      : 'bg-[#06B6D4]/20 text-[#22D3EE]'
+                                    : 'bg-[#161920] text-[#8A92A2]'
+                                }`}
+                              >
+                                <Icon className="w-4 h-4" />
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold ${
+                                  selected
+                                    ? mode.id === 'local_only'
+                                      ? 'text-[#34D399]'
+                                      : 'text-[#22D3EE]'
+                                    : 'text-[#7C8596]'
+                                }`}
+                              >
+                                {mode.badge}
+                              </span>
+                            </div>
+                            <div>
+                              <div className="text-sm font-bold leading-snug">{mode.label}</div>
+                              <p className="mt-1 text-xs leading-snug text-[#98A0AF]">
+                                {mode.shortDesc}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
-                  </button>
-                ) : (
-                  <div className="space-y-4">
-                    {audioItems.length > 0 && (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#10B981]">
-                          <span>Ses Dosyaları ({selectedAudioIds.length}/{audioItems.length})</span>
-                          <div className="flex items-center gap-3 text-[#8792A8]">
-                            {audioItems.length >= 2 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleToggleGroupSelection(
-                                    audioItems,
-                                    selectedAudioIds.length < audioItems.filter((a) => a.id !== bgMusicMediaId).length
-                                  )
-                                }
-                                className="normal-case tracking-normal font-semibold text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer min-h-[28px]"
-                              >
-                                {selectedAudioIds.length < audioItems.filter((a) => a.id !== bgMusicMediaId).length
-                                  ? 'Tümünü Seç'
-                                  : 'Seçimi Kaldır'}
-                              </button>
-                            )}
-                            <span className="normal-case tracking-normal">Sırayla dizilir</span>
-                          </div>
-                        </div>
-                        <div className="space-y-2.5">
-                          {audioItems.map((item) => {
-                            const orderIdx = selectedAudioIds.indexOf(item.id);
-                            return renderMediaRow(item, orderIdx >= 0 ? orderIdx : undefined);
-                          })}
-                        </div>
+                  </section>
+
+                  <section className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-xs font-semibold text-[#C8CDD6]">Video Formatı</span>
+                      <div className="flex items-center p-0.5 rounded-lg bg-[#08090B] border border-[#1E222B]">
+                        {(['16:9', '9:16'] as VideoFormat[]).map((fmt) => (
+                          <button
+                            key={fmt}
+                            type="button"
+                            onClick={() => setTargetFormat(fmt)}
+                            className={`min-h-[34px] px-4 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                              targetFormat === fmt
+                                ? 'bg-[#1D222C] text-[#22D3EE]'
+                                : 'text-[#8A92A2] hover:text-[#E5E7EB]'
+                            }`}
+                          >
+                            {fmt === '16:9' ? '16:9 Yatay' : '9:16 Dikey'}
+                          </button>
+                        ))}
                       </div>
-                    )}
+                    </div>
 
-                    {visualItems.length > 0 && (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#60A5FA]">
-                          <span>Görsel &amp; Videolar ({selectedVisualIds.length}/{visualItems.length})</span>
-                          <div className="flex items-center gap-3 text-[#8792A8]">
-                            {visualItems.length >= 2 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleToggleGroupSelection(
-                                    visualItems,
-                                    selectedVisualIds.length < visualItems.length
-                                  )
-                                }
-                                className="normal-case tracking-normal font-semibold text-[#60A5FA] hover:text-[#93C5FD] cursor-pointer min-h-[28px]"
-                              >
-                                {selectedVisualIds.length < visualItems.length
-                                  ? 'Tümünü Seç'
-                                  : 'Seçimi Kaldır'}
-                              </button>
-                            )}
-                            <span className="normal-case tracking-normal">Açıp inceleyebilirsin</span>
-                          </div>
-                        </div>
-                        <div className="space-y-2.5">
-                          {visualItems.map((item) => renderMediaRow(item))}
-                        </div>
+                    <div className="space-y-2">
+                      <span className="block text-xs font-semibold text-[#C8CDD6]">Kurgu Tarzı</span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {DIRECTOR_VIDEO_STYLES.map((st) => {
+                          const active = videoStyle === st.id;
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() => setVideoStyle(st.id)}
+                              className={`text-left p-3 rounded-lg border transition-colors cursor-pointer min-h-[60px] ${
+                                active
+                                  ? 'bg-[#112026] border-[#06B6D4] text-white'
+                                  : 'bg-[#08090B] border-[#1E222B] text-[#C8CDD6] hover:border-[#343B4A]'
+                              }`}
+                            >
+                              <div className="text-xs font-bold leading-snug">{st.label}</div>
+                              <div className="mt-0.5 text-[10px] text-[#8A92A2] leading-snug">
+                                {st.shortDesc}
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
-                    )}
-                  </div>
-                )}
-              </section>
-
-              {/* Card 3: Edit Prompt & Style */}
-              <section className="rounded-2xl bg-[#151A26] border border-white/[0.08] p-4 sm:p-5 space-y-3.5">
-                <div>
-                  <h3 className="font-display text-sm font-bold text-[#F4F6FA]">
-                    3. Kurgu Promptu ve Tarz
-                  </h3>
-                  <p className="text-xs text-[#8792A8] mt-0.5">
-                    Videonun nasıl kurgulanacağını anlat; istersen toplam süreyi veya sahne sürelerini belirt.
-                  </p>
+                    </div>
+                  </section>
                 </div>
+              )}
 
-                <textarea
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  rows={4}
-                  placeholder="Ör: Enerjik bir oyun devlog videosu yap. Açılış kancası 2.5 sn olsun, oynanış klibini uzun tut, hata anında uyarı kartı kullan..."
-                  className="w-full rounded-xl bg-[#0B0E15] border border-white/[0.08] focus:border-[#3B82F6] p-3.5 text-xs sm:text-sm text-[#F4F6FA] placeholder:text-[#64748B] outline-none resize-y leading-relaxed transition-colors"
-                />
-
-                {!prompt.trim() && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] text-[#64748B] mr-0.5">Örnekler:</span>
-                    {[
-                      {
-                        label: 'Hızlı Shorts (30 sn)',
-                        text: 'Toplam 30 saniyelik hızlı ve vurucu bir Shorts hazırla. İlk 2.5 saniyede güçlü kanca başlığı aç, ardından görselleri ve kilit noktaları dinamik geçişlerle bağla, sonunda kısa takip çağrısı ekle.',
-                      },
-                      {
-                        label: 'Uygulama / Proje Tanıtımı',
-                        text: 'Modern ve net bir ürün tanıtım videosu kurgula. Önce problemi tek vurucu cümleyle aç, sonra yüklenen ekran görüntülerini açıklayıcı kartlar ve rakamsal istatistikle destekle.',
-                      },
-                      {
-                        label: 'Detaylı Anlatım',
-                        text: 'Ses kaydındaki anlatıma birebir uyumlu, izleyiciyi sıkmayan akıcı bir YouTube kurgusu yap. Önemli vurgulara liste ve kart şablonları ekle, görselleri tam zamanında ekrana getir.',
-                      },
-                    ].map((ex) => (
-                      <button
-                        key={ex.label}
-                        type="button"
-                        onClick={() => setPrompt(ex.text)}
-                        className="min-h-[34px] px-3 py-1 rounded-lg bg-[#0B0E15] hover:bg-[#1D2536] border border-white/[0.08] text-[11px] font-medium text-[#CBD5E1] hover:text-white transition-colors cursor-pointer"
-                      >
-                        + {ex.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {DIRECTOR_VIDEO_STYLES.map((st) => {
-                    const active = videoStyle === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => setVideoStyle(st.id)}
-                        className={`text-left p-3 rounded-xl border transition-colors cursor-pointer min-h-[64px] ${
-                          active
-                            ? 'bg-[#3B82F6]/15 border-[#3B82F6] text-white'
-                            : 'bg-[#0B0E15] border-white/[0.08] text-[#CBD5E1] hover:border-white/[0.16]'
-                        }`}
-                      >
-                        <div className="text-xs font-bold leading-snug">{st.label}</div>
-                        <div className="mt-0.5 text-[11px] text-[#8792A8] leading-snug">
-                          {st.shortDesc}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <div className="flex items-center p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
-                    {(['16:9', '9:16'] as VideoFormat[]).map((fmt) => (
-                      <button
-                        key={fmt}
-                        type="button"
-                        onClick={() => setTargetFormat(fmt)}
-                        className={`min-h-[38px] px-3.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                          targetFormat === fmt
-                            ? 'bg-[#1D2536] text-[#F4F6FA]'
-                            : 'text-[#8792A8] hover:text-[#E2E8F0]'
-                        }`}
-                      >
-                        {fmt === '16:9' ? '16:9 YouTube' : '9:16 Shorts'}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
-                    <span>Ana Yönetmen:</span>
+              {/* STEP 2: Prompt */}
+              {wizardStep === 2 && (
+                <section className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-base font-bold text-[#F2F4F7]">
+                        Kurgu Promptu
+                      </h3>
+                      <p className="text-xs text-[#8A92A2] mt-0.5">
+                        Videonun akışını, temposunu ve istediğin sahne vurgularını yaz.
+                      </p>
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
@@ -1829,46 +1750,288 @@ export function AIDirectorModal({
                         setAgentDraftConfigs(updated);
                         setPrimaryProvider(nextProv);
                       }}
-                      className="min-h-[38px] px-3.5 rounded-xl bg-[#0B0E15] border border-white/[0.08] text-xs font-semibold text-[#CBD5E1] hover:border-white/[0.16] cursor-pointer transition-colors"
+                      className="min-h-[34px] px-3 rounded-lg bg-[#13161C] border border-[#252A34] text-[11px] font-semibold text-[#C8CDD6] hover:border-[#06B6D4]/50 cursor-pointer transition-colors shrink-0"
                     >
-                      {agentConfigs.director.provider === 'gemini' ? 'Gemini (Önerilen)' : 'Groq'}
+                      Ana Yönetmen: {agentConfigs.director.provider === 'gemini' ? 'Gemini' : 'Groq'}
                     </button>
                   </div>
-                </div>
-              </section>
+
+                  <textarea
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    rows={7}
+                    placeholder="Ör: Enerjik bir oyun devlog videosu yap. Açılış kancası 2.5 sn olsun, oynanış klibini uzun tut, hata anında uyarı kartı kullan..."
+                    className="w-full rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#06B6D4] p-4 text-sm text-[#F2F4F7] placeholder:text-[#5F6777] outline-none resize-y leading-relaxed transition-colors"
+                  />
+
+                  <div className="space-y-2">
+                    <span className="text-[11px] font-medium text-[#7C8596]">Hızlı şablonlar</span>
+                    <div className="flex flex-wrap gap-2">
+                      {[
+                        {
+                          label: 'Hızlı Shorts (30 sn)',
+                          text: 'Toplam 30 saniyelik hızlı ve vurucu bir Shorts hazırla. İlk 2.5 saniyede güçlü kanca başlığı aç, ardından görselleri ve kilit noktaları dinamik geçişlerle bağla, sonunda kısa takip çağrısı ekle.',
+                        },
+                        {
+                          label: 'Uygulama / Proje Tanıtımı',
+                          text: 'Modern ve net bir ürün tanıtım videosu kurgula. Önce problemi tek vurucu cümleyle aç, sonra yüklenen ekran görüntülerini açıklayıcı kartlar ve rakamsal istatistikle destekle.',
+                        },
+                        {
+                          label: 'Detaylı Anlatım',
+                          text: 'Ses kaydındaki anlatıma birebir uyumlu, izleyiciyi sıkmayan akıcı bir YouTube kurgusu yap. Önemli vurgulara liste ve kart şablonları ekle, görselleri tam zamanında ekrana getir.',
+                        },
+                      ].map((ex) => (
+                        <button
+                          key={ex.label}
+                          type="button"
+                          onClick={() => setPrompt(ex.text)}
+                          className="min-h-[36px] px-3 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-medium text-[#C8CDD6] hover:text-white transition-colors cursor-pointer"
+                        >
+                          + {ex.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {/* STEP 3: Ses & Medyalar */}
+              {wizardStep === 3 && (
+                <section className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="font-display text-base font-bold text-[#F2F4F7]">
+                        Ses &amp; Medyalar
+                      </h3>
+                      <p className="text-xs text-[#8A92A2] mt-0.5">
+                        Orijinal dosyalarına dokunulmaz; adını netleştirip kısa not ekleyebilirsin.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs font-bold cursor-pointer shrink-0 transition-colors"
+                    >
+                      <Upload className="w-4 h-4 stroke-[2.5]" />
+                      <span>Dosya Ekle</span>
+                    </button>
+                  </div>
+
+                  {mediaItems.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full rounded-xl border border-dashed border-[#2A2F3B] hover:border-[#06B6D4]/70 bg-[#08090B] py-12 px-4 flex flex-col items-center justify-center text-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <span className="w-12 h-12 rounded-lg bg-[#06B6D4]/12 text-[#22D3EE] flex items-center justify-center">
+                        <Upload className="w-5 h-5" />
+                      </span>
+                      <div className="text-sm font-semibold text-[#F2F4F7]">
+                        Ses, görsel ve video yükle
+                      </div>
+                      <div className="text-xs text-[#8A92A2]">
+                        MP3, WAV, M4A · PNG, JPG, WEBP · MP4, WEBM
+                      </div>
+                    </button>
+                  ) : (
+                    <div className="space-y-4">
+                      {audioItems.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#34D399]">
+                            <span>Ses Dosyaları ({selectedAudioIds.length}/{audioItems.length})</span>
+                            {audioItems.length >= 2 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleToggleGroupSelection(
+                                    audioItems,
+                                    selectedAudioIds.length < audioItems.filter((a) => a.id !== bgMusicMediaId).length
+                                  )
+                                }
+                                className="text-[11px] font-semibold text-[#22D3EE] hover:underline cursor-pointer"
+                              >
+                                {selectedAudioIds.length < audioItems.filter((a) => a.id !== bgMusicMediaId).length
+                                  ? 'Tümünü Seç'
+                                  : 'Seçimi Kaldır'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="space-y-2">
+                            {audioItems.map((item) => {
+                              const orderIdx = selectedAudioIds.indexOf(item.id);
+                              return renderMediaRow(item, orderIdx >= 0 ? orderIdx : undefined);
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {visualItems.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#22D3EE]">
+                            <span>Görsel &amp; Videolar ({selectedVisualIds.length}/{visualItems.length})</span>
+                            {visualItems.length >= 2 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleToggleGroupSelection(
+                                    visualItems,
+                                    selectedVisualIds.length < visualItems.length
+                                  )
+                                }
+                                className="text-[11px] font-semibold text-[#22D3EE] hover:underline cursor-pointer"
+                              >
+                                {selectedVisualIds.length < visualItems.length
+                                  ? 'Tümünü Seç'
+                                  : 'Seçimi Kaldır'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="space-y-2">
+                            {visualItems.map((item) => renderMediaRow(item))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* STEP 4: Başlat — Clean Summary */}
+              {wizardStep === 4 && (
+                <section className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 sm:p-6 space-y-5">
+                  <div>
+                    <h3 className="font-display text-base sm:text-lg font-bold text-[#F2F4F7]">
+                      Kurguya Hazır
+                    </h3>
+                    <p className="text-xs text-[#8A92A2] mt-0.5">
+                      Seçimlerini kontrol edip tek tıkla otomatik kurguyu başlat.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-3">
+                      <div className="text-[11px] text-[#8A92A2]">Mod</div>
+                      <div className="mt-1 text-sm font-bold text-[#F2F4F7] truncate">
+                        {DIRECTOR_RUN_MODES.find((m) => m.id === runMode)?.label}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-3">
+                      <div className="text-[11px] text-[#8A92A2]">Format</div>
+                      <div className="mt-1 text-sm font-bold font-mono text-[#22D3EE]">
+                        {targetFormat}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-3">
+                      <div className="text-[11px] text-[#8A92A2]">Tarz</div>
+                      <div className="mt-1 text-sm font-bold text-[#F2F4F7] truncate">
+                        {DIRECTOR_VIDEO_STYLES.find((s) => s.id === videoStyle)?.label}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-3">
+                      <div className="text-[11px] text-[#8A92A2]">Kaynaklar</div>
+                      <div className="mt-1 text-sm font-bold font-mono tabular-nums text-[#F2F4F7]">
+                        {selectedAudioIds.length}S · {selectedVisualIds.length}G
+                        {bgMusicMediaId ? ' · 1M' : ''}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-3.5 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[#8A92A2]">Prompt</span>
+                      <button
+                        type="button"
+                        onClick={() => setWizardStep(2)}
+                        className="text-[11px] font-semibold text-[#22D3EE] hover:underline cursor-pointer"
+                      >
+                        Düzenle
+                      </button>
+                    </div>
+                    <p className="text-xs text-[#E5E7EB] leading-relaxed line-clamp-3">
+                      {prompt.trim() || 'Prompt girilmedi — yüklenen ses ve medyalara göre otomatik kurgu oluşturulacak.'}
+                    </p>
+                  </div>
+
+                  {currentPalette && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={keepCurrentTheme}
+                      onClick={() => setKeepCurrentTheme((prev) => !prev)}
+                      className="w-full min-h-[54px] rounded-xl bg-[#08090B] border border-[#1E222B] hover:border-[#343B4A] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className="w-10 h-6 rounded-md overflow-hidden flex border border-white/10 shrink-0"
+                          aria-hidden="true"
+                        >
+                          <span className="flex-1 h-full" style={{ backgroundColor: currentPalette.background }} />
+                          <span className="w-3 h-full" style={{ backgroundColor: currentPalette.accent }} />
+                          <span
+                            className="w-2.5 h-full"
+                            style={{ backgroundColor: currentPalette.secondaryAccent || currentPalette.card }}
+                          />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#F2F4F7] truncate">
+                            Mevcut temayı koru ({currentPalette.name})
+                          </div>
+                          <div className="text-[11px] text-[#8A92A2]">
+                            {keepCurrentTheme
+                              ? 'AI seçili temanı değiştirmeyecek'
+                              : 'AI prompta en uygun temayı otomatik seçecek'}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                          keepCurrentTheme ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                            keepCurrentTheme ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  )}
+                </section>
+              )}
             </div>
           )}
         </div>
 
         {/* Footer Action Bar */}
-        <div className="shrink-0 px-4 sm:px-6 py-3.5 border-t border-white/[0.08] bg-[#0F131C] flex flex-wrap items-center justify-between gap-2.5">
+        <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-[#1E222B] bg-[#0D0F13] flex flex-wrap items-center justify-between gap-2.5">
           {view === 'settings' ? (
             <>
               <button
                 type="button"
                 onClick={() => setView('studio')}
-                className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#151A26] border border-white/[0.08] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:border-white/[0.16] cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-lg bg-[#13161C] border border-[#252A34] text-xs sm:text-sm font-semibold text-[#C8CDD6] hover:bg-[#1B1F27] cursor-pointer transition-colors"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <span>Kurguya Dön</span>
+                <span>Sihirbaza Dön</span>
               </button>
               <button
                 type="button"
                 onClick={handleSaveApiSettings}
-                className="inline-flex items-center gap-2 min-h-[46px] px-6 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs sm:text-sm font-semibold cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs sm:text-sm font-bold cursor-pointer transition-colors"
               >
-                <Check className="w-4 h-4" />
+                <Check className="w-4 h-4 stroke-[2.5]" />
                 <span>Ayarları Kaydet</span>
               </button>
             </>
           ) : isBusy ? (
             <>
-              <div className="min-w-0 flex-1 text-xs text-[#94A3B8] truncate">
+              <div className="min-w-0 flex-1 text-xs text-[#98A0AF] truncate">
                 {phase === 'ready'
-                  ? 'Kurgu %100 tamamlandı — otomatik indirme olmadan düzenlenebilir stüdyo açılıyor...'
+                  ? 'Kurgu %100 tamamlandı — düzenlenebilir stüdyo açılıyor...'
                   : finishEarlyTriggered
                     ? 'Mevcut en iyi plan Ana Kurgu Yönetmenine aktarılıyor...'
-                    : `${progress?.message || 'Kurgu işleniyor'} · Tamamlanınca doğrudan Wero Studio düzenleme ekranında açılır.`}
+                    : `${progress?.message || 'Kurgu işleniyor'} · Tamamlanınca doğrudan stüdyoda açılır.`}
               </div>
               {phase !== 'ready' && (
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1877,7 +2040,7 @@ export function AIDirectorModal({
                       type="button"
                       disabled={finishEarlyTriggered}
                       onClick={handleFinishWithBestPlan}
-                      className="min-h-[44px] px-4 rounded-xl bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#10B981]/50 text-xs sm:text-sm font-semibold text-[#6EE7B7] cursor-pointer disabled:opacity-60 transition-colors whitespace-nowrap"
+                      className="min-h-[40px] px-4 rounded-lg bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#10B981]/50 text-xs sm:text-sm font-semibold text-[#6EE7B7] cursor-pointer disabled:opacity-60 transition-colors whitespace-nowrap"
                     >
                       {finishEarlyTriggered ? 'Yönetmene Geçiliyor...' : 'Mevcut En İyi Planla Bitir'}
                     </button>
@@ -1885,7 +2048,7 @@ export function AIDirectorModal({
                   <button
                     type="button"
                     onClick={handleCancel}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#151A26] border border-white/[0.08] text-xs sm:text-sm font-semibold text-[#CBD5E1] hover:border-white/[0.16] cursor-pointer whitespace-nowrap transition-colors"
+                    className="min-h-[40px] px-4 rounded-lg bg-[#13161C] border border-[#252A34] text-xs sm:text-sm font-semibold text-[#C8CDD6] hover:bg-[#1B1F27] cursor-pointer whitespace-nowrap transition-colors"
                   >
                     İptal
                   </button>
@@ -1894,30 +2057,57 @@ export function AIDirectorModal({
             </>
           ) : (
             <>
-              <span className="text-xs font-mono tabular-nums text-[#8792A8]">
-                {selectedAudioIds.length} ses
-                {bgMusicMediaId ? ' · 1 müzik' : ''} · {selectedVisualIds.length} görsel/video
-              </span>
-              <button
-                type="button"
-                onClick={handleStartGenerate}
-                className={`inline-flex items-center justify-center gap-2 min-h-[46px] px-6 rounded-xl text-white text-xs sm:text-sm font-semibold cursor-pointer transition-colors ${
-                  runMode === 'local_only'
-                    ? 'bg-[#10B981] hover:bg-[#059669] shadow-[0_2px_14px_rgba(16,185,129,0.3)]'
-                    : 'bg-[#3B82F6] hover:bg-[#2563EB] shadow-[0_2px_14px_rgba(59,130,246,0.3)]'
-                }`}
-              >
-                {runMode === 'local_only' ? (
-                  <Cpu className="w-4 h-4" />
+              <div className="flex items-center gap-2">
+                {wizardStep > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => setWizardStep((s) => (Math.max(1, s - 1) as 1 | 2 | 3 | 4))}
+                    className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs sm:text-sm font-semibold text-[#C8CDD6] cursor-pointer transition-colors"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Geri</span>
+                  </button>
                 ) : (
-                  <Wand2 className="w-4 h-4" />
+                  <span className="text-xs font-mono tabular-nums text-[#8A92A2]">
+                    {selectedAudioIds.length} ses
+                    {bgMusicMediaId ? ' · 1 müzik' : ''} · {selectedVisualIds.length} görsel/video
+                  </span>
                 )}
-                <span>
-                  {runMode === 'local_only'
-                    ? 'Yerel Kurguyu Başlat'
-                    : 'AI ile Kurguyu Oluştur'}
-                </span>
-              </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {wizardStep < 4 ? (
+                  <button
+                    type="button"
+                    onClick={() => setWizardStep((s) => (Math.min(4, s + 1) as 1 | 2 | 3 | 4))}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-5 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs sm:text-sm font-bold cursor-pointer transition-colors"
+                  >
+                    <span>İleri</span>
+                    <ChevronRight className="w-4 h-4 stroke-[2.5]" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStartGenerate}
+                    className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
+                      runMode === 'local_only'
+                        ? 'bg-[#10B981] hover:bg-[#34D399] text-[#05140F]'
+                        : 'bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014]'
+                    }`}
+                  >
+                    {runMode === 'local_only' ? (
+                      <Cpu className="w-4 h-4" />
+                    ) : (
+                      <Wand2 className="w-4 h-4" />
+                    )}
+                    <span>
+                      {runMode === 'local_only'
+                        ? 'Yerel Kurguyu Başlat'
+                        : 'Kurguyu Başlat'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </>
           )}
         </div>
@@ -1933,13 +2123,13 @@ export function AIDirectorModal({
           aria-label="Medya Önizleme ve Adlandırma"
         >
           <div
-            className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-2xl bg-[#0F131C] border border-white/[0.12] shadow-[0_32px_96px_rgba(0,0,0,0.9)] overflow-hidden"
+            className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-2xl bg-[#0D0F13] border border-[#2A2F3B] shadow-[0_32px_96px_rgba(0,0,0,0.9)] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Lightbox Header */}
-            <div className="shrink-0 px-4 py-3 border-b border-white/[0.08] bg-[#0F131C] flex items-center justify-between gap-2">
+            <div className="shrink-0 px-4 py-3 border-b border-[#1E222B] bg-[#0D0F13] flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#F4F6FA] truncate">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#F2F4F7] truncate">
                   <span>
                     {previewMediaItem.kind === 'audio'
                       ? 'Ses Önizleme'
@@ -1948,12 +2138,12 @@ export function AIDirectorModal({
                         : 'Görsel Önizleme'}
                   </span>
                   {previewOrderedItems.length > 1 && previewIndex >= 0 && (
-                    <span className="text-[11px] font-mono text-[#8792A8]">
+                    <span className="text-[11px] font-mono text-[#8A92A2]">
                       ({previewIndex + 1}/{previewOrderedItems.length})
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] font-mono text-[#8792A8] truncate">
+                <div className="text-[11px] font-mono text-[#8A92A2] truncate">
                   Orijinal: {previewMediaItem.name}
                   {previewMediaItem.width && previewMediaItem.height
                     ? ` · ${previewMediaItem.width}×${previewMediaItem.height}`
@@ -1980,7 +2170,7 @@ export function AIDirectorModal({
                       }}
                       aria-label="Önceki dosya"
                       title="Önceki (Sol Ok)"
-                      className="w-9 h-9 rounded-lg bg-[#151A26] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
+                      className="w-9 h-9 rounded-lg bg-[#13161C] border border-[#1E222B] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
                     >
                       <ChevronLeft className="w-4 h-4" />
                     </button>
@@ -1992,7 +2182,7 @@ export function AIDirectorModal({
                       }}
                       aria-label="Sonraki dosya"
                       title="Sonraki (Sağ Ok)"
-                      className="w-9 h-9 rounded-lg bg-[#151A26] border border-white/[0.08] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
+                      className="w-9 h-9 rounded-lg bg-[#13161C] border border-[#1E222B] flex items-center justify-center text-[#CBD5E1] hover:text-white cursor-pointer"
                     >
                       <ChevronRight className="w-4 h-4" />
                     </button>
@@ -2002,7 +2192,7 @@ export function AIDirectorModal({
                   type="button"
                   onClick={() => setPreviewMediaId(null)}
                   aria-label="Önizlemeyi kapat"
-                  className="w-9 h-9 rounded-lg flex items-center justify-center text-[#8792A8] hover:text-white hover:bg-[#1E2431] cursor-pointer"
+                  className="w-9 h-9 rounded-lg flex items-center justify-center text-[#8A92A2] hover:text-white hover:bg-[#1B1F27] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -2010,7 +2200,7 @@ export function AIDirectorModal({
             </div>
 
             {/* Lightbox Media Stage (Unmodified Original Quality) */}
-            <div className="flex-1 min-h-[200px] bg-[#06080D] flex items-center justify-center p-3 sm:p-4 overflow-hidden">
+            <div className="flex-1 min-h-[200px] bg-[#050608] flex items-center justify-center p-3 sm:p-4 overflow-hidden">
               {previewMediaItem.kind === 'image' ? (
                 <img
                   src={previewMediaItem.url}
@@ -2027,7 +2217,7 @@ export function AIDirectorModal({
                   className="max-w-full max-h-[48dvh] rounded-lg bg-black"
                 />
               ) : (
-                <div className="w-full max-w-md py-6 px-4 rounded-2xl bg-[#151A26] border border-white/[0.08] flex flex-col items-center gap-4 text-center">
+                <div className="w-full max-w-md py-6 px-4 rounded-2xl bg-[#13161C] border border-[#1E222B] flex flex-col items-center gap-4 text-center">
                   <span className="w-12 h-12 rounded-2xl bg-[#10B981]/15 border border-[#10B981]/30 flex items-center justify-center text-[#34D399]">
                     <Music className="w-6 h-6" />
                   </span>
@@ -2046,7 +2236,7 @@ export function AIDirectorModal({
             </div>
 
             {/* Inline Naming & AI Note Editor */}
-            <div className="shrink-0 p-4 border-t border-white/[0.08] bg-[#151A26] space-y-3">
+            <div className="shrink-0 p-4 border-t border-[#1E222B] bg-[#13161C] space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <label className="block space-y-1">
                   <span className="text-[11px] font-semibold text-[#94A3B8]">
@@ -2059,7 +2249,7 @@ export function AIDirectorModal({
                       handleUpdateNote(previewMediaItem.id, { displayName: e.target.value })
                     }
                     placeholder={previewMediaItem.name}
-                    className="w-full min-h-[40px] bg-[#0B0E15] border border-white/[0.08] focus:border-[#3B82F6] rounded-xl px-3 py-2 text-xs font-medium text-[#F4F6FA] outline-none"
+                    className="w-full min-h-[40px] bg-[#08090B] border border-[#1E222B] focus:border-[#06B6D4] rounded-xl px-3 py-2 text-xs font-medium text-[#F2F4F7] outline-none"
                   />
                 </label>
 
@@ -2080,7 +2270,7 @@ export function AIDirectorModal({
                           ? 'Ör: En heyecanlı gol / oyun anı'
                           : 'Ör: Ana menü ekran görüntüsü'
                     }
-                    className="w-full min-h-[40px] bg-[#0B0E15] border border-white/[0.08] focus:border-[#3B82F6] rounded-xl px-3 py-2 text-xs text-[#CBD5E1] placeholder:text-[#64748B] outline-none"
+                    className="w-full min-h-[40px] bg-[#08090B] border border-[#1E222B] focus:border-[#06B6D4] rounded-xl px-3 py-2 text-xs text-[#CBD5E1] placeholder:text-[#64748B] outline-none"
                   />
                 </label>
               </div>
@@ -2092,8 +2282,8 @@ export function AIDirectorModal({
                     onClick={() => handleToggleMedia(previewMediaItem.id)}
                     className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
                       !excludedMediaIds.has(previewMediaItem.id)
-                        ? 'bg-[#3B82F6]/15 border-[#3B82F6]/50 text-[#93C5FD]'
-                        : 'bg-[#0B0E15] border-white/[0.08] text-[#94A3B8]'
+                        ? 'bg-[#06B6D4]/15 border-[#06B6D4]/50 text-[#67E8F9]'
+                        : 'bg-[#08090B] border-[#1E222B] text-[#94A3B8]'
                     }`}
                   >
                     <Check className="w-3.5 h-3.5" />
@@ -2115,7 +2305,7 @@ export function AIDirectorModal({
                       className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
                         bgMusicMediaId === previewMediaItem.id
                           ? 'bg-[#F59E0B]/15 border-[#F59E0B]/50 text-[#FCD34D]'
-                          : 'bg-[#0B0E15] border-white/[0.08] text-[#94A3B8] hover:text-white'
+                          : 'bg-[#08090B] border-[#1E222B] text-[#94A3B8] hover:text-white'
                       }`}
                     >
                       {bgMusicMediaId === previewMediaItem.id
@@ -2128,7 +2318,7 @@ export function AIDirectorModal({
                 <button
                   type="button"
                   onClick={() => setPreviewMediaId(null)}
-                  className="min-h-[40px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+                  className="min-h-[40px] px-5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs font-semibold cursor-pointer"
                 >
                   Tamam
                 </button>

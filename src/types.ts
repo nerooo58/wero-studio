@@ -77,6 +77,10 @@ export interface ThemePalette {
   card: string;
   text: string;
   muted: string;
+  secondaryAccent?: string;
+  border?: string;
+  subtitleHighlight?: string;
+  isLight?: boolean;
 }
 
 export interface MediaItem {
@@ -172,6 +176,7 @@ export interface CtaScene extends SceneBase {
   channelName: string;
   handle: string;
   buttonText: string;
+  extraFields?: Record<string, string>;
 }
 
 export type Scene =

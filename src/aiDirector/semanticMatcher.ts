@@ -469,13 +469,13 @@ export function pickRoleBasedTemplate(params: {
     }
   } else if (params.sceneType === 'cta') {
     if (params.isShort || params.videoStyle === 'shorts_fast') {
-      pool = [20, 10, 13, 1];
+      pool = [20, 35, 32, 21, 24, 10, 13, 1];
     } else if (params.videoStyle === 'tutorial') {
-      pool = [17, 1, 5, 10];
+      pool = [38, 36, 22, 17, 29, 1, 5, 10];
     } else if (params.videoStyle === 'documentary') {
-      pool = [3, 9, 16, 5];
+      pool = [31, 40, 27, 30, 3, 9, 16, 5];
     } else {
-      pool = [13, 2, 10, 1, 19];
+      pool = [21, 22, 23, 25, 26, 28, 33, 34, 37, 39, 13, 2, 10, 1, 19];
     }
   }
 

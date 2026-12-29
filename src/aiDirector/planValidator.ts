@@ -660,7 +660,15 @@ function resolveSceneMultiFields(params: {
     params.rawExtra && typeof params.rawExtra === 'object' ? params.rawExtra : {};
   const extraKeys = schema
     .map((f) => f.key)
-    .filter((k) => k !== 'title' && k !== 'subtitle' && k !== 'kicker');
+    .filter(
+      (k) =>
+        k !== 'title' &&
+        k !== 'subtitle' &&
+        k !== 'kicker' &&
+        k !== 'channelName' &&
+        k !== 'handle' &&
+        k !== 'buttonText'
+    );
 
   const cleanedExtraValues: Record<string, string> = {};
   let providedCount = 0;
@@ -1123,12 +1131,16 @@ export function recommendSubtitleStyleForPlan(params: {
         ? 52
         : 44;
 
-  const isLightTheme =
-    params.recommendedPaletteId === 'kagit-murekkep' ||
-    params.recommendedPaletteId === 'okyanus-acik';
   const paletteObj = params.recommendedPaletteId
     ? THEME_PALETTES.find((p) => p.id === params.recommendedPaletteId)
     : undefined;
+  const isLightTheme = Boolean(
+    paletteObj?.isLight ||
+      params.recommendedPaletteId === 'kagit-murekkep' ||
+      params.recommendedPaletteId === 'okyanus-acik' ||
+      params.recommendedPaletteId === 'temiz-minimal-acik'
+  );
+  const subHighlight = paletteObj?.subtitleHighlight || paletteObj?.accent || '#FACC15';
 
   return {
     enabled,
@@ -1139,13 +1151,17 @@ export function recommendSubtitleStyleForPlan(params: {
     ...(isLightTheme && preset === 'shorts_bold'
       ? {
           textColor: '#FFFFFF',
-          activeColor: paletteObj?.accent || '#FACC15',
+          activeColor: subHighlight,
           boxColor: '#0F172A',
         }
       : paletteObj
         ? {
             activeColor:
-              preset === 'box_highlight' ? paletteObj.accent : isLightTheme ? '#FACC15' : paletteObj.accent,
+              preset === 'box_highlight'
+                ? subHighlight
+                : isLightTheme
+                  ? paletteObj.subtitleHighlight || '#FACC15'
+                  : subHighlight,
           }
         : {}),
   };
@@ -1456,11 +1472,12 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
 
       scene = {
         ...scene,
-        title: cleanTitle || 'İzlediğiniz İçin Teşekkürler',
+        title: multiResolved.titleOverride || cleanTitle || 'İzlediğiniz İçin Teşekkürler',
         subtitle: resolvedSubtitle,
         channelName: cleanChannel,
         handle: cleanHandle,
         buttonText: safeStr(rawScene.buttonText, 28) ?? scene.buttonText,
+        ...(multiResolved.extraFields ? { extraFields: multiResolved.extraFields } : {}),
       };
     }
 

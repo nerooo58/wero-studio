@@ -75,13 +75,23 @@ export function normalizeProjectSettings(
   fallback: ProjectSettings = BASE_PROJECT_SETTINGS
 ): ProjectSettings {
   const safeFallback = fallback || BASE_PROJECT_SETTINGS;
+  const matchedPreset = raw?.palette?.id
+    ? THEME_PALETTES.find((p) => p.id === raw.palette?.id)
+    : undefined;
+  const basePalette = matchedPreset || safeFallback.palette || THEME_PALETTES[0];
   const merged: ProjectSettings = {
     ...safeFallback,
     ...(raw || {}),
-    palette: {
-      ...(safeFallback.palette || THEME_PALETTES[0]),
-      ...(raw?.palette || {}),
-    },
+    palette: raw?.palette
+      ? {
+          ...basePalette,
+          ...raw.palette,
+          isLight:
+            raw.palette.isLight !== undefined
+              ? Boolean(raw.palette.isLight)
+              : Boolean(matchedPreset?.isLight),
+        }
+      : { ...basePalette },
   };
   merged.format = merged.format === '9:16' ? '9:16' : '16:9';
   merged.showWaveform = Boolean(merged.showWaveform);

@@ -1,4 +1,5 @@
 import { createId } from '../presets';
+import { CTA_MULTI_FIELD_SCHEMAS } from '../scenes/ctaTemplateFields';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, TransitionType, VideoFormat } from '../types';
 import { resolveAudioDurationSafe, round3, throwIfAborted } from './agentProviders';
@@ -688,12 +689,26 @@ const LOCAL_TRANSITIONS_BY_STYLE: Record<DirectorVideoStyle, TransitionType[]> =
 
 // Verified real theme palette IDs from src/presets.ts
 function pickLocalPaletteId(style: DirectorVideoStyle, prompt: string): string {
-  const lower = prompt.toLocaleLowerCase('tr-TR');
-  if (/altın|sıcak|ateş|heyecan|aksiyon|retro/.test(lower)) return 'kehribar-koyu';
-  if (/doğa|para|kazanç|teknoloji|kod|yeşil|modern/.test(lower)) return 'zumrut-modern';
-  if (/aydınlık|temiz|ferah|eğitim|beyaz/.test(lower) && style === 'tutorial') return 'okyanus-acik';
-  if (style === 'documentary') return 'gece-studyo';
-  return style === 'shorts_fast' ? 'kehribar-koyu' : 'gece-studyo';
+  const lower = (prompt || '').toLocaleLowerCase('tr-TR');
+  if (/siber|neon|espor|e-spor|twitch|cyber|fps/.test(lower)) return 'siber-neon-oyun';
+  if (/retro|arcade|8-bit|piksel|nostalji|atari/.test(lower)) return 'retro-arcade';
+  if (/pastel|devlog|indie|tatlı|yumuşak|çizim|sanat/.test(lower)) return 'pastel-devlog';
+  if (/kızıl|kırmızı|aksiyon|hız|yarış|kavga|boss|patla|son dakika/.test(lower)) return 'aksiyon-kizili';
+  if (/mor|galaksi|uzay|kozmik|gece sohbet|bilim kurgu|sci-fi|müzik/.test(lower)) return 'mor-galaksi';
+  if (/sinema|sinematik|altın|lüks|gold|film|fragman|inceleme/.test(lower)) return 'sinematik-gece-altin';
+  if (/toprak|mat|tarih|belgesel|doğa|orman|seyahat|gezi|organik/.test(lower)) return 'mat-toprak-belgesel';
+  if (/buz|soğuk|analiz|bilim|finans|kurumsal|istatistik|veri/.test(lower)) return 'buz-mavisi-pro';
+  if (/yapay\s*zek[aâ]|kod|yazılım|teknoloji|uygulama|sistem|otomasyon/.test(lower)) return 'zumrut-teknoloji';
+  if (/minimal|temiz|aydınlık|ferah|beyaz|sade|sunum/.test(lower)) return 'temiz-minimal-acik';
+  if (/kâğıt|kagit|mürekkep|yazı|kitap|makale/.test(lower)) return 'kagit-murekkep';
+  if (/doğa|para|kazanç|yeşil|modern/.test(lower)) return 'zumrut-modern';
+  if (/sıcak|ateş|heyecan|kehribar/.test(lower)) return 'kehribar-koyu';
+  if (/eğitim|rehber|okyanus/.test(lower) && style === 'tutorial') return 'okyanus-acik';
+  if (style === 'documentary') return 'mat-toprak-belgesel';
+  if (style === 'tutorial') return 'zumrut-teknoloji';
+  if (style === 'shorts_fast') return 'siber-neon-oyun';
+  if (/oyun|oynanış|gameplay|gamer|minecraft|valorant|gta|roblox|ps5|xbox|pc\s*oyun/.test(lower)) return 'aksiyon-kizili';
+  return 'gece-studyo';
 }
 
 /**
@@ -1635,6 +1650,8 @@ export function buildLocalDirectorPlan(params: {
     prevTransition,
     cursor: scenes.length,
   });
+  const ctaExtraFields: Record<string, string> | undefined =
+    ctaTpl >= 21 ? buildLocalCtaExtraFields(ctaTpl, copyInsights) : undefined;
   scenes.push({
     type: 'cta',
     templateId: ctaTpl,
@@ -1643,6 +1660,7 @@ export function buildLocalDirectorPlan(params: {
     channelName: params.rulebook.channelHandle || 'Wero Studio',
     handle: params.rulebook.channelHandle || '',
     buttonText: copyInsights.ctaButton,
+    ...(ctaExtraFields ? { extraFields: ctaExtraFields } : {}),
     duration: isShort ? 2.3 : 3.0,
     transition: ctaTransChoice.transition,
     transitionDuration: ctaTransChoice.durationSec,
@@ -1944,3 +1962,39 @@ export function runLocalQAAuditAndRepair(params: {
     fixesApplied,
   };
 }
+
+function buildLocalCtaExtraFields(
+  templateId: number,
+  copyInsights: ReturnType<typeof buildLocalCopyInsights>
+): Record<string, string> {
+  const schema = CTA_MULTI_FIELD_SCHEMAS[templateId];
+  const out: Record<string, string> = {};
+  if (!schema) return out;
+
+  for (const field of schema) {
+    if (
+      field.key === 'title' ||
+      field.key === 'subtitle' ||
+      field.key === 'channelName' ||
+      field.key === 'handle' ||
+      field.key === 'buttonText'
+    ) {
+      continue;
+    }
+    if (field.key === 'point1' && copyInsights.actionPoints[0]) {
+      out[field.key] = compactDisplayText(copyInsights.actionPoints[0], 68);
+    } else if (field.key === 'point2' && copyInsights.actionPoints[1]) {
+      out[field.key] = compactDisplayText(copyInsights.actionPoints[1], 68);
+    } else if (field.key === 'point3' && copyInsights.actionPoints[2]) {
+      out[field.key] = compactDisplayText(copyInsights.actionPoints[2], 68);
+    } else if (field.key === 'question' && copyInsights.ctaSubtitle) {
+      out[field.key] = compactDisplayText(copyInsights.ctaSubtitle, 92);
+    } else if (field.key === 'nextVideoTitle' && copyInsights.shortHeadline) {
+      out[field.key] = compactDisplayText(copyInsights.shortHeadline, 56);
+    } else {
+      out[field.key] = field.defaultValue;
+    }
+  }
+  return out;
+}
+

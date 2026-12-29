@@ -55,8 +55,8 @@ type ImportMode = 'ai' | 'srt' | 'text';
 type AccordionKey = 'style' | 'lines';
 
 const inputCls =
-  'w-full min-h-[40px] rounded-xl bg-[#0B0E15] border border-white/[0.1] px-3 py-2 text-sm text-[#F4F6FA] placeholder-[#5F6A80] focus:outline-none focus:border-[#3B82F6] focus:ring-2 focus:ring-[#3B82F6]/20 transition-all';
-const labelCls = 'block text-xs font-semibold text-[#9AA5BA] mb-2';
+  'w-full min-h-[40px] rounded-xl bg-[#08090B] border border-[#252A34] px-3 py-2 text-sm text-[#F2F4F7] placeholder-[#5F6777] focus:outline-none focus:border-[#06B6D4] focus:ring-2 focus:ring-[#06B6D4]/20 transition-all';
+const labelCls = 'block text-xs font-semibold text-[#98A0AF] mb-2';
 
 function ToggleSwitch({
   checked,
@@ -75,13 +75,13 @@ function ToggleSwitch({
       onClick={() => onChange(!checked)}
       className="w-full min-h-[40px] flex items-center justify-between gap-3 text-left cursor-pointer group"
     >
-      <span className="text-sm font-semibold text-[#F4F6FA] group-hover:text-white transition-colors">
+      <span className="text-sm font-semibold text-[#F2F4F7] group-hover:text-white transition-colors">
         {label}
       </span>
       <span
         aria-hidden="true"
         className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
-          checked ? 'bg-[#3B82F6]' : 'bg-[#252C3A]'
+          checked ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
         }`}
       >
         <span
@@ -108,24 +108,24 @@ function AccordionSection({
   children: ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#151A26] overflow-hidden">
+    <div className="rounded-xl border border-[#1E222B] bg-[#13161C] overflow-hidden">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={isOpen}
-        className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#1A2130] transition-colors cursor-pointer"
+        className="w-full min-h-[48px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#191D25] transition-colors cursor-pointer"
       >
         <div className="flex items-center justify-between gap-2 min-w-0 flex-1">
-          <span className="text-sm font-semibold text-[#F4F6FA] whitespace-nowrap">
+          <span className="text-sm font-semibold text-[#F2F4F7] whitespace-nowrap">
             {title}
           </span>
           {!isOpen && summary && (
-            <span className="text-[11px] text-[#78839B] truncate text-right">{summary}</span>
+            <span className="text-[11px] text-[#7C8596] truncate text-right">{summary}</span>
           )}
         </div>
         <ChevronDown
-          className={`w-4 h-4 text-[#8792A8] shrink-0 transition-transform duration-200 ${
-            isOpen ? 'rotate-180 text-[#60A5FA]' : ''
+          className={`w-4 h-4 text-[#8A92A2] shrink-0 transition-transform duration-200 ${
+            isOpen ? 'rotate-180 text-[#22D3EE]' : ''
           }`}
         />
       </button>
@@ -135,7 +135,7 @@ function AccordionSection({
         }`}
       >
         <div className="overflow-hidden">
-          <div className="px-4 pb-4 pt-3 space-y-4 border-t border-white/[0.06]">{children}</div>
+          <div className="px-4 pb-4 pt-3 space-y-4 border-t border-[#1A1D24]">{children}</div>
         </div>
       </div>
     </div>
@@ -350,7 +350,7 @@ export function SubtitlePanel({
               <Waves className="w-5 h-5 text-white" />
             </span>
             <div className="min-w-0">
-              <div className="text-sm font-bold text-[#F4F6FA] truncate">
+              <div className="text-sm font-bold text-[#F2F4F7] truncate">
                 Söz &amp; Altyazı Editörünü Aç
               </div>
               <div className="text-[11px] text-[#A5B4FC] truncate">
@@ -362,7 +362,7 @@ export function SubtitlePanel({
       )}
 
       {/* Primary Toggle + Global Sync Offset */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-4 space-y-3.5">
+      <div className="rounded-2xl border border-[#1E222B] bg-[#13161C] p-4 space-y-3.5">
         <div className="flex items-center justify-between gap-3">
           <div className="flex-1">
             <ToggleSwitch
@@ -373,18 +373,18 @@ export function SubtitlePanel({
           </div>
         </div>
 
-        <div className="pt-2 border-t border-white/[0.06]">
+        <div className="pt-2 border-t border-[#1A1D24]">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-xs font-semibold text-[#9AA5BA]">Senkron Kaydırma</span>
+            <span className="text-xs font-semibold text-[#98A0AF]">Senkron Kaydırma</span>
             <div className="flex items-center gap-2">
-              <span className="text-xs font-bold tabular-nums text-[#F4F6FA]">
+              <span className="text-xs font-bold tabular-nums text-[#F2F4F7]">
                 {style.offsetSec > 0 ? `+${style.offsetSec.toFixed(2)}` : style.offsetSec.toFixed(2)} sn
               </span>
               {Math.abs(style.offsetSec) > 0.01 && (
                 <button
                   type="button"
                   onClick={() => onStyleChange({ ...style, offsetSec: 0 })}
-                  className="text-[11px] font-semibold text-[#60A5FA] hover:text-white cursor-pointer"
+                  className="text-[11px] font-semibold text-[#22D3EE] hover:text-white cursor-pointer"
                 >
                   Sıfırla
                 </button>
@@ -402,7 +402,7 @@ export function SubtitlePanel({
             }
             className="studio-slider w-full"
           />
-          <div className="flex justify-between text-[10px] text-[#78839B] mt-0.5">
+          <div className="flex justify-between text-[10px] text-[#7C8596] mt-0.5">
             <span>-3.0s (Öne al)</span>
             <span>+3.0s (Geciktir)</span>
           </div>
@@ -410,8 +410,8 @@ export function SubtitlePanel({
       </div>
 
       {/* 3 Subtitle Input Methods */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#151A26] p-4 space-y-3.5">
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
+      <div className="rounded-2xl border border-[#1E222B] bg-[#13161C] p-4 space-y-3.5">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#08090B] border border-[#1E222B]">
           {(
             [
               { id: 'text', label: 'Metin Yaz', icon: Type },
@@ -431,8 +431,8 @@ export function SubtitlePanel({
                 }}
                 className={`min-h-[38px] px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                   active
-                    ? 'bg-[#1D2536] text-[#F4F6FA] shadow-sm'
-                    : 'text-[#8792A8] hover:text-[#E2E8F0]'
+                    ? 'bg-[#1B1F27] text-[#F2F4F7] shadow-sm'
+                    : 'text-[#8A92A2] hover:text-[#E2E8F0]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -446,10 +446,10 @@ export function SubtitlePanel({
         {importMode === 'text' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-[#9AA5BA]">
+              <label className="text-xs font-semibold text-[#98A0AF]">
                 Konuşma Metnini Yapıştır
               </label>
-              <span className="text-[11px] text-[#78839B] tabular-nums">
+              <span className="text-[11px] text-[#7C8596] tabular-nums">
                 Hedef: {targetAutoDuration.toFixed(1)} sn
               </span>
             </div>
@@ -463,7 +463,7 @@ export function SubtitlePanel({
             <button
               type="button"
               onClick={handleGenerateFromText}
-              className="w-full min-h-[42px] rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[42px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <Sparkles className="w-4 h-4" />
               Otomatik Zamanla (Ücretsiz)
@@ -484,7 +484,7 @@ export function SubtitlePanel({
             <button
               type="button"
               onClick={() => srtFileInputRef.current?.click()}
-              className="w-full min-h-[42px] rounded-xl border border-dashed border-[#3B82F6]/45 bg-[#121826] hover:bg-[#161F31] text-[#93C5FD] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[42px] rounded-xl border border-dashed border-[#06B6D4]/45 bg-[#121826] hover:bg-[#161F31] text-[#67E8F9] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <Upload className="w-4 h-4" />
               .SRT veya .VTT Dosyası Yükle
@@ -500,7 +500,7 @@ export function SubtitlePanel({
               type="button"
               onClick={handleImportSrtDraft}
               disabled={!srtDraft.trim()}
-              className="w-full min-h-[42px] rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-40 text-white text-xs font-semibold transition-colors cursor-pointer"
+              className="w-full min-h-[42px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] disabled:opacity-40 text-[#051014] text-xs font-semibold transition-colors cursor-pointer"
             >
               Metinden .SRT / .VTT İçe Aktar
             </button>
@@ -512,8 +512,8 @@ export function SubtitlePanel({
           <div className="space-y-3">
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-semibold text-[#9AA5BA] flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-[#60A5FA]" />
+                <label className="text-xs font-semibold text-[#98A0AF] flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[#22D3EE]" />
                   Gemini API Anahtarı (İsteğe Bağlı)
                 </label>
                 {apiKey && (
@@ -543,12 +543,12 @@ export function SubtitlePanel({
                   type="button"
                   onClick={() => setShowKey((v) => !v)}
                   aria-label={showKey ? 'Anahtarı Gizle' : 'Anahtarı Göster'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-[#8792A8] hover:text-white cursor-pointer"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-[#8A92A2] hover:text-white cursor-pointer"
                 >
                   {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              <p className="mt-1.5 text-[11px] leading-relaxed text-[#78839B]">
+              <p className="mt-1.5 text-[11px] leading-relaxed text-[#7C8596]">
                 Anahtar yalnızca cihazınızdaki yerel depolamada (localStorage) tutulur; APK veya kaynak koda gömülmez.
               </p>
             </div>
@@ -559,9 +559,9 @@ export function SubtitlePanel({
                 <button
                   type="button"
                   onClick={onOpenMediaTab}
-                  className="w-full min-h-[42px] rounded-xl border border-dashed border-white/[0.14] bg-[#0B0E15] text-xs font-semibold text-[#9AA5BA] hover:text-white flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full min-h-[42px] rounded-xl border border-dashed border-[#2E3440] bg-[#08090B] text-xs font-semibold text-[#98A0AF] hover:text-white flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Mic className="w-4 h-4 text-[#60A5FA]" />
+                  <Mic className="w-4 h-4 text-[#22D3EE]" />
                   Medya Sekmesinden Ses / Video Yükle
                 </button>
               ) : (
@@ -580,7 +580,7 @@ export function SubtitlePanel({
               type="button"
               onClick={handleGeminiExtract}
               disabled={isTranscribing || audioOrVideoItems.length === 0 || !apiKey.trim()}
-              className="w-full min-h-[42px] rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-45 text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[42px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] disabled:opacity-45 text-[#051014] text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               {isTranscribing ? (
                 <>
@@ -631,12 +631,12 @@ export function SubtitlePanel({
                   }
                   className={`rounded-xl p-2.5 text-left border transition-all cursor-pointer ${
                     active
-                      ? 'bg-[#162338] border-[#3B82F6] ring-1 ring-[#3B82F6]/35 text-[#F4F6FA]'
-                      : 'bg-[#0B0E15] border-white/[0.08] text-[#9AA5BA] hover:text-white hover:border-white/[0.16]'
+                      ? 'bg-[#112026] border-[#06B6D4] ring-1 ring-[#06B6D4]/35 text-[#F2F4F7]'
+                      : 'bg-[#08090B] border-[#1E222B] text-[#98A0AF] hover:text-white hover:border-[#343B4A]'
                   }`}
                 >
                   <div className="text-xs font-semibold">{preset.name}</div>
-                  <div className="text-[10px] text-[#78839B] mt-0.5 leading-snug">
+                  <div className="text-[10px] text-[#7C8596] mt-0.5 leading-snug">
                     {preset.hint}
                   </div>
                 </button>
@@ -647,7 +647,7 @@ export function SubtitlePanel({
 
         <div>
           <label className={labelCls}>Dikey Konum</label>
-          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#0B0E15] border border-white/[0.08]">
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#08090B] border border-[#1E222B]">
             {(
               [
                 { id: 'top', label: 'Üst' },
@@ -663,8 +663,8 @@ export function SubtitlePanel({
                 }
                 className={`min-h-[36px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   style.positionY === pos.id
-                    ? 'bg-[#1D2536] text-[#F4F6FA]'
-                    : 'text-[#8792A8] hover:text-[#F4F6FA]'
+                    ? 'bg-[#1B1F27] text-[#F2F4F7]'
+                    : 'text-[#8A92A2] hover:text-[#F2F4F7]'
                 }`}
               >
                 {pos.label}
@@ -676,8 +676,8 @@ export function SubtitlePanel({
         <div className="grid grid-cols-2 gap-3">
           <div>
             <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-semibold text-[#9AA5BA]">Kelime / Ekran</span>
-              <span className="text-xs font-bold tabular-nums text-[#F4F6FA]">
+              <span className="text-xs font-semibold text-[#98A0AF]">Kelime / Ekran</span>
+              <span className="text-xs font-bold tabular-nums text-[#F2F4F7]">
                 {style.wordsPerLine}
               </span>
             </div>
@@ -696,8 +696,8 @@ export function SubtitlePanel({
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-semibold text-[#9AA5BA]">Yazı Boyutu</span>
-              <span className="text-xs font-bold tabular-nums text-[#F4F6FA]">
+              <span className="text-xs font-semibold text-[#98A0AF]">Yazı Boyutu</span>
+              <span className="text-xs font-bold tabular-nums text-[#F2F4F7]">
                 {style.fontSize}px
               </span>
             </div>
@@ -715,7 +715,7 @@ export function SubtitlePanel({
           </div>
         </div>
 
-        <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+        <div className="space-y-2 pt-2 border-t border-[#1A1D24]">
           {(
             [
               { key: 'textColor', label: 'Normal Yazı' },
@@ -729,7 +729,7 @@ export function SubtitlePanel({
             >
               <span className="text-xs font-medium text-[#CBD5E1]">{c.label}</span>
               <div className="flex items-center gap-2.5">
-                <span className="text-[11px] font-mono text-[#78839B] uppercase">
+                <span className="text-[11px] font-mono text-[#7C8596] uppercase">
                   {style[c.key]}
                 </span>
                 <input
@@ -755,13 +755,13 @@ export function SubtitlePanel({
         onToggle={() => toggleSection('lines')}
       >
         {segments.length === 0 ? (
-          <p className="text-xs text-[#78839B] leading-relaxed">
+          <p className="text-xs text-[#7C8596] leading-relaxed">
             Yukarıdaki 3 yöntemden biriyle (Metin Yapıştır, .SRT/.VTT veya Sesten AI) altyazı eklediğinizde satırları burada düzenleyebilirsiniz.
           </p>
         ) : (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#8792A8]">
+              <span className="text-[11px] text-[#8A92A2]">
                 Oynatıcıyı o ana götürmek için zaman damgasına dokunun.
               </span>
               <button
@@ -779,13 +779,13 @@ export function SubtitlePanel({
                 return (
                   <div
                     key={seg.id}
-                    className="rounded-xl border border-white/[0.08] bg-[#0B0E15] p-2.5 space-y-2"
+                    className="rounded-xl border border-[#1E222B] bg-[#08090B] p-2.5 space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
                         onClick={() => onSeekTo(Math.max(0, seg.startSec + style.offsetSec + 0.05))}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#151A26] hover:bg-[#1D2536] text-[11px] font-semibold text-[#93C5FD] tabular-nums cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] text-[11px] font-semibold text-[#67E8F9] tabular-nums cursor-pointer"
                         title="Bu satıra git"
                       >
                         <Play className="w-3 h-3 fill-current" />
@@ -807,7 +807,7 @@ export function SubtitlePanel({
                             }
                           }}
                           aria-label="Başlangıç saniyesi"
-                          className="w-16 h-8 rounded-lg bg-[#151A26] border border-white/[0.08] px-1.5 text-[11px] font-mono text-[#E2E8F0] tabular-nums text-center focus:outline-none focus:border-[#3B82F6]"
+                          className="w-16 h-8 rounded-lg bg-[#13161C] border border-[#1E222B] px-1.5 text-[11px] font-mono text-[#E2E8F0] tabular-nums text-center focus:outline-none focus:border-[#06B6D4]"
                         />
                         <span className="text-[10px] text-[#64748B]">–</span>
                         <input
@@ -822,13 +822,13 @@ export function SubtitlePanel({
                             }
                           }}
                           aria-label="Bitiş saniyesi"
-                          className="w-16 h-8 rounded-lg bg-[#151A26] border border-white/[0.08] px-1.5 text-[11px] font-mono text-[#E2E8F0] tabular-nums text-center focus:outline-none focus:border-[#3B82F6]"
+                          className="w-16 h-8 rounded-lg bg-[#13161C] border border-[#1E222B] px-1.5 text-[11px] font-mono text-[#E2E8F0] tabular-nums text-center focus:outline-none focus:border-[#06B6D4]"
                         />
                         <button
                           type="button"
                           onClick={() => handleDeleteSegment(seg.id)}
                           aria-label="Satırı Sil"
-                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8792A8] hover:text-[#FCA5A5] hover:bg-[#2D1B20] transition-colors cursor-pointer"
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8A92A2] hover:text-[#FCA5A5] hover:bg-[#2D1B20] transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -841,7 +841,7 @@ export function SubtitlePanel({
                       onChange={(e) =>
                         handleUpdateSegmentLine(seg, e.target.value, seg.startSec, seg.endSec)
                       }
-                      className="w-full h-9 rounded-lg bg-[#151A26] border border-white/[0.08] px-2.5 text-xs text-[#F4F6FA] focus:outline-none focus:border-[#3B82F6]"
+                      className="w-full h-9 rounded-lg bg-[#13161C] border border-[#1E222B] px-2.5 text-xs text-[#F2F4F7] focus:outline-none focus:border-[#06B6D4]"
                     />
                   </div>
                 );

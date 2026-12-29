@@ -1,11 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  FolderOpen,
+  Layers,
+  LayoutGrid,
+  Music,
+  Palette,
+  Sliders,
+  Sparkles,
+  Subtitles,
+  Type,
+} from 'lucide-react';
+import {
   ExportState,
   MediaItem,
   MediaKind,
   ProjectSettings,
   Scene,
   SceneType,
+  ThemePalette,
   TransitionDirection,
   TransitionType,
 } from './types';
@@ -42,6 +54,10 @@ import {
   hydrateStatSceneDefaults,
   isMultiFieldStatTemplate,
 } from './scenes/statTemplateFields';
+import {
+  hydrateCtaSceneDefaults,
+  isMultiFieldCtaTemplate,
+} from './scenes/ctaTemplateFields';
 import { Header, InspectorTab } from './components/Header';
 import { PreviewPlayer } from './components/PreviewPlayer';
 import { Timeline } from './components/Timeline';
@@ -158,6 +174,7 @@ export default function App() {
   );
   const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
   const [aiDirectorOpen, setAiDirectorOpen] = useState(false);
+  const [manualThemeSelected, setManualThemeSelected] = useState(false);
   const [bufferSyncVersion, setBufferSyncVersion] = useState(0);
   const [activeTab, setActiveTab] = useState<InspectorTab>(
     () => initialDefaultsRef.current.editorPrefs.activeTab ?? 'scene'
@@ -759,6 +776,8 @@ export default function App() {
         next = hydrateListSceneDefaults(next, templateId);
       } else if (next.type === 'stat' && isMultiFieldStatTemplate(templateId)) {
         next = hydrateStatSceneDefaults(next, templateId);
+      } else if (next.type === 'cta' && isMultiFieldCtaTemplate(templateId)) {
+        next = hydrateCtaSceneDefaults(next, templateId);
       }
       const newStart = getTotalDuration(latestRef.current.scenes);
       commitScenesMutation((prev) => [...prev, next]);
@@ -796,6 +815,8 @@ export default function App() {
         handleUpdateScene(hydrateListSceneDefaults(selectedScene, templateId));
       } else if (selectedScene.type === 'stat' && isMultiFieldStatTemplate(templateId)) {
         handleUpdateScene(hydrateStatSceneDefaults(selectedScene, templateId));
+      } else if (selectedScene.type === 'cta' && isMultiFieldCtaTemplate(templateId)) {
+        handleUpdateScene(hydrateCtaSceneDefaults(selectedScene, templateId));
       } else {
         handleUpdateScene({ ...selectedScene, templateId });
       }
@@ -1759,6 +1780,19 @@ export default function App() {
     });
   }, []);
 
+  const handleSelectTheme = useCallback((palette: ThemePalette) => {
+    setManualThemeSelected(true);
+    setSettings((prev) => ({ ...prev, palette }));
+    const highlight = palette.subtitleHighlight || palette.accent;
+    setSubtitleStyle((prev) => ({
+      ...prev,
+      activeColor: highlight,
+      ...(palette.isLight && prev.preset === 'shorts_bold'
+        ? { textColor: '#FFFFFF', boxColor: '#0F172A' }
+        : {}),
+    }));
+  }, []);
+
   const handleApplyAIDirectorPlan = useCallback(
     async (plan: DirectorPlanResult, options: { applyPalette: boolean }) => {
       await flushCurrentProjectSave();
@@ -1797,9 +1831,15 @@ export default function App() {
       });
 
       const currentSubStyle = latestRef.current.subtitleStyle ?? defaults.subtitleStyle;
+      const aiSubPatch = { ...(plan.recommendedSubtitleStyle ?? {}) };
+      if (!options.applyPalette) {
+        delete aiSubPatch.activeColor;
+        delete aiSubPatch.textColor;
+        delete aiSubPatch.boxColor;
+      }
       const nextSubStyle = normalizeSubtitleStyle({
         ...currentSubStyle,
-        ...(plan.recommendedSubtitleStyle ?? {}),
+        ...aiSubPatch,
         enabled:
           plan.subtitles.length > 0 || plan.speechClips.length > 0
             ? true
@@ -1866,7 +1906,7 @@ export default function App() {
           onCheckUpdates={handleManualCheckUpdates}
         />
       ) : (
-        <div className="h-[100dvh] lg:h-screen overflow-hidden flex flex-col bg-[#090C11] text-[#F4F6FA]">
+        <div className="h-[100dvh] lg:h-screen overflow-hidden flex flex-col bg-[#08090B] text-[#F2F4F7]">
           {/* Hidden persistent audio element for master voiceover/music */}
           <audio ref={masterAudioRef} preload="auto" className="hidden" />
 
@@ -1889,10 +1929,11 @@ export default function App() {
             projectName={savedProjects.find((p) => p.id === activeProjectId)?.name}
           />
 
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {/* Main Stage (+ Desktop/Tablet Timeline below preview) */}
-        <div className="shrink-0 h-[45dvh] min-h-[250px] max-h-[430px] lg:max-h-none lg:h-auto lg:flex-1 min-w-0 lg:min-h-0 flex flex-col">
-          <div className="flex-1 min-h-0 w-full">
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {/* Upper NLE Workspace: Preview Monitor + Docked Right Inspector (lg+) */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          {/* Monitor Stage */}
+          <div className="shrink-0 h-[39dvh] min-h-[210px] max-h-[360px] lg:max-h-none lg:h-auto lg:flex-1 min-w-0 lg:min-h-0 flex flex-col">
             <PreviewPlayer
               canvasRef={canvasRef}
               format={settings.format}
@@ -1917,203 +1958,48 @@ export default function App() {
             />
           </div>
 
-          <div className="hidden lg:block shrink-0">
-            <Timeline
-              timings={timings}
-              selectedSceneId={effectiveSelectedId}
-              activeSceneId={activeInfo?.current.scene.id ?? null}
-              aiDiagnosticSummary={aiDiagnosticSummary}
-              onSelectScene={handleSelectSceneFromTimeline}
-              onOpenAddModal={handleOpenAddSceneModal}
-              onDuplicateScene={handleDuplicateScene}
-              onDeleteScene={handleDeleteScene}
-              onMoveScene={handleMoveScene}
-              onReorderScene={handleReorderScene}
-              currentTime={currentTime}
-              totalDuration={totalDuration}
-              speechClipCount={speechClips.length}
-              hasBgMusic={Boolean(settings.bgMusicMediaId)}
-              subtitleCount={subtitles.length}
-            />
-          </div>
-        </div>
+          {/* Mobile Active Tool / Timeline Panel (Phone / Portrait narrow screens only) */}
+          <div className="lg:hidden flex-1 min-h-0 overflow-y-auto bg-[#0D0F13] border-t border-[#1E222B] w-full">
+            {mobileTab === 'timeline' && (
+              <Timeline
+                timings={timings}
+                selectedSceneId={effectiveSelectedId}
+                activeSceneId={activeInfo?.current.scene.id ?? null}
+                aiDiagnosticSummary={aiDiagnosticSummary}
+                onSelectScene={handleSelectSceneFromTimeline}
+                onOpenAddModal={handleOpenAddSceneModal}
+                onDuplicateScene={handleDuplicateScene}
+                onDeleteScene={handleDeleteScene}
+                onMoveScene={handleMoveScene}
+                onReorderScene={handleReorderScene}
+                onSeek={handleSeek}
+                currentTime={currentTime}
+                totalDuration={totalDuration}
+                speechClipCount={speechClips.length}
+                hasBgMusic={Boolean(settings.bgMusicMediaId)}
+                subtitleCount={subtitles.length}
+              />
+            )}
 
-        {/* Mobile Tab Bar (Phone / Portrait narrow screens only) */}
-        <nav
-          aria-label="Mobil Panel Sekmeleri"
-          className="lg:hidden shrink-0 flex items-stretch border-y border-white/[0.08] bg-[#0F131C] overflow-x-auto no-scrollbar"
-        >
-          {(
-            [
-              { id: 'timeline', label: 'Zaman Çizelgesi' },
-              { id: 'scene', label: 'Ayarlar' },
-              { id: 'media', label: 'Medya' },
-              { id: 'subtitles', label: 'Altyazı' },
-              { id: 'style', label: 'Stil' },
-            ] as const
-          ).map((tab) => {
-            const active = mobileTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setMobileTab(tab.id);
-                  if (tab.id !== 'timeline') setActiveTab(tab.id);
-                  setEditorPrefs((prev) => ({
-                    ...prev,
-                    mobileTab: tab.id,
-                    ...(tab.id !== 'timeline' ? { activeTab: tab.id } : {}),
-                  }));
-                }}
-                className={`flex-auto min-h-[46px] text-xs font-semibold transition-colors whitespace-nowrap px-3.5 border-b-2 cursor-pointer ${
-                  active
-                    ? 'border-[#3B82F6] text-[#F4F6FA] bg-[#151A26]'
-                    : 'border-transparent text-[#8792A8] hover:text-[#CBD5E1]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Mobile Panel Content */}
-        <div className="lg:hidden flex-1 min-h-0 overflow-y-auto bg-[#0F131C] w-full">
-          {mobileTab === 'timeline' && (
-            <Timeline
-              timings={timings}
-              selectedSceneId={effectiveSelectedId}
-              activeSceneId={activeInfo?.current.scene.id ?? null}
-              aiDiagnosticSummary={aiDiagnosticSummary}
-              onSelectScene={handleSelectSceneFromTimeline}
-              onOpenAddModal={handleOpenAddSceneModal}
-              onDuplicateScene={handleDuplicateScene}
-              onDeleteScene={handleDeleteScene}
-              onMoveScene={handleMoveScene}
-              onReorderScene={handleReorderScene}
-              currentTime={currentTime}
-              totalDuration={totalDuration}
-              speechClipCount={speechClips.length}
-              hasBgMusic={Boolean(settings.bgMusicMediaId)}
-              subtitleCount={subtitles.length}
-            />
-          )}
-
-          {mobileTab === 'scene' && (
-            <SceneEditor
-              scene={selectedScene}
-              mediaItems={mediaItems}
-              settings={settings}
-              onChange={handleUpdateScene}
-              onSettingsChange={setSettings}
-              onOpenMediaTab={() => {
-                setActiveTab('media');
-                setMobileTab('media');
-              }}
-              onOpenAddSceneModal={handleOpenAddSceneModal}
-              onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
-              onApplyTransitionToAll={handleApplyTransitionToAll}
-            />
-          )}
-
-          {mobileTab === 'media' && (
-            <MediaLibrary
-              items={mediaItems}
-              masterAudioId={settings.masterAudioId}
-              activeSceneMediaId={selectedScene?.mediaId}
-              isActiveSceneMediaType={selectedScene?.type === 'media'}
-              onUploadFiles={handleUploadFiles}
-              onAssignMasterAudio={(mediaId) =>
-                setSettings((prev) => ({ ...prev, masterAudioId: mediaId }))
-              }
-              onAssignToActiveScene={handleAssignToActiveScene}
-              onDeleteMedia={handleDeleteMedia}
-            />
-          )}
-
-          {mobileTab === 'subtitles' && (
-            <SubtitlePanel
-              segments={subtitles}
-              style={subtitleStyle}
-              mediaItems={mediaItems}
-              masterAudioId={settings.masterAudioId}
-              totalDuration={totalDuration}
-              speechClipCount={speechClips.length}
-              onOpenLyricsEditor={() => setLyricsEditorOpen(true)}
-              onSegmentsChange={setSubtitles}
-              onStyleChange={setSubtitleStyle}
-              onSeekTo={handleSeek}
-              onOpenMediaTab={() => {
-                setActiveTab('media');
-                setMobileTab('media');
-              }}
-            />
-          )}
-
-          {mobileTab === 'style' && (
-            <StylePanel
-              settings={settings}
-              audioItems={audioItems}
-              onChange={setSettings}
-            />
-          )}
-        </div>
-
-        {/* Right Inspector Sidebar (Desktop / Tablet landscape) */}
-        <aside
-          aria-label="Düzenleme Paneli"
-          className="hidden lg:flex lg:flex-col w-[368px] xl:w-[400px] shrink-0 border-l border-white/[0.08] bg-[#0F131C] min-h-0"
-        >
-          <div
-            role="tablist"
-            aria-label="Panel Sekmeleri"
-            className="shrink-0 grid grid-cols-4 gap-1 p-2 border-b border-white/[0.08] bg-[#0B0E15]"
-          >
-            {(
-              [
-                { id: 'scene', label: 'Ayarlar' },
-                { id: 'media', label: 'Medya' },
-                { id: 'subtitles', label: 'Altyazı' },
-                { id: 'style', label: 'Stil' },
-              ] as const
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => handleHeaderTabChange(tab.id)}
-                  className={`min-h-[42px] rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#1D2536] text-[#F4F6FA]'
-                      : 'text-[#8792A8] hover:text-[#E2E8F0] hover:bg-[#151A26]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex-1 min-h-0 overflow-y-auto">
-            {activeTab === 'scene' && (
+            {mobileTab === 'scene' && (
               <SceneEditor
                 scene={selectedScene}
                 mediaItems={mediaItems}
                 settings={settings}
                 onChange={handleUpdateScene}
                 onSettingsChange={setSettings}
-                onOpenMediaTab={() => setActiveTab('media')}
+                onSelectTheme={handleSelectTheme}
+                onOpenMediaTab={() => {
+                  setActiveTab('media');
+                  setMobileTab('media');
+                }}
                 onOpenAddSceneModal={handleOpenAddSceneModal}
                 onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
                 onApplyTransitionToAll={handleApplyTransitionToAll}
               />
             )}
 
-            {activeTab === 'media' && (
+            {mobileTab === 'media' && (
               <MediaLibrary
                 items={mediaItems}
                 masterAudioId={settings.masterAudioId}
@@ -2128,7 +2014,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'subtitles' && (
+            {mobileTab === 'subtitles' && (
               <SubtitlePanel
                 segments={subtitles}
                 style={subtitleStyle}
@@ -2140,19 +2026,250 @@ export default function App() {
                 onSegmentsChange={setSubtitles}
                 onStyleChange={setSubtitleStyle}
                 onSeekTo={handleSeek}
-                onOpenMediaTab={() => setActiveTab('media')}
+                onOpenMediaTab={() => {
+                  setActiveTab('media');
+                  setMobileTab('media');
+                }}
               />
             )}
 
-            {activeTab === 'style' && (
+            {mobileTab === 'style' && (
               <StylePanel
                 settings={settings}
                 audioItems={audioItems}
                 onChange={setSettings}
+                onSelectTheme={handleSelectTheme}
               />
             )}
           </div>
-        </aside>
+
+          {/* Right Docked Inspector Sidebar (Tablet Landscape / Desktop) */}
+          <aside
+            aria-label="Ayar Müfettişi"
+            className="hidden lg:flex lg:flex-col w-[364px] xl:w-[404px] shrink-0 border-l border-[#1E222B] bg-[#0D0F13] min-h-0"
+          >
+            <div
+              role="tablist"
+              aria-label="Panel Sekmeleri"
+              className="shrink-0 grid grid-cols-4 border-b border-[#1E222B] bg-[#0A0B0E]"
+            >
+              {(
+                [
+                  { id: 'scene', label: 'Ayarlar', Icon: Sliders },
+                  { id: 'media', label: 'Medya', Icon: FolderOpen },
+                  { id: 'subtitles', label: 'Altyazı', Icon: Subtitles },
+                  { id: 'style', label: 'Stil', Icon: Palette },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleHeaderTabChange(id)}
+                    className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 border-b-2 text-[10px] font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#06B6D4] text-[#22D3EE] bg-[#13161C]'
+                        : 'border-transparent text-[#8A92A2] hover:text-[#E5E7EB] hover:bg-[#111317]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              {activeTab === 'scene' && (
+                <SceneEditor
+                  scene={selectedScene}
+                  mediaItems={mediaItems}
+                  settings={settings}
+                  onChange={handleUpdateScene}
+                  onSettingsChange={setSettings}
+                  onSelectTheme={handleSelectTheme}
+                  onOpenMediaTab={() => setActiveTab('media')}
+                  onOpenAddSceneModal={handleOpenAddSceneModal}
+                  onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
+                  onApplyTransitionToAll={handleApplyTransitionToAll}
+                />
+              )}
+
+              {activeTab === 'media' && (
+                <MediaLibrary
+                  items={mediaItems}
+                  masterAudioId={settings.masterAudioId}
+                  activeSceneMediaId={selectedScene?.mediaId}
+                  isActiveSceneMediaType={selectedScene?.type === 'media'}
+                  onUploadFiles={handleUploadFiles}
+                  onAssignMasterAudio={(mediaId) =>
+                    setSettings((prev) => ({ ...prev, masterAudioId: mediaId }))
+                  }
+                  onAssignToActiveScene={handleAssignToActiveScene}
+                  onDeleteMedia={handleDeleteMedia}
+                />
+              )}
+
+              {activeTab === 'subtitles' && (
+                <SubtitlePanel
+                  segments={subtitles}
+                  style={subtitleStyle}
+                  mediaItems={mediaItems}
+                  masterAudioId={settings.masterAudioId}
+                  totalDuration={totalDuration}
+                  speechClipCount={speechClips.length}
+                  onOpenLyricsEditor={() => setLyricsEditorOpen(true)}
+                  onSegmentsChange={setSubtitles}
+                  onStyleChange={setSubtitleStyle}
+                  onSeekTo={handleSeek}
+                  onOpenMediaTab={() => setActiveTab('media')}
+                />
+              )}
+
+              {activeTab === 'style' && (
+                <StylePanel
+                  settings={settings}
+                  audioItems={audioItems}
+                  onChange={setSettings}
+                  onSelectTheme={handleSelectTheme}
+                />
+              )}
+            </div>
+          </aside>
+        </div>
+
+        {/* Full-Width Docked Multi-Track Timeline (Tablet Landscape / Desktop) */}
+        <div className="hidden lg:block shrink-0 w-full">
+          <Timeline
+            timings={timings}
+            selectedSceneId={effectiveSelectedId}
+            activeSceneId={activeInfo?.current.scene.id ?? null}
+            aiDiagnosticSummary={aiDiagnosticSummary}
+            onSelectScene={handleSelectSceneFromTimeline}
+            onOpenAddModal={handleOpenAddSceneModal}
+            onDuplicateScene={handleDuplicateScene}
+            onDeleteScene={handleDeleteScene}
+            onMoveScene={handleMoveScene}
+            onReorderScene={handleReorderScene}
+            onSeek={handleSeek}
+            currentTime={currentTime}
+            totalDuration={totalDuration}
+            speechClipCount={speechClips.length}
+            hasBgMusic={Boolean(settings.bgMusicMediaId)}
+            subtitleCount={subtitles.length}
+          />
+        </div>
+
+        {/* Mobile Bottom Thumb-Zone Icon Toolbar (CapCut Mobile style) */}
+        <nav
+          aria-label="Alt Araç Çubuğu"
+          className="lg:hidden shrink-0 border-t border-[#1E222B] bg-[#0D0F13] px-1 py-1 flex items-center justify-between gap-0.5 overflow-x-auto no-scrollbar"
+        >
+          {(
+            [
+              {
+                key: 'timeline',
+                label: 'Sahneler',
+                Icon: Layers,
+                active: mobileTab === 'timeline',
+                onClick: () => {
+                  setMobileTab('timeline');
+                  setEditorPrefs((prev) => ({ ...prev, mobileTab: 'timeline' }));
+                },
+              },
+              {
+                key: 'template',
+                label: 'Şablon',
+                Icon: LayoutGrid,
+                active: false,
+                onClick: handleOpenAddSceneModal,
+              },
+              {
+                key: 'scene',
+                label: 'Metin',
+                Icon: Type,
+                active: mobileTab === 'scene',
+                onClick: () => {
+                  setMobileTab('scene');
+                  setActiveTab('scene');
+                  setEditorPrefs((prev) => ({ ...prev, mobileTab: 'scene', activeTab: 'scene' }));
+                },
+              },
+              {
+                key: 'media',
+                label: 'Medya',
+                Icon: FolderOpen,
+                active: mobileTab === 'media',
+                onClick: () => {
+                  setMobileTab('media');
+                  setActiveTab('media');
+                  setEditorPrefs((prev) => ({ ...prev, mobileTab: 'media', activeTab: 'media' }));
+                },
+              },
+              {
+                key: 'audio',
+                label: 'Ses',
+                Icon: Music,
+                active: false,
+                onClick: () => setLyricsEditorOpen(true),
+              },
+              {
+                key: 'subtitles',
+                label: 'Altyazı',
+                Icon: Subtitles,
+                active: mobileTab === 'subtitles',
+                onClick: () => {
+                  setMobileTab('subtitles');
+                  setActiveTab('subtitles');
+                  setEditorPrefs((prev) => ({
+                    ...prev,
+                    mobileTab: 'subtitles',
+                    activeTab: 'subtitles',
+                  }));
+                },
+              },
+              {
+                key: 'style',
+                label: 'Stil',
+                Icon: Palette,
+                active: mobileTab === 'style',
+                onClick: () => {
+                  setMobileTab('style');
+                  setActiveTab('style');
+                  setEditorPrefs((prev) => ({ ...prev, mobileTab: 'style', activeTab: 'style' }));
+                },
+              },
+              {
+                key: 'ai',
+                label: 'AI',
+                Icon: Sparkles,
+                active: false,
+                onClick: () => setAiDirectorOpen(true),
+              },
+            ] as const
+          ).map(({ key, label, Icon, active, onClick }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={onClick}
+              className={`flex-1 min-w-[52px] min-h-[50px] px-1.5 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 ${
+                key === 'ai'
+                  ? 'text-[#22D3EE] hover:bg-[#06B6D4]/12'
+                  : active
+                    ? 'text-[#22D3EE] bg-[#16222B]'
+                    : 'text-[#8A92A2] hover:text-[#F2F4F7] hover:bg-[#161920]'
+              }`}
+            >
+              <Icon className="w-[18px] h-[18px] shrink-0" />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">
+                {label}
+              </span>
+            </button>
+          ))}
+        </nav>
       </main>
 
       <TemplatePickerModal
@@ -2234,6 +2351,8 @@ export default function App() {
         onClose={() => setAiDirectorOpen(false)}
         mediaItems={mediaItems}
         currentFormat={settings.format}
+        currentPalette={settings.palette}
+        defaultKeepTheme={manualThemeSelected}
         existingSubtitles={subtitles}
         onUploadFiles={handleUploadFiles}
         onDeleteMedia={handleDeleteMedia}

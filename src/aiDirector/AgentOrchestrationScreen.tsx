@@ -459,7 +459,7 @@ export function AgentOrchestrationScreen({
             : isDone
               ? 'bg-[#0F1B17] border-[#10B981]/35 text-[#ECFDF5]'
               : isSkipped || isDelegated
-                ? 'bg-[#0E1219] border-white/[0.06] opacity-55 text-[#94A3B8]'
+                ? 'bg-[#0E1219] border-[#1A1D24] opacity-55 text-[#94A3B8]'
                 : isError
                   ? 'bg-[#1B1014] border-[#EF4444]/40 text-[#FECACA]'
                   : 'bg-[#0E121A] border-white/[0.07] opacity-65 text-[#94A3B8]'
@@ -512,7 +512,7 @@ export function AgentOrchestrationScreen({
                     ? 'bg-[#10B981]/18 border-[#10B981]/40 text-[#34D399]'
                     : isDelegated
                       ? 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#FBBF24]'
-                      : 'bg-white/[0.04] border-white/[0.08] text-[#64748B]'
+                      : 'bg-white/[0.04] border-[#1E222B] text-[#64748B]'
               }`}
             >
               {isActive ? (
@@ -670,7 +670,7 @@ export function AgentOrchestrationScreen({
         </div>
 
         {/* CENTER CORE ORCHESTRATOR HUB */}
-        <div className="md:col-span-4 order-1 md:order-2 flex flex-col items-center justify-center text-center px-3 py-5 sm:py-6 rounded-2xl border border-white/[0.08] bg-[#0D1119]/90 space-y-4">
+        <div className="md:col-span-4 order-1 md:order-2 flex flex-col items-center justify-center text-center px-3 py-5 sm:py-6 rounded-2xl border border-[#1E222B] bg-[#0D1119]/90 space-y-4">
           <div
             className={`w-14 h-14 rounded-2xl border flex items-center justify-center transition-colors ${
               isReady
@@ -722,7 +722,7 @@ export function AgentOrchestrationScreen({
 
           {/* Center Overall Progress Track */}
           <div className="w-full space-y-2">
-            <div className="h-2.5 w-full rounded-full bg-[#171E2E] overflow-hidden border border-white/[0.06]">
+            <div className="h-2.5 w-full rounded-full bg-[#171E2E] overflow-hidden border border-[#1A1D24]">
               <div
                 className={`h-full rounded-full transition-[width] duration-300 ${
                   isReady ? 'bg-[#10B981]' : isLocalOnly ? 'bg-[#10B981]' : 'bg-[#3B82F6]'
@@ -790,7 +790,7 @@ export function AgentOrchestrationScreen({
           {/* Disabled / Masked Pool Keys or Latest Handoff Summary */}
           {(disabledKeyList.length > 0 ||
             (progress?.handoffNotes && progress.handoffNotes.length > 0)) && (
-            <div className="w-full space-y-1.5 text-left pt-1 border-t border-white/[0.06]">
+            <div className="w-full space-y-1.5 text-left pt-1 border-t border-[#1A1D24]">
               {disabledKeyList.slice(0, 2).map((dk, i) => (
                 <p key={dk.keyId + i} className="text-[10px] font-mono text-[#FCA5A5] leading-snug">
                   • {dk.label} ({dk.maskedKey}) — {dk.reason}

@@ -65,17 +65,17 @@ export function UpdateModal({
       aria-modal="true"
       aria-labelledby="update-modal-title"
     >
-      <div className="w-full max-w-md rounded-2xl bg-[#0F131C] border border-white/[0.08] p-6 shadow-[0_32px_88px_rgba(0,0,0,0.8)]">
+      <div className="w-full max-w-md rounded-2xl bg-[#0D0F13] border border-[#1E222B] p-6 shadow-[0_32px_88px_rgba(0,0,0,0.8)]">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <img
               src={weroLogo}
               alt="Wero Studio"
               referrerPolicy="no-referrer"
-              className="w-10 h-10 rounded-xl object-cover border border-white/[0.12] shrink-0"
+              className="w-10 h-10 rounded-xl object-cover border border-[#2A2F3B] shrink-0"
             />
             <div className="min-w-0">
-              <h2 id="update-modal-title" className="font-display text-lg font-bold text-[#F4F6FA] truncate">
+              <h2 id="update-modal-title" className="font-display text-lg font-bold text-[#F2F4F7] truncate">
                 {state.status === 'checking' && 'Güncelleme Denetleniyor'}
                 {state.status === 'upToDate' && 'Wero Studio Güncel'}
                 {state.status === 'available' && `Yeni sürüm: v${state.remote.version}`}
@@ -84,7 +84,7 @@ export function UpdateModal({
                 {state.status === 'launched' && 'Kurulum Başlatıldı'}
                 {state.status === 'error' && 'Güncelleme Hatası'}
               </h2>
-              <p className="mt-1 text-xs font-mono tabular-nums text-[#8792A8]">
+              <p className="mt-1 text-xs font-mono tabular-nums text-[#8A92A2]">
                 {state.status === 'available' &&
                   `v${state.current.version} (${state.current.versionCode}) → v${state.remote.version} (${state.remote.versionCode})`}
                 {state.status === 'upToDate' &&
@@ -104,7 +104,7 @@ export function UpdateModal({
               type="button"
               onClick={onClose}
               aria-label="Kapat"
-              className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8792A8] hover:text-white hover:bg-[#1D2536] transition-colors shrink-0 cursor-pointer"
+              className="w-11 h-11 inline-flex items-center justify-center rounded-xl text-[#8A92A2] hover:text-white hover:bg-[#1B1F27] transition-colors shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -112,15 +112,15 @@ export function UpdateModal({
         </div>
 
         {state.status === 'checking' && (
-          <div className="mt-6 rounded-xl bg-[#0B0E15] border border-white/[0.06] p-4 flex items-center gap-3 text-sm text-[#CBD5E1]">
-            <Loader2 className="w-5 h-5 text-[#60A5FA] animate-spin shrink-0" />
+          <div className="mt-6 rounded-xl bg-[#08090B] border border-[#1A1D24] p-4 flex items-center gap-3 text-sm text-[#CBD5E1]">
+            <Loader2 className="w-5 h-5 text-[#22D3EE] animate-spin shrink-0" />
             <span>En son sürüm kontrol ediliyor...</span>
           </div>
         )}
 
         {state.status === 'upToDate' && (
           <div className="mt-5">
-            <div className="rounded-xl bg-[#0B0E15] border border-white/[0.06] p-4 flex items-start gap-3">
+            <div className="rounded-xl bg-[#08090B] border border-[#1A1D24] p-4 flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-[#22C55E]/15 flex items-center justify-center shrink-0">
                 <CheckCircle2 className="w-4 h-4 text-[#4ADE80]" />
               </span>
@@ -132,7 +132,7 @@ export function UpdateModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-5 rounded-xl bg-[#1D2536] hover:bg-[#273147] text-sm font-semibold text-[#F4F6FA] transition-colors cursor-pointer"
+                className="min-h-[42px] px-5 rounded-xl bg-[#1B1F27] hover:bg-[#252B36] text-sm font-semibold text-[#F2F4F7] transition-colors cursor-pointer"
               >
                 Tamam
               </button>
@@ -143,12 +143,12 @@ export function UpdateModal({
         {state.status === 'available' && (
           <div className="mt-5">
             {state.remote.releaseNotes && (
-              <div className="rounded-xl bg-[#0B0E15] border border-white/[0.06] p-3.5 text-xs text-[#CBD5E1] leading-relaxed whitespace-pre-line max-h-40 overflow-y-auto">
+              <div className="rounded-xl bg-[#08090B] border border-[#1A1D24] p-3.5 text-xs text-[#CBD5E1] leading-relaxed whitespace-pre-line max-h-40 overflow-y-auto">
                 {state.remote.releaseNotes}
               </div>
             )}
             {!state.current.isNativeAndroid && (
-              <p className="mt-3 text-xs text-[#8792A8] leading-relaxed">
+              <p className="mt-3 text-xs text-[#8A92A2] leading-relaxed">
                 Web önizlemesindesiniz. Doğrudan APK olarak indirebilirsiniz.
               </p>
             )}
@@ -156,7 +156,7 @@ export function UpdateModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-4 rounded-xl bg-[#151A26] border border-white/[0.08] text-sm font-semibold text-[#CBD5E1] hover:bg-[#1D2536] transition-colors cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-[#13161C] border border-[#1E222B] text-sm font-semibold text-[#CBD5E1] hover:bg-[#1B1F27] transition-colors cursor-pointer"
               >
                 Sonra
               </button>
@@ -164,7 +164,7 @@ export function UpdateModal({
                 <button
                   type="button"
                   onClick={() => onStartUpdate(state.remote)}
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-sm font-semibold transition-colors cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   <span>Güncelle</span>
@@ -174,7 +174,7 @@ export function UpdateModal({
                   href={state.remote.apkUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors"
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-sm font-semibold transition-colors"
                 >
                   <Download className="w-4 h-4" />
                   <span>APK İndir</span>
@@ -192,13 +192,13 @@ export function UpdateModal({
                   ? `${formatBytes(state.downloadedBytes)} / ${formatBytes(state.totalBytes)}`
                   : formatBytes(state.downloadedBytes)}
               </span>
-              <span className="font-semibold text-[#60A5FA]">
+              <span className="font-semibold text-[#22D3EE]">
                 {state.progress >= 0 ? `%${state.progress}` : '...'}
               </span>
             </div>
-            <div className="h-2.5 w-full rounded-full bg-[#1E2433] overflow-hidden">
+            <div className="h-2.5 w-full rounded-full bg-[#1B1F27] overflow-hidden">
               <div
-                className="h-full rounded-full bg-[#3B82F6] transition-[width] duration-150"
+                className="h-full rounded-full bg-[#06B6D4] transition-[width] duration-150"
                 style={{
                   width: `${
                     state.progress >= 0 ? Math.min(100, Math.max(4, state.progress)) : 35
@@ -206,7 +206,7 @@ export function UpdateModal({
                 }}
               />
             </div>
-            <p className="mt-3.5 text-xs text-[#8792A8] leading-relaxed">
+            <p className="mt-3.5 text-xs text-[#8A92A2] leading-relaxed">
               APK indiriliyor ve SHA-256 doğrulaması yapılıyor.
             </p>
           </div>
@@ -214,7 +214,7 @@ export function UpdateModal({
 
         {state.status === 'needsPermission' && (
           <div className="mt-5">
-            <div className="rounded-xl bg-[#0B0E15] border border-[#F59E0B]/25 p-4 flex items-start gap-3">
+            <div className="rounded-xl bg-[#08090B] border border-[#F59E0B]/25 p-4 flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-[#F59E0B]/15 flex items-center justify-center shrink-0">
                 <ShieldAlert className="w-4 h-4 text-[#FBBF24]" />
               </span>
@@ -226,14 +226,14 @@ export function UpdateModal({
               <button
                 type="button"
                 onClick={onOpenPermissionSettings}
-                className="min-h-[42px] px-4 rounded-xl bg-[#151A26] border border-white/[0.08] text-sm font-semibold text-[#CBD5E1] hover:bg-[#1D2536] transition-colors cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-[#13161C] border border-[#1E222B] text-sm font-semibold text-[#CBD5E1] hover:bg-[#1B1F27] transition-colors cursor-pointer"
               >
                 Ayarları Aç
               </button>
               <button
                 type="button"
                 onClick={() => onRetryInstallAfterPermission(state.remote, state.filePath)}
-                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-sm font-semibold transition-colors cursor-pointer"
               >
                 <span>Kurulumu Başlat</span>
               </button>
@@ -243,7 +243,7 @@ export function UpdateModal({
 
         {state.status === 'launched' && (
           <div className="mt-5">
-            <div className="rounded-xl bg-[#0B0E15] border border-white/[0.06] p-4 flex items-start gap-3">
+            <div className="rounded-xl bg-[#08090B] border border-[#1A1D24] p-4 flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-[#22C55E]/15 flex items-center justify-center shrink-0">
                 <CheckCircle2 className="w-4 h-4 text-[#4ADE80]" />
               </span>
@@ -255,7 +255,7 @@ export function UpdateModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[42px] px-5 rounded-xl bg-[#1D2536] hover:bg-[#273147] text-sm font-semibold text-[#F4F6FA] transition-colors cursor-pointer"
+                className="min-h-[42px] px-5 rounded-xl bg-[#1B1F27] hover:bg-[#252B36] text-sm font-semibold text-[#F2F4F7] transition-colors cursor-pointer"
               >
                 Kapat
               </button>
@@ -265,7 +265,7 @@ export function UpdateModal({
 
         {state.status === 'error' && (
           <div className="mt-5">
-            <div className="rounded-xl bg-[#0B0E15] border border-[#F87171]/20 p-4 flex items-start gap-3">
+            <div className="rounded-xl bg-[#08090B] border border-[#F87171]/20 p-4 flex items-start gap-3">
               <span className="w-8 h-8 rounded-full bg-[#F87171]/15 flex items-center justify-center shrink-0">
                 <AlertCircle className="w-4 h-4 text-[#FCA5A5]" />
               </span>
@@ -278,7 +278,7 @@ export function UpdateModal({
                 href={state.remote?.apkUrl || GITHUB_RELEASES_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 rounded-xl bg-[#151A26] border border-white/[0.08] text-xs font-semibold text-[#CBD5E1] hover:bg-[#1D2536] transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 rounded-xl bg-[#13161C] border border-[#1E222B] text-xs font-semibold text-[#CBD5E1] hover:bg-[#1B1F27] transition-colors"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>Sürümleri Aç</span>
@@ -287,7 +287,7 @@ export function UpdateModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#151A26] border border-white/[0.08] text-sm font-semibold text-[#CBD5E1] hover:bg-[#1D2536] transition-colors cursor-pointer"
+                  className="min-h-[42px] px-4 rounded-xl bg-[#13161C] border border-[#1E222B] text-sm font-semibold text-[#CBD5E1] hover:bg-[#1B1F27] transition-colors cursor-pointer"
                 >
                   Kapat
                 </button>
@@ -296,7 +296,7 @@ export function UpdateModal({
                   onClick={() =>
                     state.remote ? onStartUpdate(state.remote) : onRetryCheck()
                   }
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-sm font-semibold transition-colors cursor-pointer"
                 >
                   <RefreshCw className="w-4 h-4" />
                   <span>Tekrar Dene</span>

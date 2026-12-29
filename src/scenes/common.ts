@@ -95,6 +95,23 @@ export function drawStudioBackground(
   ctx.fillStyle = grad1;
   ctx.fillRect(0, 0, width, height);
 
+  if (palette.secondaryAccent) {
+    const wash2X = width * (0.84 - Math.sin(globalTime * 0.24) * 0.08);
+    const wash2Y = height * (0.82 - Math.cos(globalTime * 0.2) * 0.07);
+    const grad2 = ctx.createRadialGradient(
+      wash2X,
+      wash2Y,
+      0,
+      wash2X,
+      wash2Y,
+      Math.max(width, height) * 0.52
+    );
+    grad2.addColorStop(0, hexToRgba(palette.secondaryAccent, washAlpha * 0.72));
+    grad2.addColorStop(1, hexToRgba(palette.secondaryAccent, 0));
+    ctx.fillStyle = grad2;
+    ctx.fillRect(0, 0, width, height);
+  }
+
   if (variant === 'grid') {
     const step = sctx.isPortrait ? 90 : 96;
     const driftX = (globalTime * 14) % step;
