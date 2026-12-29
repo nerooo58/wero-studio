@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.31",
-  "versionCode": 32,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.31+32/wero-studio-1.0.31-32.apk",
-  "sha256": "f0c827ebc09780d05e201fb276835c01cad4fc203a17174e2f545d6c07ed06be",
-  "releaseNotes": "chore: configure ESLint and add codebase quality checks"
+  "version": "1.0.32",
+  "versionCode": 33,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.32+33/wero-studio-1.0.32-33.apk",
+  "sha256": "9e0dbc86992c7aadecfb4beb9cbd6b46360ab08a87ac8baed3f1402ef8d00cd0",
+  "releaseNotes": "feat(android): add MediaGallery plugin and bump version to 1.0.32"
 }
