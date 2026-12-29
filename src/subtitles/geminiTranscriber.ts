@@ -142,26 +142,49 @@ function normalizeGeminiSegments(raw: RawGeminiTranscriptResponse): SubtitleSegm
   return normalized.sort((a, b) => a.startSec - b.startSec);
 }
 
-const GEMINI_PREFERRED_MODELS = [
-  'gemini-helium',
-  'gemini-4-hydrogen',
-  'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
+export type ModelTier = 'light' | 'strong';
+
+const GEMINI_PREFERRED_LIGHT = [
   'gemini-2.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-helium',
+  'gemini-2.5-flash',
   'gemini-3-flash',
   'gemini-3-flash-preview',
   'gemini-flash-latest',
-  'gemini-flash-lite-latest',
+  'gemini-4-hydrogen',
   'gemini-2.5-pro',
   'gemini-pro-latest',
 ];
 
-const GEMINI_FALLBACK_MODELS = [
+const GEMINI_PREFERRED_STRONG = [
+  'gemini-2.5-pro',
+  'gemini-pro-latest',
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-helium',
-  'gemini-3.5-flash-lite',
+  'gemini-3-flash',
+  'gemini-3-flash-preview',
   'gemini-flash-latest',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-helium',
+];
+
+const GEMINI_FALLBACK_LIGHT = [
+  'gemini-2.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-flash-latest',
+];
+
+const GEMINI_FALLBACK_STRONG = [
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-flash-latest',
+  'gemini-2.5-flash-lite',
 ];
 
 function isExcludedGeminiModel(id: string): boolean {
@@ -187,37 +210,63 @@ function isExcludedGeminiModel(id: string): boolean {
   return false;
 }
 
-function rankGeminiModels(ids: string[]): string[] {
+export function rankGeminiModels(ids: string[], tier: ModelTier = 'strong'): string[] {
   const unique = Array.from(new Set(ids));
   const nonLegacy = unique.filter(
     (id) => !/^gemini-(1\.0|1\.5|2\.0)-/i.test(id)
   );
   const pool = nonLegacy.length > 0 ? nonLegacy : unique;
+  const preferred = tier === 'light' ? GEMINI_PREFERRED_LIGHT : GEMINI_PREFERRED_STRONG;
 
   const score = (id: string): number => {
-    const exactIdx = GEMINI_PREFERRED_MODELS.indexOf(id);
+    const exactIdx = preferred.indexOf(id);
     if (exactIdx >= 0) return exactIdx;
-    const prefixIdx = GEMINI_PREFERRED_MODELS.findIndex((p) => id.startsWith(p));
+    const prefixIdx = preferred.findIndex((p) => id.startsWith(p));
     if (prefixIdx >= 0) return prefixIdx + 0.25;
-    if (id.includes('flash-lite')) return 40;
-    if (id.includes('flash')) return 35;
-    if (id.includes('pro')) return 50;
+    if (tier === 'light') {
+      if (id.includes('flash-lite') || id.includes('helium')) return 32;
+      if (id.includes('flash')) return 40;
+      if (id.includes('pro')) return 55;
+    } else {
+      if (id.includes('pro')) return 32;
+      if (id.includes('flash') && !id.includes('flash-lite')) return 38;
+      if (id.includes('flash-lite') || id.includes('helium')) return 48;
+    }
     return 60;
   };
 
-  return [...pool].sort((a, b) => score(a) - score(b));
+  const sorted = [...pool].sort((a, b) => score(a) - score(b));
+
+  // Ensure cross-family resilience for strong tier: place a fast flash model right behind #0 pro
+  if (tier === 'strong' && sorted.length > 2 && sorted[0].toLowerCase().includes('pro')) {
+    const firstNonLiteFlashIdx = sorted.findIndex(
+      (id, idx) =>
+        idx > 0 &&
+        id.toLowerCase().includes('flash') &&
+        !id.toLowerCase().includes('flash-lite')
+    );
+    if (firstNonLiteFlashIdx > 1) {
+      const [flashModel] = sorted.splice(firstNonLiteFlashIdx, 1);
+      sorted.splice(1, 0, flashModel);
+    }
+  }
+
+  return sorted;
 }
 
 /**
  * Queries the user's Gemini API key capabilities dynamically so requests only target
- * models actually enabled and accessible for `generateContent` on that key.
+ * models actually enabled and accessible for `generateContent` on that key,
+ * ordered according to task complexity tier ('light' vs 'strong').
  */
 export async function discoverGeminiGenerateModels(
   apiKey: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  tier: ModelTier = 'strong'
 ): Promise<string[]> {
+  const fallbackList = tier === 'light' ? GEMINI_FALLBACK_LIGHT : GEMINI_FALLBACK_STRONG;
   const cleanKey = apiKey.trim();
-  if (!cleanKey) return [...GEMINI_FALLBACK_MODELS];
+  if (!cleanKey) return [...fallbackList];
 
   try {
     const res = await fetch(
@@ -252,7 +301,7 @@ export async function discoverGeminiGenerateModels(
           );
         }
       }
-      return [...GEMINI_FALLBACK_MODELS];
+      return [...fallbackList];
     }
 
     const payload = (await res.json()) as {
@@ -272,10 +321,10 @@ export async function discoverGeminiGenerateModels(
       .filter((id) => id.length > 0 && !isExcludedGeminiModel(id));
 
     if (validIds.length === 0) {
-      return [...GEMINI_FALLBACK_MODELS];
+      return [...fallbackList];
     }
 
-    return rankGeminiModels(validIds);
+    return rankGeminiModels(validIds, tier);
   } catch (err) {
     if (signal?.aborted) {
       throw new Error('İşlem iptal edildi.');
@@ -286,7 +335,7 @@ export async function discoverGeminiGenerateModels(
     ) {
       throw err;
     }
-    return [...GEMINI_FALLBACK_MODELS];
+    return [...fallbackList];
   }
 }
 
@@ -321,7 +370,7 @@ export async function transcribeMediaWithGemini(
   const resolvedMime = resolveMimeType(params.mimeType || blob.type, params.fileName, params.kind);
 
   const ai = new GoogleGenAI({ apiKey: cleanKey });
-  const models = await discoverGeminiGenerateModels(cleanKey);
+  const models = await discoverGeminiGenerateModels(cleanKey, undefined, 'light');
 
   const prompt = [
     'Bu ses/video kaydındaki konuşmaları Türkçe (veya konuşulan dilde) kelimesi kelimesine deşifre et.',

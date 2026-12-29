@@ -32,6 +32,15 @@ export interface UpdateCheckResult {
 
 const SHA256_REGEX = /^[a-f0-9]{64}$/i;
 
+function isValidHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function getInstalledVersionInfo(): Promise<InstalledVersionInfo> {
   const isNativeAndroid =
     Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
@@ -81,8 +90,13 @@ function validateRemoteManifest(raw: unknown): RemoteReleaseManifest {
   if (!version || !Number.isFinite(versionCode) || versionCode < 1) {
     throw new Error('Sürüm bilgisi eksik veya hatalı.');
   }
-  if (!apkUrl.startsWith('https://')) {
-    throw new Error('Geçerli bir HTTPS APK bağlantısı bulunamadı.');
+  if (!isValidHttpsUrl(apkUrl)) {
+    throw new Error('Yalnızca güvenli HTTPS APK bağlantıları kabul edilir.');
+  }
+  if (!SHA256_REGEX.test(sha256)) {
+    throw new Error(
+      'Güncelleme doğrulama kodu (SHA-256) eksik veya geçersiz. Güvenlik nedeniyle güncelleme reddedildi.'
+    );
   }
 
   return {
@@ -181,7 +195,7 @@ export function parseGitHubReleasePayload(raw: unknown): RemoteReleaseManifest {
       typeof asset.name === 'string' &&
       asset.name.toLowerCase().endsWith('.apk') &&
       typeof asset.browser_download_url === 'string' &&
-      asset.browser_download_url.startsWith('https://')
+      isValidHttpsUrl(asset.browser_download_url)
   );
 
   if (!apkAsset?.browser_download_url) {
@@ -327,13 +341,22 @@ export async function downloadAndInstallUpdate(
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
     throw new Error('APK kurulumu yalnızca Android cihazlarda çalıştırılabilir.');
   }
+  if (!isValidHttpsUrl(manifest.apkUrl)) {
+    throw new Error('Yalnızca güvenli HTTPS APK bağlantıları kabul edilir.');
+  }
+  const normalizedSha256 = (manifest.sha256 || '').trim().toLowerCase();
+  if (!SHA256_REGEX.test(normalizedSha256)) {
+    throw new Error(
+      'Güncelleme doğrulama kodu (SHA-256) eksik veya geçersiz. Güvenlik nedeniyle kurulum reddedildi.'
+    );
+  }
 
   let listener: PluginListenerHandle | null = null;
   try {
     listener = await UpdaterPlugin.addListener('downloadProgress', onProgress);
     const result = await UpdaterPlugin.downloadAndInstallApk({
       url: manifest.apkUrl,
-      sha256: manifest.sha256,
+      sha256: normalizedSha256,
       fileName: `wero-studio-v${manifest.version}-${manifest.versionCode}.apk`,
     });
     return {

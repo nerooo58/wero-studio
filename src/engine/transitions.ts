@@ -1,5 +1,19 @@
 import { ThemePalette, TransitionDirection, TransitionType } from '../types';
 import { hexToRgba } from './canvasHelpers';
+import {
+  clamp01,
+  easeCineInOut,
+  easeDecayPower,
+  easeInOutCubic,
+  easeInOutQuint,
+  easeInQuart,
+  easeOutBack,
+  easeOutExpo,
+  easePower,
+  easePulse,
+  easeWhipSnap,
+  lerp,
+} from './easing';
 
 export type TransitionCategoryId =
   | 'classic'
@@ -159,59 +173,8 @@ export const ALL_TRANSITIONS: TransitionType[] = [
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ULTRA-GRADE EASING & COLOR HELPERS (zero ctx.filter, 100% export-identical)
+// Canonical easing curves imported from ./easing
 // ─────────────────────────────────────────────────────────────────────────────
-
-function clamp01(v: number): number {
-  return Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function easeInOutCubic(t: number): number {
-  const x = clamp01(t);
-  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-}
-
-function easeInOutQuint(t: number): number {
-  const x = clamp01(t);
-  return x < 0.5 ? 16 * Math.pow(x, 5) : 1 - Math.pow(-2 * x + 2, 5) / 2;
-}
-
-/** Dramatic cinema curve: silky anticipation, crisp mid-sweep, long plush settle */
-function easeCineInOut(t: number): number {
-  const x = clamp01(t);
-  return x < 0.5
-    ? 0.5 * Math.pow(2 * x, 3.6)
-    : 1 - 0.5 * Math.pow(2 * (1 - x), 4.2);
-}
-
-/** High-energy whip snap curve */
-function easeWhipSnap(t: number): number {
-  const x = clamp01(t);
-  if (x === 0 || x === 1) return x;
-  return x < 0.5
-    ? Math.pow(2, 16 * x - 8) / 2
-    : (2 - Math.pow(2, -16 * x + 8)) / 2;
-}
-
-function easeOutExpo(t: number): number {
-  const x = clamp01(t);
-  return x === 1 ? 1 : 1 - Math.pow(2, -10 * x);
-}
-
-function easeInQuart(t: number): number {
-  const x = clamp01(t);
-  return x * x * x * x;
-}
-
-function easeOutBack(t: number, overshoot = 1.45): number {
-  const x = clamp01(t);
-  const c1 = overshoot;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-}
 
 function parseHexRgb(hex: string): [number, number, number] {
   const clean = (hex || '#3B82F6').replace('#', '').trim();
@@ -507,8 +470,8 @@ export function renderTransitionFrame(
     // ── KLASİK & YÜKSELTİLMİŞ (ULTRA POLISHED) ────────────────────────────
     case 'fade': {
       // Velvet optical dissolve: outgoing breathes back subtly while incoming breathes forward into focus
-      drawSafeCover(ctx, prevCanvas, width, height, 1 + 0.036 * q, 0, 0, 0, 1 - Math.pow(q, 0.92));
-      drawSafeCover(ctx, currCanvas, width, height, 1.045 - 0.045 * easeOutExpo(rp), 0, 0, 0, Math.min(1, Math.pow(q, 0.85) * 1.12));
+      drawSafeCover(ctx, prevCanvas, width, height, 1 + 0.036 * q, 0, 0, 0, 1 - easePower(q, 0.92));
+      drawSafeCover(ctx, currCanvas, width, height, 1.045 - 0.045 * easeOutExpo(rp), 0, 0, 0, Math.min(1, easePower(q, 0.85) * 1.12));
 
       // Ultra-soft luminous warmth bridge at midpoint (prevents muddy gray dip)
       ctx.save();
@@ -555,7 +518,7 @@ export function renderTransitionFrame(
 
     case 'zoomIn': {
       // Exponential optical push-through with chromatic edge bloom
-      const outS = 1 + 0.36 * Math.pow(q, 1.15);
+      const outS = 1 + 0.36 * easePower(q, 1.15);
       const inS = 0.72 + 0.28 * easeOutExpo(rp);
       drawSafeCover(ctx, prevCanvas, width, height, outS, 0, 0, 0, 1 - q * 1.1);
 
@@ -580,7 +543,7 @@ export function renderTransitionFrame(
       // Outgoing scene recedes crisply with soft border frame
       if (q < 0.92) {
         ctx.save();
-        ctx.globalAlpha = 1 - Math.pow(q, 0.95);
+        ctx.globalAlpha = 1 - easePower(q, 0.95);
         ctx.translate(width / 2, height / 2);
         ctx.scale(outS, outS);
         ctx.drawImage(prevCanvas, -width / 2, -height / 2);
@@ -595,7 +558,7 @@ export function renderTransitionFrame(
     case 'whipPan': {
       // Feature-film high-velocity whip pan with 5-pass directional motion trail & speed ribbons
       const wp = easeWhipSnap(rp);
-      const vel = Math.pow(Math.sin(rp * Math.PI), 0.85);
+      const vel = easePulse(rp, 0.85);
       const span = isHoriz ? width : height;
       const shift = span * wp * dirSign;
       const trailMag = vel * minDim * 0.14;
@@ -794,7 +757,7 @@ export function renderTransitionFrame(
       ctx.fillRect(0, 0, width, height);
       drawRadialVignette(ctx, width, height, 0.5, '#000000');
 
-      const midGlow = Math.pow(peak, 2.2);
+      const midGlow = easePower(peak, 2.2);
       ctx.save();
       ctx.translate(width / 2, height / 2);
       if (q < 0.5) {
@@ -872,8 +835,8 @@ export function renderTransitionFrame(
       drawSafeCover(ctx, isSecond ? currCanvas : prevCanvas, width, height, zoom, 0, 0, 0, 1);
 
       const flashIntensity = isSecond
-        ? Math.pow(1 - (rp - 0.44) / 0.56, 2.3)
-        : Math.pow(rp / 0.44, 2.8);
+        ? easeDecayPower((rp - 0.44) / 0.56, 2.3)
+        : easePower(rp / 0.44, 2.8);
 
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
@@ -897,7 +860,7 @@ export function renderTransitionFrame(
     // ── SİNEMATİK (ULTRA HOLLYWOOD QUALITY) ───────────────────────────────
     case 'lightLeak': {
       // Multi-layered analog 35mm film light burn + sweeping anamorphic flare
-      drawSafeCover(ctx, prevCanvas, width, height, 1 + 0.028 * q, 0, 0, 0, 1 - Math.pow(q, 0.92));
+      drawSafeCover(ctx, prevCanvas, width, height, 1 + 0.028 * q, 0, 0, 0, 1 - easePower(q, 0.92));
       drawSafeCover(ctx, currCanvas, width, height, 1.035 - 0.035 * q, 0, 0, 0, Math.min(1, q * 1.08));
 
       const p1 = Math.sin(rp * Math.PI);
@@ -962,7 +925,7 @@ export function renderTransitionFrame(
         const p = easeCineInOut((rp - 0.52) / 0.48);
         drawSafeCover(ctx, currCanvas, width, height, 1.04 - 0.04 * p, 0, 0, 0, p);
       }
-      const midGlow = Math.pow(peak, 2);
+      const midGlow = easePower(peak, 2);
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       ctx.fillStyle = hexToRgba(warmAccent, midGlow * 0.22);
@@ -1091,7 +1054,7 @@ export function renderTransitionFrame(
       }
 
       drawRadialVignette(ctx, width, height, peak * 0.42, '#020408');
-      drawAnamorphicFlare(ctx, width / 2, height / 2, width, height, coolAccent, Math.pow(peak, 2.4) * 0.58);
+      drawAnamorphicFlare(ctx, width / 2, height / 2, width, height, coolAccent, easePower(peak, 2.4) * 0.58);
       break;
     }
 

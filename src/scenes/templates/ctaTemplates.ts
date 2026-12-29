@@ -8,10 +8,14 @@ import {
 } from '../../engine/canvasHelpers';
 import {
   clamp,
+  easeInCubic,
+  easeOutBack,
   easeOutCubic,
   easeOutExpo,
+  easeOutQuint,
   progress,
 } from '../../engine/easing';
+export { easeInCubic, easeOutBack, easeOutQuint } from '../../engine/easing';
 import {
   drawStudioBackground,
   FONT_BODY,
@@ -25,24 +29,8 @@ import { renderCtaStudioTemplate } from './ctaStudioTemplates';
 
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to Kapanış / CTA)
+ *  Canonical easing curves imported from ../../engine/easing above
  * ========================================================================== */
-
-export function easeOutQuint(t: number): number {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 5);
-}
-
-export function easeInCubic(t: number): number {
-  const x = clamp(t);
-  return x * x * x;
-}
-
-export function easeOutBack(t: number, overshoot = 1.70158): number {
-  const x = clamp(t);
-  const c1 = overshoot;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-}
 
 export function isLightPalette(palette: ThemePalette): boolean {
   return getLuminance(palette.background) > 0.56;

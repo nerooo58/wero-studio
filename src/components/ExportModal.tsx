@@ -4,7 +4,7 @@ import {
   ExportResolution,
   ExportState,
   VideoFormat,
-  getExportOutputResolution,
+  getExportProfileSummary,
 } from '../types';
 import { formatTime } from '../engine/easing';
 
@@ -29,7 +29,7 @@ export function ExportModal({
 }: ExportModalProps) {
   if (state.status === 'idle') return null;
 
-  const { width, height } = getExportOutputResolution(format, resolution);
+  const profile = getExportProfileSummary(format, resolution, fps);
   const extLabel = state.fileExtension ? state.fileExtension.toUpperCase() : 'MP4 / WebM';
   const isNativeSaved = Boolean(state.nativeUri);
 
@@ -49,7 +49,7 @@ export function ExportModal({
               {state.status === 'error' && 'Dışa Aktarma Durduruldu'}
             </h2>
             <p className="mt-1 text-xs font-mono tabular-nums text-[#8A92A2]">
-              {width}×{height} · {fps} FPS · {extLabel} · {formatTime(state.totalDuration)}
+              {profile.width}×{profile.height} · {fps} FPS · ~{profile.bitrateMbps} Mbps · {extLabel} · {formatTime(state.totalDuration)}
             </p>
           </div>
           {state.status !== 'recording' && (

@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Copy,
+  Database,
   Film,
   GripVertical,
   Mic,
@@ -15,6 +17,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AIDiagnosticSummary } from '../aiDirector/types';
+import {
+  formatAudioDurationShort,
+  formatTokenCount,
+  loadDailyUsage,
+} from '../aiDirector/usageTracker';
 import { Scene, SceneTiming, SceneType } from '../types';
 import { SCENE_TYPE_META } from '../presets';
 import { formatTime } from '../engine/easing';
@@ -153,7 +160,62 @@ export function Timeline({
 
       {/* Collapsible Compact AI Kurgu Özeti Drawer */}
       {summaryOpen && aiDiagnosticSummary && (
-        <div className="border-b border-[#1E222B] bg-[#08090B] px-3 sm:px-4 py-3 max-h-[200px] overflow-y-auto space-y-2.5">
+        <div className="border-b border-[#1E222B] bg-[#08090B] px-3 sm:px-4 py-3 max-h-[240px] overflow-y-auto space-y-2.5">
+          {/* Transparent Cache Hit & Usage Row */}
+          {(aiDiagnosticSummary.cacheSummary || aiDiagnosticSummary.runUsage) && (() => {
+            const cs = aiDiagnosticSummary.cacheSummary;
+            const ru = aiDiagnosticSummary.runUsage;
+            const daily = loadDailyUsage();
+            const cacheParts: string[] = [];
+            if (cs?.transcriptHits) cacheParts.push(`${cs.transcriptHits} transkript`);
+            if (cs?.videoAnalysisHits) cacheParts.push(`${cs.videoAnalysisHits} video analizi`);
+            if (cs?.imageAnalysisHits) cacheParts.push(`${cs.imageAnalysisHits} görsel analizi`);
+            if (cs?.visionTagHits) cacheParts.push(`${cs.visionTagHits} Vision`);
+            const runTotalTok = ru ? ru.totalInputTokens + ru.totalOutputTokens : 0;
+            const dailyTotalTok = daily.inputTokens + daily.outputTokens;
+            return (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {cacheParts.length > 0 && (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#06B6D4]/10 border border-[#06B6D4]/25 text-[#A5F3FC]">
+                    <Database className="w-3 h-3 text-[#22D3EE] shrink-0" />
+                    <span>Önbellekten: {cacheParts.join(' · ')}</span>
+                  </div>
+                )}
+                {ru && (ru.totalRequests > 0 || ru.groqAudioSec > 0) && (
+                  <div className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#13161C] border border-[#222732] text-[#CBD5E1] font-mono tabular-nums text-[10px]">
+                    <span>
+                      Bu kurgu: {ru.hasEstimatedTokens ? '~' : ''}
+                      {formatTokenCount(runTotalTok)} token ({ru.totalRequests} istek)
+                    </span>
+                    {ru.groqAudioSec > 0 && (
+                      <span>· Groq ses {formatAudioDurationShort(ru.groqAudioSec)}</span>
+                    )}
+                    {dailyTotalTok > 0 && (
+                      <span className="text-[#8A92A2]">
+                        · Bugün: {formatTokenCount(dailyTotalTok)}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Transparent Stage Fallback / Partial Result Notices */}
+          {aiDiagnosticSummary.fallbackNotices && aiDiagnosticSummary.fallbackNotices.length > 0 && (
+            <div className="rounded-lg bg-[#F59E0B]/[0.08] border border-[#F59E0B]/30 px-3 py-2 space-y-1">
+              <div className="text-[11px] font-bold text-[#FBBF24] flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Yerel Yedek / Kısmi Sonuç Bildirimleri</span>
+              </div>
+              {aiDiagnosticSummary.fallbackNotices.map((fn, idx) => (
+                <div key={`fb-note-${idx}`} className="text-[11px] text-[#FDE68A] leading-snug">
+                  · <strong className="text-[#FEF3C7]">{fn.stageLabel}:</strong> {fn.reason}
+                </div>
+              ))}
+            </div>
+          )}
+
           {aiDiagnosticSummary.editorialNotes && aiDiagnosticSummary.editorialNotes.length > 0 && (
             <div className="rounded-lg bg-[#111317] border border-[#1E222B] px-3 py-2 space-y-1">
               <div className="text-[11px] font-bold text-[#22D3EE]">
@@ -176,6 +238,11 @@ export function Timeline({
                   className="px-2 py-1 rounded bg-[#13161C] border border-[#222732] text-[11px] text-[#E5E7EB] max-w-full"
                 >
                   <span className="font-semibold text-[#22D3EE]">{m.contentTag}</span>
+                  {m.fromCache && (
+                    <span className="ml-1 text-[10px] font-semibold text-[#6EE7B7]">
+                      [Önbellek]
+                    </span>
+                  )}
                   <span className="text-[#5C6473] mx-1">·</span>
                   <span>{m.displayName}</span>
                   {m.summary && <span className="text-[#8A92A2]"> — {m.summary}</span>}

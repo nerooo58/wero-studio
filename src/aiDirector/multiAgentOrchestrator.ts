@@ -39,10 +39,18 @@ import {
   scoreDirectorPlan,
 } from './planValidator';
 import { formatPromptRulebookForAgent } from './promptRulebook';
+import { AGENT_CONTRACTS, formatRulePriorityForPrompt } from './rulePriority';
 import {
   buildAgentCredentialPool,
   getAgentSourceShortName,
 } from './settings';
+import {
+  buildMediaFingerprint,
+  getCachedTranscript,
+  getCachedVisionTag,
+  setCachedTranscript,
+  setCachedVisionTag,
+} from './analysisCache';
 import {
   AgentConfigsMap,
   ApiPoolKeyEntry,
@@ -316,6 +324,9 @@ export interface TranscriberAgentResult {
   skipped?: boolean;
   borrowedNote?: string;
   note?: string;
+  cacheHits?: number;
+  cachedLabels?: string[];
+  failedCount?: number;
 }
 
 function isRetryableGroqWhisperError(err: unknown): boolean {
@@ -435,6 +446,7 @@ export async function runTranscriberAgent(params: {
     note?: string;
     durationSec: number;
     cacheKey: string;
+    fingerprint: string;
     clipId: string;
     clipStart: number;
   }> = [];
@@ -447,6 +459,7 @@ export async function runTranscriberAgent(params: {
     const dispName = meta?.displayName?.trim() || item.name;
     const durationSec = round3(await resolveAudioDurationSafe(item));
     const clipStart = round3(timelineCursor);
+    const fingerprint = buildMediaFingerprint(item, durationSec);
     preparedItems.push({
       index: i,
       item,
@@ -454,6 +467,7 @@ export async function runTranscriberAgent(params: {
       note: meta?.note,
       durationSec,
       cacheKey: `${item.id}:${durationSec}:${item.size}`,
+      fingerprint,
       clipId: createId('clip'),
       clipStart,
     });
@@ -464,6 +478,7 @@ export async function runTranscriberAgent(params: {
     entry: AudioTranscriptEntry | null;
     segments: SubtitleSegment[];
     ok: boolean;
+    fromCache?: boolean;
     failReason?: string;
     borrowedNote?: string;
   }>(preparedItems.length);
@@ -475,28 +490,58 @@ export async function runTranscriberAgent(params: {
 
   const processSingleAudio = async (job: (typeof preparedItems)[number]) => {
     throwIfAborted(params.signal);
-    const cached = params.cachedTranscripts?.get(job.cacheKey);
+    const cached =
+      params.cachedTranscripts?.get(job.cacheKey) ??
+      getCachedTranscript(job.fingerprint, job.item.id);
 
     let segments: SubtitleSegment[] = [];
     let transcribedOk = false;
     let itemBorrowedNote: string | undefined;
     let itemFailReason = '';
+    let fromCache = false;
 
     if (cached && cached.segments.length > 0) {
-      const shift = round3(job.clipStart - cached.timelineStartSec);
-      segments = cached.segments.map((seg) => ({
-        ...seg,
-        id: createId('sub'),
-        clipId: job.clipId,
-        startSec: round3(Math.max(0, seg.startSec + shift)),
-        endSec: round3(Math.max(0.1, seg.endSec + shift)),
-        words: seg.words.map((w) => ({
-          ...w,
-          startSec: round3(Math.max(0, w.startSec + shift)),
-          endSec: round3(Math.max(0.05, w.endSec + shift)),
-        })),
-      }));
+      fromCache = true;
+      segments = cached.segments.map((seg) => {
+        const relStart =
+          typeof seg.relStartSec === 'number' && Number.isFinite(seg.relStartSec)
+            ? Math.max(0, seg.relStartSec)
+            : Math.max(0, seg.startSec - cached.timelineStartSec);
+        const relEnd =
+          typeof seg.relEndSec === 'number' && Number.isFinite(seg.relEndSec)
+            ? Math.max(relStart + 0.08, seg.relEndSec)
+            : Math.max(relStart + 0.08, seg.endSec - cached.timelineStartSec);
+        return {
+          ...seg,
+          id: createId('sub'),
+          mediaId: job.item.id,
+          clipId: job.clipId,
+          relStartSec: round3(relStart),
+          relEndSec: round3(relEnd),
+          startSec: round3(job.clipStart + relStart),
+          endSec: round3(job.clipStart + relEnd),
+          words: seg.words.map((w) => {
+            const wRelStart =
+              typeof w.relStartSec === 'number' && Number.isFinite(w.relStartSec)
+                ? Math.max(0, w.relStartSec)
+                : Math.max(0, w.startSec - cached.timelineStartSec);
+            const wRelEnd =
+              typeof w.relEndSec === 'number' && Number.isFinite(w.relEndSec)
+                ? Math.max(wRelStart + 0.04, w.relEndSec)
+                : Math.max(wRelStart + 0.04, w.endSec - cached.timelineStartSec);
+            return {
+              ...w,
+              relStartSec: round3(wRelStart),
+              relEndSec: round3(wRelEnd),
+              startSec: round3(job.clipStart + wRelStart),
+              endSec: round3(job.clipStart + wRelEnd),
+            };
+          }),
+        };
+      });
       transcribedOk = true;
+      params.session?.usageTracker?.recordCacheHit(1);
+      params.session?.usageTracker?.recordGroqCachedAudioSec(job.durationSec);
     } else {
       // Rotate across ALL healthy Groq keys in the pool (zero sleeping, max 1 attempt per key)
       const attemptOrder = getRotatedHealthyCredentials(
@@ -551,6 +596,7 @@ export async function runTranscriberAgent(params: {
           if (cred.isFallbackKey) {
             itemBorrowedNote = `Yedek Groq anahtarı kullanıldı: ${keyLabel}`;
           }
+          params.session?.usageTracker?.recordGroqAudioSec(job.durationSec);
           transcribedOk = true;
           break;
         } catch (err) {
@@ -596,10 +642,14 @@ export async function runTranscriberAgent(params: {
         pauses,
       };
       params.cachedTranscripts?.set(job.cacheKey, entry);
+      if (!fromCache) {
+        setCachedTranscript(job.fingerprint, entry);
+      }
       perItemResults[job.index] = {
         entry,
         segments: sanitized,
         ok: true,
+        fromCache,
         borrowedNote: itemBorrowedNote,
       };
     } else {
@@ -644,6 +694,8 @@ export async function runTranscriberAgent(params: {
 
   let borrowedNote: string | undefined;
   let failedCount = 0;
+  let cacheHits = 0;
+  const cachedLabels: string[] = [];
   let lastFailReason = '';
 
   for (let i = 0; i < preparedItems.length; i++) {
@@ -652,6 +704,10 @@ export async function runTranscriberAgent(params: {
     if (res?.ok && res.entry) {
       transcripts.push(res.entry);
       allSubtitles.push(...res.segments);
+      if (res.fromCache) {
+        cacheHits += 1;
+        cachedLabels.push(`${job.dispName} (transkript)`);
+      }
       if (res.borrowedNote && !borrowedNote) borrowedNote = res.borrowedNote;
     } else {
       failedCount += 1;
@@ -685,6 +741,7 @@ export async function runTranscriberAgent(params: {
       summaryText: `${speechClips.length} ses korundu (${round3(timelineCursor)} sn), altyazı atlandı`,
       skipped: true,
       note,
+      failedCount,
     };
   }
 
@@ -697,9 +754,12 @@ export async function runTranscriberAgent(params: {
     transcripts,
     speechClips,
     allSubtitles,
-    summaryText: `${transcripts.length} ses, ${totalWords} kelime, ${round3(timelineCursor)} sn altyazı`,
+    summaryText: `${transcripts.length} ses, ${totalWords} kelime, ${round3(timelineCursor)} sn altyazı${cacheHits > 0 ? ` (${cacheHits} önbellekten)` : ''}`,
     borrowedNote,
     note: partialNote || borrowedNote,
+    cacheHits,
+    cachedLabels,
+    failedCount,
   };
 }
 
@@ -712,6 +772,9 @@ export interface ClipExtractorResult {
   delegatedToDirector?: boolean;
   borrowedNote?: string;
   note?: string;
+  visionCacheHits?: number;
+  cachedLabels?: string[];
+  failedVideosCount?: number;
 }
 
 interface RawExtractedClipsPayload {
@@ -867,10 +930,10 @@ export async function runClipExtractorAgent(params: {
     DIRECTOR_VIDEO_STYLES[0];
   const transcriptSnippet =
     params.transcripts.length > 0
-      ? params.transcripts
-          .map((t) => t.fullText)
-          .join(' ')
-          .slice(0, 900)
+      ? compactDisplayText(
+          params.transcripts.map((t) => t.fullText).join(' '),
+          360
+        )
       : '';
 
   // Strictly collect distinct Groq keys from Central Pool only for optional video speech snippet extraction
@@ -960,6 +1023,7 @@ export async function runClipExtractorAgent(params: {
       durationSec >= 900 ? 6 : durationSec >= 180 ? 5 : durationSec >= 30 ? 4 : 2;
     const systemInstruction = [
       'Sen Wero Studio Kesit Çıkarıcı ve İçerik Etiketleyici Ajanısın.',
+      formatRulePriorityForPrompt(true),
       'Görevin: Tek bir ham videonun zaman damgalı sahne karelerini, ses enerjisi tepe noktalarını ve varsa konuşma dökümünü birlikte değerlendirip EN GÜÇLÜ sanal kesit aralıklarını (`startSec`, `endSec`) çıkarmak.',
       'KURALLAR:',
       '1. SADECE geçerli JSON nesnesi döndür.',
@@ -1000,25 +1064,36 @@ export async function runClipExtractorAgent(params: {
           .join('\n')
       : '';
 
+    const compactTopicCue = compactDisplayText(
+      params.userPrompt.trim() || transcriptSnippet || styleOption.label,
+      240
+    );
+
     const userPrompt = [
-      params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
-      `VİDEO: "${dispName}" (orijinal: "${videoItem.name}", incelenen süre: ${durationSec.toFixed(1)} sn = ${formatSecTimestamp(durationSec)}${
-        wasCappedAtOneHour ? ' — 1 saatten uzun olduğu için ilk 60 dk incelendi' : ''
+      `VİDEO: "${dispName}" (incelenen süre: ${durationSec.toFixed(1)} sn = ${formatSecTimestamp(durationSec)}${
+        wasCappedAtOneHour ? ' — ilk 60 dk incelendi' : ''
       })`,
-      meta?.note?.trim() ? `KULLANICI NOTU: ${meta.note.trim()}` : '',
-      `KURGU TARZI: ${styleOption.label}`,
-      `KULLANICI KURGU PROMPTU: ${params.userPrompt.trim() || 'Videodan en dikkat çekici ve akıcı anları seç.'}`,
-      transcriptSnippet
-        ? `DIŞ SES / ANA KONUŞMA ÖZETİ: ${transcriptSnippet}`
-        : '',
+      meta?.note?.trim() ? `NOT: ${compactDisplayText(meta.note, 160)}` : '',
+      `TARZ: ${styleOption.label} | KONU İPUCU: ${compactTopicCue}`,
       energyLines ? `\n${energyLines}` : '',
       speechInfo.speechSummary
-        ? `\nVİDEO İÇİ KONUŞMA DÖKÜMÜ:\n${speechInfo.speechSummary}`
+        ? `\nVİDEO İÇİ KONUŞMA:\n${compactDisplayText(speechInfo.speechSummary, 320)}`
         : speechInfo.skippedForMemory
-          ? '\n(Video çok uzun/büyük olduğu için bellek koruması aktif: görsel sahne kareleri üzerinden analiz edildi.)'
-          : '\n(Video içinde çözümlenen konuşma yok; görsel akış ve ses enerjisine göre kesit seç.)',
+          ? '\n(Görsel sahne kareleri + ses enerjisi üzerinden analiz edildi.)'
+          : '',
       sceneChangeLines ? `\nTARANAN ZAMAN NOKTALARI:\n${sceneChangeLines}` : '',
       `\nBu videodan birbirinden farklı en iyi 1-${desiredMaxClips} sanal kesiti JSON olarak çıkar.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const compactVideoPrompt = [
+      `VİDEO: "${dispName}" (${durationSec.toFixed(1)} sn)`,
+      meta?.note?.trim() ? `NOT: ${compactDisplayText(meta.note, 140)}` : '',
+      transcriptSnippet ? `KONU İPUCU: ${compactDisplayText(transcriptSnippet, 220)}` : '',
+      energyLines,
+      sceneChangeLines,
+      `1-${desiredMaxClips} sanal kesiti JSON döndür.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -1035,9 +1110,10 @@ export async function runClipExtractorAgent(params: {
         rotationKey: `clipExtractor:video:${i}`,
         systemInstruction,
         userPrompt,
-        compactUserPrompt: userPrompt,
+        compactUserPrompt: compactVideoPrompt,
         frames,
         frameIntro: `"${dispName}" videosundan zaman sırasıyla alınmış ${frames.length} sahne karesi aşağıdadır. Görsel içerik + ses enerjisi ipuçlarına bakarak ölü anları eleyip en güçlü kesitleri seç.`,
+        modelTier: AGENT_CONTRACTS.clipExtractor.modelTier,
         temperature: 0.25,
         session: params.session,
         signal: params.signal,
@@ -1169,22 +1245,59 @@ export async function runClipExtractorAgent(params: {
     allVirtualClips.push(...extractedForVideo);
   }
 
+  let fullVisionCacheHits = 0;
+  const fullCachedLabels: string[] = [];
+
   // Analyze ALL uploaded images ONCE in safe batches of 6 via Gemini Vision for true Konu Senkronu
   if (imageItems.length > 0) {
     throwIfAborted(params.signal);
     const taggedIds = new Set<string>();
-    const IMAGE_BATCH_SIZE = 6;
-    const totalBatches = Math.ceil(imageItems.length / IMAGE_BATCH_SIZE);
+    const uncachedImageItems: MediaItem[] = [];
+    for (const img of imageItems) {
+      const fp = buildMediaFingerprint(img);
+      const cached = getCachedVisionTag(fp);
+      if (cached) {
+        const meta = params.mediaNotes[img.id];
+        const dName = meta?.displayName?.trim() || img.name;
+        taggedIds.add(img.id);
+        fullVisionCacheHits += 1;
+        fullCachedLabels.push(`${dName} (Vision)`);
+        params.session?.usageTracker?.recordCacheHit(1);
+        allContentCards.push({
+          id: createId('card'),
+          mediaId: img.id,
+          kind: 'image',
+          displayName: dName,
+          contentTag: cached.contentTag,
+          summary: cached.summary || meta?.note?.trim() || dName,
+          keywords: cached.keywords,
+          energyLevel: cached.energyLevel,
+          emotion: cached.emotion,
+          keepOriginalAudio: false,
+          confidenceLevel: cached.confidenceLevel,
+          confidenceScore: cached.confidenceScore,
+          visualKindHint: cached.visualKindHint ?? inferVisualKindHintFromTag(`${cached.contentTag} ${cached.summary}`),
+        });
+      } else {
+        uncachedImageItems.push(img);
+      }
+    }
 
-    for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
+    const IMAGE_BATCH_SIZE = 6;
+    const IMAGE_BATCH_CONCURRENCY = 2;
+    const totalBatches = Math.ceil(uncachedImageItems.length / IMAGE_BATCH_SIZE);
+    let completedBatches = 0;
+    let nextBatchIdx = 0;
+
+    const processImageBatch = async (bIdx: number): Promise<void> => {
       throwIfAborted(params.signal);
-      const batch = imageItems.slice(bIdx * IMAGE_BATCH_SIZE, (bIdx + 1) * IMAGE_BATCH_SIZE);
+      const batch = uncachedImageItems.slice(bIdx * IMAGE_BATCH_SIZE, (bIdx + 1) * IMAGE_BATCH_SIZE);
       params.onVideoProgress?.({
         index: params.videoItems.length + 1,
         total: params.videoItems.length + 1,
         displayName: `${imageItems.length} görsel`,
         detail: `${imageItems.length} görsel Vision ile inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
-        fraction: 0.85 + 0.14 * ((bIdx + 0.5) / Math.max(1, totalBatches)),
+        fraction: 0.85 + 0.14 * ((completedBatches + 0.4) / Math.max(1, totalBatches)),
       });
 
       const imgFrames: MultimodalFrame[] = [];
@@ -1203,7 +1316,10 @@ export async function runClipExtractorAgent(params: {
         }
       }
 
-      if (imgFrames.length === 0) continue;
+      if (imgFrames.length === 0) {
+        completedBatches += 1;
+        return;
+      }
 
       try {
         const imgListLines = batch.map((it) => {
@@ -1226,12 +1342,13 @@ export async function runClipExtractorAgent(params: {
             '{ "tags": [ { "mediaId": "...", "contentTag": "menü/lobi", "summary": "Ana menü ekranı ve mod seçimi görünüyor", "keywords": ["menü", "lobi", "arayüz"], "energyLevel": "medium", "emotion": "bilgilendirici" } ] }',
           ].join('\n'),
           userPrompt: [
-            `KULLANICI KURGU PROMPTU: ${params.userPrompt.trim() || 'Görselleri içindekilere bakarak etiketle.'}`,
+            `KONU: ${compactDisplayText(params.userPrompt || 'Görselleri içindekilere bakarak etiketle.', 240)}`,
             `GÖRSELLER (${batch.length} adet):\n${imgListLines.join('\n')}`,
           ].join('\n'),
           compactUserPrompt: `Görselleri görerek etiketle:\n${imgListLines.join('\n')}`,
           frames: imgFrames,
           frameIntro: `Aşağıdaki ${imgFrames.length} görseli inceleyip HER BİRİ için gerçek görsel içeriğine dayalı etiket ve kısa özet döndür.`,
+          modelTier: AGENT_CONTRACTS.clipExtractor.modelTier,
           temperature: 0.2,
           session: params.session,
           signal: params.signal,
@@ -1284,14 +1401,39 @@ export async function runClipExtractorAgent(params: {
             confidenceScore: 0.94,
             visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
           });
+          setCachedVisionTag(buildMediaFingerprint(target), {
+            contentTag: tag,
+            summary,
+            keywords: kws,
+            energyLevel,
+            emotion,
+            visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
+            confidenceLevel: 'high',
+            confidenceScore: 0.94,
+          });
         }
-      } catch {
+      } catch (err) {
         if (params.signal?.aborted) {
-          throw new Error('İşlem iptal edildi.');
+          throw err instanceof Error ? err : new Error('İşlem iptal edildi.');
         }
       } finally {
         imgFrames.length = 0;
+        completedBatches += 1;
       }
+    };
+
+    if (totalBatches > 0) {
+      const workerCount = Math.min(IMAGE_BATCH_CONCURRENCY, totalBatches);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (true) {
+            throwIfAborted(params.signal);
+            const idx = nextBatchIdx++;
+            if (idx >= totalBatches) break;
+            await processImageBatch(idx);
+          }
+        })
+      );
     }
 
     // Ensure every uploaded image gets a clean semantic card even if Vision missed or failed
@@ -1332,10 +1474,13 @@ export async function runClipExtractorAgent(params: {
     contentCards: allContentCards,
     summaryText: allDelegated
       ? `${allContentCards.length} içerik kartı hazırlandı`
-      : `${allVirtualClips.length} kesit · ${allContentCards.length} içerik kartı çıkarıldı`,
+      : `${allVirtualClips.length} kesit · ${allContentCards.length} içerik kartı çıkarıldı${fullVisionCacheHits > 0 ? ` (${fullVisionCacheHits} önbellekten)` : ''}`,
     delegatedToDirector: allDelegated,
     borrowedNote,
     note,
+    visionCacheHits: fullVisionCacheHits,
+    cachedLabels: fullCachedLabels,
+    failedVideosCount: fallbackVideosCount,
   };
 }
 
@@ -1394,6 +1539,7 @@ export async function runDesignerAgent(params: {
           .join('\n')
       : 'Görsel veya video kartı yok — yalnızca tipografi, kartlar, liste, istatistik ve kapanış şablonları kullan.';
 
+  const audioTextCap = params.speechClips.length > 5 ? 240 : 320;
   const audioLines =
     params.speechClips.length > 0
       ? params.speechClips
@@ -1402,12 +1548,12 @@ export async function runDesignerAgent(params: {
             const pauseHints =
               tr?.pauses && tr.pauses.length > 0
                 ? ` | duraklamalar=[${tr.pauses
-                    .slice(0, 6)
+                    .slice(0, 5)
                     .map((p) => `${p.startSec.toFixed(1)}s(${p.kind === 'topic_break' ? 'konu' : p.kind === 'pause' ? 'durak' : 'nefes'})`)
                     .join(', ')}]`
                 : '';
             return `- [Ses ${idx + 1}] clipId="${clip.id}" | mediaId="${clip.mediaId}" | ad="${clip.name}" | süre=${clip.durationSec.toFixed(1)}sn${pauseHints} | metin="${
-              tr ? tr.fullText.slice(0, 380) : 'Metin çözümlenmedi'
+              tr ? compactDisplayText(tr.fullText, audioTextCap) : 'Metin çözümlenmedi'
             }"`;
           })
           .join('\n')
@@ -1455,6 +1601,7 @@ export async function runDesignerAgent(params: {
 
     const patchSystemInstruction = [
       'Sen Wero Studio Kurgu Tasarımcısı (Cerrahi Hata Düzeltme Modu) Ajanısın.',
+      formatRulePriorityForPrompt(true),
       'Kalite Kontrol YALNIZCA belirli sahnelerde veya ses yerleşiminde KRİTİK hata tespit etti.',
       'ALTIN KURAL: Onaylanmış sağlıklı sahnelere KESİNLİKLE DOKUNMA ve TÜM PLANI BAŞTAN YAZMA!',
       'Yalnızca aşağıda verilen hatalı `sceneIndex` numaraları için güncellenmiş sahne nesnelerini `scenePatches` dizisi içinde döndür. Ses yerleşimi hatası varsa `audioPlacements` dizisini de düzelt.',
@@ -1488,14 +1635,44 @@ export async function runDesignerAgent(params: {
       )
       .join('\n');
 
+    const targetedMediaIds = new Set<string>();
+    const needsMediaCardsForPatch =
+      issuesToFix.some((it) => it.category === 'media_mismatch') ||
+      targetedScenes.some((t) => t.scene?.type === 'media');
+    for (const t of targetedScenes) {
+      if (Array.isArray(t.scene?.mediaSlots)) {
+        for (const sl of t.scene.mediaSlots) {
+          if (sl?.mediaId) targetedMediaIds.add(sl.mediaId);
+        }
+      }
+    }
+    const scopedCards = needsMediaCardsForPatch
+      ? params.contentCards
+          .filter((c, idx) => targetedMediaIds.has(c.mediaId) || idx < 10)
+          .slice(0, 12)
+      : [];
+    const scopedCardLines =
+      scopedCards.length > 0
+        ? scopedCards
+            .map(
+              (c, idx) =>
+                `- [Kart ${idx + 1}] mediaId="${c.mediaId}" | tür=${c.kind} | etiket="${c.contentTag}" | enerji=${c.energyLevel ?? 'medium'} | ad="${c.displayName}"${
+                  c.startSec !== undefined && c.endSec !== undefined
+                    ? ` | kesit=${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s`
+                    : ''
+                } | özet="${compactDisplayText(c.summary, 90)}"`
+            )
+            .join('\n')
+        : '';
+
     const patchUserPrompt = [
       rulebookBlock,
       `DÜZELTİLECEK KRİTİK HATALAR (Tur ${params.qaFeedback.round}):\n${issueLines}`,
-      `\nSESLER:\n${audioLines}`,
+      needsGlobalAudioPlacement ? `\nSESLER:\n${audioLines}` : '',
       needsGlobalAudioPlacement && Array.isArray(params.previousPlan.audioPlacements)
         ? `\nMEVCUT SES YERLEŞİMLERİ:\n${JSON.stringify(params.previousPlan.audioPlacements)}`
         : '',
-      `\nİÇERİK KARTLARI:\n${cardLines}`,
+      scopedCardLines ? `\nİLGİLİ İÇERİK KARTLARI:\n${scopedCardLines}` : '',
       `\nYALNIZCA BU HATALI SAHNELERİ GÜNCELLE (Diğer ${prevScenes.length - targetedScenes.length} sağlıklı sahne korunacak):\n${JSON.stringify(targetedScenes)}`,
       `\n${buildUltraCompactCatalogPromptBlock()}`,
     ]
@@ -1512,6 +1689,7 @@ export async function runDesignerAgent(params: {
       systemInstruction: patchSystemInstruction,
       userPrompt: patchUserPrompt,
       compactUserPrompt: patchUserPrompt,
+      modelTier: AGENT_CONTRACTS.designer.modelTier,
       temperature: 0.25,
       session: params.session,
       signal: params.signal,
@@ -1538,13 +1716,14 @@ export async function runDesignerAgent(params: {
 
   const systemInstruction = [
     'Sen Wero Studio Kurgu Tasarımcısı (Profesyonel Kurgu & Dikkat Eğrisi Mimarı) Ajanısın.',
+    formatRulePriorityForPrompt(true),
     'ÖNCE HİKÂYE & DİKKAT EĞRİSİNİ KUR (SESİ 0:00’DAN ZORLA DİZME!): Açılış Kancası (ilk 3–8 sn çok vurucu) → Ritmik Gelişme & Nefes/Oynanış Molaları → Final Öncesi Doruk/Komik An → Sıkı Kapanış CTA.',
     'PROFESYONEL KURGU KURALLARI:',
     '1. SADECE geçerli JSON nesnesi döndür.',
     '2. GÖRSEL CANLILIK (SESİ KESMEDEN!): Uzun bir konuşma sırasında ekran ASLA 8–10 saniye donmasın! Yatay 16:9 videoda her ~3–7 sn, dikey 9:16 Shorts’ta her ~1.5–3.5 sn aralığında görsel/kesit/kart/vurgulu şablon değiştir. DİKKAT: `speechClipIds` dizisini SADECE o konuşma bloğunun ilk sahnesine bağla (`audioPlacements` kesintisiz oynar), sonraki görsel değişim sahnelerini aynı konuşmanın üstüne `speechClipIds` eklemeden ardışık diz — konuşma sesini ASLA bölme!',
     '3. 4 SİNYALLİ KONU–GÖRÜNTÜ + KRONOLOJİ EŞLEŞMESİ: Her sahnede şu 4 sinyali birlikte tart: (a) gerçek görsel etiket/Vision özeti, (b) konuşma kök anlamı/eşanlamı, (c) medya doğası (arayüz/ekran/kod anlatılırken statik ekran/kartlar, aksiyon/komik anda hareketli kesit), (d) yönelim uyumu + hikâye kronolojisi (menü/lobi → geliştirme → oynanış → doruk/kazanma → kapanış).',
     '4. KATİ BELİRSİZLİK KURALI: Anlatılan konuya gerçekten uyan görsel/kesit yoksa ASLA rastgele alakasız oynanış videosu koyma! Onun yerine rolüne uygun temiz `cards` (karşılaştırma/vurgulu), `list` (adım adım) veya `stat` (sayısal veri) sahnesi üret.',
-    '5. ROL TABANLI ŞABLON & TEMPOYA UYGUN GEÇİŞ: Şablonu sahnenin rolüne göre seç (`hook`, `comparison`, `step_list`, `stat_highlight`, `emphasis_card`, `closing_cta`). Yüksek enerjili/komik anlar ve Shorts için keskin geçişler (`whipPan`, `zoomPunch`, `shutterFlash`, `spinWhip`), büyük bölüm geçişleri ve sakin anlatımlar için sinematik geçişler (`fade`, `focusShift`, `dipToBlack`, `lightLeak`) kullan; art arda aynı şablonu veya geçişi tekrarlama.',
+    '5. ROL TABANLI ŞABLON & TUTARLI GEÇİŞ AİLESİ (2–3 GEÇİŞ DİSİPLİNİ): Şablonu sahnenin rolüne göre seç (`hook`, `comparison`, `step_list`, `stat_highlight`, `emphasis_card`, `closing_cta`). Video boyunca rastgele 10 farklı efekt karıştırmak yerine tema/tempoya uygun TEK BİR 2–3 geçişlik aile kullan (yüksek enerji/Shorts: `whipPan`/`zoomPunch`/`shutterFlash`; dinamik: `slideLeft`/`zoomPunch`/`whipPan`; sinematik/belgesel: `fade`/`focusShift`/`dipToBlack` veya `fade`/`lightLeak`/`focusShift`) ve aynı geçişi art arda tekrarlama.',
     '6. `visualSelectionReason` alanına neden bu görseli/şablonu seçtiğini izleyici mantığıyla net 1 cümle Türkçe yaz ("AI Kurgu Özeti" panelinde gösterilecek).',
     '7. Prompttaki format, hedef süre/aralık, tempo, üslup, bölüm sırası ve yasaklı/zorunlu kelime kurallarının TAMAMINA uy; arka plan müziği için `recommendedBgMusicAutoDuck: true` ayarla.',
     'JSON ŞEMASI:',
@@ -1625,6 +1804,7 @@ export async function runDesignerAgent(params: {
     systemInstruction,
     userPrompt,
     compactUserPrompt,
+    modelTier: AGENT_CONTRACTS.designer.modelTier,
     temperature: 0.4,
     session: params.session,
     signal: params.signal,
@@ -1689,7 +1869,7 @@ export async function runCopywriterAgent(params: {
     DIRECTOR_VIDEO_STYLES.find((s) => s.id === params.videoStyle) ??
     DIRECTOR_VIDEO_STYLES[0];
 
-  // Describe exact editable text fields for every scene (including ALL multi-field extraFields)
+  // Only minimal editable text fields per scene — omit durations, mediaSlots, and transitions per contract
   const sceneBriefs = scenes.map((sc, idx) => {
     const type = (sc.type || 'title') as SceneType;
     const tplId = Number(sc.templateId || 1);
@@ -1697,8 +1877,7 @@ export async function runCopywriterAgent(params: {
     return {
       sceneIndex: idx,
       type,
-      templateId: tplId,
-      durationSec: sc.duration,
+      ...(sc.topicTag ? { topicTag: sc.topicTag } : {}),
       currentKicker: sc.kicker || '',
       currentTitle: sc.title || '',
       currentSubtitle: sc.subtitle || '',
@@ -1724,23 +1903,22 @@ export async function runCopywriterAgent(params: {
   const clipContext =
     params.virtualClips.length > 0
       ? params.virtualClips
-          .map(
-            (c) =>
-              `- ${c.displayName} [${formatSecTimestamp(c.startSec)}-${formatSecTimestamp(c.endSec)}]: ${c.description}`
-          )
+          .slice(0, 10)
+          .map((c) => `- ${c.contentTag || c.displayName}: ${compactDisplayText(c.description, 100)}`)
           .join('\n')
       : '';
 
   const speechContext =
     params.transcripts.length > 0
-      ? params.transcripts
-          .map((t) => `[${t.displayName}]: ${t.fullText}`)
-          .join('\n')
-          .slice(0, 2200)
+      ? compactDisplayText(
+          params.transcripts.map((t) => `[${t.displayName}]: ${t.fullText}`).join(' '),
+          420
+        )
       : '';
 
   const systemInstruction = [
     'Sen Wero Studio Metin & Kanca Yazarı (Ekran Metni ve Başlık Uzmanı) Ajanısın.',
+    formatRulePriorityForPrompt(true),
     'Görevin: Onaylanan sahnelerin TÜM yazı alanlarını dikkat çekici, merak uyandıran, eksiksiz, hatasız ve doğal Türkçeyle güçlendirmek.',
     'KURALLAR:',
     '1. SADECE geçerli JSON nesnesi döndür.',
@@ -1757,16 +1935,17 @@ export async function runCopywriterAgent(params: {
     '{ "summary": "Kısa Türkçe özet", "scenes": [ { "sceneIndex": 0, "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "değer" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "..." } ] }',
   ].join('\n');
 
-  const userPrompt = [
+  const compactCopyPrompt = [
     params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
-    `HEDEF FORMAT: ${params.format} | TARZ: ${styleOption.label}`,
-    `KULLANICI KURGU PROMPTU: ${params.userPrompt.trim() || 'Vurucu, akıcı ve merak uyandıran Türkçe video metinleri yaz.'}`,
-    speechContext ? `\nKONUŞMA METNİ (birebir kopyalama, tamamlayıcı vurgu yaz!):\n${speechContext}` : '',
-    clipContext ? `\nKULLANILAN VİDEO KESİTLERİ:\n${clipContext}` : '',
-    `\nDOLDURULACAK SAHNELER (${sceneBriefs.length} sahne):\n${JSON.stringify(sceneBriefs)}`,
+    `FORMAT: ${params.format} | TARZ: ${styleOption.label}`,
+    `PROMPT: ${compactDisplayText(params.userPrompt || 'Akıcı Türkçe video metinleri yaz.', 360)}`,
+    speechContext ? `KONUŞMA İPUCU: ${speechContext}` : '',
+    `DOLDURULACAK SAHNE YAZILARI (${sceneBriefs.length}):\n${JSON.stringify(sceneBriefs)}`,
   ]
     .filter(Boolean)
     .join('\n');
+
+  const userPrompt = compactCopyPrompt;
 
   const llmRes = await invokeAgentLLM({
     agentId: 'copywriter',
@@ -1777,7 +1956,8 @@ export async function runCopywriterAgent(params: {
     rotationKey: 'copywriter',
     systemInstruction,
     userPrompt,
-    compactUserPrompt: userPrompt,
+    compactUserPrompt: compactCopyPrompt,
+    modelTier: AGENT_CONTRACTS.copywriter.modelTier,
     temperature: 0.65,
     session: params.session,
     signal: params.signal,
@@ -1937,44 +2117,39 @@ export async function runQAInspectorAgent(params: {
   let delegatedNote: string | undefined;
 
   try {
-    const clipSummary =
-      params.virtualClips.length > 0
-        ? params.virtualClips
-            .map(
-              (c) =>
-                `- ${c.displayName} (mediaId="${c.mediaId}") [${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s]: ${c.description}`
-            )
-            .join('\n')
-        : 'Video kesiti yok';
-
     const compactDraft = {
-      summary: params.draft.summary,
       scenes: (params.draft.scenes || []).map((sc, idx) => ({
-        i: idx + 1,
         sceneIndex: idx,
         type: sc.type,
         templateId: sc.templateId,
         duration: sc.duration,
         transition: sc.transition,
-        kicker: sc.kicker,
-        title: sc.title,
-        subtitle: sc.subtitle,
-        mediaSlots: sc.mediaSlots,
-        extraFields: sc.extraFields,
-        cardsCount: Array.isArray(sc.cards) ? sc.cards.length : undefined,
-        itemsCount: Array.isArray(sc.items) ? sc.items.length : undefined,
+        topicTag: sc.topicTag,
+        title: sc.title ? compactDisplayText(sc.title, 72) : undefined,
+        subtitle: sc.subtitle ? compactDisplayText(sc.subtitle, 96) : undefined,
+        mediaIds: Array.isArray(sc.mediaSlots)
+          ? sc.mediaSlots.map((sl) => ({ mediaId: sl.mediaId, startOffset: sl.startOffset }))
+          : undefined,
+        filledExtraKeys: sc.extraFields ? Object.keys(sc.extraFields).length : undefined,
       })),
     };
 
     const cardSummary =
       params.contentCards && params.contentCards.length > 0
         ? params.contentCards
-            .map((c) => `- mediaId="${c.mediaId}" [${c.contentTag}] (${c.kind}): ${c.summary}`)
+            .slice(0, 20)
+            .map((c) => `- mediaId="${c.mediaId}" [${c.contentTag}] (${c.kind}): ${compactDisplayText(c.summary, 80)}`)
             .join('\n')
-        : '';
+        : params.virtualClips.length > 0
+          ? params.virtualClips
+              .slice(0, 14)
+              .map((c) => `- mediaId="${c.mediaId}" [${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s]: ${compactDisplayText(c.description, 80)}`)
+              .join('\n')
+          : 'Görsel/kesit yok';
 
     const systemInstruction = [
       'Sen Wero Studio Kalite Kontrol & Senkron Denetçisisin.',
+      formatRulePriorityForPrompt(true),
       'Planı prompt kurallarına göre denetle; ancak KRİTİK HATA ile KÜÇÜK/ÖZNEL PÜRÜZÜ kesin olarak ayır.',
       'KRİTİK HATA (severity: "high", isCritical: true — YALNIZCA BUNLAR DÜZELTME TURU TETİKLER):',
       '1) Seste anlatılanla ekranda gösterilen görüntünün/etiketin bariz konu uyuşmazlığı.',
@@ -1988,21 +2163,24 @@ export async function runQAInspectorAgent(params: {
       '{ "passed": true, "summary": "Kısa Türkçe denetim özeti", "issues": [ { "category": "empty_field|media_mismatch|duration_sync|subtitle_sync|transition|prompt_missing|copy_quality", "severity": "high|medium|low", "isCritical": true, "sceneIndex": 0, "timeRangeLabel": "0:04-0:08", "message": "Somut hata açıklaması", "fixInstruction": "Tam olarak nasıl düzeltilecek" } ] }',
     ].join('\n');
 
+    const transcriptDigest =
+      params.transcripts.length > 0
+        ? compactDisplayText(params.transcripts.map((t) => t.fullText).join(' '), 480)
+        : '';
+
     const userPrompt = [
       params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
       `DENETİM TURU: ${params.round}`,
-      `KULLANICI PROMPTU: ${params.userPrompt.trim() || 'Eksiksiz, konu senkronlu ve akıcı Türkçe kurgu.'}`,
+      `KULLANICI PROMPTU: ${compactDisplayText(params.userPrompt || 'Eksiksiz, konu senkronlu ve akıcı Türkçe kurgu.', 360)}`,
       params.totalAudioSec > 0
         ? `SON KONUŞMA BİTİŞ: ${params.totalAudioSec.toFixed(1)} sn | ALTYAZI BİTİŞ: ${params.subtitleEndSec.toFixed(1)} sn`
         : 'SES DOSYASI: Yok',
       `MEVCUT GÖRSEL/VİDEO SAYISI: ${params.visualItems.length}`,
-      cardSummary ? `İÇERİK KARTLARI:\n${cardSummary}` : `VİDEO KESİTLERİ:\n${clipSummary}`,
+      `MEDYA ÖZETİ:\n${cardSummary}`,
       Array.isArray(params.draft.audioPlacements) && params.draft.audioPlacements.length > 0
         ? `SES YERLEŞTİRME PLANI:\n${JSON.stringify(params.draft.audioPlacements)}`
         : '',
-      params.transcripts.length > 0
-        ? `KONUŞMA ÖZETİ: ${params.transcripts.map((t) => t.fullText).join(' ').slice(0, 750)}`
-        : '',
+      transcriptDigest ? `KONUŞMA ÖZETİ: ${transcriptDigest}` : '',
       deterministicIssues.length > 0
         ? `\nOTOMATİK TESPİT EDİLEN SORUNLAR (${deterministicIssues.length}):\n${deterministicIssues.map((it, i) => `${i + 1}. [${it.isCritical ? 'KRİTİK' : 'NOT'}] ${it.timeRangeLabel ? `[${it.timeRangeLabel}] ` : ''}${it.message}`).join('\n')}`
         : '\nOTOMATİK KONTROL: Temiz geçti.',
@@ -2021,6 +2199,7 @@ export async function runQAInspectorAgent(params: {
       systemInstruction,
       userPrompt,
       compactUserPrompt: userPrompt,
+      modelTier: AGENT_CONTRACTS.qaInspector.modelTier,
       temperature: 0.15,
       session: params.session,
       signal: params.signal,
@@ -2182,6 +2361,10 @@ export async function runHybridClipEnricherAgent(params: {
   summaryText: string;
   borrowedNote?: string;
   fallbackNote?: string;
+  hadPartialFailure?: boolean;
+  visionCacheHits: number;
+  cachedLabels: string[];
+  cachedMediaIds: string[];
 }> {
   const nextClips = params.virtualClips.map((c) => ({ ...c }));
   const nextCards = params.contentCards.map((c) => ({ ...c }));
@@ -2193,29 +2376,128 @@ export async function runHybridClipEnricherAgent(params: {
       contentCards: nextCards,
       enrichedCount: 0,
       summaryText: 'Etiketlenecek medya bulunamadı.',
+      visionCacheHits: 0,
+      cachedLabels: [],
+      cachedMediaIds: [],
     };
+  }
+
+  const videoFpById = new Map<string, string>();
+  for (const vid of params.videoItems) {
+    videoFpById.set(vid.id, buildMediaFingerprint(vid));
+  }
+  const imageFpById = new Map<string, string>();
+  for (const img of params.imageItems) {
+    imageFpById.set(img.id, buildMediaFingerprint(img));
   }
 
   type VisionWorkItem =
     | { kind: 'clip'; clip: VirtualVideoClip }
     | { kind: 'image'; card: MediaContentCard };
 
-  const workItems: VisionWorkItem[] = [
-    ...nextClips.map((clip) => ({ kind: 'clip' as const, clip })),
-    ...allImageCards.map((card) => ({ kind: 'image' as const, card })),
-  ];
+  const workItems: VisionWorkItem[] = [];
+  let visionCacheHits = 0;
+  let enrichedCount = 0;
+  const cachedLabels: string[] = [];
+  const cachedMediaIds: string[] = [];
+
+  // 1. Check device-local Vision tag cache first (0 API calls on re-runs!)
+  for (const clip of nextClips) {
+    const fp = videoFpById.get(clip.mediaId);
+    const cached = fp ? getCachedVisionTag(fp, clip.startSec, clip.endSec) : null;
+    if (cached) {
+      clip.contentTag = cached.contentTag;
+      clip.description = cached.summary || clip.description;
+      if (cached.keywords.length > 0) clip.keywords = cached.keywords;
+      clip.energyLevel = cached.energyLevel;
+      clip.emotion = cached.emotion;
+      if (typeof cached.hasSpeech === 'boolean') clip.hasSpeech = cached.hasSpeech;
+      if (typeof cached.keepOriginalAudio === 'boolean') {
+        clip.keepOriginalAudio = cached.keepOriginalAudio;
+      }
+      if (cached.visualKindHint) clip.visualKindHint = cached.visualKindHint;
+      clip.confidenceLevel = cached.confidenceLevel;
+      clip.confidenceScore = cached.confidenceScore;
+
+      const matchingCard = nextCards.find(
+        (card) =>
+          card.mediaId === clip.mediaId &&
+          (card.startSec === undefined || Math.abs(card.startSec - clip.startSec) < 0.25)
+      );
+      if (matchingCard) {
+        matchingCard.contentTag = cached.contentTag;
+        matchingCard.summary = cached.summary || matchingCard.summary;
+        if (cached.keywords.length > 0) matchingCard.keywords = cached.keywords;
+        matchingCard.energyLevel = cached.energyLevel;
+        matchingCard.emotion = cached.emotion;
+        if (typeof cached.hasSpeech === 'boolean') matchingCard.hasSpeech = cached.hasSpeech;
+        if (typeof cached.keepOriginalAudio === 'boolean') {
+          matchingCard.keepOriginalAudio = cached.keepOriginalAudio;
+        }
+        if (cached.visualKindHint) matchingCard.visualKindHint = cached.visualKindHint;
+        matchingCard.confidenceLevel = cached.confidenceLevel;
+        matchingCard.confidenceScore = cached.confidenceScore;
+      }
+      visionCacheHits += 1;
+      enrichedCount += 1;
+      cachedMediaIds.push(`${clip.mediaId}:${clip.startSec.toFixed(1)}-${clip.endSec.toFixed(1)}`);
+      cachedLabels.push(`${clip.displayName} (Vision)`);
+      params.session.usageTracker?.recordCacheHit(1);
+    } else {
+      workItems.push({ kind: 'clip', clip });
+    }
+  }
+
+  for (const imgCard of allImageCards) {
+    const fp = imageFpById.get(imgCard.mediaId);
+    const cached = fp ? getCachedVisionTag(fp) : null;
+    if (cached) {
+      imgCard.contentTag = cached.contentTag;
+      imgCard.summary = cached.summary || imgCard.summary;
+      if (cached.keywords.length > 0) imgCard.keywords = cached.keywords;
+      imgCard.energyLevel = cached.energyLevel;
+      imgCard.emotion = cached.emotion;
+      if (cached.visualKindHint) imgCard.visualKindHint = cached.visualKindHint;
+      imgCard.confidenceLevel = cached.confidenceLevel;
+      imgCard.confidenceScore = cached.confidenceScore;
+      visionCacheHits += 1;
+      enrichedCount += 1;
+      cachedMediaIds.push(imgCard.mediaId);
+      cachedLabels.push(`${imgCard.displayName} (Vision)`);
+      params.session.usageTracker?.recordCacheHit(1);
+    } else {
+      workItems.push({ kind: 'image', card: imgCard });
+    }
+  }
+
+  if (workItems.length === 0) {
+    params.onBatchProgress?.({
+      done: visionCacheHits,
+      total: visionCacheHits,
+      detail: `${visionCacheHits} görsel/kesit etiketi önbellekten yüklendi (0 API)`,
+    });
+    return {
+      virtualClips: nextClips,
+      contentCards: nextCards,
+      enrichedCount,
+      summaryText: `Vision önbelleği: ${visionCacheHits} görsel ve kesit etiketi hazır (0 API).`,
+      visionCacheHits,
+      cachedLabels,
+      cachedMediaIds,
+    };
+  }
 
   const BATCH_SIZE = 6;
   const totalBatches = Math.ceil(workItems.length / BATCH_SIZE);
-  const speechPreview =
-    params.transcripts.length > 0
-      ? params.transcripts
-          .map((t) => `- ${t.displayName}: "${t.fullText.slice(0, 220)}"`)
-          .join('\n')
-      : '';
+  const compactTopicCue = compactDisplayText(
+    params.userPrompt.trim() ||
+      (params.transcripts.length > 0 ? params.transcripts[0].fullText : ''),
+    140
+  );
 
   const systemInstruction = [
     'Sen Wero Studio Gerçek Görsel Okuyucu (Gemini Vision) Etiketleyici Ajanısın.',
+    formatRulePriorityForPrompt(true),
     'Sana verilen HER video kesiti karesine ve HER görsele bizzat bak! Dosya adına veya sadece hareket skoruna göre ASLA tahmin yürütme.',
     'Gördüğün içeriğe göre her biri için: net Türkçe `contentTag` (örn. "menü/lobi", "AI/geliştirme", "oynanış", "komik tepki", "bomba anı", "ekran görüntüsü", "kod/ayar", "kapanış"), 1 cümle `summary`, `keywords` (2-5 kelime), `visualType` ("oynanış"|"arayüz"|"görsel"), `energyLevel` ("low"|"medium"|"high"), `emotion`, video ise `hasSpeech` ve `keepOriginalAudio` döndür.',
     'SADECE geçerli JSON nesnesi döndür:',
@@ -2229,9 +2511,9 @@ export async function runHybridClipEnricherAgent(params: {
 }`,
   ].join('\n');
 
-  let enrichedCount = 0;
   let borrowedNote: string | undefined;
   let hadFailure = false;
+  let freshEnrichedCount = 0;
 
   for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
     throwIfAborted(params.signal);
@@ -2321,9 +2603,7 @@ export async function runHybridClipEnricherAgent(params: {
       .join('\n');
 
     const userPrompt = [
-      params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
-      params.userPrompt.trim() ? `KONU/PROMPT: ${compactDisplayText(params.userPrompt, 320)}` : '',
-      speechPreview ? `KONUŞMA ÖZETİ:\n${speechPreview}` : '',
+      compactTopicCue ? `KONU İPUCU: ${compactTopicCue}` : '',
       clipLines ? `BU GRUPTAKİ VİDEO KESİTLERİ (${batchClips.length}):\n${clipLines}` : '',
       imgLines ? `BU GRUPTAKİ GÖRSELLER (${batchImages.length}):\n${imgLines}` : '',
     ]
@@ -2343,6 +2623,7 @@ export async function runHybridClipEnricherAgent(params: {
         compactUserPrompt: userPrompt,
         frames: batchFrames,
         frameIntro: `Grup ${bIdx + 1}/${totalBatches}: Aşağıdaki gerçek kareleri bizzat görerek her birini doğru etiketle.`,
+        modelTier: AGENT_CONTRACTS.clipExtractor.modelTier,
         temperature: 0.2,
         session: params.session,
         signal: params.signal,
@@ -2405,6 +2686,27 @@ export async function runHybridClipEnricherAgent(params: {
             matchingCard.confidenceScore = 0.94;
           }
           enrichedCount += 1;
+          freshEnrichedCount += 1;
+          const vfp = videoFpById.get(clip.mediaId);
+          if (vfp && clip.contentTag) {
+            setCachedVisionTag(
+              vfp,
+              {
+                contentTag: clip.contentTag,
+                summary: clip.description,
+                keywords: clip.keywords ?? [],
+                energyLevel: clip.energyLevel ?? 'medium',
+                emotion: clip.emotion ?? 'dengeli',
+                hasSpeech: clip.hasSpeech,
+                keepOriginalAudio: clip.keepOriginalAudio,
+                visualKindHint: clip.visualKindHint,
+                confidenceLevel: 'high',
+                confidenceScore: 0.94,
+              },
+              clip.startSec,
+              clip.endSec
+            );
+          }
         }
       }
 
@@ -2440,6 +2742,20 @@ export async function runHybridClipEnricherAgent(params: {
           imgCard.confidenceLevel = 'high';
           imgCard.confidenceScore = 0.94;
           enrichedCount += 1;
+          freshEnrichedCount += 1;
+          const ifp = imageFpById.get(imgCard.mediaId);
+          if (ifp && imgCard.contentTag) {
+            setCachedVisionTag(ifp, {
+              contentTag: imgCard.contentTag,
+              summary: imgCard.summary,
+              keywords: imgCard.keywords ?? [],
+              energyLevel: imgCard.energyLevel ?? 'medium',
+              emotion: imgCard.emotion ?? 'bilgilendirici',
+              visualKindHint: imgCard.visualKindHint,
+              confidenceLevel: 'high',
+              confidenceScore: 0.94,
+            });
+          }
         }
       }
     } catch (err) {
@@ -2453,19 +2769,26 @@ export async function runHybridClipEnricherAgent(params: {
     }
   }
 
+  const totalItems = workItems.length + visionCacheHits;
   return {
     virtualClips: nextClips,
     contentCards: nextCards,
     enrichedCount,
     summaryText:
       enrichedCount > 0
-        ? `Hibrit Vision: ${enrichedCount}/${workItems.length} görsel ve kesit bizzat görülerek etiketlendi.`
+        ? `Hibrit Vision: ${enrichedCount}/${totalItems} görsel ve kesit etiketlendi${visionCacheHits > 0 ? ` (${visionCacheHits} önbellekten)` : ''}.`
         : 'Yerel medya etiketleri doğrulandı.',
     borrowedNote,
     fallbackNote:
-      hadFailure && enrichedCount === 0
+      hadFailure && freshEnrichedCount === 0
         ? 'API havuzunda uygun Gemini Vision anahtarı yanıt vermedi; yerel medya etiketleri kullanıldı.'
-        : undefined,
+        : hadFailure && freshEnrichedCount > 0
+          ? 'Bazı Vision paketleri yanıt vermedi; kalan medya yerel etiketlerle tamamlandı.'
+          : undefined,
+    hadPartialFailure: hadFailure,
+    visionCacheHits,
+    cachedLabels,
+    cachedMediaIds,
   };
 }
 
@@ -2555,6 +2878,7 @@ export async function runHybridDesignerRefinerAgent(params: {
 
   const systemInstruction = [
     'Sen Wero Studio Hibrit Kurgu Tasarımcısı (Konu–Görsel & Kronoloji İnce Ayar) Ajanısın.',
+    formatRulePriorityForPrompt(true),
     'Yerel tasarımcı tüm dikkat eğrisini, görsel canlılık ritmini, nefes boşluklarını, rol tabanlı şablonları ve müzik dengesini ZATEN kurdu.',
     'Görevin: Özellikle "uncertain" veya belirsiz sahnelerde konuşma metniyle ekrandaki görselin 4 sinyalli uyumunu ve hikâye kronolojisini (menü/lobi → açıklama → oynanış → doruk → kapanış) kontrol edip YALNIZCA daha isabetli eşleşme gereken sahnelere küçük `scenePatches` döndürmek.',
     'KURALLAR:',
@@ -2596,6 +2920,7 @@ export async function runHybridDesignerRefinerAgent(params: {
       systemInstruction,
       userPrompt,
       compactUserPrompt: userPrompt,
+      modelTier: AGENT_CONTRACTS.designer.modelTier,
       temperature: 0.2,
       session: params.session,
       signal: params.signal,
@@ -2640,7 +2965,7 @@ export async function runHybridDesignerRefinerAgent(params: {
     const { merged, patchedSceneCount } = mergeDesignerScenePatches(params.localPlan, {
       scenePatches: safePatches,
     });
-    const polished = applyMinorInPlacePolishes(merged, params.rulebook).draft;
+    const polished = applyMinorInPlacePolishes(merged, params.rulebook, params.format).draft;
 
     return {
       plan: polished,

@@ -93,6 +93,7 @@ export interface MediaItem {
   duration?: number;
   width?: number;
   height?: number;
+  lastModified?: number;
 }
 
 export interface CardItem {
@@ -133,6 +134,8 @@ export interface MediaSlot {
   mediaId?: string;
   muteVideo: boolean;
   startOffset: number;
+  focusX?: number;
+  focusY?: number;
 }
 
 export interface MediaScene extends SceneBase {
@@ -143,6 +146,8 @@ export interface MediaScene extends SceneBase {
   muteVideo: boolean;
   mediaStartOffset: number;
   mediaSlots?: MediaSlot[];
+  focusX?: number;
+  focusY?: number;
   extraFields?: Record<string, string>;
 }
 
@@ -226,6 +231,8 @@ export interface ProjectSettings {
   bgMusicLoop?: boolean;
   bgMusicAutoDuck?: boolean;
   bgMusicFadeInOut?: boolean;
+  bgMusicBeatSnap?: boolean;
+  bgMusicBpm?: number;
   exportResolution?: ExportResolution;
   exportFps?: ExportFps;
 }
@@ -283,14 +290,42 @@ export function getExportOutputResolution(
 
 export function getExportVideoBitrate(
   resolution: ExportResolution = '1080p',
-  fps: ExportFps = 30
+  fps: ExportFps = 30,
+  format: VideoFormat = '16:9'
 ): number {
+  const isPortrait = format === '9:16';
   const baseByRes: Record<ExportResolution, number> = {
-    '720p': 4_500_000,
-    '1080p': 8_000_000,
-    '2k': 14_000_000,
-    '4k': 24_000_000,
+    '720p': isPortrait ? 5_200_000 : 4_800_000,
+    '1080p': isPortrait ? 9_500_000 : 8_500_000,
+    '2k': isPortrait ? 16_000_000 : 15_000_000,
+    '4k': isPortrait ? 28_000_000 : 26_000_000,
   };
-  const fpsFactor = fps === 60 ? 1.5 : fps === 24 ? 0.85 : 1;
+  const fpsFactor = fps === 60 ? 1.42 : fps === 24 ? 0.86 : 1;
   return Math.round(baseByRes[resolution] * fpsFactor);
+}
+
+export function getExportProfileSummary(
+  format: VideoFormat = '16:9',
+  resolution: ExportResolution = '1080p',
+  fps: ExportFps = 30
+): {
+  width: number;
+  height: number;
+  fps: ExportFps;
+  bitrateBps: number;
+  bitrateMbps: number;
+  preferredH264Profile: 'high' | 'main' | 'baseline';
+  fastStart: boolean;
+} {
+  const { width, height } = getExportOutputResolution(format, resolution);
+  const bitrateBps = getExportVideoBitrate(resolution, fps, format);
+  return {
+    width,
+    height,
+    fps,
+    bitrateBps,
+    bitrateMbps: Math.round((bitrateBps / 1_000_000) * 10) / 10,
+    preferredH264Profile: 'high',
+    fastStart: true,
+  };
 }

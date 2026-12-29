@@ -1,6 +1,14 @@
 import { Scene, SceneType } from '../types';
 import { ScenePhaseInfo } from './animations';
-import { clamp, easeInOutCubic, easeOutCubic, easeOutExpo, lerp } from './easing';
+import {
+  clamp,
+  easeInOutCubic,
+  easeOutBack,
+  easeOutCubic,
+  easeOutElasticSoft,
+  easeOutExpo,
+  lerp,
+} from './easing';
 import { hexToRgba } from './canvasHelpers';
 
 /**
@@ -137,18 +145,7 @@ export interface ChoreographyTransform {
     | 'xp_glint';
 }
 
-function easeOutBack(t: number, overshoot = 1.55): number {
-  const x = clamp(t);
-  const c1 = overshoot;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-}
-
-function easeOutElasticSoft(t: number): number {
-  const x = clamp(t);
-  if (x === 0 || x === 1) return x;
-  return 1 - Math.exp(-7 * x) * Math.cos(10 * x);
-}
+// Canonical easeOutBack & easeOutElasticSoft imported from ./easing
 
 function dampShake(t: number, freq = 34, decay = 8): number {
   const x = clamp(t);

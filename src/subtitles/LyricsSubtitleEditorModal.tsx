@@ -93,6 +93,7 @@ interface LyricsSubtitleEditorModalProps {
   onSettingsChange: (next: ProjectSettings) => void;
   onUploadAudioFiles: (files: FileList) => Promise<MediaItem[]>;
   onExtendLastSceneTo: (targetDurationSec: number) => void;
+  onSnapScenesToBeats?: () => void;
   onNotifyBuffersReady?: () => void;
   initialEditorPrefs?: {
     groqLang?: 'tr' | 'auto';
@@ -177,6 +178,7 @@ export function LyricsSubtitleEditorModal({
   onSettingsChange,
   onUploadAudioFiles,
   onExtendLastSceneTo,
+  onSnapScenesToBeats,
   onNotifyBuffersReady,
   initialEditorPrefs,
   onEditorPrefsChange,
@@ -1484,8 +1486,8 @@ export function LyricsSubtitleEditorModal({
                   />
                 </div>
 
-                {/* Loop, Auto-Duck, Fade-In/Out Switches */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-[#1A1D24]">
+                {/* Loop, Auto-Duck, Fade-In/Out & Beat-Snap Switches */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[#1A1D24]">
                   {(
                     [
                       {
@@ -1506,6 +1508,14 @@ export function LyricsSubtitleEditorModal({
                         hint: 'Yavaş başlar & biter',
                         checked: settings.bgMusicFadeInOut !== false,
                       },
+                      {
+                        key: 'bgMusicBeatSnap' as const,
+                        label: 'Ritme (Beat) Göre Hizala',
+                        hint: settings.bgMusicBpm
+                          ? `${settings.bgMusicBpm} BPM — kesimleri vuruşa oturtur`
+                          : 'Kesimleri müzik vuruşuna oturtur',
+                        checked: settings.bgMusicBeatSnap !== false,
+                      },
                     ] as const
                   ).map((item) => (
                     <button
@@ -1513,12 +1523,16 @@ export function LyricsSubtitleEditorModal({
                       type="button"
                       role="switch"
                       aria-checked={item.checked}
-                      onClick={() =>
+                      onClick={() => {
+                        const nextChecked = !item.checked;
                         onSettingsChange({
                           ...settings,
-                          [item.key]: !item.checked,
-                        })
-                      }
+                          [item.key]: nextChecked,
+                        });
+                        if (item.key === 'bgMusicBeatSnap' && nextChecked && onSnapScenesToBeats) {
+                          onSnapScenesToBeats();
+                        }
+                      }}
                       className={`min-h-[44px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                         item.checked
                           ? 'bg-[#F59E0B]/12 border-[#F59E0B]/45 text-[#F2F4F7]'

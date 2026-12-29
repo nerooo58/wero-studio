@@ -510,8 +510,42 @@ export interface AIDiagnosticMediaEntry {
   contentTag: string;
   summary: string;
   visionVerified?: boolean;
+  fromCache?: boolean;
   startSec?: number;
   endSec?: number;
+}
+
+export interface StageFallbackNotice {
+  agentId: AgentId;
+  stageLabel: string;
+  kind: 'local_fallback' | 'partial_result' | 'skipped';
+  reason: string;
+}
+
+export interface AgentTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  requests: number;
+  estimatedCount: number;
+}
+
+export interface RunUsageSummary {
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalRequests: number;
+  groqAudioSec: number;
+  groqCachedAudioSec: number;
+  cacheHits: number;
+  hasEstimatedTokens: boolean;
+  byAgent: Partial<Record<AgentId, AgentTokenUsage>>;
+}
+
+export interface CacheHitSummary {
+  transcriptHits: number;
+  videoAnalysisHits: number;
+  imageAnalysisHits: number;
+  visionTagHits: number;
+  cachedLabels: string[];
 }
 
 export interface AIDiagnosticSceneEntry {
@@ -534,6 +568,9 @@ export interface AIDiagnosticSummary {
   mediaTags: AIDiagnosticMediaEntry[];
   scenes: AIDiagnosticSceneEntry[];
   editorialNotes?: string[];
+  cacheSummary?: CacheHitSummary;
+  fallbackNotices?: StageFallbackNotice[];
+  runUsage?: RunUsageSummary;
 }
 
 export interface DirectorGenerateOptions {
@@ -598,6 +635,9 @@ export interface DirectorProgressUpdate {
   runModeLabel?: string;
   localWorkNote?: string;
   aiSupportNote?: string;
+  cacheNote?: string;
+  fallbackNotices?: StageFallbackNotice[];
+  runUsage?: RunUsageSummary;
 }
 
 export type ValidatedSceneMeta = {

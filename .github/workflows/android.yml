@@ -97,7 +97,11 @@ jobs:
           fi
           DEST_APK="release-artifacts/${{ steps.meta.outputs.apk_name }}"
           cp "$SRC_APK" "$DEST_APK"
-          APK_SHA256=$(sha256sum "$DEST_APK" | awk '{print $1}')
+          APK_SHA256=$(sha256sum "$DEST_APK" | awk '{print tolower($1)}')
+          if ! echo "$APK_SHA256" | grep -Eq '^[a-f0-9]{64}$'; then
+            echo "::error::Invalid or empty APK SHA-256 checksum computed: '$APK_SHA256'"
+            exit 1
+          fi
           APK_SIZE=$(du -h "$DEST_APK" | awk '{print $1}')
           echo "path=$DEST_APK" >> "$GITHUB_OUTPUT"
           echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
@@ -136,12 +140,22 @@ jobs:
           export COMMIT_MSG
           node -e '
             const fs = require("fs");
+            const sha256 = (process.env.REL_SHA || "").trim().toLowerCase();
+            const apkUrl = (process.env.APK_URL || "").trim();
+            if (!/^[a-f0-9]{64}$/.test(sha256)) {
+              console.error("Invalid or missing SHA-256 for latest.json:", sha256);
+              process.exit(1);
+            }
+            if (!apkUrl.startsWith("https://")) {
+              console.error("APK URL must use HTTPS:", apkUrl);
+              process.exit(1);
+            }
             const data = {
               packageName: "com.nerooo58.werostudio",
               version: process.env.REL_VERSION,
               versionCode: Number(process.env.REL_CODE),
-              apkUrl: process.env.APK_URL,
-              sha256: process.env.REL_SHA,
+              apkUrl,
+              sha256,
               releaseNotes: process.env.COMMIT_MSG || ("Wero Studio v" + process.env.REL_VERSION)
             };
             fs.writeFileSync("latest.json", JSON.stringify(data, null, 2) + "\n");

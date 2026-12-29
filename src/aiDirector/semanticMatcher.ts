@@ -523,6 +523,7 @@ export function pickEnergyAlignedTransition(params: {
   videoStyle: DirectorVideoStyle;
   prevTransition?: string;
   cursor: number;
+  familyPool?: TransitionType[];
 }): { transition: TransitionType; durationSec: number } {
   let pool: TransitionType[];
   let durationSec: number;
@@ -538,6 +539,10 @@ export function pickEnergyAlignedTransition(params: {
   } else {
     pool = DYNAMIC_FLOW_TRANSITIONS;
     durationSec = 0.46;
+  }
+
+  if (Array.isArray(params.familyPool) && params.familyPool.length > 0) {
+    pool = params.familyPool;
   }
 
   let chosen = pool[params.cursor % pool.length];

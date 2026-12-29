@@ -8,10 +8,13 @@ import {
 } from '../../engine/canvasHelpers';
 import {
   clamp,
+  easeInCubic,
   easeInOutCubic,
+  easeInOutQuart,
   easeOutBack,
   easeOutCubic,
   easeOutExpo,
+  easeOutQuint,
   progress,
 } from '../../engine/easing';
 import {
@@ -29,21 +32,6 @@ import { renderCardsStudioTemplate } from './cardsStudioTemplates';
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to Kartlar / Vurgu)
  * ========================================================================== */
-
-function easeOutQuint(t: number): number {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 5);
-}
-
-function easeInCubic(t: number): number {
-  const x = clamp(t);
-  return x * x * x;
-}
-
-function easeInOutQuart(t: number): number {
-  const x = clamp(t);
-  return x < 0.5 ? 8 * x * x * x * x : 1 - Math.pow(-2 * x + 2, 4) / 2;
-}
 
 function isLightPalette(palette: ThemePalette): boolean {
   return getLuminance(palette.background) > 0.56;

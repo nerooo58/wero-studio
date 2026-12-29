@@ -21,6 +21,8 @@ export interface MediaAssetEntry {
   kind: 'image' | 'video';
   width: number;
   height: number;
+  focalX?: number;
+  focalY?: number;
 }
 
 export interface SceneRenderContext {
@@ -178,6 +180,39 @@ export function drawCornerBrackets(sctx: SceneRenderContext, opacity = 0.28): vo
 }
 
 export function getWaveformSafeBottom(sctx: SceneRenderContext): number {
-  if (!sctx.showWaveform) return sctx.isPortrait ? 80 : 64;
-  return sctx.isPortrait ? 180 : 148;
+  if (!sctx.showWaveform) return sctx.isPortrait ? 235 : 64;
+  return sctx.isPortrait ? 300 : 148;
+}
+
+export function getPortraitSafeBounds(sctx: SceneRenderContext): {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  width: number;
+  height: number;
+} {
+  if (!sctx.isPortrait) {
+    const b = getWaveformSafeBottom(sctx);
+    return {
+      top: 56,
+      right: 72,
+      bottom: b,
+      left: 72,
+      width: sctx.width - 144,
+      height: sctx.height - 56 - b,
+    };
+  }
+  const top = 128;
+  const left = 56;
+  const right = 112;
+  const bottom = getWaveformSafeBottom(sctx);
+  return {
+    top,
+    right,
+    bottom,
+    left,
+    width: Math.max(120, sctx.width - left - right),
+    height: Math.max(200, sctx.height - top - bottom),
+  };
 }

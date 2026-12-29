@@ -8,8 +8,12 @@ import {
 } from '../../engine/canvasHelpers';
 import {
   clamp,
+  easeInCubic,
+  easeOutBack,
   easeOutCubic,
   easeOutExpo,
+  easeOutQuart,
+  easeOutQuint,
   formatTurkishNumber,
   progress,
 } from '../../engine/easing';
@@ -27,28 +31,6 @@ import { renderStatStudioTemplate } from './statStudioTemplates';
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to İstatistik / Büyük Sayı / Sayaç)
  * ========================================================================== */
-
-function easeOutQuint(t: number): number {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 5);
-}
-
-function easeOutQuart(t: number): number {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 4);
-}
-
-function easeInCubic(t: number): number {
-  const x = clamp(t);
-  return x * x * x;
-}
-
-function easeOutBack(t: number, overshoot = 1.70158): number {
-  const x = clamp(t);
-  const c1 = overshoot;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-}
 
 function isLightPalette(palette: ThemePalette): boolean {
   return getLuminance(palette.background) > 0.56;

@@ -5,10 +5,31 @@ import {
   ThemePalette,
 } from '../types';
 import {
+  drawContrastScrimIfNeeded,
   fitWrappedTextFontAndLines,
   getLuminance,
   hexToRgba,
 } from './canvasHelpers';
+import {
+  bounceOut,
+  clamp01,
+  easeInOutCubic,
+  easeOutBack,
+  easeOutCubic,
+  easeOutElastic,
+  easeOutExpo,
+  springDamped,
+} from './easing';
+export {
+  bounceOut,
+  clamp01,
+  easeInOutCubic,
+  easeOutBack,
+  easeOutCubic,
+  easeOutElastic,
+  easeOutExpo,
+  springDamped,
+} from './easing';
 export {
   ALL_TRANSITIONS,
   DIRECTIONAL_TRANSITIONS,
@@ -43,61 +64,7 @@ export const BACKGROUND_MOTION_LABELS: Record<BackgroundMotion, string> = {
   diagonalLines: 'Çapraz İnce Çizgi Akışı',
 };
 
-
-export function clamp01(value: number): number {
-  return Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
-}
-
-export function easeOutExpo(t: number): number {
-  const x = clamp01(t);
-  return x === 1 ? 1 : 1 - Math.pow(2, -10 * x);
-}
-
-export function easeInOutCubic(t: number): number {
-  const x = clamp01(t);
-  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-}
-
-export function easeOutCubic(t: number): number {
-  const x = clamp01(t);
-  return 1 - Math.pow(1 - x, 3);
-}
-
-export function easeOutBack(t: number): number {
-  const x = clamp01(t);
-  const c1 = 1.70158;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-}
-
-export function easeOutElastic(t: number): number {
-  const x = clamp01(t);
-  if (x === 0) return 0;
-  if (x === 1) return 1;
-  const c4 = (2 * Math.PI) / 3;
-  return Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * c4) + 1;
-}
-
-export function springDamped(t: number): number {
-  const x = clamp01(t);
-  if (x === 0) return 0;
-  if (x === 1) return 1;
-  return 1 - Math.exp(-6.5 * x) * Math.cos(11 * x);
-}
-
-export function bounceOut(t: number): number {
-  let x = clamp01(t);
-  const n1 = 7.5625;
-  const d1 = 2.75;
-  if (x < 1 / d1) {
-    return n1 * x * x;
-  } else if (x < 2 / d1) {
-    return n1 * (x -= 1.5 / d1) * x + 0.75;
-  } else if (x < 2.5 / d1) {
-    return n1 * (x -= 2.25 / d1) * x + 0.9375;
-  }
-  return n1 * (x -= 2.625 / d1) * x + 0.984375;
-}
+// Canonical curves imported from ./easing above
 
 export function applyMotionEasing(t: number, style: MotionStyle): number {
   const x = clamp01(t);
@@ -235,6 +202,25 @@ export function drawAnimatedTextLines(
   ctx.font = fitted.font;
   ctx.textAlign = align;
   ctx.textBaseline = baseline;
+
+  if (typeof ctx.fillStyle === 'string') {
+    let maxW = 0;
+    for (const l of lines) {
+      maxW = Math.max(maxW, ctx.measureText(l).width);
+    }
+    const clampedW = Math.min(safeMaxW, maxW);
+    const totalH = lines.length * fittedLh;
+    const padX = 18;
+    const padY = 8;
+    const rx = align === 'center' ? x - clampedW / 2 - padX : align === 'right' ? x - clampedW - padX : x - padX;
+    const ry = baseline === 'middle' ? drawY - fittedLh / 2 - padY : drawY - padY;
+    const decision = drawContrastScrimIfNeeded(ctx, rx, ry, clampedW + padX * 2, totalH + padY * 2, ctx.fillStyle, 14);
+    if (decision.boostShadow) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+    }
+  }
 
   if (anim === 'normal') {
     lines.forEach((line, idx) => {

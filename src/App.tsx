@@ -27,6 +27,8 @@ import { renderFrame } from './engine/renderer';
 import { audioEngine } from './engine/audioEngine';
 import { exportVideoRealTime } from './engine/exporter';
 import { reopenNativeVideoShare, saveAndShareExportedVideo } from './engine/nativeExport';
+import { analyzeAudioBeats, snapScenesToMusicBeats } from './engine/beatAnalyzer';
+import { detectMediaFocalPoint } from './engine/smartFraming';
 import { MediaAssetEntry } from './scenes/common';
 import {
   clearDeletedMediaFromScene,
@@ -116,6 +118,13 @@ import {
   retryInstallDownloadedApk,
 } from './updater/updaterService';
 import { AIDirectorModal } from './aiDirector/AIDirectorModal';
+import {
+  buildMediaFingerprint,
+  getCachedBeatMap,
+  getCachedFocalPoint,
+  setCachedBeatMap,
+  setCachedFocalPoint,
+} from './aiDirector/analysisCache';
 import { AIDiagnosticSummary, DirectorPlanResult } from './aiDirector/types';
 
 function detectMediaKind(file: File): MediaKind | null {
@@ -342,7 +351,7 @@ export default function App() {
     });
   }, []);
 
-  // Sync video elements for preview
+  // Sync video elements for preview (maintains 1:1 transition parity with exporter)
   const syncVideosForTime = useCallback((time: number, playing: boolean) => {
     const { timings: tList } = latestRef.current;
     const active = resolveSceneAtTime(tList, time);
@@ -350,11 +359,20 @@ export default function App() {
       active && active.current.scene.type === 'media'
         ? getActiveMediaPlaybackMap(active.current.scene)
         : null;
+    const prevPlaybackMap =
+      active &&
+      active.previous &&
+      active.previous.scene.type === 'media' &&
+      active.current.scene.transition !== 'none' &&
+      active.transitionProgress < 1
+        ? getActiveMediaPlaybackMap(active.previous.scene)
+        : null;
 
     mediaMapRef.current.forEach((entry, id) => {
       if (entry.kind !== 'video' || !(entry.element instanceof HTMLVideoElement)) return;
       const video = entry.element;
       const directive = activePlaybackMap?.get(id);
+      const prevDirective = !directive ? prevPlaybackMap?.get(id) : undefined;
 
       if (directive && active) {
         const offset = directive.startOffset || 0;
@@ -383,6 +401,20 @@ export default function App() {
         } else {
           if (!video.paused) video.pause();
           audioEngine.setVideoAudioGain(video, 0);
+        }
+      } else if (prevDirective && active?.previous) {
+        if (!video.paused) video.pause();
+        audioEngine.setVideoAudioGain(video, 0);
+        const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null;
+        const rawTarget = Math.max(0, (prevDirective.startOffset || 0) + active.previous.scene.duration);
+        const target = maxDur ? Math.min(maxDur - 0.04, rawTarget) : rawTarget;
+        const driftThreshold = playing ? 0.16 : 0.04;
+        if (Math.abs(video.currentTime - target) > driftThreshold) {
+          try {
+            video.currentTime = target;
+          } catch {
+            // ignore seek while loading
+          }
         }
       } else {
         if (!video.paused) video.pause();
@@ -439,19 +471,53 @@ export default function App() {
     if (mediaItems.length === 0 || neededIds.size === 0) return;
     let cancelled = false;
     for (const mid of neededIds) {
-      if (getCachedAudioBuffer(mid)) continue;
       const item = mediaItems.find((m) => m.id === mid);
       if (!item) continue;
+      const existing = getCachedAudioBuffer(mid);
+      if (existing) {
+        if (mid === settings.bgMusicMediaId) {
+          const fp = buildMediaFingerprint(item, existing.duration);
+          let bm = getCachedBeatMap(fp);
+          if (!bm) {
+            bm = analyzeAudioBeats(existing);
+            setCachedBeatMap(fp, bm);
+          }
+          if (bm.bpm && settings.bgMusicBpm !== bm.bpm) {
+            setSettings((prev) =>
+              prev.bgMusicMediaId === mid && prev.bgMusicBpm !== bm!.bpm
+                ? { ...prev, bgMusicBpm: bm!.bpm }
+                : prev
+            );
+          }
+        }
+        continue;
+      }
       decodeMediaToAudioBuffer(item.id, item.url)
-        .then(() => {
-          if (!cancelled) setBufferSyncVersion((v) => v + 1);
+        .then((decoded) => {
+          if (cancelled) return;
+          if (mid === settings.bgMusicMediaId && decoded) {
+            const fp = buildMediaFingerprint(item, decoded.duration);
+            let bm = getCachedBeatMap(fp);
+            if (!bm) {
+              bm = analyzeAudioBeats(decoded);
+              setCachedBeatMap(fp, bm);
+            }
+            if (bm.bpm) {
+              setSettings((prev) =>
+                prev.bgMusicMediaId === mid && prev.bgMusicBpm !== bm!.bpm
+                  ? { ...prev, bgMusicBpm: bm!.bpm }
+                  : prev
+              );
+            }
+          }
+          setBufferSyncVersion((v) => v + 1);
         })
         .catch(() => {});
     }
     return () => {
       cancelled = true;
     };
-  }, [speechClips, settings.bgMusicMediaId, mediaItems]);
+  }, [speechClips, settings.bgMusicMediaId, settings.bgMusicBpm, mediaItems]);
 
   // Live playback rAF loop (supports multi-clip speech scheduling, background music + legacy master audio)
   useEffect(() => {
@@ -929,11 +995,20 @@ export default function App() {
       if (kind === 'image') {
         const img = new Image();
         img.onload = () => {
+          const fp = buildMediaFingerprint(item);
+          let focal = getCachedFocalPoint(fp);
+          if (!focal) {
+            const det = detectMediaFocalPoint(img, img.naturalWidth, img.naturalHeight);
+            focal = { ...det, updatedAt: Date.now() };
+            setCachedFocalPoint(fp, det);
+          }
           mediaMapRef.current.set(id, {
             element: img,
             kind: 'image',
             width: img.naturalWidth,
             height: img.naturalHeight,
+            focalX: focal.x,
+            focalY: focal.y,
           });
           setMediaItems((prev) =>
             prev.map((m) =>
@@ -957,13 +1032,34 @@ export default function App() {
         video.preload = 'metadata';
         video.playsInline = true;
         video.muted = true;
+        const captureVideoFocalOnce = () => {
+          const dur = Number.isFinite(video.duration) ? video.duration : item.duration;
+          const fp = buildMediaFingerprint(item, dur);
+          let focal = getCachedFocalPoint(fp);
+          if (!focal && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+            const det = detectMediaFocalPoint(video, video.videoWidth, video.videoHeight);
+            focal = { ...det, updatedAt: Date.now() };
+            setCachedFocalPoint(fp, det);
+          }
+          if (focal) {
+            const cur = mediaMapRef.current.get(id);
+            if (cur && (cur.focalX === undefined || cur.focalY === undefined)) {
+              cur.focalX = focal.x;
+              cur.focalY = focal.y;
+            }
+          }
+        };
         video.onloadedmetadata = () => {
           const dur = Number.isFinite(video.duration) ? video.duration : undefined;
+          const fp = buildMediaFingerprint(item, dur);
+          const cachedFocal = getCachedFocalPoint(fp);
           mediaMapRef.current.set(id, {
             element: video,
             kind: 'video',
             width: video.videoWidth,
             height: video.videoHeight,
+            focalX: cachedFocal?.x,
+            focalY: cachedFocal?.y,
           });
           setMediaItems((prev) =>
             prev.map((m) =>
@@ -986,7 +1082,9 @@ export default function App() {
           }
           setMediaVersion((v) => v + 1);
         };
+        video.onloadeddata = captureVideoFocalOnce;
         video.onseeked = () => {
+          captureVideoFocalOnce();
           if (isPlayingRef.current || isExportingRef.current) return;
           const active = resolveSceneAtTime(latestRef.current.timings, playTimeRef.current);
           if (!active || active.current.scene.type !== 'media') return;
@@ -1198,6 +1296,7 @@ export default function App() {
           mimeType: file.type,
           url,
           size: file.size,
+          lastModified: typeof file.lastModified === 'number' ? file.lastModified : undefined,
         };
 
         addedItems.push(item);
@@ -1250,6 +1349,47 @@ export default function App() {
     },
     [commitScenesMutation]
   );
+
+  // Aligns inter-scene cuts gently to background music beats without shifting speech clips or subtitle locks
+  const handleSnapScenesToBeats = useCallback(async () => {
+    const snap = latestRef.current;
+    const bgId = snap.settings.bgMusicMediaId;
+    if (!bgId || snap.scenes.length < 2) return;
+    const bgItem = snap.mediaItems.find((m) => m.id === bgId && m.kind === 'audio');
+    if (!bgItem) return;
+
+    let buf = getCachedAudioBuffer(bgItem.id);
+    if (!buf) {
+      try {
+        buf = await decodeMediaToAudioBuffer(bgItem.id, bgItem.url);
+      } catch {
+        return;
+      }
+    }
+    if (!buf) return;
+
+    const fp = buildMediaFingerprint(bgItem, buf.duration);
+    let beatMap = getCachedBeatMap(fp);
+    if (!beatMap) {
+      beatMap = analyzeAudioBeats(buf);
+      setCachedBeatMap(fp, beatMap);
+    }
+
+    const res = snapScenesToMusicBeats({
+      scenes: snap.scenes,
+      beatMap,
+      speechClips: snap.speechClips,
+      subtitles: snap.subtitles,
+      loopMusic: snap.settings.bgMusicLoop !== false,
+    });
+    if (res.snappedCutsCount > 0) {
+      latestRef.current.scenes = res.scenes;
+      setScenes(res.scenes);
+    }
+    if (beatMap.bpm && snap.settings.bgMusicBpm !== beatMap.bpm) {
+      setSettings((prev) => ({ ...prev, bgMusicBpm: beatMap!.bpm }));
+    }
+  }, []);
 
   const handleDeleteMedia = useCallback((mediaId: string) => {
     setMediaItems((prev) => {
@@ -1807,7 +1947,7 @@ export default function App() {
           ? THEME_PALETTES.find((p) => p.id === plan.recommendedPaletteId)
           : undefined;
 
-      const nextSettings = normalizeProjectSettings({
+      let nextSettings = normalizeProjectSettings({
         ...baseSettings,
         format: plan.format,
         ...(baseSettings.masterAudioId && clippedMediaIds.has(baseSettings.masterAudioId)
@@ -1830,6 +1970,43 @@ export default function App() {
           : { bgMusicMediaId: undefined }),
       });
 
+      // Gently snap scene cuts to detected background music beats (0 API, respects speech & subtitle locks)
+      let alignedScenes = plan.scenes;
+      if (plan.bgMusicMediaId && nextSettings.bgMusicBeatSnap !== false && plan.scenes.length >= 2) {
+        const bgMedia = latestRef.current.mediaItems.find(
+          (m) => m.id === plan.bgMusicMediaId && m.kind === 'audio'
+        );
+        if (bgMedia) {
+          let bgBuf = getCachedAudioBuffer(bgMedia.id);
+          if (!bgBuf) {
+            try {
+              bgBuf = await decodeMediaToAudioBuffer(bgMedia.id, bgMedia.url);
+            } catch {
+              bgBuf = undefined;
+            }
+          }
+          if (bgBuf) {
+            const fp = buildMediaFingerprint(bgMedia, bgBuf.duration);
+            let beatMap = getCachedBeatMap(fp);
+            if (!beatMap) {
+              beatMap = analyzeAudioBeats(bgBuf);
+              setCachedBeatMap(fp, beatMap);
+            }
+            const beatRes = snapScenesToMusicBeats({
+              scenes: plan.scenes,
+              beatMap,
+              speechClips: plan.speechClips,
+              subtitles: plan.subtitles,
+              loopMusic: nextSettings.bgMusicLoop !== false,
+            });
+            alignedScenes = beatRes.scenes;
+            if (beatMap.bpm) {
+              nextSettings = { ...nextSettings, bgMusicBpm: beatMap.bpm };
+            }
+          }
+        }
+      }
+
       const currentSubStyle = latestRef.current.subtitleStyle ?? defaults.subtitleStyle;
       const aiSubPatch = { ...(plan.recommendedSubtitleStyle ?? {}) };
       if (!options.applyPalette) {
@@ -1847,7 +2024,7 @@ export default function App() {
       });
 
       const rawTitle =
-        plan.scenes.find((s) => s.title.trim())?.title.trim() || plan.summary?.trim() || '';
+        alignedScenes.find((s) => s.title.trim())?.title.trim() || plan.summary?.trim() || '';
       const cleanTitle = rawTitle.replace(/\s+/g, ' ').trim();
       const projectTitle = cleanTitle
         ? cleanTitle.length > 36
@@ -1865,12 +2042,12 @@ export default function App() {
       const newProj: SavedProjectRecord = {
         id: createId('proj'),
         name: projectTitle,
-        scenes: plan.scenes,
+        scenes: alignedScenes,
         settings: nextSettings,
         subtitles: plan.subtitles,
         subtitleStyle: nextSubStyle,
         speechClips: plan.speechClips,
-        selectedSceneId: plan.scenes[0]?.id ?? '',
+        selectedSceneId: alignedScenes[0]?.id ?? '',
         editorPrefs: nextPrefs,
         aiDiagnosticSummary: plan.diagnosticSummary,
         createdAt: now,
@@ -2328,6 +2505,7 @@ export default function App() {
         onSettingsChange={setSettings}
         onUploadAudioFiles={handleUploadAudioFilesAsync}
         onExtendLastSceneTo={handleExtendLastSceneTo}
+        onSnapScenesToBeats={handleSnapScenesToBeats}
         onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
         initialEditorPrefs={editorPrefs}
         onEditorPrefsChange={handleEditorPrefsPatch}

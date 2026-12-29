@@ -18,6 +18,8 @@ import {
   maskApiKey,
   ResolvedAgentCredential,
 } from './settings';
+import { RunUsageTracker, estimateTokens } from './usageTracker';
+import { AGENT_CONTRACTS, AgentModelTier } from './rulePriority';
 
 export const GROQ_CHAT_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
 export const GROQ_MODELS_ENDPOINT = 'https://api.groq.com/openai/v1/models';
@@ -45,14 +47,19 @@ export interface AgentSessionContext {
   exhaustedKeys: Map<string, SessionDisabledKeyRecord>;
   keyStatuses: Map<string, ApiPoolKeyHealth>;
   rrCursors: Record<string, number>;
+  usageTracker?: RunUsageTracker;
   onPoolChange?: () => void;
 }
 
-export function createAgentSessionContext(onPoolChange?: () => void): AgentSessionContext {
+export function createAgentSessionContext(
+  onPoolChange?: () => void,
+  usageTracker?: RunUsageTracker
+): AgentSessionContext {
   return {
     exhaustedKeys: new Map<string, SessionDisabledKeyRecord>(),
     keyStatuses: new Map<string, ApiPoolKeyHealth>(),
     rrCursors: {},
+    usageTracker,
     onPoolChange,
   };
 }
@@ -354,23 +361,41 @@ async function raceWithAbortAndTimeout<T>(
   }
 }
 
-const GROQ_PREFERRED_MODELS = [
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'meta-llama/llama-4-maverick-17b-128e-instruct',
+const GROQ_PREFERRED_STRONG = [
   'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
   'openai/gpt-oss-120b',
-  'openai/gpt-oss-20b',
   'qwen/qwen3-32b',
   'moonshotai/kimi-k2-instruct',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'openai/gpt-oss-20b',
   'llama-3.1-8b-instant',
 ];
 
-const GROQ_FALLBACK_MODELS = [
+const GROQ_PREFERRED_LIGHT = [
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-20b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'qwen/qwen3-32b',
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'openai/gpt-oss-120b',
+  'moonshotai/kimi-k2-instruct',
+];
+
+const GROQ_FALLBACK_STRONG = [
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'qwen/qwen3-32b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'llama-3.1-8b-instant',
+];
+
+const GROQ_FALLBACK_LIGHT = [
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-20b',
   'meta-llama/llama-4-scout-17b-16e-instruct',
   'llama-3.3-70b-versatile',
-  'openai/gpt-oss-20b',
-  'qwen/qwen3-32b',
-  'llama-3.1-8b-instant',
 ];
 
 export interface MultimodalFrame {
@@ -462,10 +487,32 @@ function isExcludedGroqModel(id: string): boolean {
   );
 }
 
+export function rankGroqModels(ids: string[], tier: AgentModelTier = 'strong'): string[] {
+  const preferred = tier === 'light' ? GROQ_PREFERRED_LIGHT : GROQ_PREFERRED_STRONG;
+  const score = (id: string): number => {
+    const idx = preferred.indexOf(id);
+    if (idx >= 0) return idx;
+    if (tier === 'light') {
+      if (id.includes('8b') || id.includes('20b') || id.includes('scout')) return 20;
+      if (id.includes('32b')) return 30;
+      if (id.includes('70b') || id.includes('120b') || id.includes('maverick')) return 45;
+    } else {
+      if (id.includes('70b') || id.includes('120b') || id.includes('maverick')) return 20;
+      if (id.includes('llama-4')) return 25;
+      if (id.includes('qwen')) return 30;
+      if (id.includes('gpt-oss')) return 35;
+    }
+    return 50;
+  };
+  return Array.from(new Set(ids)).sort((a, b) => score(a) - score(b));
+}
+
 export async function discoverGroqDirectorModels(
   apiKey: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  tier: AgentModelTier = 'strong'
 ): Promise<string[]> {
+  const fallbackList = tier === 'light' ? GROQ_FALLBACK_LIGHT : GROQ_FALLBACK_STRONG;
   const linked = createLinkedTimeoutController(signal, 10_000);
   try {
     const res = await fetch(GROQ_MODELS_ENDPOINT, {
@@ -484,7 +531,7 @@ export async function discoverGroqDirectorModels(
       if (res.status === 429) {
         throw new Error('Groq ücretsiz istek/kota sınırı doldu (429).');
       }
-      return [...GROQ_FALLBACK_MODELS];
+      return [...fallbackList];
     }
 
     const payload = (await res.json()) as {
@@ -496,20 +543,10 @@ export async function discoverGroqDirectorModels(
       .filter((id) => id.length > 0 && !isExcludedGroqModel(id));
 
     if (activeIds.length === 0) {
-      return [...GROQ_FALLBACK_MODELS];
+      return [...fallbackList];
     }
 
-    const score = (id: string): number => {
-      const idx = GROQ_PREFERRED_MODELS.indexOf(id);
-      if (idx >= 0) return idx;
-      if (id.includes('llama-4')) return 20;
-      if (id.includes('70b')) return 25;
-      if (id.includes('qwen')) return 30;
-      if (id.includes('gpt-oss')) return 35;
-      return 50;
-    };
-
-    return Array.from(new Set(activeIds)).sort((a, b) => score(a) - score(b));
+    return rankGroqModels(activeIds, tier);
   } catch (err) {
     if (signal?.aborted) {
       throw new Error('İşlem iptal edildi.');
@@ -520,7 +557,7 @@ export async function discoverGroqDirectorModels(
     ) {
       throw err;
     }
-    return [...GROQ_FALLBACK_MODELS];
+    return [...fallbackList];
   } finally {
     linked.cleanup();
   }
@@ -532,15 +569,22 @@ export async function callGeminiMultimodal(params: {
   userPrompt: string;
   frames?: MultimodalFrame[];
   frameIntro?: string;
+  modelTier?: AgentModelTier;
   timeoutMs?: number;
   signal?: AbortSignal;
-}): Promise<{ text: string; modelUsed: string }> {
+}): Promise<{
+  text: string;
+  modelUsed: string;
+  modelFallbackNote?: string;
+  usage: { inputTokens: number; outputTokens: number; estimated: boolean };
+}> {
   const cleanKey = params.apiKey.trim();
+  const tier: AgentModelTier = params.modelTier ?? 'strong';
   const requestTimeoutMs = params.timeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS;
   let models: string[];
   try {
     models = await raceWithAbortAndTimeout(
-      discoverGeminiGenerateModels(cleanKey, params.signal),
+      discoverGeminiGenerateModels(cleanKey, params.signal, tier),
       12_000,
       'Gemini model taraması',
       params.signal
@@ -548,11 +592,15 @@ export async function callGeminiMultimodal(params: {
   } catch (err) {
     if (params.signal?.aborted) throw new Error('İşlem iptal edildi.');
     if (isFatalCredentialError(err)) throw err;
-    models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    models =
+      tier === 'light'
+        ? ['gemini-2.5-flash-lite', 'gemini-2.5-flash']
+        : ['gemini-2.5-flash', 'gemini-2.5-pro'];
   }
 
   const ai = new GoogleGenAI({ apiKey: cleanKey });
   let lastError: unknown = null;
+  const primaryModel = models[0] || '';
 
   const hasFrames = Boolean(params.frames && params.frames.length > 0);
   const multimodalContents = hasFrames
@@ -570,8 +618,12 @@ export async function callGeminiMultimodal(params: {
       ]
     : params.userPrompt;
 
-  // Try at most 2 top models for this key; immediately abort model loop on quota/429/401/403/timeout
-  for (const model of models.slice(0, 2)) {
+  // Try up to 3 candidate models ([primary, cross-family fallback, safety light]);
+  // abort immediately on invalid credentials, while allowing per-model 429/timeout to try the next tier on the same key.
+  const candidateModels = models.slice(0, 3);
+  for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
+    const model = candidateModels[modelIdx];
+    const hasNextCandidate = modelIdx + 1 < candidateModels.length;
     throwIfAborted(params.signal);
     const contentModes = hasFrames ? [multimodalContents, params.userPrompt] : [params.userPrompt];
 
@@ -599,19 +651,67 @@ export async function callGeminiMultimodal(params: {
           if (!text) {
             throw new Error('Gemini boş yanıt döndürdü.');
           }
-          return { text, modelUsed: model };
+          const meta = (response as unknown as {
+            usageMetadata?: {
+              promptTokenCount?: number;
+              candidatesTokenCount?: number;
+            };
+          })?.usageMetadata;
+          const hasRealUsage =
+            typeof meta?.promptTokenCount === 'number' &&
+            Number.isFinite(meta.promptTokenCount);
+          const usage = hasRealUsage
+            ? {
+                inputTokens: Math.max(0, Math.round(meta!.promptTokenCount!)),
+                outputTokens: Math.max(
+                  0,
+                  Math.round(
+                    typeof meta?.candidatesTokenCount === 'number' &&
+                      Number.isFinite(meta.candidatesTokenCount)
+                      ? meta.candidatesTokenCount
+                      : estimateTokens(text)
+                  )
+                ),
+                estimated: false,
+              }
+            : {
+                inputTokens: estimateTokens(
+                  `${params.systemInstruction}\n${params.userPrompt}`,
+                  typeof contents === 'string' ? 0 : params.frames?.length ?? 0
+                ),
+                outputTokens: estimateTokens(text),
+                estimated: true,
+              };
+          const modelFallbackNote =
+            primaryModel && model !== primaryModel
+              ? `Tercih edilen "${primaryModel}" modeli yanıt vermediği için "${model}" kullanıldı.`
+              : undefined;
+          return { text, modelUsed: model, modelFallbackNote, usage };
         } catch (err) {
           if (params.signal?.aborted) {
             throw new Error('İşlem iptal edildi.');
           }
           lastError = err;
           const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+          const errKind = classifyCredentialError(err);
+          if (errKind === 'invalid') {
+            throw err;
+          }
           if (
-            isFatalCredentialError(err) ||
-            linked.didTimeout() ||
-            msg.includes('zaman aşım')
+            !hasNextCandidate &&
+            (isFatalCredentialError(err) || linked.didTimeout() || msg.includes('zaman aşım'))
           ) {
             throw err;
+          }
+          if (
+            hasNextCandidate &&
+            (errKind === 'cooldown' ||
+              errKind === 'daily_limit' ||
+              linked.didTimeout() ||
+              msg.includes('zaman aşım'))
+          ) {
+            modelFatal = true;
+            break;
           }
           const isMimeRejection =
             useJsonMime &&
@@ -663,7 +763,14 @@ async function sendGroqChatCompletion(params: {
   useJsonFormat: boolean;
   temperature?: number;
   signal?: AbortSignal;
-}): Promise<{ ok: true; text: string } | { ok: false; status: number; errText: string }> {
+}): Promise<
+  | {
+      ok: true;
+      text: string;
+      usage: { inputTokens: number; outputTokens: number; estimated: boolean };
+    }
+  | { ok: false; status: number; errText: string }
+> {
   const bodyObj: Record<string, unknown> = {
     model: params.model,
     temperature: params.temperature ?? 0.45,
@@ -699,12 +806,35 @@ async function sendGroqChatCompletion(params: {
 
   const data = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
   const text = data?.choices?.[0]?.message?.content?.trim() || '';
   if (!text) {
     return { ok: false, status: 500, errText: 'Groq boş yanıt döndürdü.' };
   }
-  return { ok: true, text };
+  const hasRealUsage =
+    typeof data?.usage?.prompt_tokens === 'number' &&
+    Number.isFinite(data.usage.prompt_tokens);
+  const usage = hasRealUsage
+    ? {
+        inputTokens: Math.max(0, Math.round(data.usage!.prompt_tokens!)),
+        outputTokens: Math.max(
+          0,
+          Math.round(
+            typeof data?.usage?.completion_tokens === 'number' &&
+              Number.isFinite(data.usage.completion_tokens)
+              ? data.usage.completion_tokens
+              : estimateTokens(text)
+          )
+        ),
+        estimated: false,
+      }
+    : {
+        inputTokens: estimateTokens(`${params.systemInstruction}\n${params.userPrompt}`),
+        outputTokens: estimateTokens(text),
+        estimated: true,
+      };
+  return { ok: true, text, usage };
 }
 
 export async function callGroqText(params: {
@@ -712,16 +842,28 @@ export async function callGroqText(params: {
   systemInstruction: string;
   userPrompt: string;
   ultraCompactUserPrompt?: string;
+  modelTier?: AgentModelTier;
   temperature?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
-}): Promise<{ text: string; modelUsed: string }> {
+}): Promise<{
+  text: string;
+  modelUsed: string;
+  modelFallbackNote?: string;
+  usage: { inputTokens: number; outputTokens: number; estimated: boolean };
+}> {
+  const tier: AgentModelTier = params.modelTier ?? 'strong';
   const requestTimeoutMs = params.timeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS;
-  const models = await discoverGroqDirectorModels(params.apiKey, params.signal);
+  const models = await discoverGroqDirectorModels(params.apiKey, params.signal, tier);
+  const primaryModel = models[0] || '';
   let lastError: unknown = null;
 
-  // Try at most 3 distinct Groq models per key; break immediately on quota/auth/timeout
-  for (const model of models.slice(0, 3)) {
+  // Try up to 3 distinct Groq models per key; abort immediately on invalid credentials,
+  // while letting per-model rate limits fall back cleanly to the next model tier on the same key.
+  const candidateModels = models.slice(0, 3);
+  for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx++) {
+    const model = candidateModels[modelIdx];
+    const hasNextCandidate = modelIdx + 1 < candidateModels.length;
     throwIfAborted(params.signal);
     const promptVariants = params.ultraCompactUserPrompt
       ? [params.userPrompt, params.ultraCompactUserPrompt]
@@ -745,7 +887,11 @@ export async function callGroqText(params: {
         });
 
         if ('text' in res) {
-          return { text: res.text, modelUsed: model };
+          const modelFallbackNote =
+            primaryModel && model !== primaryModel
+              ? `Tercih edilen "${primaryModel}" modeli yerine yedek "${model}" kullanıldı.`
+              : undefined;
+          return { text: res.text, modelUsed: model, modelFallbackNote, usage: res.usage };
         }
 
         const err = new Error(res.errText || `Groq HTTP ${res.status}`);
@@ -761,8 +907,10 @@ export async function callGroqText(params: {
           continue;
         }
 
-        // True rate-limit / daily quota exhaustion -> fail key immediately so pool advances
         if (res.status === 429 || lower.includes('rate_limit') || lower.includes('quota')) {
+          if (hasNextCandidate && classifyCredentialError(err) !== 'daily_limit') {
+            break;
+          }
           throw err;
         }
 
@@ -783,10 +931,16 @@ export async function callGroqText(params: {
           throw new Error('İşlem iptal edildi.');
         }
         if (linked.didTimeout()) {
-          throw new Error(`Groq AI zaman aşımına uğradı (${Math.round(requestTimeoutMs / 1000)} sn).`);
+          const tErr = new Error(`Groq AI zaman aşımına uğradı (${Math.round(requestTimeoutMs / 1000)} sn).`);
+          if (hasNextCandidate) {
+            lastError = tErr;
+            break;
+          }
+          throw tErr;
         }
         lastError = err;
-        if (isFatalCredentialError(err)) {
+        const errKind = classifyCredentialError(err);
+        if (errKind === 'invalid' || (!hasNextCandidate && isFatalCredentialError(err))) {
           throw err;
         }
         break;
@@ -804,6 +958,8 @@ export interface AgentLLMResult {
   providerUsed: DirectorProvider;
   modelUsed: string;
   borrowedNote?: string;
+  modelFallbackNote?: string;
+  usage?: { inputTokens: number; outputTokens: number; estimated: boolean };
 }
 
 /**
@@ -823,11 +979,13 @@ export async function invokeAgentLLM(params: {
   compactUserPrompt?: string;
   frames?: MultimodalFrame[];
   frameIntro?: string;
+  modelTier?: AgentModelTier;
   temperature?: number;
   timeoutMs?: number;
   session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<AgentLLMResult> {
+  const modelTier: AgentModelTier = params.modelTier ?? AGENT_CONTRACTS[params.agentId].modelTier;
   const hasVisionFrames = Boolean(params.frames && params.frames.length > 0);
   const rawPool = buildAgentCredentialPool(
     params.agentId,
@@ -868,7 +1026,7 @@ export async function invokeAgentLLM(params: {
   for (const cred of attempts) {
     throwIfAborted(params.signal);
     const keyLabel = cred.label || getAgentSourceShortName(cred.sourceAgentId);
-    const borrowedNote =
+    const baseBorrowedNote =
       cred.isFallbackProvider
         ? `Yedek sağlayıcı kullanıldı: ${keyLabel} (${cred.provider === 'gemini' ? 'Gemini' : 'Groq'})`
         : failoverTriggered || cred.isFallbackKey
@@ -884,15 +1042,25 @@ export async function invokeAgentLLM(params: {
           userPrompt: params.userPrompt,
           frames: params.frames,
           frameIntro: params.frameIntro,
+          modelTier,
           timeoutMs: params.timeoutMs,
           signal: params.signal,
         });
         markKeyWorkingInSession(params.session, cred.provider, cred.apiKey, false);
+        params.session?.usageTracker?.recordLLMCall({
+          agentId: params.agentId,
+          inputTokens: res.usage.inputTokens,
+          outputTokens: res.usage.outputTokens,
+          estimated: res.usage.estimated,
+        });
+        const combinedNote = [baseBorrowedNote, res.modelFallbackNote].filter(Boolean).join(' · ') || undefined;
         return {
           text: res.text,
           providerUsed: 'gemini',
           modelUsed: res.modelUsed,
-          borrowedNote,
+          borrowedNote: combinedNote,
+          modelFallbackNote: res.modelFallbackNote,
+          usage: res.usage,
         };
       } else {
         const res = await callGroqText({
@@ -900,16 +1068,26 @@ export async function invokeAgentLLM(params: {
           systemInstruction: params.systemInstruction,
           userPrompt: params.compactUserPrompt || params.userPrompt,
           ultraCompactUserPrompt: params.compactUserPrompt,
+          modelTier,
           temperature: params.temperature,
           timeoutMs: params.timeoutMs,
           signal: params.signal,
         });
         markKeyWorkingInSession(params.session, cred.provider, cred.apiKey, false);
+        params.session?.usageTracker?.recordLLMCall({
+          agentId: params.agentId,
+          inputTokens: res.usage.inputTokens,
+          outputTokens: res.usage.outputTokens,
+          estimated: res.usage.estimated,
+        });
+        const combinedNote = [baseBorrowedNote, res.modelFallbackNote].filter(Boolean).join(' · ') || undefined;
         return {
           text: res.text,
           providerUsed: 'groq',
           modelUsed: res.modelUsed,
-          borrowedNote,
+          borrowedNote: combinedNote,
+          modelFallbackNote: res.modelFallbackNote,
+          usage: res.usage,
         };
       }
     } catch (err) {

@@ -6,7 +6,16 @@ import {
   hexToRgba,
   wrapTextLines,
 } from '../../engine/canvasHelpers';
-import { clamp, easeInOutCubic, easeOutCubic, easeOutExpo, lerp } from '../../engine/easing';
+import {
+  clamp,
+  easeInOutCubic,
+  easeOutBackSoft,
+  easeOutCubic,
+  easeOutExpo,
+  easeOutQuint,
+  lerp,
+  stageProgress as stageP,
+} from '../../engine/easing';
 import {
   drawStudioBackground,
   FONT_BODY,
@@ -27,22 +36,6 @@ function trUpper(str: string): string {
 
 function isLightPalette(bgHex: string): boolean {
   return getLuminance(bgHex) > 0.56;
-}
-
-function easeOutQuint(t: number): number {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 5);
-}
-
-function easeOutBackSoft(t: number): number {
-  const x = clamp(t);
-  const c1 = 1.25;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-}
-
-function stageP(p: number, start: number, span: number): number {
-  return clamp((p - start) / Math.max(0.001, span), 0, 1);
 }
 
 function fitTextLayout(

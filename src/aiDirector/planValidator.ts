@@ -3,6 +3,10 @@ import {
   DIRECTIONAL_TRANSITIONS,
   TRANSITION_CATEGORY_MAP,
 } from '../engine/animations';
+import {
+  enforceTransitionFamilyOnDraftScenes,
+  inferBestTransitionFamilyFromScenes,
+} from '../engine/transitionFamilies';
 import { createId, createSceneByType, THEME_PALETTES } from '../presets';
 import { getMediaSlotCount } from '../scenes/mediaSlots';
 import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
@@ -33,6 +37,7 @@ import {
   VideoFormat,
 } from '../types';
 import { getTemplateMultiFieldSchema } from './catalogSummary';
+import { enforceCentralRulePriorities } from './rulePriority';
 import {
   AudioTranscriptEntry,
   DirectorDesignerPatchRaw,
@@ -788,6 +793,7 @@ export interface ValidatePlanParams {
   repairPassUsed?: boolean;
   preserveDesignerTiming?: boolean;
   contentCards?: MediaContentCard[];
+  rulebook?: PromptRulebook;
 }
 
 export interface AuditDraftParams {
@@ -1001,14 +1007,21 @@ export function auditDirectorDraftPlan(params: AuditDraftParams): string[] {
     }
   }
 
-  // Catch monotonous transition choice
+  // Catch monotonous transition choice or disjoint >4-effect mixing
   if (rawScenes.length >= 4) {
-    for (const [tr, cnt] of transitionCounts.entries()) {
-      if (cnt / rawScenes.length > 0.7) {
-        issues.push(
-          `Sahnelerin çoğunda aynı geçiş ("${tr}") kullanılmış. Sahnelerin ruhuna göre farklı profesyonel geçişler çeşitlendir.`
-        );
-        break;
+    const nonNoneKeys = Array.from(transitionCounts.keys()).filter((t) => t !== 'none');
+    if (nonNoneKeys.length > 4) {
+      issues.push(
+        `Videoda ${nonNoneKeys.length} farklı geçiş karıştırılmış; tüm video için tutarlı tek bir 2–3 geçiş ailesi seç.`
+      );
+    } else {
+      for (const [tr, cnt] of transitionCounts.entries()) {
+        if (cnt / rawScenes.length > 0.7) {
+          issues.push(
+            `Sahnelerin çoğunda aynı geçiş ("${tr}") kullanılmış. Aile içindeki 2–3 tamamlayıcı geçişi çeşitlendir.`
+          );
+          break;
+        }
       }
     }
   }
@@ -1169,7 +1182,19 @@ export function recommendSubtitleStyleForPlan(params: {
 
 export function validateAndBuildDirectorPlan(params: ValidatePlanParams): DirectorPlanResult {
   const fixes: string[] = [];
-  const rawScenes = Array.isArray(params.raw?.scenes) ? params.raw.scenes : [];
+  const priorityChecked = enforceCentralRulePriorities({
+    raw: params.raw,
+    rulebook: params.rulebook,
+    visualItems: params.visualItems,
+    mediaNotes: params.mediaNotes,
+    speechClips: params.speechClips,
+    format: params.format,
+  });
+  if (priorityChecked.resolutionNotes.length > 0) {
+    fixes.push(...priorityChecked.resolutionNotes);
+  }
+  const effectiveRaw = priorityChecked.draft;
+  const rawScenes = Array.isArray(effectiveRaw?.scenes) ? effectiveRaw.scenes : [];
   const matchVisual = buildVisualMediaMatcher(params.visualItems, params.mediaNotes);
   const usedMediaIds = new Set<string>();
   let totalMediaSlotsFilled = 0;
@@ -2251,7 +2276,8 @@ export function scoreDirectorPlan(params: {
  */
 export function applyMinorInPlacePolishes(
   raw: DirectorPlanRaw,
-  rulebook?: PromptRulebook
+  rulebook?: PromptRulebook,
+  formatHint?: VideoFormat
 ): { draft: DirectorPlanRaw; polishedCount: number } {
   let polishedCount = 0;
   const swept = enforceRulebookOnDraft(raw, rulebook);
@@ -2263,7 +2289,7 @@ export function applyMinorInPlacePolishes(
     return { draft: nextDraft, polishedCount };
   }
 
-  const nextScenes = origScenes.map((s) => ({ ...s }));
+  let nextScenes = origScenes.map((s) => ({ ...s }));
 
   // Break consecutive identical (type, templateId) pairs for safe classic/same-slot templates
   for (let i = 1; i < nextScenes.length; i++) {
@@ -2289,22 +2315,28 @@ export function applyMinorInPlacePolishes(
     }
   }
 
-  // Break >70% monotonous transition repetition automatically
-  if (nextScenes.length >= 4) {
+  // Harmonize transitions into a cohesive 2-3 transition family & break monotony / repeats
+  if (nextScenes.length >= 3) {
     const counts = new Map<string, number>();
-    nextScenes.forEach((s) => {
+    let hasRepeat = false;
+    nextScenes.forEach((s, idx) => {
       const tr = typeof s.transition === 'string' ? s.transition.trim() : '';
       if (tr) counts.set(tr, (counts.get(tr) ?? 0) + 1);
+      if (idx > 0 && tr && tr === (typeof nextScenes[idx - 1].transition === 'string' ? nextScenes[idx - 1].transition?.trim() : '')) {
+        hasRepeat = true;
+      }
     });
-    const dominant = Array.from(counts.entries()).find(([, c]) => c / nextScenes.length > 0.7)?.[0];
-    if (dominant) {
-      const cycle: TransitionType[] = ['fade', 'slideLeft', 'zoomIn', 'irisCircle', 'diagonalWipe', 'lightLeak']
-        .filter((t) => t !== dominant) as TransitionType[];
-      for (let i = 1; i < nextScenes.length; i += 2) {
-        if (nextScenes[i].transition === dominant && cycle.length > 0) {
-          nextScenes[i].transition = cycle[i % cycle.length];
-          polishedCount += 1;
-        }
+    const nonNoneDistinct = Array.from(counts.keys()).filter((t) => t !== 'none');
+    const hasMonotony = Array.from(counts.values()).some((c) => c / nextScenes.length > 0.7);
+    if (nonNoneDistinct.length > 3 || hasMonotony || hasRepeat) {
+      const family = inferBestTransitionFamilyFromScenes(nextScenes, {
+        format: formatHint ?? rulebook?.detectedFormatHint,
+        tempo: rulebook?.tempo,
+      });
+      const enforced = enforceTransitionFamilyOnDraftScenes(nextScenes, family);
+      if (enforced.changedCount > 0) {
+        nextScenes = enforced.scenes;
+        polishedCount += enforced.changedCount;
       }
     }
   }
@@ -2661,7 +2693,19 @@ export function applyDeterministicCriticalRepairs(params: {
     }
   }
 
-  return { draft: nextDraft, fixesApplied };
+  // 6. Central Rule Priority guard (Priorities 1-4 final invariant enforcement)
+  const priorityGuard = enforceCentralRulePriorities({
+    raw: nextDraft,
+    rulebook: params.rulebook,
+    visualItems: params.visualItems,
+    mediaNotes: params.mediaNotes,
+    speechClips: params.speechClips,
+  });
+  if (priorityGuard.resolutionNotes.length > 0) {
+    fixesApplied.push(...priorityGuard.resolutionNotes);
+  }
+
+  return { draft: priorityGuard.draft, fixesApplied };
 }
 
 

@@ -31,7 +31,7 @@ class UpdaterPlugin : Plugin() {
         if (urlsArray != null) {
             for (i in 0 until urlsArray.length()) {
                 val u = urlsArray.optString(i, "").trim()
-                if (u.startsWith("https://")) {
+                if (isHttpsUrl(u)) {
                     urls.add(u)
                 }
             }
@@ -136,14 +136,24 @@ class UpdaterPlugin : Plugin() {
     @PluginMethod
     fun downloadAndInstallApk(call: PluginCall) {
         val apkUrl = call.getString("url")?.trim()
-        if (apkUrl.isNullOrEmpty() || (!apkUrl.startsWith("https://") && !apkUrl.startsWith("http://"))) {
-            call.reject("Geçerli bir APK indirme adresi verilmedi.")
+        if (apkUrl.isNullOrEmpty() || !isHttpsUrl(apkUrl)) {
+            call.reject("Yalnızca güvenli HTTPS APK bağlantıları kabul edilir.")
             return
         }
 
         val expectedSha256 = call.getString("sha256")?.trim()?.lowercase() ?: ""
+        if (!SHA256_REGEX.matches(expectedSha256)) {
+            call.reject("Güncelleme doğrulama kodu (SHA-256) eksik veya geçersiz. Güvenlik nedeniyle kurulum reddedildi.")
+            return
+        }
+
         val rawFileName = call.getString("fileName") ?: "wero-studio-update.apk"
-        val safeFileName = rawFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val cleanedName = rawFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeFileName = if (cleanedName.isBlank() || cleanedName == "." || cleanedName == ".." || !cleanedName.endsWith(".apk", ignoreCase = true)) {
+            "wero-studio-update.apk"
+        } else {
+            cleanedName
+        }
 
         executor.execute {
             var connection: HttpURLConnection? = null
@@ -204,8 +214,10 @@ class UpdaterPlugin : Plugin() {
                     }
                 }
 
-                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                if (expectedSha256.isNotEmpty() && actualSha256 != expectedSha256) {
+                val actualBytes = digest.digest()
+                val actualSha256 = actualBytes.joinToString("") { "%02x".format(it) }
+                val expectedBytes = expectedSha256.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                if (!MessageDigest.isEqual(actualBytes, expectedBytes)) {
                     tempFile.delete()
                     call.reject("SHA-256 doğrulaması başarısız. Güncelleme dosyası bozuk veya güvenilir değil.")
                     return@execute
@@ -263,7 +275,7 @@ class UpdaterPlugin : Plugin() {
 
         val updatesDir = File(context.cacheDir, "updates").canonicalFile
         val apkFile = File(filePath).canonicalFile
-        if (!apkFile.path.startsWith(updatesDir.path) || !apkFile.exists()) {
+        if (!apkFile.path.startsWith(updatesDir.path + File.separator) || !apkFile.exists()) {
             call.reject("İndirilen APK dosyası bulunamadı.")
             return
         }
@@ -291,9 +303,21 @@ class UpdaterPlugin : Plugin() {
         call.resolve(ret)
     }
 
+    private fun isHttpsUrl(value: String): Boolean {
+        return try {
+            val parsed = URL(value)
+            parsed.protocol.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun openFollowingRedirects(startUrl: String): HttpURLConnection {
         var currentUrl = startUrl
         repeat(8) {
+            if (!isHttpsUrl(currentUrl)) {
+                throw SecurityException("Yalnızca güvenli HTTPS bağlantıları kabul edilir.")
+            }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 20_000
@@ -316,12 +340,20 @@ class UpdaterPlugin : Plugin() {
                 if (nextLocation.isNullOrEmpty()) {
                     throw IllegalStateException("Yönlendirme adresi boş.")
                 }
-                currentUrl = URL(URL(currentUrl), nextLocation).toString()
+                val resolved = URL(URL(currentUrl), nextLocation).toString()
+                if (!isHttpsUrl(resolved)) {
+                    throw SecurityException("Güvenli olmayan HTTP yönlendirmesi engellendi.")
+                }
+                currentUrl = resolved
             } else {
                 return conn
             }
         }
         throw IllegalStateException("Çok fazla yönlendirme.")
+    }
+
+    companion object {
+        private val SHA256_REGEX = Regex("^[a-f0-9]{64}$")
     }
 
     private fun launchApkInstaller(apkFile: File) {

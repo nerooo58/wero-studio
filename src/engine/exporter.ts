@@ -27,6 +27,7 @@ import {
   getCachedAudioBuffer,
 } from '../subtitles/audioAnalysis';
 import { applyBgMusicEnvelopeToGain } from './bgMusicMix';
+import { computeNormalizedSpeechGain, createBroadcastSpeechLimiter } from './audioLoudness';
 
 export interface SupportedMimeInfo {
   mimeType: string;
@@ -210,11 +211,14 @@ function createExportVideoPool(
       });
       activeVideos.forEach((v, id) => {
         const meta = videoMeta.get(id);
+        const baseEntry = baseMap.get(id);
         view.set(id, {
           element: v,
           kind: 'video',
           width: v.videoWidth || meta?.width || 0,
           height: v.videoHeight || meta?.height || 0,
+          focalX: baseEntry?.focalX,
+          focalY: baseEntry?.focalY,
         });
       });
       return view;
@@ -272,20 +276,67 @@ async function seekVideoDeterministic(
   });
 }
 
+export const EXPORT_FASTSTART_MODE = 'in-memory' as const;
+
+export function classifyH264Profile(codec: string): 'high' | 'main' | 'baseline' {
+  const norm = codec.trim().toLowerCase();
+  if (norm.startsWith('avc1.64')) return 'high';
+  if (norm.startsWith('avc1.4d')) return 'main';
+  return 'baseline';
+}
+
 interface ProbedVideoEncoder {
   config: VideoEncoderConfig;
 }
 
+export function getOrderedH264CodecCandidates(
+  width: number,
+  height: number,
+  forceBaselineOnly = false
+): string[] {
+  const isUltraHd = Math.max(width, height) >= 2560;
+  if (forceBaselineOnly) {
+    return isUltraHd
+      ? ['avc1.420034', 'avc1.420033', 'avc1.42002a']
+      : ['avc1.42002a', 'avc1.420028', 'avc1.42001f'];
+  }
+  // Prefer H.264 High Profile first for crisp YouTube/mobile quality at balanced bitrates,
+  // automatically falling back to Main and Baseline if unsupported on older hardware.
+  return isUltraHd
+    ? [
+        'avc1.640034',
+        'avc1.640033',
+        'avc1.4d0034',
+        'avc1.4d0033',
+        'avc1.420034',
+        'avc1.420033',
+        'avc1.64002a',
+        'avc1.42002a',
+      ]
+    : [
+        'avc1.64002a',
+        'avc1.640028',
+        'avc1.64001f',
+        'avc1.4d002a',
+        'avc1.4d0028',
+        'avc1.4d001f',
+        'avc1.42002a',
+        'avc1.420028',
+        'avc1.42001f',
+      ];
+}
+
 /**
- * Prioritizes Baseline H.264 profiles (`avc1.4200xx`) first because Baseline guarantees zero
- * B-frames (DTS === PTS strictly), eliminating mobile hardware B-frame reordering crashes in MP4 muxers.
+ * Probes H.264 High -> Main -> Baseline profiles, preferring `latencyMode: 'realtime'`
+ * first so CABAC / High quality stays crisp without B-frame DTS reordering issues on mobile.
  */
 async function probeVideoEncoderConfig(
   width: number,
   height: number,
   fps: number,
   bitrate: number,
-  preferSoftwareOnly: boolean
+  preferSoftwareOnly: boolean,
+  forceBaselineOnly = false
 ): Promise<ProbedVideoEncoder | null> {
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
     return null;
@@ -293,34 +344,41 @@ async function probeVideoEncoderConfig(
 
   const safeW = width % 2 === 0 ? width : Math.max(2, width - 1);
   const safeH = height % 2 === 0 ? height : Math.max(2, height - 1);
-
-  const isUltraHd = Math.max(safeW, safeH) >= 2560;
-  const codecs = isUltraHd
-    ? ['avc1.420034', 'avc1.420033', 'avc1.4d0033', 'avc1.640034', 'avc1.640033', 'avc1.42002a']
-    : ['avc1.42002a', 'avc1.420028', 'avc1.42001f', 'avc1.4d002a', 'avc1.64002a', 'avc1.4d001f', 'avc1.64001f'];
+  const codecs = getOrderedH264CodecCandidates(safeW, safeH, forceBaselineOnly);
 
   const accelModes: HardwareAcceleration[] = preferSoftwareOnly
     ? ['prefer-software']
     : ['prefer-hardware', 'no-preference', 'prefer-software'];
 
+  const latencyModes: Array<'realtime' | undefined> = ['realtime', undefined];
+  const bitrateModes: Array<'variable' | undefined> = forceBaselineOnly
+    ? [undefined]
+    : ['variable', undefined];
+
   for (const hardwareAcceleration of accelModes) {
     for (const codec of codecs) {
-      const cfg: VideoEncoderConfig = {
-        codec,
-        width: safeW,
-        height: safeH,
-        bitrate,
-        framerate: fps,
-        hardwareAcceleration,
-        avc: { format: 'avc' },
-      };
-      try {
-        const res = await VideoEncoder.isConfigSupported(cfg);
-        if (res.supported && res.config) {
-          return { config: res.config };
+      for (const latencyMode of latencyModes) {
+        for (const bitrateMode of bitrateModes) {
+          const cfg: VideoEncoderConfig = {
+            codec,
+            width: safeW,
+            height: safeH,
+            bitrate,
+            framerate: fps,
+            hardwareAcceleration,
+            ...(latencyMode ? { latencyMode } : {}),
+            ...(bitrateMode ? { bitrateMode } : {}),
+            avc: { format: 'avc' },
+          };
+          try {
+            const res = await VideoEncoder.isConfigSupported(cfg);
+            if (res.supported && res.config) {
+              return { config: res.config };
+            }
+          } catch {
+            // Try next bitrateMode / latencyMode / profile / level
+          }
         }
-      } catch {
-        // Try next profile/level
       }
     }
   }
@@ -338,6 +396,15 @@ async function probeAudioEncoderConfig(): Promise<ProbedAudioEncoder | null> {
     return null;
   }
   const candidates: Array<{ config: AudioEncoderConfig; muxerCodec: 'aac' | 'opus' }> = [
+    {
+      config: {
+        codec: 'mp4a.40.2',
+        sampleRate: 48000,
+        numberOfChannels: 2,
+        bitrate: 160_000,
+      },
+      muxerCodec: 'aac',
+    },
     {
       config: {
         codec: 'mp4a.40.2',
@@ -415,6 +482,8 @@ async function renderOfflineMixedAudio(options: {
   const masterVol = settings.masterAudioMuted
     ? 0
     : Math.max(0, Math.min(1, settings.masterAudioVolume));
+  const speechLimiter = createBroadcastSpeechLimiter(offlineCtx);
+  speechLimiter.connect(offlineCtx.destination);
   let scheduledSources = 0;
 
   const useSpeechClips = Array.isArray(speechClips) && speechClips.length > 0;
@@ -438,9 +507,10 @@ async function renderOfflineMixedAudio(options: {
         const src = offlineCtx.createBufferSource();
         src.buffer = decoded;
         const g = offlineCtx.createGain();
-        g.gain.value = Math.max(0, Math.min(1.5, clip.volume)) * masterVol;
+        const normGain = computeNormalizedSpeechGain(decoded);
+        g.gain.value = Math.max(0, Math.min(3.0, clip.volume * normGain)) * masterVol;
         src.connect(g);
-        g.connect(offlineCtx.destination);
+        g.connect(speechLimiter);
         src.start(Math.max(0, clip.timelineStartSec), offsetInSource, playDur);
         scheduledSources++;
       } catch {
@@ -459,7 +529,7 @@ async function renderOfflineMixedAudio(options: {
           const g = offlineCtx.createGain();
           g.gain.value = masterVol;
           src.connect(g);
-          g.connect(offlineCtx.destination);
+          g.connect(speechLimiter);
           src.start(0, 0, playDur);
           scheduledSources++;
         }
@@ -497,7 +567,7 @@ async function renderOfflineMixedAudio(options: {
         const g = offlineCtx.createGain();
         g.gain.value = 1;
         src.connect(g);
-        g.connect(offlineCtx.destination);
+        g.connect(speechLimiter);
         src.start(Math.max(0, timing.start), offset, playDur);
         scheduledSources++;
       } catch {
@@ -564,6 +634,7 @@ async function renderOfflineMixedAudio(options: {
 
 interface WebCodecsPassConfig {
   preferSoftwareOnly: boolean;
+  forceBaselineOnly?: boolean;
   resolutionOverride?: ExportResolution;
   fpsOverride?: ExportFps;
 }
@@ -597,7 +668,7 @@ async function tryWebCodecsExport(
   const exportFps = pass.fpsOverride ?? settings.exportFps ?? 30;
   const logicalRes = getResolution(settings.format);
   const outputRes = getExportOutputResolution(settings.format, exportResolution);
-  const bitrate = getExportVideoBitrate(exportResolution, exportFps);
+  const bitrate = getExportVideoBitrate(exportResolution, exportFps, settings.format);
 
   // Immediately lift progress off %0 so the user sees responsive initialization
   onProgress({
@@ -613,7 +684,8 @@ async function tryWebCodecsExport(
     outputRes.height,
     exportFps,
     bitrate,
-    pass.preferSoftwareOnly
+    pass.preferSoftwareOnly,
+    Boolean(pass.forceBaselineOnly)
   );
   if (!videoProbe) return null;
 
@@ -722,7 +794,7 @@ async function tryWebCodecsExport(
             sampleRate: mixedAudio.buffer.sampleRate,
           }
         : undefined,
-    fastStart: 'in-memory',
+    fastStart: EXPORT_FASTSTART_MODE,
     firstTimestampBehavior: 'offset',
   });
 
@@ -1210,7 +1282,7 @@ async function exportWithMediaRecorderFallback(
 
   const combinedStream = new MediaStream(tracks);
   const recorderOpts: MediaRecorderOptions = {
-    videoBitsPerSecond: getExportVideoBitrate(exportResolution, exportFps),
+    videoBitsPerSecond: getExportVideoBitrate(exportResolution, exportFps, settings.format),
     audioBitsPerSecond: 128_000,
   };
   if (mimeInfo.mimeType) {
@@ -1424,7 +1496,7 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
   const requestedRes = options.settings.exportResolution ?? '1080p';
   const requestedFps = options.settings.exportFps ?? 30;
 
-  // Pass 1: Hardware / auto WebCodecs MP4 (1:1 duration & frame-perfect sync)
+  // Pass 1: Hardware / auto WebCodecs MP4 prioritizing H.264 High profile + faststart moov
   try {
     const primary = await tryWebCodecsExport(options, { preferSoftwareOnly: false });
     if (primary) return primary;
@@ -1432,7 +1504,18 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
     if (options.signal.aborted) throw err;
   }
 
-  // Pass 2: Software H.264 WebCodecs fallback whenever Pass 1 threw OR returned null
+  // Pass 1.5: Hardware Baseline H.264 fallback (zero B-frames) in case hardware High threw on older SoCs
+  try {
+    const baselineHw = await tryWebCodecsExport(options, {
+      preferSoftwareOnly: false,
+      forceBaselineOnly: true,
+    });
+    if (baselineHw) return baselineHw;
+  } catch (hwBaseErr) {
+    if (options.signal.aborted) throw hwBaseErr;
+  }
+
+  // Pass 2: Software H.264 WebCodecs fallback whenever hardware passes threw OR returned null
   try {
     const softwareResult = await tryWebCodecsExport(options, { preferSoftwareOnly: true });
     if (softwareResult) return softwareResult;

@@ -8,10 +8,12 @@ import {
 } from '../../engine/canvasHelpers';
 import {
   clamp,
+  easeInCubic,
   easeInOutCubic,
   easeOutBack,
   easeOutCubic,
   easeOutExpo,
+  easeOutQuint,
   progress,
 } from '../../engine/easing';
 import {
@@ -29,16 +31,6 @@ import { renderListStudioTemplate } from './listStudioTemplates';
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to Madde / Sıralama / Liste)
  * ========================================================================== */
-
-function easeOutQuint(t: number): number {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 5);
-}
-
-function easeInCubic(t: number): number {
-  const x = clamp(t);
-  return x * x * x;
-}
 
 function isLightPalette(palette: ThemePalette): boolean {
   return getLuminance(palette.background) > 0.56;

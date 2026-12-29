@@ -1,5 +1,6 @@
 import { MediaScene } from '../../types';
 import {
+  drawContrastScrimIfNeeded,
   drawRoundedRect,
   drawUnmodifiedMedia,
   getContrastText,
@@ -10,9 +11,12 @@ import {
 import {
   clamp,
   easeInOutCubic,
+  easeOutBackSoft,
   easeOutCubic,
   easeOutExpo,
+  easeOutQuint,
   progress,
+  stageTimeProgress as stageP,
 } from '../../engine/easing';
 import {
   drawStudioBackground,
@@ -38,23 +42,6 @@ interface Box {
   y: number;
   w: number;
   h: number;
-}
-
-function easeOutQuint(t: number): number {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 5);
-}
-
-function easeOutBackSoft(t: number): number {
-  const x = clamp(t);
-  const c1 = 1.25;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-}
-
-function stageP(localTime: number, duration: number, startSec: number, spanSec: number): number {
-  const scale = Math.min(1, Math.max(0.45, duration / 3.4));
-  return progress(localTime, startSec * scale, Math.max(0.16, spanSec * scale));
 }
 
 function isLightPalette(bgHex: string): boolean {
@@ -389,7 +376,10 @@ function drawRawSlot(
   ctx.shadowOffsetY = 0;
   ctx.filter = 'none';
   ctx.globalAlpha = 1;
-  drawUnmodifiedMedia(ctx, asset.element, asset.width, asset.height, box, forceFit ?? scene.fit);
+  drawUnmodifiedMedia(ctx, asset.element, asset.width, asset.height, box, forceFit ?? scene.fit, {
+    x: slot?.focusX ?? scene.focusX ?? asset.focalX,
+    y: slot?.focusY ?? scene.focusY ?? asset.focalY,
+  });
   void palette;
   ctx.restore();
 }
@@ -537,9 +527,9 @@ function mediaFullscreen(scene: MediaScene, sctx: SceneRenderContext): void {
 
   const hasTitle = scene.showCaption && Boolean(scene.title.trim());
   const hasSub = scene.showCaption && Boolean(scene.subtitle.trim());
-  const topBand = hasTitle ? (isPortrait ? 156 : 112) : 0;
-  const wavePad = sctx.showWaveform ? (isPortrait ? 136 : 104) : 0;
-  const bottomBand = hasSub ? (isPortrait ? 126 : 92) + wavePad : wavePad;
+  const topBand = hasTitle ? (isPortrait ? 180 : 112) : 0;
+  const wavePad = sctx.showWaveform ? (isPortrait ? 245 : 104) : isPortrait && hasSub ? 190 : 0;
+  const bottomBand = hasSub ? (isPortrait ? 142 : 92) + wavePad : wavePad;
   const exit = phase.exitEased;
 
   drawRawSlot(sctx, scene, 0, {
@@ -559,11 +549,13 @@ function mediaFullscreen(scene: MediaScene, sctx: SceneRenderContext): void {
     ctx.fillStyle = palette.accent;
     ctx.fillRect((width - barW) / 2, topBand - 3, barW, 3);
 
-    const layout = fitTextLayout(ctx, scene.title, width - 120, isPortrait ? 44 : 38, 26, 800, FONT_DISPLAY, 1);
+    const safeTopW = width - (isPortrait ? 180 : 120);
+    const layout = fitTextLayout(ctx, scene.title, safeTopW, isPortrait ? 44 : 38, 26, 800, FONT_DISPLAY, 1);
     ctx.save();
     ctx.font = `800 ${layout.fontSize}px ${FONT_DISPLAY}`;
     ctx.fillStyle = palette.text;
-    drawMaskedLine(ctx, layout.lines[0] || scene.title, width / 2, topBand / 2 - layout.fontSize * 0.55, layout.lineHeight, stageP(localTime, duration, 0.08, 0.48), exit, 'center');
+    const titleY = isPortrait ? Math.max(106, topBand * 0.54 - layout.fontSize * 0.5) : topBand / 2 - layout.fontSize * 0.55;
+    drawMaskedLine(ctx, layout.lines[0] || scene.title, width / 2, titleY, layout.lineHeight, stageP(localTime, duration, 0.08, 0.48), exit, 'center');
     ctx.restore();
   }
 
@@ -575,7 +567,8 @@ function mediaFullscreen(scene: MediaScene, sctx: SceneRenderContext): void {
     ctx.fillRect(0, sy, width, 2);
 
     const subAreaH = bottomBand - wavePad;
-    const layout = fitTextLayout(ctx, scene.subtitle, width - 140, isPortrait ? 30 : 26, 19, 500, FONT_BODY, 2);
+    const safeSubW = width - (isPortrait ? 220 : 140);
+    const layout = fitTextLayout(ctx, scene.subtitle, safeSubW, isPortrait ? 30 : 26, 19, 500, FONT_BODY, 2);
     const totalH = layout.lines.length * layout.lineHeight;
     ctx.save();
     ctx.globalAlpha = easeOutCubic(stageP(localTime, duration, 0.16, 0.5)) * (1 - exit * 0.8);
@@ -1116,23 +1109,27 @@ function mediaDiagonalWindow(scene: MediaScene, sctx: SceneRenderContext): void 
         ctx.restore();
       }
     } else {
-      const tx = 68;
-      const tLayout = fitTextLayout(ctx, scene.title, width - 136, 56, 34, 800, FONT_DISPLAY, 2);
+      const tx = 60;
+      const maxTW = width - 176;
+      const tLayout = fitTextLayout(ctx, scene.title, maxTW, 54, 34, 800, FONT_DISPLAY, 2);
       ctx.font = `800 ${tLayout.fontSize}px ${FONT_DISPLAY}`;
       ctx.fillStyle = palette.text;
+      drawContrastScrimIfNeeded(ctx, tx - 14, 144, maxTW + 24, tLayout.lines.length * tLayout.lineHeight + 16, palette.text, 14);
       tLayout.lines.forEach((line, i) => {
         drawMaskedLine(ctx, line, tx, 152 + i * tLayout.lineHeight, tLayout.lineHeight, stageP(localTime, duration, 0.16 + i * 0.08, 0.48), exit, 'left');
       });
 
       if (scene.subtitle.trim()) {
-        const sLayout = fitTextLayout(ctx, scene.subtitle, width - 136, 28, 20, 500, FONT_BODY, 2);
+        const sLayout = fitTextLayout(ctx, scene.subtitle, maxTW, 28, 20, 500, FONT_BODY, 2);
+        const subTop = 152 + tLayout.lines.length * tLayout.lineHeight + 18;
         ctx.save();
         ctx.globalAlpha = easeOutCubic(stageP(localTime, duration, 0.3, 0.48)) * (1 - exit * 0.8);
         ctx.font = `500 ${sLayout.fontSize}px ${FONT_BODY}`;
         ctx.fillStyle = palette.muted;
+        drawContrastScrimIfNeeded(ctx, tx - 12, subTop - 6, maxTW + 20, sLayout.lines.length * sLayout.lineHeight + 12, palette.muted, 12);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        sLayout.lines.forEach((sl, i) => ctx.fillText(sl, tx, 152 + tLayout.lines.length * tLayout.lineHeight + 18 + i * sLayout.lineHeight));
+        sLayout.lines.forEach((sl, i) => ctx.fillText(sl, tx, subTop + i * sLayout.lineHeight));
         ctx.restore();
       }
     }
@@ -1309,7 +1306,7 @@ function mediaMinimalLowerThird(scene: MediaScene, sctx: SceneRenderContext): vo
   ctx.fillRect(0, 0, width, height);
   const exit = phase.exitEased;
 
-  const wavePad = sctx.showWaveform ? (isPortrait ? 132 : 98) : 0;
+  const wavePad = sctx.showWaveform ? (isPortrait ? 245 : 98) : isPortrait && scene.showCaption ? 190 : 0;
   const barH = (scene.showCaption ? (isPortrait ? 186 : 134) : 0) + wavePad;
   drawRawSlot(sctx, scene, 0, {
     x: 0,
@@ -1326,13 +1323,14 @@ function mediaMinimalLowerThird(scene: MediaScene, sctx: SceneRenderContext): vo
     ctx.fillStyle = hexToRgba(palette.text, 0.14);
     ctx.fillRect(0, y, width, 2);
 
-    const px = isPortrait ? 60 : 96;
+    const px = isPortrait ? 56 : 96;
+    const rightPad = isPortrait ? 116 : 96;
     const barHeight = (isPortrait ? 92 : 66) * p * (1 - exit * 0.6);
     ctx.fillStyle = palette.accent;
     drawRoundedRect(ctx, px, y + (isPortrait ? 38 : 30), 6, barHeight, 3);
     ctx.fill();
 
-    const maxTW = width - px * 2 - 28;
+    const maxTW = width - px - rightPad - 28;
     const tLayout = fitTextLayout(ctx, scene.title, maxTW, isPortrait ? 42 : 38, 24, 800, FONT_DISPLAY, 1);
     ctx.font = `800 ${tLayout.fontSize}px ${FONT_DISPLAY}`;
     ctx.fillStyle = palette.text;

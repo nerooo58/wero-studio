@@ -1,14 +1,17 @@
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Cpu,
+  Database,
   Eye,
   EyeOff,
+  Gauge,
   Info,
   KeyRound,
   Loader2,
@@ -32,6 +35,20 @@ import { AgentOrchestrationScreen } from './AgentOrchestrationScreen';
 import { testApiPoolKey } from './agentProviders';
 import { getTotalCatalogTemplateCount } from './catalogSummary';
 import { runAIDirectorPipeline } from './directorEngine';
+import {
+  AnalysisCacheStats,
+  clearAnalysisCache,
+  formatCacheBytes,
+  getAnalysisCacheStats,
+} from './analysisCache';
+import {
+  DailyUsageRecord,
+  estimatePreflightLoad,
+  formatAudioDurationShort,
+  formatTokenCount,
+  getQuotaStatusLevel,
+  loadDailyUsage,
+} from './usageTracker';
 import { SubtitleSegment } from '../subtitles/types';
 import {
   addOrUpdatePoolKey,
@@ -139,6 +156,9 @@ export function AIDirectorModal({
     loadAgentConfigs()
   );
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string>('');
+  const [cacheStats, setCacheStats] = useState<AnalysisCacheStats>(() => getAnalysisCacheStats());
+  const [dailyUsage, setDailyUsage] = useState<DailyUsageRecord>(() => loadDailyUsage());
+  const [cacheClearedMsg, setCacheClearedMsg] = useState<string>('');
 
   // Preferences
   const initialPrefs = useMemo(() => loadDirectorPrefs(), []);
@@ -155,8 +175,11 @@ export function AIDirectorModal({
   useEffect(() => {
     if (open) {
       setKeepCurrentTheme(defaultKeepTheme);
+      setCacheStats(getAnalysisCacheStats());
+      setDailyUsage(loadDailyUsage());
+      setCacheClearedMsg('');
     }
-  }, [open, defaultKeepTheme]);
+  }, [open, defaultKeepTheme, view]);
 
   // Optional background music selection among uploaded audio files
   const [bgMusicMediaId, setBgMusicMediaId] = useState<string>('');
@@ -194,6 +217,17 @@ export function AIDirectorModal({
     () => visualItems.filter((m) => !excludedMediaIds.has(m.id)).map((m) => m.id),
     [visualItems, excludedMediaIds]
   );
+
+  const preflightLoad = useMemo(() => {
+    const selAudios = audioItems.filter((m) => selectedAudioIds.includes(m.id));
+    const selVisuals = visualItems.filter((m) => selectedVisualIds.includes(m.id));
+    return estimatePreflightLoad({
+      runMode,
+      audioItems: selAudios,
+      visualItems: selVisuals,
+      daily: dailyUsage,
+    });
+  }, [runMode, audioItems, visualItems, selectedAudioIds, selectedVisualIds, dailyUsage]);
 
   const previewMediaItem = useMemo(
     () => (previewMediaId ? mediaItems.find((m) => m.id === previewMediaId) ?? null : null),
@@ -497,6 +531,14 @@ export function AIDirectorModal({
     }
   };
 
+  const handleClearAnalysisCache = () => {
+    clearAnalysisCache();
+    transcriptCacheRef.current.clear();
+    setCacheStats(getAnalysisCacheStats());
+    setCacheClearedMsg('Yerel analiz, transkript ve Vision etiket önbelleği temizlendi.');
+    window.setTimeout(() => setCacheClearedMsg(''), 3200);
+  };
+
   const handleStartGenerate = async () => {
     if (
       selectedAudioIds.length === 0 &&
@@ -681,6 +723,8 @@ export function AIDirectorModal({
       if (controller.signal.aborted) return;
 
       setPhase('ready');
+      setCacheStats(getAnalysisCacheStats());
+      setDailyUsage(loadDailyUsage());
       setDisplayPercent(100);
       setProgress({
         phase: 'ready',
@@ -1310,6 +1354,116 @@ export function AIDirectorModal({
                       );
                     })
                   )}
+                </div>
+              </div>
+
+              {/* Daily Usage / Free-Tier Quota Indicator & Local Analysis Cache Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {(() => {
+                  const totalTodayTokens = dailyUsage.inputTokens + dailyUsage.outputTokens;
+                  const quotaLevel = getQuotaStatusLevel(dailyUsage);
+                  const badgeCls =
+                    quotaLevel === 'high'
+                      ? 'bg-[#EF4444]/15 text-[#FCA5A5] border-[#EF4444]/35'
+                      : quotaLevel === 'approaching'
+                        ? 'bg-[#F59E0B]/15 text-[#FDE68A] border-[#F59E0B]/35'
+                        : 'bg-[#10B981]/15 text-[#6EE7B7] border-[#10B981]/30';
+                  const badgeLabel =
+                    quotaLevel === 'high'
+                      ? 'Yoğun kullanım'
+                      : quotaLevel === 'approaching'
+                        ? 'Limite yaklaşıyor'
+                        : 'Rahat seviye';
+                  return (
+                    <div className="rounded-2xl bg-[#13161C] border border-[#1E222B] p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Gauge className="w-4 h-4 text-[#22D3EE] shrink-0" />
+                          <h3 className="font-display text-sm font-bold text-[#F2F4F7] truncate">
+                            Günlük Kullanım (Bugün)
+                          </h3>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold shrink-0 ${badgeCls}`}
+                        >
+                          {badgeLabel}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-lg bg-[#08090B] border border-[#1E222B] px-3 py-2">
+                          <div className="text-[10px] text-[#8A92A2]">Toplam Token</div>
+                          <div className="mt-0.5 font-mono font-bold tabular-nums text-[#F2F4F7]">
+                            {dailyUsage.hasEstimatedTokens && totalTodayTokens > 0 ? '~' : ''}
+                            {formatTokenCount(totalTodayTokens)}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[#08090B] border border-[#1E222B] px-3 py-2">
+                          <div className="text-[10px] text-[#8A92A2]">Groq Ses Süresi</div>
+                          <div className="mt-0.5 font-mono font-bold tabular-nums text-[#F2F4F7]">
+                            {formatAudioDurationShort(dailyUsage.groqAudioSec)}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[#08090B] border border-[#1E222B] px-3 py-2">
+                          <div className="text-[10px] text-[#8A92A2]">API İsteği</div>
+                          <div className="mt-0.5 font-mono font-bold tabular-nums text-[#F2F4F7]">
+                            {dailyUsage.requests}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-[#08090B] border border-[#1E222B] px-3 py-2">
+                          <div className="text-[10px] text-[#8A92A2]">Önbellek Tasarrufu</div>
+                          <div className="mt-0.5 font-mono font-bold tabular-nums text-[#6EE7B7]">
+                            {dailyUsage.cacheHits} kayıt
+                          </div>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-[#8A92A2] leading-snug">
+                        Yalnızca bu cihazdaki günlük ücretsiz kota takibidir; ücretlendirme göstermez.
+                      </p>
+                    </div>
+                  );
+                })()}
+
+                <div className="rounded-2xl bg-[#13161C] border border-[#1E222B] p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Database className="w-4 h-4 text-[#22D3EE] shrink-0" />
+                        <h3 className="font-display text-sm font-bold text-[#F2F4F7] truncate">
+                          Analiz Önbelleği
+                        </h3>
+                      </div>
+                      <span className="text-xs font-mono tabular-nums text-[#94A3B8] shrink-0">
+                        {formatCacheBytes(cacheStats.approxBytes)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#A1A8B6] leading-relaxed">
+                      Daha önce çıkarılan sahne sınırları, ses enerjisi, Groq altyazıları ve Vision etiketleri bu cihazda saklanır; tekrar denemelerde boşa kota harcanmaz.
+                    </p>
+                    <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[11px] font-mono tabular-nums text-[#CBD5E1]">
+                      <span>{cacheStats.entryCount} toplam kayıt</span>
+                      <span className="text-[#4B5563]">·</span>
+                      <span>{cacheStats.transcriptCount} transkript</span>
+                      <span className="text-[#4B5563]">·</span>
+                      <span>{cacheStats.videoCount + cacheStats.imageCount} medya</span>
+                      <span className="text-[#4B5563]">·</span>
+                      <span>{cacheStats.visionCount} Vision</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={cacheStats.entryCount === 0}
+                      onClick={handleClearAnalysisCache}
+                      className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#0D0F13] hover:bg-[#EF4444]/12 border border-[#252A34] hover:border-[#EF4444]/40 text-xs font-semibold text-[#E5E7EB] hover:text-[#FCA5A5] disabled:opacity-45 disabled:hover:bg-[#0D0F13] disabled:hover:border-[#252A34] disabled:hover:text-[#E5E7EB] cursor-pointer disabled:cursor-not-allowed transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Analiz Önbelleğini Temizle</span>
+                    </button>
+                    {cacheClearedMsg && (
+                      <p className="text-[11px] text-[#6EE7B7] text-center">{cacheClearedMsg}</p>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1997,6 +2151,54 @@ export function AIDirectorModal({
                       </span>
                     </button>
                   )}
+
+                  {/* Polite Preflight High-Load / Quota Notice */}
+                  {preflightLoad.isHighLoad && (
+                    <div className="rounded-xl bg-[#F59E0B]/[0.08] border border-[#F59E0B]/30 px-3.5 py-3 flex items-start gap-2.5 text-left">
+                      <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-xs font-semibold text-[#FDE68A]">
+                          Yüksek API Yükü Uyarısı
+                        </div>
+                        <p className="text-[11px] text-[#FDE68A]/90 leading-relaxed">
+                          {preflightLoad.message}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Clear & Simple Privacy Notice */}
+                  <div
+                    className={`rounded-xl border px-3.5 py-3 flex items-start gap-2.5 text-left ${
+                      runMode === 'local_only'
+                        ? 'bg-[#10B981]/[0.07] border-[#10B981]/25'
+                        : 'bg-[#08090B] border-[#1E222B]'
+                    }`}
+                  >
+                    {runMode === 'local_only' ? (
+                      <WifiOff className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4 text-[#22D3EE] shrink-0 mt-0.5" />
+                    )}
+                    <p className="text-[11px] text-[#CBD5E1] leading-relaxed">
+                      {runMode === 'local_only' ? (
+                        <>
+                          <strong className="text-[#A7F3D0]">Tamamen Cihaz İçi:</strong> Sadece
+                          Yerel modunda hiçbir ses, görsel veya prompt cihaz dışına çıkmaz. API
+                          anahtarlarınız yalnızca bu cihazda saklanır.
+                        </>
+                      ) : (
+                        <>
+                          <strong className="text-[#F2F4F7]">Gizlilik Bildirimi:</strong> Seçtiğiniz{' '}
+                          {runMode === 'full_ai' ? 'Tam AI' : 'Hibrit'} modunda yalnızca gereken
+                          küçültülmüş kareler, ses parçaları ve prompt kendi API anahtarınızla
+                          ilgili sağlayıcıya gönderilir.{' '}
+                          <strong className="text-[#A7F3D0]">Sadece Yerel</strong> modda hiçbir veri
+                          cihaz dışına çıkmaz; anahtarlarınız yalnızca bu cihazda tutulur.
+                        </>
+                      )}
+                    </p>
+                  </div>
                 </section>
               )}
             </div>

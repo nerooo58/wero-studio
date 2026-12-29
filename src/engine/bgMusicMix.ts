@@ -20,10 +20,12 @@ export interface BgMusicEnvelopeOptions {
   duckRatio?: number;
 }
 
-const DEFAULT_DUCK_RATIO = 0.28;
-const DUCK_LEAD_SEC = 0.22;
-const DUCK_TRAIL_SEC = 0.34;
-const WINDOW_MERGE_GAP_SEC = 0.14;
+// Broadcast-calibrated ducking depth & natural attack/release curves
+const DEFAULT_DUCK_RATIO = 0.21;
+const DUCK_LEAD_SEC = 0.28;
+const DUCK_TRAIL_SEC = 0.48;
+const WINDOW_MERGE_GAP_SEC = 0.24;
+const RAMP_SUBDIVISIONS = 4;
 
 function clamp01(val: number): number {
   if (!Number.isFinite(val)) return 0;
@@ -32,6 +34,12 @@ function clamp01(val: number): number {
 
 function round3(val: number): number {
   return Math.round(val * 1000) / 1000;
+}
+
+/** Smooth cosine S-curve easing for natural musical ducking swells */
+function cosineEase(u: number): number {
+  const c = clamp01(u);
+  return 0.5 - 0.5 * Math.cos(Math.PI * c);
 }
 
 /**
@@ -70,13 +78,13 @@ function computeFadeFactor(tSec: number, durationSec: number, fadeInOut: boolean
 
   let fIn = 1;
   if (fadeInSec > 0.05 && tSec < fadeInSec) {
-    fIn = clamp01(tSec / fadeInSec);
+    fIn = cosineEase(tSec / fadeInSec);
   }
 
   let fOut = 1;
   const outStart = durationSec - fadeOutSec;
   if (fadeOutSec > 0.05 && tSec > outStart) {
-    fOut = clamp01((durationSec - tSec) / fadeOutSec);
+    fOut = cosineEase((durationSec - tSec) / fadeOutSec);
   }
 
   return Math.min(fIn, fOut);
@@ -101,11 +109,11 @@ function computeDuckFactor(
       factor = Math.min(factor, duckRatio);
     } else if (tSec < w.startSec) {
       const span = Math.max(0.01, w.startSec - rampStart);
-      const u = clamp01((tSec - rampStart) / span);
+      const u = cosineEase((tSec - rampStart) / span);
       factor = Math.min(factor, 1 - (1 - duckRatio) * u);
     } else {
       const span = Math.max(0.01, rampEnd - w.endSec);
-      const u = clamp01((tSec - w.endSec) / span);
+      const u = cosineEase((tSec - w.endSec) / span);
       factor = Math.min(factor, duckRatio + (1 - duckRatio) * u);
     }
   }
@@ -131,7 +139,7 @@ export function evaluateBgMusicGainAtTime(
 }
 
 /**
- * Generates deterministic piecewise-linear breakpoints covering fade-in, auto-ducking
+ * Generates deterministic smooth cosine-eased breakpoints covering fade-in, auto-ducking
  * speech transitions, and fade-out. Used identically by live Web Audio playback and offline export.
  */
 export function computeBgMusicEnvelopePoints(
@@ -156,23 +164,24 @@ export function computeBgMusicEnvelopePoints(
   if (fadeInOut) {
     const fadeInSec = Math.min(1.4, dur * 0.18);
     const fadeOutSec = Math.min(1.8, dur * 0.22);
-    if (fadeInSec > startT && fadeInSec < dur) times.add(round3(fadeInSec));
-    const outStart = dur - fadeOutSec;
-    if (outStart > startT && outStart < dur) times.add(round3(outStart));
+    for (let s = 1; s <= RAMP_SUBDIVISIONS; s++) {
+      const fi = (fadeInSec * s) / RAMP_SUBDIVISIONS;
+      if (fi > startT && fi < dur) times.add(round3(fi));
+      const fo = dur - fadeOutSec + (fadeOutSec * (RAMP_SUBDIVISIONS - s)) / RAMP_SUBDIVISIONS;
+      if (fo > startT && fo < dur) times.add(round3(fo));
+    }
   }
 
   if (autoDuck) {
     for (const w of windows) {
-      const candidates = [
-        Math.max(0, w.startSec - DUCK_LEAD_SEC),
-        w.startSec,
-        w.endSec,
-        w.endSec + DUCK_TRAIL_SEC,
-      ];
-      for (const c of candidates) {
-        if (c > startT && c < dur) {
-          times.add(round3(c));
-        }
+      const rampStart = Math.max(0, w.startSec - DUCK_LEAD_SEC);
+      const rampEnd = w.endSec + DUCK_TRAIL_SEC;
+      // Add smooth subdivided cosine curve points on lead attack and trail release
+      for (let s = 0; s <= RAMP_SUBDIVISIONS; s++) {
+        const atk = rampStart + ((w.startSec - rampStart) * s) / RAMP_SUBDIVISIONS;
+        if (atk > startT && atk < dur) times.add(round3(atk));
+        const rel = w.endSec + ((rampEnd - w.endSec) * s) / RAMP_SUBDIVISIONS;
+        if (rel > startT && rel < dur) times.add(round3(rel));
       }
     }
   }
@@ -191,7 +200,7 @@ export function computeBgMusicEnvelopePoints(
 }
 
 /**
- * Applies the piecewise-linear gain curve onto a Web Audio / OfflineAudioContext GainParam.
+ * Applies the smooth S-curve gain breakpoints onto a Web Audio / OfflineAudioContext GainParam.
  */
 export function applyBgMusicEnvelopeToGain(
   gainParam: AudioParam,

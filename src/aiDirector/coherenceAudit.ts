@@ -3,6 +3,7 @@ import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { round3 } from './agentProviders';
 import { compactDisplayText, sanitizeForbiddenWords } from './localCopywriter';
 import { findForbiddenWordsInText } from './promptRulebook';
+import { enforceCentralRulePriorities } from './rulePriority';
 import {
   detectEditorialRoleFromText,
   pickEnergyAlignedTransition,
@@ -492,16 +493,32 @@ export function runCoherenceSelfAuditPass(params: {
     fixesApplied.push(`${repeatFixes} arka arkaya şablon/geçiş tekrarı giderildi.`);
   }
 
+  // Enforce central priority hierarchy (1 -> 4) so coherence adjustments never override user prompt or audio continuity
+  const priorityResult = enforceCentralRulePriorities({
+    raw: { ...params.draft, scenes: livelyScenes },
+    rulebook: params.rulebook,
+    visualItems: params.visualItems,
+    mediaNotes: params.mediaNotes,
+    speechClips: params.speechClips,
+    format: params.format,
+  });
+  const finalScenes = Array.isArray(priorityResult.draft.scenes)
+    ? priorityResult.draft.scenes
+    : livelyScenes;
+  if (priorityResult.resolutionNotes.length > 0) {
+    fixesApplied.push(...priorityResult.resolutionNotes);
+  }
+
   // Compute clear plain-Turkish editorial rationale summary for "AI Kurgu Özeti"
-  const totalDur = round3(livelyScenes.reduce((s, sc) => s + (sc.duration ?? 4), 0));
-  const avgSceneSec = round3(totalDur / Math.max(1, livelyScenes.length));
-  const silentClipsCount = livelyScenes.filter((s) => s.isSilentGameplay).length;
-  const typoScenesCount = livelyScenes.filter(
+  const totalDur = round3(finalScenes.reduce((s, sc) => s + (sc.duration ?? 4), 0));
+  const avgSceneSec = round3(totalDur / Math.max(1, finalScenes.length));
+  const silentClipsCount = finalScenes.filter((s) => s.isSilentGameplay).length;
+  const typoScenesCount = finalScenes.filter(
     (s) => s.type === 'cards' || s.type === 'list' || s.type === 'stat'
   ).length;
 
   const editorialNotes: string[] = [
-    `Açılış & Ritim: İlk sahne ${round3(livelyScenes[0]?.duration ?? 2.5)} sn ile kanca atar; ortalama sahne temposu ${avgSceneSec} sn (${isShort ? '9:16 Dikey Hızlı Akış' : '16:9 Yatay Dinamik Akış'}).`,
+    `Açılış & Ritim: İlk sahne ${round3(finalScenes[0]?.duration ?? 2.5)} sn ile kanca atar; ortalama sahne temposu ${avgSceneSec} sn (${isShort ? '9:16 Dikey Hızlı Akış' : '16:9 Yatay Dinamik Akış'}).`,
     `Konu–Görsel Uyumu: 4 sinyalli eşleşme (etiket, Türkçe kök/eşanlam, medya türü, yönelim-kronoloji) + ${typoScenesCount} rol tabanlı bilgi/kart sahnesi${silentClipsCount > 0 ? ` · ${silentClipsCount} nefes/oynanış arası` : ''}.`,
     fixesApplied.length > 0
       ? `Tek Turlu Mantık Denetimi: ${fixesApplied.join(' ')}`
@@ -510,8 +527,8 @@ export function runCoherenceSelfAuditPass(params: {
 
   return {
     plan: {
-      ...params.draft,
-      scenes: livelyScenes,
+      ...priorityResult.draft,
+      scenes: finalScenes,
     },
     fixesApplied,
     editorialNotes,

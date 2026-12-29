@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Cpu,
+  Database,
   Folder,
   Info,
   Loader2,
@@ -11,6 +13,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { buildAgentCredentialPool, isAgentEnabled } from './settings';
+import { formatAudioDurationShort, formatTokenCount } from './usageTracker';
 import {
   AgentConfigsMap,
   AgentId,
@@ -784,6 +787,62 @@ export function AgentOrchestrationScreen({
                   <span>{progress.aiSupportNote}</span>
                 </div>
               )}
+              {progress.cacheNote && (
+                <div className="px-3 py-2 rounded-lg bg-[#06B6D4]/[0.08] border border-[#06B6D4]/25 text-[11px] text-[#A5F3FC] leading-snug flex items-start gap-2">
+                  <Database className="w-3.5 h-3.5 text-[#22D3EE] shrink-0 mt-0.5" />
+                  <span>{progress.cacheNote}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Live Token & Groq Audio Counter */}
+          {progress?.runUsage &&
+            (progress.runUsage.totalRequests > 0 ||
+              progress.runUsage.groqAudioSec > 0 ||
+              progress.runUsage.groqCachedAudioSec > 0) && (
+              <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[10px] font-mono tabular-nums text-[#94A3B8]">
+                {progress.runUsage.totalRequests > 0 && (
+                  <span>
+                    {progress.runUsage.hasEstimatedTokens ? '~' : ''}
+                    {formatTokenCount(
+                      progress.runUsage.totalInputTokens + progress.runUsage.totalOutputTokens
+                    )}{' '}
+                    token · {progress.runUsage.totalRequests} istek
+                  </span>
+                )}
+                {progress.runUsage.groqAudioSec > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Groq ses: {formatAudioDurationShort(progress.runUsage.groqAudioSec)}</span>
+                  </>
+                )}
+                {progress.runUsage.groqCachedAudioSec > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#67E8F9]">
+                      Önbellek ses: {formatAudioDurationShort(progress.runUsage.groqCachedAudioSec)}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+
+          {/* Transparent Stage Fallback / Partial Result Notices */}
+          {progress?.fallbackNotices && progress.fallbackNotices.length > 0 && (
+            <div className="w-full space-y-1.5 text-left pt-1">
+              {progress.fallbackNotices.map((fn, idx) => (
+                <div
+                  key={`${fn.agentId}-${idx}`}
+                  className="px-3 py-2 rounded-lg bg-[#F59E0B]/[0.1] border border-[#F59E0B]/35 text-[11px] text-[#FDE68A] leading-snug flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-[#FBBF24] shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="font-semibold text-[#FEF3C7]">{fn.stageLabel}:</strong>{' '}
+                    {fn.reason}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
 

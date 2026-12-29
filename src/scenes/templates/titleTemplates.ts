@@ -9,10 +9,14 @@ import {
 import {
   clamp,
   easeInOutCubic,
+  easeInOutQuart,
   easeOutBack,
+  easeOutBackSoft,
   easeOutCubic,
   easeOutExpo,
+  easeOutQuint,
   progress,
+  stageTimeProgress as stageP,
 } from '../../engine/easing';
 import {
   drawStudioBackground,
@@ -101,30 +105,8 @@ export function renderTitleTemplate(scene: TitleScene, sctx: SceneRenderContext)
 
 /* ============================================================================
  *  MOTION GRAPHICS HELPERS (scoped exclusively to Başlık / Açılış)
+ *  Canonical easing curves & stageTimeProgress imported from ../../engine/easing
  * ========================================================================== */
-
-function easeOutQuint(t: number): number {
-  const x = clamp(t);
-  return 1 - Math.pow(1 - x, 5);
-}
-
-function easeOutBackSoft(t: number): number {
-  const x = clamp(t);
-  const c1 = 1.25;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-}
-
-function easeInOutQuart(t: number): number {
-  const x = clamp(t);
-  return x < 0.5 ? 8 * x * x * x * x : 1 - Math.pow(-2 * x + 2, 4) / 2;
-}
-
-/** Smoothly scales entrance stagger delays relative to scene duration */
-function stageP(localTime: number, duration: number, startSec: number, spanSec: number): number {
-  const scale = Math.min(1, Math.max(0.45, duration / 3.4));
-  return progress(localTime, startSec * scale, Math.max(0.16, spanSec * scale));
-}
 
 function isLightPalette(bgHex: string): boolean {
   return getLuminance(bgHex) > 0.56;

@@ -204,6 +204,172 @@ export function setActiveWrappedTextHook(hook: WrappedTextHook | null): void {
   activeWrappedTextHook = hook;
 }
 
+export interface CanvasRegionLuminance {
+  avgLuminance: number;
+  minLuminance: number;
+  maxLuminance: number;
+  variance: number;
+}
+
+let contrastProbeCanvas: HTMLCanvasElement | null = null;
+let contrastProbeCtx: CanvasRenderingContext2D | null = null;
+
+function getContrastProbeCtx(): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null;
+  if (!contrastProbeCanvas) {
+    contrastProbeCanvas = document.createElement('canvas');
+    contrastProbeCanvas.width = 12;
+    contrastProbeCanvas.height = 4;
+    contrastProbeCtx = contrastProbeCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  return contrastProbeCtx;
+}
+
+function parseColorLuminance(color: string): number {
+  if (!color || typeof color !== 'string') return 0.9;
+  const trimmed = color.trim();
+  if (trimmed.startsWith('#')) return getLuminance(trimmed);
+  const rgbMatch = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
+  if (rgbMatch) {
+    const r = Number(rgbMatch[1]) / 255;
+    const g = Number(rgbMatch[2]) / 255;
+    const b = Number(rgbMatch[3]) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  return 0.9;
+}
+
+export function computeWcagContrastRatio(lumA: number, lumB: number): number {
+  const hi = Math.max(lumA, lumB);
+  const lo = Math.min(lumA, lumB);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * Downsamples a target rectangle on `ctx.canvas` into a 12x4 scratch buffer (48 pixels total)
+ * to inspect backdrop luminance without stalling tablet/mobile GPU pipelines or modifying source media.
+ */
+export function sampleCanvasRegionLuminance(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): CanvasRegionLuminance | null {
+  const canvas = ctx.canvas;
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null;
+  const pCtx = getContrastProbeCtx();
+  if (!pCtx) return null;
+
+  const sx = Math.max(0, Math.min(canvas.width - 1, Math.floor(x)));
+  const sy = Math.max(0, Math.min(canvas.height - 1, Math.floor(y)));
+  const sw = Math.max(2, Math.min(canvas.width - sx, Math.ceil(w)));
+  const sh = Math.max(2, Math.min(canvas.height - sy, Math.ceil(h)));
+
+  try {
+    pCtx.save();
+    pCtx.filter = 'none';
+    pCtx.clearRect(0, 0, 12, 4);
+    pCtx.drawImage(canvas, sx, sy, sw, sh, 0, 0, 12, 4);
+    pCtx.restore();
+    const data = pCtx.getImageData(0, 0, 12, 4).data;
+    let sum = 0;
+    let sumSq = 0;
+    let min = 1;
+    let max = 0;
+    const count = 48;
+    for (let i = 0; i < count; i++) {
+      const idx = i * 4;
+      const lum = (0.2126 * data[idx] + 0.7152 * data[idx + 1] + 0.0722 * data[idx + 2]) / 255;
+      sum += lum;
+      sumSq += lum * lum;
+      if (lum < min) min = lum;
+      if (lum > max) max = lum;
+    }
+    const avg = sum / count;
+    const variance = Math.max(0, sumSq / count - avg * avg);
+    return { avgLuminance: avg, minLuminance: min, maxLuminance: max, variance };
+  } catch {
+    return null;
+  }
+}
+
+export interface ContrastProtectionDecision {
+  needsBackdrop: boolean;
+  backdropColor: string;
+  backdropBorderColor: string;
+  boostShadow: boolean;
+  outlineColor: string;
+  contrastRatioValue: number;
+}
+
+export function evaluateBackdropContrastProtection(
+  stats: CanvasRegionLuminance | null,
+  textColor: string
+): ContrastProtectionDecision {
+  const textLum = parseColorLuminance(textColor);
+  if (!stats) {
+    return {
+      needsBackdrop: false,
+      backdropColor: 'rgba(8, 10, 16, 0.56)',
+      backdropBorderColor: 'rgba(255, 255, 255, 0.14)',
+      boostShadow: false,
+      outlineColor: textLum > 0.4 ? 'rgba(8, 10, 16, 0.94)' : 'rgba(255, 255, 255, 0.9)',
+      contrastRatioValue: 7,
+    };
+  }
+
+  const ratioAvg = computeWcagContrastRatio(textLum, stats.avgLuminance);
+  const ratioWorst =
+    textLum > 0.45
+      ? computeWcagContrastRatio(textLum, stats.maxLuminance)
+      : computeWcagContrastRatio(textLum, stats.minLuminance);
+  const effectiveRatio = Math.min(ratioAvg, ratioWorst * 1.18);
+  const isBusyPhoto = stats.variance > 0.032;
+  const needsBackdrop = effectiveRatio < 4.2 || (effectiveRatio < 5.6 && isBusyPhoto);
+  const preferDarkScrim = textLum >= 0.36;
+
+  return {
+    needsBackdrop,
+    backdropColor: preferDarkScrim ? 'rgba(8, 11, 18, 0.62)' : 'rgba(248, 250, 252, 0.78)',
+    backdropBorderColor: preferDarkScrim ? 'rgba(255, 255, 255, 0.13)' : 'rgba(15, 23, 42, 0.14)',
+    boostShadow: needsBackdrop || isBusyPhoto,
+    outlineColor: preferDarkScrim ? 'rgba(8, 10, 16, 0.95)' : 'rgba(255, 255, 255, 0.92)',
+    contrastRatioValue: Math.round(effectiveRatio * 100) / 100,
+  };
+}
+
+/**
+ * Draws a subtle protective pill behind text ONLY when rendered background luminance fails contrast.
+ * Never alters raw media pixels outside the pill.
+ */
+export function drawContrastScrimIfNeeded(
+  ctx: CanvasRenderingContext2D,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  textColor: string,
+  radius = 14
+): ContrastProtectionDecision {
+  const stats = sampleCanvasRegionLuminance(ctx, boxX, boxY, boxW, boxH);
+  const decision = evaluateBackdropContrastProtection(stats, textColor);
+  if (!decision.needsBackdrop || boxW <= 8 || boxH <= 8) {
+    return decision;
+  }
+
+  ctx.save();
+  ctx.fillStyle = decision.backdropColor;
+  drawRoundedRect(ctx, boxX, boxY, boxW, boxH, Math.min(radius, boxH / 2));
+  ctx.fill();
+  ctx.strokeStyle = decision.backdropBorderColor;
+  ctx.lineWidth = 1.5;
+  drawRoundedRect(ctx, boxX, boxY, boxW, boxH, Math.min(radius, boxH / 2));
+  ctx.stroke();
+  ctx.restore();
+  return decision;
+}
+
 export function drawWrappedText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -215,6 +381,7 @@ export function drawWrappedText(
     align?: CanvasTextAlign;
     baseline?: CanvasTextBaseline;
     maxLines?: number;
+    protectContrast?: boolean;
   }
 ): number {
   if (activeWrappedTextHook) {
@@ -234,6 +401,25 @@ export function drawWrappedText(
   ctx.textAlign = align;
   ctx.textBaseline = baseline;
 
+  if (options?.protectContrast !== false && typeof ctx.fillStyle === 'string') {
+    let maxW = 0;
+    for (const l of fitted.lines) {
+      maxW = Math.max(maxW, ctx.measureText(l).width);
+    }
+    const clampedW = Math.min(safeMaxW, maxW);
+    const totalH = fitted.lines.length * fitted.lineHeight;
+    const padX = 18;
+    const padY = 8;
+    const rx = align === 'center' ? x - clampedW / 2 - padX : align === 'right' ? x - clampedW - padX : x - padX;
+    const ry = baseline === 'middle' ? y + fitted.offsetY - fitted.lineHeight / 2 - padY : y + fitted.offsetY - padY;
+    const decision = drawContrastScrimIfNeeded(ctx, rx, ry, clampedW + padX * 2, totalH + padY * 2, ctx.fillStyle, 14);
+    if (decision.boostShadow) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+    }
+  }
+
   fitted.lines.forEach((line, index) => {
     ctx.fillText(line, x, y + fitted.offsetY + index * fitted.lineHeight, safeMaxW * 1.04);
   });
@@ -249,9 +435,14 @@ export interface DrawMediaRect {
   h: number;
 }
 
+export interface MediaFocalInput {
+  x?: number;
+  y?: number;
+}
+
 /**
  * Draws an uploaded image or video element WITHOUT any filter, tint, distortion, or modification.
- * Strictly preserves natural aspect ratio.
+ * Strictly preserves natural aspect ratio and supports optional smart/manual focal crop in 'cover' mode.
  */
 export function drawUnmodifiedMedia(
   ctx: CanvasRenderingContext2D,
@@ -259,7 +450,8 @@ export function drawUnmodifiedMedia(
   srcW: number,
   srcH: number,
   box: DrawMediaRect,
-  fit: 'contain' | 'cover'
+  fit: 'contain' | 'cover',
+  focalPoint?: MediaFocalInput
 ): DrawMediaRect {
   if (srcW <= 0 || srcH <= 0 || box.w <= 0 || box.h <= 0) {
     return box;
@@ -270,6 +462,14 @@ export function drawUnmodifiedMedia(
 
   const srcRatio = srcW / srcH;
   const boxRatio = box.w / box.h;
+  const fx =
+    typeof focalPoint?.x === 'number' && Number.isFinite(focalPoint.x)
+      ? Math.max(0, Math.min(1, focalPoint.x))
+      : 0.5;
+  const fy =
+    typeof focalPoint?.y === 'number' && Number.isFinite(focalPoint.y)
+      ? Math.max(0, Math.min(1, focalPoint.y))
+      : 0.5;
 
   let drawn: DrawMediaRect;
 
@@ -292,10 +492,10 @@ export function drawUnmodifiedMedia(
     let cropY = 0;
     if (srcRatio > boxRatio) {
       cropW = srcH * boxRatio;
-      cropX = (srcW - cropW) / 2;
+      cropX = (srcW - cropW) * fx;
     } else {
       cropH = srcW / boxRatio;
-      cropY = (srcH - cropH) / 2;
+      cropY = (srcH - cropH) * fy;
     }
     ctx.drawImage(source, cropX, cropY, cropW, cropH, box.x, box.y, box.w, box.h);
     drawn = box;

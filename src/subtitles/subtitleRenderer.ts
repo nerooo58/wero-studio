@@ -1,4 +1,12 @@
-import { drawRoundedRect, getContrastText, hexToRgba } from '../engine/canvasHelpers';
+import {
+  drawContrastScrimIfNeeded,
+  drawRoundedRect,
+  evaluateBackdropContrastProtection,
+  getContrastText,
+  hexToRgba,
+  sampleCanvasRegionLuminance,
+} from '../engine/canvasHelpers';
+import { easeOutCubic } from '../engine/easing';
 import { SubtitleSegment, SubtitleStyle, SubtitleWord } from './types';
 
 export interface RenderSubtitlesOptions {
@@ -20,10 +28,7 @@ interface PositionedWord {
   baseWidth: number;
 }
 
-function easeOutCubic(t: number): number {
-  const c = Math.max(0, Math.min(1, t));
-  return 1 - Math.pow(1 - c, 3);
-}
+// Canonical easeOutCubic imported from ../engine/easing
 
 function buildFontString(fontSize: number): string {
   return `800 ${Math.round(fontSize)}px "Plus Jakarta Sans", "Inter", system-ui, sans-serif`;
@@ -79,7 +84,8 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
   if (pageWords.length === 0) return;
 
   const isUppercase = style.preset === 'shorts_bold';
-  const maxSafeWidth = width * (isPortrait ? 0.86 : 0.78);
+  // Keep 9:16 subtitles safely inside Shorts/Reels left/right icon zones (~118px margins each side)
+  const maxSafeWidth = width * (isPortrait ? 0.78 : 0.78);
   let fontSize = Math.max(24, Math.min(110, style.fontSize));
 
   const prepareMeasuredRows = (fs: number): { rows: PositionedWord[][]; spaceW: number; lineHeight: number } => {
@@ -161,13 +167,13 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
   } else if (style.positionY === 'center') {
     topY = (height - totalBlockH) / 2;
   } else {
-    // 'bottom' — keep clear of AnalyserNode waveform pill when enabled
+    // 'bottom' — keep clear of waveform pill AND 9:16 Shorts/Reels bottom UI overlay
     const bottomClearance = hasBottomWaveform
       ? isPortrait
-        ? 250
+        ? 305
         : 192
       : isPortrait
-        ? 168
+        ? 250
         : 112;
     topY = height - bottomClearance - totalBlockH;
   }
@@ -181,24 +187,39 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
 
   const boxPadX = Math.round(fontSize * 0.36);
   const boxPadY = Math.round(fontSize * 0.18);
+  const maxRowW = Math.max(...layout.rows.map((r) => computeRowWidth(r, layout.spaceW)), 0);
+  const barW = Math.min(width - (isPortrait ? 120 : 48), maxRowW + boxPadX * 2.2);
+  const barH = totalBlockH + boxPadY * 1.4;
+  const barX = (width - barW) / 2;
+  const barY = topY - boxPadY * 0.7;
 
-  // Clean bar preset draws a cohesive backdrop behind the whole phrase
+  // Clean bar preset draws a cohesive backdrop behind the whole phrase;
+  // other presets evaluate actual rendered canvas contrast and add a sleek protective pill only when needed.
+  let autoDecision = evaluateBackdropContrastProtection(
+    sampleCanvasRegionLuminance(ctx, barX, barY, barW, barH),
+    style.textColor
+  );
+
   if (style.preset === 'clean_bar') {
-    const maxRowW = Math.max(...layout.rows.map((r) => computeRowWidth(r, layout.spaceW)), 0);
-    const barW = Math.min(width - 48, maxRowW + boxPadX * 2.2);
-    const barH = totalBlockH + boxPadY * 1.4;
-    const barX = (width - barW) / 2;
-    const barY = topY - boxPadY * 0.7;
-
     ctx.save();
-    ctx.fillStyle = hexToRgba(style.boxColor, 0.82);
+    ctx.fillStyle = hexToRgba(style.boxColor, 0.84);
     drawRoundedRect(ctx, barX, barY, barW, barH, Math.min(26, fontSize * 0.42));
     ctx.fill();
-    ctx.strokeStyle = hexToRgba('#FFFFFF', 0.12);
+    ctx.strokeStyle = hexToRgba('#FFFFFF', 0.14);
     ctx.lineWidth = 2;
     drawRoundedRect(ctx, barX, barY, barW, barH, Math.min(26, fontSize * 0.42));
     ctx.stroke();
     ctx.restore();
+  } else if (autoDecision.needsBackdrop) {
+    autoDecision = drawContrastScrimIfNeeded(
+      ctx,
+      barX,
+      barY,
+      barW,
+      barH,
+      style.textColor,
+      Math.min(24, fontSize * 0.38)
+    );
   }
 
   layout.rows.forEach((row, rowIdx) => {
@@ -228,9 +249,10 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
         ctx.fillStyle = getContrastText(style.activeColor);
         ctx.fillText(pw.displayText, 0, 1);
       } else {
-        // High-contrast outline + shadow for legibility over bright or moving visuals
-        const strokeW = Math.max(5, Math.round(fontSize * 0.15));
-        ctx.strokeStyle = 'rgba(8, 10, 16, 0.92)';
+        // High-contrast outline + shadow automatically reinforced when backdrop is bright or noisy
+        const strokeScale = autoDecision.needsBackdrop ? 0.18 : 0.15;
+        const strokeW = Math.max(5, Math.round(fontSize * strokeScale));
+        ctx.strokeStyle = autoDecision.outlineColor;
         ctx.lineWidth = strokeW;
 
         if (style.preset === 'neon_pop' && pw.isActive) {
@@ -238,8 +260,8 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
           ctx.shadowBlur = 24;
           ctx.shadowOffsetY = 0;
         } else {
-          ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-          ctx.shadowBlur = 10;
+          ctx.shadowColor = autoDecision.boostShadow ? 'rgba(0, 0, 0, 0.72)' : 'rgba(0, 0, 0, 0.55)';
+          ctx.shadowBlur = autoDecision.boostShadow ? 14 : 10;
           ctx.shadowOffsetY = 3;
         }
 

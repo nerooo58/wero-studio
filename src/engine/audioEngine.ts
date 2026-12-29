@@ -1,4 +1,5 @@
 import { SpeechClip } from '../subtitles/types';
+import { computeNormalizedSpeechGain, createBroadcastSpeechLimiter } from './audioLoudness';
 import { applyBgMusicEnvelopeToGain } from './bgMusicMix';
 
 interface ConnectedAudioNode {
@@ -25,6 +26,7 @@ export class StudioAudioEngine {
   private frequencyData: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(64));
   private masterGain: GainNode | null = null;
   private clipMixGain: GainNode | null = null;
+  private speechLimiter: DynamicsCompressorNode | null = null;
   private bgMusicMixGain: GainNode | null = null;
   private speakerMonitorGain: GainNode | null = null;
   private keepAliveSource: ConstantSourceNode | null = null;
@@ -53,20 +55,22 @@ export class StudioAudioEngine {
       this.clipMixGain = this.ctx.createGain();
       this.clipMixGain.gain.value = 1;
 
+      this.speechLimiter = createBroadcastSpeechLimiter(this.ctx);
+
       this.bgMusicMixGain = this.ctx.createGain();
       this.bgMusicMixGain.gain.value = 1;
 
       this.speakerMonitorGain = this.ctx.createGain();
       this.speakerMonitorGain.gain.value = 1;
 
-      // Analyser receives the combined mix for the live waveform bar
-      this.masterGain.connect(this.analyser);
-      this.clipMixGain.connect(this.analyser);
+      // Analyser receives the combined mix for the live waveform bar; speech/master pass through peak limiter
+      this.masterGain.connect(this.speechLimiter);
+      this.clipMixGain.connect(this.speechLimiter);
+      this.speechLimiter.connect(this.analyser);
       this.bgMusicMixGain.connect(this.analyser);
       this.analyser.connect(this.speakerMonitorGain);
       this.speakerMonitorGain.connect(this.ctx.destination);
-      this.masterGain.connect(this.exportDest);
-      this.clipMixGain.connect(this.exportDest);
+      this.speechLimiter.connect(this.exportDest);
       this.bgMusicMixGain.connect(this.exportDest);
     }
     return this.ctx;
@@ -220,7 +224,8 @@ export class StudioAudioEngine {
         const source = ctx.createBufferSource();
         source.buffer = buffer;
         const gain = ctx.createGain();
-        gain.gain.value = Math.max(0, Math.min(1.5, clip.volume));
+        const normGain = computeNormalizedSpeechGain(buffer);
+        gain.gain.value = Math.max(0, Math.min(3.0, clip.volume * normGain));
         source.connect(gain);
         gain.connect(this.clipMixGain);
         source.start(nowCtx + delaySec, offsetInSource, remainingDur);
@@ -322,9 +327,11 @@ export class StudioAudioEngine {
       const gain = ctx.createGain();
       gain.gain.value = 0;
       source.connect(gain);
-      // Route video audio into analyser (and speaker) + export stream
-      gain.connect(this.analyser);
-      gain.connect(this.exportDest);
+      // Route video audio into limiter -> analyser (and speaker) + export stream
+      gain.connect(this.speechLimiter ?? this.analyser);
+      if (!this.speechLimiter) {
+        gain.connect(this.exportDest);
+      }
       this.videoNodes.set(video, { source, gain });
       video.muted = false;
       video.volume = 1;

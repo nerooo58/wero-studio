@@ -192,7 +192,7 @@ function drawWaveformBar(
   const gap = isPortrait ? 10 : 11;
   const totalW = barCount * barW + (barCount - 1) * gap;
   const startX = (width - totalW) / 2;
-  const bottomY = height - (isPortrait ? 46 : 36);
+  const bottomY = height - (isPortrait ? 156 : 36);
 
   ctx.save();
 

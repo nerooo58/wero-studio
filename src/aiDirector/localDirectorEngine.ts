@@ -1,8 +1,10 @@
 import { createId } from '../presets';
+import { enforceTransitionFamilyOnDraftScenes, selectTransitionFamily } from '../engine/transitionFamilies';
 import { CTA_MULTI_FIELD_SCHEMAS } from '../scenes/ctaTemplateFields';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, TransitionType, VideoFormat } from '../types';
 import { resolveAudioDurationSafe, round3, throwIfAborted } from './agentProviders';
+import { enforceCentralRulePriorities } from './rulePriority';
 import {
   AudioEnergyMap,
   analyzeImageLocallySafe,
@@ -14,6 +16,13 @@ import {
   scoreLocalMediaConfidence,
   snapTimeToSceneBoundary,
 } from './localAnalyzer';
+import {
+  buildMediaFingerprint,
+  getCachedImageAnalysis,
+  getCachedVideoAnalysis,
+  setCachedImageAnalysis,
+  setCachedVideoAnalysis,
+} from './analysisCache';
 import {
   buildLocalCopyInsights,
   compactDisplayText,
@@ -219,6 +228,9 @@ export async function analyzeLocalMediaCardsAndClips(params: {
   removedDuplicateCount: number;
   highConfidenceCount: number;
   uncertainConfidenceCount: number;
+  videoCacheHits: number;
+  imageCacheHits: number;
+  cachedLabels: string[];
 }> {
   const virtualClips: VirtualVideoClip[] = [];
   const contentCards: MediaContentCard[] = [];
@@ -226,6 +238,9 @@ export async function analyzeLocalMediaCardsAndClips(params: {
   const keptVideoSignatures: Array<{ mediaId: string; signature: Uint8Array }> = [];
   const keptImageSignatures: Uint8Array[] = [];
   let removedDuplicateCount = 0;
+  let videoCacheHits = 0;
+  let imageCacheHits = 0;
+  const cachedLabels: string[] = [];
   let processed = 0;
 
   // 1. Scan videos SEQUENTIALLY (1 video at a time to protect tablet RAM)
@@ -234,18 +249,38 @@ export async function analyzeLocalMediaCardsAndClips(params: {
     const meta = params.mediaNotes[vid.id];
     const dispName = meta?.displayName?.trim() || vid.name;
 
-    const analysis = await analyzeVideoLocallySafe({
-      item: vid,
-      signal: params.signal,
-      onProgress: (subFrac) => {
-        params.onItemProgress?.({
-          index: processed + 1,
-          total: totalCount,
-          detail: `${dispName}: hareket, sahne değişimi ve ses enerjisi taranıyor`,
-          fraction: (processed + subFrac) / totalCount,
-        });
-      },
-    });
+    const vidFp = buildMediaFingerprint(vid);
+    let analysis = getCachedVideoAnalysis(vidFp, vid.id);
+    if (analysis) {
+      videoCacheHits += 1;
+      cachedLabels.push(`${dispName} (yerel analiz)`);
+      params.onItemProgress?.({
+        index: processed + 1,
+        total: totalCount,
+        detail: `${dispName}: yerel önbellekten yüklendi`,
+        fraction: (processed + 1) / totalCount,
+      });
+    } else {
+      analysis = await analyzeVideoLocallySafe({
+        item: vid,
+        signal: params.signal,
+        onProgress: (subFrac) => {
+          params.onItemProgress?.({
+            index: processed + 1,
+            total: totalCount,
+            detail: `${dispName}: hareket, sahne değişimi ve ses enerjisi taranıyor`,
+            fraction: (processed + subFrac) / totalCount,
+          });
+        },
+      });
+      setCachedVideoAnalysis(vidFp, analysis);
+      if (vid.duration !== analysis.durationSec) {
+        const fpWithDur = buildMediaFingerprint(vid, analysis.durationSec);
+        if (fpWithDur !== vidFp) {
+          setCachedVideoAnalysis(fpWithDur, analysis);
+        }
+      }
+    }
     processed += 1;
 
     const rawDur = analysis.durationSec;
@@ -501,7 +536,15 @@ export async function analyzeLocalMediaCardsAndClips(params: {
       fraction: (processed + 0.5) / totalCount,
     });
 
-    const imgInfo = await analyzeImageLocallySafe(img);
+    const imgFp = buildMediaFingerprint(img);
+    let imgInfo = getCachedImageAnalysis(imgFp, img.id);
+    if (imgInfo) {
+      imageCacheHits += 1;
+      cachedLabels.push(`${dispName} (görsel analizi)`);
+    } else {
+      imgInfo = await analyzeImageLocallySafe(img);
+      setCachedImageAnalysis(imgFp, imgInfo);
+    }
     processed += 1;
 
     // Skip near-identical duplicate images when user uploaded many
@@ -560,7 +603,10 @@ export async function analyzeLocalMediaCardsAndClips(params: {
     removedDuplicateCount,
     highConfidenceCount,
     uncertainConfidenceCount,
-    summaryText: `Yerel: ${virtualClips.length} kesit · ${contentCards.length} kart (${highConfidenceCount} yüksek güven, ${uncertainConfidenceCount} belirsiz${removedDuplicateCount > 0 ? `, ${removedDuplicateCount} tekrar elendi` : ''})`,
+    videoCacheHits,
+    imageCacheHits,
+    cachedLabels,
+    summaryText: `Yerel: ${virtualClips.length} kesit · ${contentCards.length} kart (${highConfidenceCount} yüksek güven, ${uncertainConfidenceCount} belirsiz${removedDuplicateCount > 0 ? `, ${removedDuplicateCount} tekrar elendi` : ''}${videoCacheHits + imageCacheHits > 0 ? `, ${videoCacheHits + imageCacheHits} önbellekten` : ''})`,
   };
 }
 
@@ -743,6 +789,12 @@ export function buildLocalDirectorPlan(params: {
         ? 3.8
         : 4.8;
   const subtitles = params.existingSubtitles ?? [];
+  const transitionFamily = selectTransitionFamily({
+    videoStyle: params.videoStyle,
+    format: params.format,
+    tempo: params.rulebook.tempo,
+    prompt: params.userPrompt,
+  });
 
   const copyInsights = buildLocalCopyInsights({
     userPrompt: params.userPrompt,
@@ -830,6 +882,7 @@ export function buildLocalDirectorPlan(params: {
       videoStyle: params.videoStyle,
       prevTransition,
       cursor: paramsTopic.idx,
+      familyPool: transitionFamily.transitions,
     });
     const trans = transChoice.transition;
 
@@ -985,6 +1038,7 @@ export function buildLocalDirectorPlan(params: {
     videoStyle: params.videoStyle,
     prevTransition,
     cursor: 0,
+    familyPool: transitionFamily.transitions,
   });
   scenes.push({
     type: 'title',
@@ -1057,6 +1111,7 @@ export function buildLocalDirectorPlan(params: {
       videoStyle: params.videoStyle,
       prevTransition,
       cursor: scenes.length,
+      familyPool: transitionFamily.transitions,
     });
     const teaserTpl = pickRoleBasedTemplate({
       role: 'hook',
@@ -1251,6 +1306,7 @@ export function buildLocalDirectorPlan(params: {
             videoStyle: params.videoStyle,
             prevTransition,
             cursor: scenes.length,
+            familyPool: transitionFamily.transitions,
           });
           const tpl = pickRoleBasedTemplate({
             role: 'media_showcase',
@@ -1316,6 +1372,7 @@ export function buildLocalDirectorPlan(params: {
             videoStyle: params.videoStyle,
             prevTransition,
             cursor: scenes.length,
+            familyPool: transitionFamily.transitions,
           });
           const tpl = pickRoleBasedTemplate({
             role: 'media_showcase',
@@ -1387,6 +1444,7 @@ export function buildLocalDirectorPlan(params: {
           videoStyle: params.videoStyle,
           prevTransition,
           cursor: scenes.length,
+          familyPool: transitionFamily.transitions,
         });
         const breakTpl = pickRoleBasedTemplate({
           role: 'media_showcase',
@@ -1457,6 +1515,7 @@ export function buildLocalDirectorPlan(params: {
         videoStyle: params.videoStyle,
         prevTransition,
         cursor: scenes.length,
+        familyPool: transitionFamily.transitions,
       });
       const hlTpl = pickRoleBasedTemplate({
         role: 'media_showcase',
@@ -1516,6 +1575,7 @@ export function buildLocalDirectorPlan(params: {
         videoStyle: params.videoStyle,
         prevTransition,
         cursor: scenes.length,
+        familyPool: transitionFamily.transitions,
       });
       const tpl = pickRoleBasedTemplate({
         role: scenes.length === 1 ? 'hook' : 'media_showcase',
@@ -1567,6 +1627,7 @@ export function buildLocalDirectorPlan(params: {
         videoStyle: params.videoStyle,
         prevTransition,
         cursor: scenes.length,
+        familyPool: transitionFamily.transitions,
       });
       const tpl = pickRoleBasedTemplate({
         role: 'media_showcase',
@@ -1649,6 +1710,7 @@ export function buildLocalDirectorPlan(params: {
     videoStyle: params.videoStyle,
     prevTransition,
     cursor: scenes.length,
+    familyPool: transitionFamily.transitions,
   });
   const ctaExtraFields: Record<string, string> | undefined =
     ctaTpl >= 21 ? buildLocalCtaExtraFields(ctaTpl, copyInsights) : undefined;
@@ -1713,9 +1775,21 @@ export function buildLocalDirectorPlan(params: {
     rulebook: params.rulebook,
     isShort,
   });
+  const cohesiveScenes = enforceTransitionFamilyOnDraftScenes(enrichedScenes, transitionFamily).scenes;
+  const prioritized = enforceCentralRulePriorities({
+    raw: {
+      audioPlacements,
+      scenes: cohesiveScenes,
+    },
+    rulebook: params.rulebook,
+    visualItems: params.visualItems,
+    mediaNotes: params.mediaNotes,
+    speechClips: params.speechClips,
+    format: params.format,
+  });
 
   return {
-    summary: `Profesyonel kurgu planı (${enrichedScenes.length} sahne, ${audioPlacements.length} konuşma bölümü).`,
+    summary: `Profesyonel kurgu planı (${(prioritized.draft.scenes ?? cohesiveScenes).length} sahne, ${(prioritized.draft.audioPlacements ?? audioPlacements).length} konuşma bölümü).`,
     recommendedPaletteId: pickLocalPaletteId(params.videoStyle, params.userPrompt),
     recommendedBgMotion: params.videoStyle === 'documentary' ? 'lightRings' : 'risingParticles',
     recommendedShowWaveform: params.speechClips.length > 0 && params.visualItems.length === 0,
@@ -1725,8 +1799,8 @@ export function buildLocalDirectorPlan(params: {
     recommendedSubtitlePreset: isShort ? 'shorts_bold' : 'clean_bar',
     recommendedSubtitleWordsPerLine: isShort ? 3 : 5,
     recommendedSubtitleFontSize: isShort ? 54 : 44,
-    audioPlacements,
-    scenes: enrichedScenes,
+    audioPlacements: prioritized.draft.audioPlacements ?? audioPlacements,
+    scenes: prioritized.draft.scenes ?? cohesiveScenes,
   };
 }
 
@@ -1852,7 +1926,13 @@ export function runLocalQAAuditAndRepair(params: {
   });
 
   // Step 2: Minor in-place polish pass
-  const polished = applyMinorInPlacePolishes(critFix.draft, params.rulebook);
+  const qaTransitionFamily = selectTransitionFamily({
+    videoStyle: params.videoStyle,
+    format: params.format,
+    tempo: params.rulebook.tempo,
+    prompt: params.userPrompt,
+  });
+  const polished = applyMinorInPlacePolishes(critFix.draft, params.rulebook, params.format);
   const nextDraft: DirectorPlanRaw = {
     ...polished.draft,
     scenes: Array.isArray(polished.draft.scenes)
@@ -1890,6 +1970,7 @@ export function runLocalQAAuditAndRepair(params: {
           videoStyle: params.videoStyle,
           prevTransition: prev.transition,
           cursor: i,
+          familyPool: qaTransitionFamily.transitions,
         });
         sc.transition = tr.transition;
         sc.transitionDuration = tr.durationSec;

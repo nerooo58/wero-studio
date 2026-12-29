@@ -63,6 +63,7 @@ const BASE_PROJECT_SETTINGS: ProjectSettings = {
   bgMusicLoop: true,
   bgMusicAutoDuck: true,
   bgMusicFadeInOut: true,
+  bgMusicBeatSnap: true,
   exportResolution: '1080p',
   exportFps: 30,
 };
@@ -110,6 +111,12 @@ export function normalizeProjectSettings(
     merged.bgMusicAutoDuck !== undefined ? Boolean(merged.bgMusicAutoDuck) : true;
   merged.bgMusicFadeInOut =
     merged.bgMusicFadeInOut !== undefined ? Boolean(merged.bgMusicFadeInOut) : true;
+  merged.bgMusicBeatSnap =
+    merged.bgMusicBeatSnap !== undefined ? Boolean(merged.bgMusicBeatSnap) : true;
+  merged.bgMusicBpm =
+    typeof merged.bgMusicBpm === 'number' && Number.isFinite(merged.bgMusicBpm) && merged.bgMusicBpm > 0
+      ? Math.round(merged.bgMusicBpm)
+      : undefined;
   merged.exportResolution = VALID_RESOLUTIONS.includes(merged.exportResolution as ExportResolution)
     ? (merged.exportResolution as ExportResolution)
     : '1080p';
