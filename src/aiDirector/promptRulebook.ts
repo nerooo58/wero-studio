@@ -481,7 +481,7 @@ export function buildPromptRulebook(params: {
   }
 
   const handleMatch = /(@[a-zA-Z0-9._-]{2,30})/.exec(raw);
-  const channelHandle = handleMatch ? handleMatch[1] : undefined;
+  const channelHandle = handleMatch ? handleMatch[1].replace(/[._-]+$/, '') : undefined;
   const domainTerms = extractDomainVocabularyHints(raw, params.mediaDisplayNames);
   const { mainTopic, subtopics } = extractMainTopicAndSubtopics(raw);
   const targetAudience = detectTargetAudience(lower);
