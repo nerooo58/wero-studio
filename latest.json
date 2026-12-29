@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.36",
-  "versionCode": 37,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.36+37/wero-studio-1.0.36-37.apk",
-  "sha256": "ce624ce62bf1713ddec23a34246f1e9c4b5991c17508483a4fb646e3d55c0961",
-  "releaseNotes": "chore: bump version to 1.0.36 and add mp4-muxer dependency"
+  "version": "1.0.39",
+  "versionCode": 40,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.39+40/wero-studio-1.0.39-40.apk",
+  "sha256": "e142e468ed9b365dc567877280297ee2dc3e238679279df852d5d3eeba7b1acf",
+  "releaseNotes": "feat(media): optimize video poster caching and metadata processing"
 }
