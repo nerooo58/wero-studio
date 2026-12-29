@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.19",
-  "versionCode": 20,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.19+20/wero-studio-1.0.19-20.apk",
-  "sha256": "94b3cc1915e819d2a44aaa13e6e978d4cc7a41c4ebd14f1d474f894769423a95",
-  "releaseNotes": "feat(ai-director): enhance AI director capabilities and multi-agent routing"
+  "version": "1.0.23",
+  "versionCode": 24,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.23+24/wero-studio-1.0.23-24.apk",
+  "sha256": "4567b68c215271c00b3a312e2a12392457753330cc424e96bae05cea431f5e4f",
+  "releaseNotes": "feat: improve video playback stability and UI themes"
 }
