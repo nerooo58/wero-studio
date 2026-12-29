@@ -3,6 +3,6 @@
   "version": "1.0.32",
   "versionCode": 33,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.32+33/wero-studio-1.0.32-33.apk",
-  "sha256": "9e0dbc86992c7aadecfb4beb9cbd6b46360ab08a87ac8baed3f1402ef8d00cd0",
-  "releaseNotes": "feat(android): add MediaGallery plugin and bump version to 1.0.32"
+  "sha256": "9dcf37ed98b07a5ddb59eacf08fa3bded104ebd0e1162e66d049d9f0588f37c5",
+  "releaseNotes": "fix(ai): improve error handling and fallback logic for API agents"
 }
