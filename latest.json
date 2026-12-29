@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.18",
-  "versionCode": 19,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.18+19/wero-studio-1.0.18-19.apk",
-  "sha256": "6acf789d888b17057b6696273aa97c35d73790b859aa3a7218f8bced76c55279",
-  "releaseNotes": "feat(ai-director): add agent orchestration and API pool management"
+  "version": "1.0.19",
+  "versionCode": 20,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.19+20/wero-studio-1.0.19-20.apk",
+  "sha256": "94b3cc1915e819d2a44aaa13e6e978d4cc7a41c4ebd14f1d474f894769423a95",
+  "releaseNotes": "feat(ai-director): enhance AI director capabilities and multi-agent routing"
 }
