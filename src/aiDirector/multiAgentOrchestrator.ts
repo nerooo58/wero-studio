@@ -101,6 +101,179 @@ function detectSpeechPauseMarkers(segments: SubtitleSegment[]): SpeechPauseMarke
   return markers.slice(0, 32);
 }
 
+function inferVisualKindHintFromTag(text: string): 'action' | 'static_screen' | 'balanced' {
+  const lower = text.toLocaleLowerCase('tr-TR');
+  if (/(menü|lobi|arayüz|ekran|kod|geliş|yapay|ai|tablo|ayar|belge|studio|ui|menu|lobby)/.test(lower)) {
+    return 'static_screen';
+  }
+  if (/(oynanış|gameplay|bomba|patla|aksiyon|tepki|komik|gül|kazan|final|boss|savaş|koş)/.test(lower)) {
+    return 'action';
+  }
+  return 'balanced';
+}
+
+/**
+ * Splits long multi-topic narration files ONLY at genuine topic/sentence pauses
+ * (>= 0.72s after sentence end, or >= 1.15s clear silence) when each resulting chunk
+ * holds >= 5.5s & >= 8 words so continuous same-topic speech stays unbroken.
+ * Re-binds word clipIds while keeping exact source-relative `relStartSec`/`relEndSec`!
+ */
+export function splitAudioTranscriptsIntoTopicClips(params: {
+  transcripts: AudioTranscriptEntry[];
+  speechClips: SpeechClip[];
+  allSubtitles: SubtitleSegment[];
+  isFastTempo?: boolean;
+}): {
+  transcripts: AudioTranscriptEntry[];
+  speechClips: SpeechClip[];
+  allSubtitles: SubtitleSegment[];
+  splitCount: number;
+} {
+  const { transcripts, speechClips, allSubtitles, isFastTempo } = params;
+  if (speechClips.length === 0 || allSubtitles.length === 0) {
+    return { transcripts, speechClips, allSubtitles, splitCount: 0 };
+  }
+
+  const nextClips: SpeechClip[] = [];
+  const nextTranscripts: AudioTranscriptEntry[] = [];
+  const nextSubtitles: SubtitleSegment[] = [];
+  let splitCount = 0;
+
+  const minSilenceSec = isFastTempo ? 1.85 : 0.72;
+  const minChunkDurSec = 5.5;
+  const minChunkWords = 8;
+
+  for (const clip of speechClips) {
+    const segsForClip = allSubtitles
+      .filter((s) => s.clipId === clip.id)
+      .sort((a, b) => a.startSec - b.startSec);
+    const tr = transcripts.find((t) => t.clipId === clip.id);
+
+    // Never split short clips (< 13s) or clips without segments
+    if (clip.durationSec < 13 || segsForClip.length < 3) {
+      nextClips.push(clip);
+      if (tr) nextTranscripts.push(tr);
+      nextSubtitles.push(...segsForClip);
+      continue;
+    }
+
+    // Collect candidate cut source offsets at real pauses between segments
+    const splitPointsSourceSec: number[] = [];
+    let lastCutSrc = clip.sourceStartSec;
+
+    for (let i = 1; i < segsForClip.length; i++) {
+      const prevSeg = segsForClip[i - 1];
+      const currSeg = segsForClip[i];
+      const prevEndSrc =
+        prevSeg.relEndSec ??
+        round3(clip.sourceStartSec + (prevSeg.endSec - clip.timelineStartSec));
+      const currStartSrc =
+        currSeg.relStartSec ??
+        round3(clip.sourceStartSec + (currSeg.startSec - clip.timelineStartSec));
+      const gap = currStartSrc - prevEndSrc;
+      const lastWordText = prevSeg.words[prevSeg.words.length - 1]?.text ?? '';
+      const endsSentence = /[.!?…]$/.test(lastWordText);
+
+      const qualifies = gap >= 1.15 || (endsSentence && gap >= minSilenceSec);
+      if (!qualifies) continue;
+
+      const candidateCut = round3(prevEndSrc + gap * 0.45);
+      const chunkWordsCount = segsForClip
+        .filter((s) => {
+          const st = s.relStartSec ?? round3(clip.sourceStartSec + (s.startSec - clip.timelineStartSec));
+          return st >= lastCutSrc - 0.05 && st < candidateCut;
+        })
+        .reduce((sum, s) => sum + s.words.length, 0);
+
+      const remainingDur = clip.sourceStartSec + clip.durationSec - candidateCut;
+      if (
+        candidateCut - lastCutSrc >= minChunkDurSec &&
+        remainingDur >= minChunkDurSec &&
+        chunkWordsCount >= minChunkWords
+      ) {
+        splitPointsSourceSec.push(candidateCut);
+        lastCutSrc = candidateCut;
+      }
+    }
+
+    if (splitPointsSourceSec.length === 0) {
+      nextClips.push(clip);
+      if (tr) nextTranscripts.push(tr);
+      nextSubtitles.push(...segsForClip);
+      continue;
+    }
+
+    // Limit splits to max 5 coherent topic sections per long file
+    const cuts = splitPointsSourceSec.slice(0, 4);
+    const clipEndSrc = round3(clip.sourceStartSec + clip.durationSec);
+    const ranges: Array<{ startSrc: number; endSrc: number }> = [];
+    let prevSrc = clip.sourceStartSec;
+    for (const c of cuts) {
+      ranges.push({ startSrc: round3(prevSrc), endSrc: c });
+      prevSrc = c;
+    }
+    ranges.push({ startSrc: round3(prevSrc), endSrc: clipEndSrc });
+
+    let timelineShiftCursor = clip.timelineStartSec;
+    for (let ri = 0; ri < ranges.length; ri++) {
+      const r = ranges[ri];
+      const partDur = round3(Math.max(0.5, r.endSrc - r.startSrc));
+      const partClipId = ri === 0 ? clip.id : createId('clip');
+      const partStartTimeline = round3(timelineShiftCursor);
+      timelineShiftCursor = round3(partStartTimeline + partDur);
+
+      const partSegs = segsForClip
+        .filter((s) => {
+          const sSrc =
+            s.relStartSec ?? round3(clip.sourceStartSec + (s.startSec - clip.timelineStartSec));
+          return sSrc >= r.startSrc - 0.04 && (ri === ranges.length - 1 || sSrc < r.endSrc - 0.02);
+        })
+        .map((s) => ({
+          ...s,
+          clipId: partClipId,
+        }));
+
+      const partFullText = partSegs
+        .map((s) => s.words.map((w) => w.text).join(' '))
+        .join(' ')
+        .trim();
+      const partWordCount = partSegs.reduce((sum, s) => sum + s.words.length, 0);
+
+      nextClips.push({
+        ...clip,
+        id: partClipId,
+        name: ranges.length > 1 ? `${clip.name} (${ri + 1}/${ranges.length})` : clip.name,
+        timelineStartSec: partStartTimeline,
+        sourceStartSec: r.startSrc,
+        durationSec: partDur,
+      });
+
+      if (tr) {
+        nextTranscripts.push({
+          ...tr,
+          clipId: partClipId,
+          displayName: ranges.length > 1 ? `${tr.displayName} (${ri + 1}/${ranges.length})` : tr.displayName,
+          timelineStartSec: partStartTimeline,
+          durationSec: partDur,
+          segments: partSegs,
+          fullText: partFullText || tr.fullText,
+          wordCount: partWordCount,
+          pauses: detectSpeechPauseMarkers(partSegs),
+        });
+      }
+      nextSubtitles.push(...partSegs);
+    }
+    splitCount += ranges.length - 1;
+  }
+
+  return {
+    transcripts: nextTranscripts,
+    speechClips: nextClips,
+    allSubtitles: nextSubtitles,
+    splitCount,
+  };
+}
+
 // ===== AGENT 1: Ses Çözümleyici (Groq Whisper) =====
 
 export interface TranscriberAgentResult {
@@ -883,6 +1056,7 @@ export async function runClipExtractorAgent(params: {
             ? rc.keepOriginalAudio
             : Boolean(rc?.hasSpeech) || energyLevel === 'high';
 
+        const visualHint = inferVisualKindHintFromTag(`${tag} ${desc}`);
         extractedForVideo.push({
           id: createId('vclip'),
           mediaId: videoItem.id,
@@ -902,6 +1076,9 @@ export async function runClipExtractorAgent(params: {
           energyLevel,
           emotion,
           keepOriginalAudio,
+          confidenceLevel: 'high',
+          confidenceScore: 0.92,
+          visualKindHint: visualHint,
         });
       }
 
@@ -929,6 +1106,9 @@ export async function runClipExtractorAgent(params: {
           energyLevel: 'medium',
           emotion: 'dengeli',
           keepOriginalAudio: Boolean(speechInfo.hasSpeech),
+          confidenceLevel: 'uncertain',
+          confidenceScore: 0.45,
+          visualKindHint: inferVisualKindHintFromTag(`${tag} ${vc.description}`),
         };
       });
     }
@@ -950,6 +1130,9 @@ export async function runClipExtractorAgent(params: {
         energyLevel: vc.energyLevel ?? 'medium',
         emotion: vc.emotion ?? 'dengeli',
         keepOriginalAudio: vc.keepOriginalAudio ?? false,
+        confidenceLevel: vc.confidenceLevel ?? 'high',
+        confidenceScore: vc.confidenceScore ?? 0.9,
+        visualKindHint: vc.visualKindHint ?? inferVisualKindHintFromTag(`${vc.contentTag ?? ''} ${vc.description}`),
       });
     }
 
@@ -958,119 +1141,131 @@ export async function runClipExtractorAgent(params: {
     allVirtualClips.push(...extractedForVideo);
   }
 
-  // Analyze uploaded images ONCE to produce clear semantic content cards for Konu Senkronu
+  // Analyze ALL uploaded images ONCE in safe batches of 6 via Gemini Vision for true Konu Senkronu
   if (imageItems.length > 0) {
     throwIfAborted(params.signal);
-    params.onVideoProgress?.({
-      index: params.videoItems.length + 1,
-      total: params.videoItems.length + 1,
-      displayName: `${imageItems.length} görsel`,
-      detail: `${imageItems.length} görsel için içerik etiketleri çıkarılıyor`,
-      fraction: 0.92,
-    });
-
-    const batch = imageItems.slice(0, 12);
-    const imgFrames = (
-      await Promise.all(
-        batch.map(async (item) => {
-          const base64Jpeg = await renderImageUrlToJpegBase64(item.url, 320);
-          if (!base64Jpeg) return null;
-          const dispName = params.mediaNotes[item.id]?.displayName?.trim() || item.name;
-          return {
-            label: `[Görsel mediaId="${item.id}" | ad="${dispName}"]`,
-            base64Jpeg,
-          };
-        })
-      )
-    ).filter((x): x is NonNullable<typeof x> => Boolean(x));
-
     const taggedIds = new Set<string>();
-    try {
-      const imgListLines = batch.map((it) => {
-        const meta = params.mediaNotes[it.id];
-        const dName = meta?.displayName?.trim() || it.name;
-        return `- mediaId="${it.id}" | ad="${dName}"${meta?.note?.trim() ? ` | not="${meta.note.trim()}"` : ''}`;
-      });
-      const llmRes = await invokeAgentLLM({
-        agentId: 'clipExtractor',
-        configs: params.configs,
-        allowFallback: params.allowFallback,
-        legacyKeys: params.legacyKeys,
-        apiPool: params.apiPool,
-        rotationKey: 'clipExtractor:images',
-        systemInstruction: [
-          'Sen Wero Studio Görsel Etiketleyici Ajanısın.',
-          'Verilen her görselin içinde gerçekten ne olduğunu inceleyip kısa, net bir Türkçe içerik etiketi (`contentTag`: örn. "menü/lobi", "AI/geliştirme", "oynanış", "komik tepki", "bomba anı", "arayüz/ekran", "kapanış") ve 1 cümlelik özet çıkar.',
-          'SADECE geçerli JSON döndür:',
-          '{ "tags": [ { "mediaId": "...", "contentTag": "menü/lobi", "summary": "Ana menü ekranı ve mod seçimi", "keywords": ["menü", "lobi"] } ] }',
-        ].join('\n'),
-        userPrompt: [
-          `KULLANICI KURGU PROMPTU: ${params.userPrompt.trim() || 'Görselleri konusuna göre etiketle.'}`,
-          `GÖRSELLER:\n${imgListLines.join('\n')}`,
-        ].join('\n'),
-        compactUserPrompt: `Görselleri etiketle:\n${imgListLines.join('\n')}`,
-        frames: imgFrames,
-        frameIntro: `Aşağıdaki ${imgFrames.length} görseli inceleyip her biri için gerçek içerik etiketi ve kısa özet döndür.`,
-        temperature: 0.2,
-        session: params.session,
-        signal: params.signal,
+    const IMAGE_BATCH_SIZE = 6;
+    const totalBatches = Math.ceil(imageItems.length / IMAGE_BATCH_SIZE);
+
+    for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
+      throwIfAborted(params.signal);
+      const batch = imageItems.slice(bIdx * IMAGE_BATCH_SIZE, (bIdx + 1) * IMAGE_BATCH_SIZE);
+      params.onVideoProgress?.({
+        index: params.videoItems.length + 1,
+        total: params.videoItems.length + 1,
+        displayName: `${imageItems.length} görsel`,
+        detail: `${imageItems.length} görsel Vision ile inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
+        fraction: 0.85 + 0.14 * ((bIdx + 0.5) / Math.max(1, totalBatches)),
       });
 
-      if (llmRes.borrowedNote && !borrowedNote) {
-        borrowedNote = llmRes.borrowedNote;
-      }
+      const imgFrames = (
+        await Promise.all(
+          batch.map(async (item) => {
+            const base64Jpeg = await renderImageUrlToJpegBase64(item.url, 280);
+            if (!base64Jpeg) return null;
+            const dispName = params.mediaNotes[item.id]?.displayName?.trim() || item.name;
+            return {
+              label: `[Görsel mediaId="${item.id}" | ad="${dispName}"]`,
+              base64Jpeg,
+            };
+          })
+        )
+      ).filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-      const parsed = extractJsonObjectLoose<RawImageTagsPayload>(llmRes.text);
-      const rawTags = Array.isArray(parsed?.tags) ? parsed!.tags! : [];
-      for (const rt of rawTags) {
-        const target = batch.find((b) => b.id === rt?.mediaId);
-        if (!target || taggedIds.has(target.id)) continue;
-        taggedIds.add(target.id);
-        const meta = params.mediaNotes[target.id];
-        const dName = meta?.displayName?.trim() || target.name;
-        const summary =
-          typeof rt?.summary === 'string' && rt.summary.trim()
-            ? rt.summary.trim().slice(0, 140)
-            : meta?.note?.trim() || dName;
-        const tag =
-          typeof rt?.contentTag === 'string' && rt.contentTag.trim()
-            ? rt.contentTag.trim().slice(0, 40)
-            : inferFallbackContentTag(`${dName} ${summary}`, 'image');
-        const kws = Array.isArray(rt?.keywords)
-          ? rt!.keywords!.map((k) => String(k || '').trim()).filter(Boolean).slice(0, 6)
-          : extractSimpleKeywords(`${tag} ${summary}`);
-        const energyLevel: 'low' | 'medium' | 'high' =
-          rt?.energyLevel === 'high' || rt?.energyLevel === 'low' || rt?.energyLevel === 'medium'
-            ? rt.energyLevel
-            : /bomba|patla|komik|gül|aksiyon/.test(tag.toLocaleLowerCase('tr-TR'))
-              ? 'high'
-              : 'medium';
-        const emotion =
-          typeof rt?.emotion === 'string' && rt.emotion.trim()
-            ? rt.emotion.trim().slice(0, 32)
-            : energyLevel === 'high'
-              ? 'heyecanlı'
-              : 'bilgilendirici';
-        allContentCards.push({
-          id: createId('card'),
-          mediaId: target.id,
-          kind: 'image',
-          displayName: dName,
-          contentTag: tag,
-          summary,
-          keywords: kws,
-          energyLevel,
-          emotion,
-          keepOriginalAudio: false,
+      try {
+        const imgListLines = batch.map((it) => {
+          const meta = params.mediaNotes[it.id];
+          const dName = meta?.displayName?.trim() || it.name;
+          return `- mediaId="${it.id}" | ad="${dName}"${meta?.note?.trim() ? ` | not="${meta.note.trim()}"` : ''}`;
         });
-      }
-    } catch {
-      if (params.signal?.aborted) {
-        throw new Error('İşlem iptal edildi.');
+        const llmRes = await invokeAgentLLM({
+          agentId: 'clipExtractor',
+          configs: params.configs,
+          allowFallback: params.allowFallback,
+          legacyKeys: params.legacyKeys,
+          apiPool: params.apiPool,
+          rotationKey: `clipExtractor:images:${bIdx}`,
+          systemInstruction: [
+            'Sen Wero Studio Görsel Vision Etiketleyici Ajanısın.',
+            'Sana gönderilen HER görsel karesine bizzat bak! Dosya adına göre tahmin yürütme.',
+            'Görselin içinde gerçekten ne olduğunu (menü/lobi, oyun oynanışı, kod/AI geliştirme, karakter, ürün, yazı/ekran görüntüsü, komik tepki vb.) belirle ve kısa net Türkçe `contentTag`, 1 cümle `summary`, `keywords` (2-5 kelime), `energyLevel` ("low"|"medium"|"high") ve `emotion` döndür.',
+            'SADECE geçerli JSON döndür:',
+            '{ "tags": [ { "mediaId": "...", "contentTag": "menü/lobi", "summary": "Ana menü ekranı ve mod seçimi görünüyor", "keywords": ["menü", "lobi", "arayüz"], "energyLevel": "medium", "emotion": "bilgilendirici" } ] }',
+          ].join('\n'),
+          userPrompt: [
+            `KULLANICI KURGU PROMPTU: ${params.userPrompt.trim() || 'Görselleri içindekilere bakarak etiketle.'}`,
+            `GÖRSELLER (${batch.length} adet):\n${imgListLines.join('\n')}`,
+          ].join('\n'),
+          compactUserPrompt: `Görselleri görerek etiketle:\n${imgListLines.join('\n')}`,
+          frames: imgFrames,
+          frameIntro: `Aşağıdaki ${imgFrames.length} görseli inceleyip HER BİRİ için gerçek görsel içeriğine dayalı etiket ve kısa özet döndür.`,
+          temperature: 0.2,
+          session: params.session,
+          signal: params.signal,
+        });
+
+        if (llmRes.borrowedNote && !borrowedNote) {
+          borrowedNote = llmRes.borrowedNote;
+        }
+
+        const parsed = extractJsonObjectLoose<RawImageTagsPayload>(llmRes.text);
+        const rawTags = Array.isArray(parsed?.tags) ? parsed!.tags! : [];
+        for (const rt of rawTags) {
+          const target = batch.find((b) => b.id === rt?.mediaId);
+          if (!target || taggedIds.has(target.id)) continue;
+          taggedIds.add(target.id);
+          const meta = params.mediaNotes[target.id];
+          const dName = meta?.displayName?.trim() || target.name;
+          const summary =
+            typeof rt?.summary === 'string' && rt.summary.trim()
+              ? rt.summary.trim().slice(0, 140)
+              : meta?.note?.trim() || dName;
+          const tag =
+            typeof rt?.contentTag === 'string' && rt.contentTag.trim()
+              ? rt.contentTag.trim().slice(0, 40)
+              : inferFallbackContentTag(`${dName} ${summary}`, 'image');
+          const kws = Array.isArray(rt?.keywords)
+            ? rt!.keywords!.map((k) => String(k || '').trim()).filter(Boolean).slice(0, 6)
+            : extractSimpleKeywords(`${tag} ${summary}`);
+          const energyLevel: 'low' | 'medium' | 'high' =
+            rt?.energyLevel === 'high' || rt?.energyLevel === 'low' || rt?.energyLevel === 'medium'
+              ? rt.energyLevel
+              : /bomba|patla|komik|gül|aksiyon/.test(tag.toLocaleLowerCase('tr-TR'))
+                ? 'high'
+                : 'medium';
+          const emotion =
+            typeof rt?.emotion === 'string' && rt.emotion.trim()
+              ? rt.emotion.trim().slice(0, 32)
+              : energyLevel === 'high'
+                ? 'heyecanlı'
+                : 'bilgilendirici';
+          allContentCards.push({
+            id: createId('card'),
+            mediaId: target.id,
+            kind: 'image',
+            displayName: dName,
+            contentTag: tag,
+            summary,
+            keywords: kws,
+            energyLevel,
+            emotion,
+            keepOriginalAudio: false,
+            confidenceLevel: 'high',
+            confidenceScore: 0.94,
+            visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
+          });
+        }
+      } catch {
+        if (params.signal?.aborted) {
+          throw new Error('İşlem iptal edildi.');
+        }
+      } finally {
+        imgFrames.length = 0;
       }
     }
 
-    // Ensure every uploaded image gets a clean semantic card even if AI skipped or failed
+    // Ensure every uploaded image gets a clean semantic card even if Vision missed or failed
     for (const it of imageItems) {
       if (taggedIds.has(it.id)) continue;
       const meta = params.mediaNotes[it.id];
@@ -1088,9 +1283,11 @@ export async function runClipExtractorAgent(params: {
         energyLevel: 'medium',
         emotion: 'bilgilendirici',
         keepOriginalAudio: false,
+        confidenceLevel: 'uncertain',
+        confidenceScore: 0.45,
+        visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
       });
     }
-    imgFrames.length = 0;
   }
 
   const allDelegated =
@@ -1311,21 +1508,21 @@ export async function runDesignerAgent(params: {
   }
 
   const systemInstruction = [
-    'Sen Wero Studio Kurgu Tasarımcısı (Baş Planlayıcı / Storyboard Mimarı) Ajanısın.',
-    'Gerçek bir profesyonel YouTube / Shorts kurgucusu gibi düşün: İçerik Kartlarını (enerji/duygu/etiket/orijinal ses), Konuşma Dökümlerini (duraklama ve konu değişimi işaretleriyle) ve ZORUNLU PROMPT KURALLARINI okuyup eksiksiz bir MASTER ZAMAN ÇİZELGESİ PLANI (JSON) oluştur.',
+    'Sen Wero Studio Kurgu Tasarımcısı (Hikâye & Zaman Çizelgesi Mimarı) Ajanısın.',
+    'ÖNCE SAHNE AKIŞINI KUR (SESİ 0:00’DAN ZORLA DİZME!): Her sahneyi bir hikâye bölümü gibi düşün: Açılış Kancası → Konu Bölümleri → Konuşmasız Yüksek Enerjili Oynanış/Eğlence Molası → Kapanış CTA.',
     'ALTIN KURALLAR:',
     '1. SADECE geçerli JSON nesnesi döndür.',
-    '2. SESLERİ ASLA 0:00’DAN ARKA ARKAYA YAPIŞTIRMA! Video toplam süresini yalnızca konuşma süresine eşitleme. Her konuşma klibine (`audioPlacements`) hikâyede ait olduğu gerçek saniyeyi (`timelineStartSec`) ver. Aralarda doğal nefes boşlukları (0.6-2.0 sn), görsel girişler veya yüksek enerjili oynanışın kendi sesiyle aktığı konuşmasız eğlence bölümleri (`isSilentGameplay: true`, `muteVideo: false`) planla!',
-    '3. BİREBİR KONU-GÖRÜNTÜ EŞLEŞMESİ (KONU SENKRONU): Konuşma cümlesi neyi anlatıyorsa ekrana o içerik etiketine (`contentTag`) sahip görsel/kesit gelsin! Örn: AI/geliştirme anlatılırken oynanış videosu değil ilgili ekran/görsel veya temiz bir şablon (`title`/`cards`/`list`/`stat`) gelsin. Uyumsuz görüntüyü sadece boşluk doldurmak için KOYMA!',
-    '4. Video kesitlerinde verilen `startSec` değerini `startOffset` olarak kullan, sahne süresi kesit/video sınırını aşmasın. Aynı video kesitini veya aynı şablonu art arda tekrarlama! Konuşma çalan sahnede `muteVideo: true`, konuşmasız oynanış/tepki anında `muteVideo: false` yap.',
-    '5. TEMPO & MÜZİK DENGESİ: İlk 2-3 saniyede izleyiciyi yakalayan güçlü bir kanca (hook) planla, kapanışı temiz bağla. Arka plan müziği varsa `recommendedBgMusicAutoDuck: true` ve dengeli `recommendedBgMusicVolume` (konuşmalı 0.18-0.28, konuşmasız 0.42-0.58) belirle.',
-    '6. Prompttaki format, hedef süre, tempo, üslup, bölüm sırası ve yasaklı/zorunlu kelime kurallarının TAMAMINA harfiyen uy.',
+    '2. SAHNE ÖNCE GELİR: Önce sahne sırasını ve süresini kur; her sahnede ya bir konuşma klibini (`speechClipIds: ["clip_..."]` ve `audioPlacements` ile o sahnenin başlangıç saniyesine yakın) çal YA DA `isSilentGameplay: true` ile yüksek enerjili video kesitini kendi orijinal sesiyle (`muteVideo: false`) oynat!',
+    '3. BİREBİR KONU-GÖRÜNTÜ EŞLEŞMESİ: Konuşma metni neyi anlatıyorsa ekranda SADECE o içerik etiketine (`contentTag` + `keywords`) gerçek olarak uyan görsel/kesit göster! O an anlatılan konuya uyan HİÇBİR medya yoksa asla alakasız oynanış videosu koyma — onun yerine temiz `title`, `cards`, `list` veya `stat` şablonu kullan!',
+    '4. BÖLÜNMEZ KONU BÜTÜNLÜĞÜ: Aynı konuyu anlatan bitişik konuşma bölümünü gereksiz yere bölme; sessiz oynanış/nefes boşluklarını konu aralarına veya sonrasına koy. Toplam süre konuşmadan biraz daha uzun/ferah olabilir.',
+    '5. `visualSelectionReason` alanına her sahnede neden o görseli/şablonu seçtiğini kısa 1 cümleyle yaz (özet ekranında gösterilecek).',
+    '6. Prompttaki format, hedef süre, tempo, üslup, bölüm sırası ve yasaklı/zorunlu kelime kurallarının TAMAMINA uy; arka plan müziği için `recommendedBgMusicAutoDuck: true` ayarla.',
     'JSON ŞEMASI:',
     `{
   "summary": "Plan özeti",
   "targetTotalDurationSec": 32.5,
   "audioPlacements": [
-    { "clipId": "...", "mediaId": "...", "timelineStartSec": 1.8, "reason": "Açılış kancasından sonra girer" }
+    { "clipId": "...", "mediaId": "...", "timelineStartSec": 2.6, "reason": "Açılış sahnesinden sonra girer" }
   ],
   "recommendedPaletteId": "gece-studyo",
   "recommendedBgMotion": "floatingShapes",
@@ -1341,7 +1538,9 @@ export async function runDesignerAgent(params: {
       "type": "title|media|cards|list|stat|cta",
       "templateId": 1,
       "topicTag": "giriş/kanca",
-      "speechMatch": "İlk cümle veya sessiz oynanış",
+      "speechClipIds": ["clip_..."],
+      "speechMatch": "Bu sahnede çalan konuşma konusu veya sessiz oynanış",
+      "visualSelectionReason": "Neden bu görsel/şablon seçildi",
       "isSilentGameplay": false,
       "title": "...",
       "subtitle": "...",
@@ -1512,17 +1711,18 @@ export async function runCopywriterAgent(params: {
 
   const systemInstruction = [
     'Sen Wero Studio Metin & Kanca Yazarı (Ekran Metni ve Başlık Uzmanı) Ajanısın.',
-    'Görevin: Onaylanan sahnelerin TÜM yazı alanlarını dikkat çekici, merak uyandıran, kısa, hatasız ve doğal Türkçeyle güçlendirmek.',
+    'Görevin: Onaylanan sahnelerin TÜM yazı alanlarını dikkat çekici, merak uyandıran, eksiksiz, hatasız ve doğal Türkçeyle güçlendirmek.',
     'KURALLAR:',
     '1. SADECE geçerli JSON nesnesi döndür.',
     '2. Sahne sırasını, sayısını, `type`, `templateId`, `duration`, `mediaSlots` ve geçişleri ASLA değiştirme; sadece yazı alanlarını üret.',
     '3. ALTYAZIYI PAPAĞAN GİBİ KOPYALAMA! Konuşma metnini birebir tekrarlamak yerine izleyicinin gözüne çarpacak tamamlayıcı vurgu başlıkları, anahtar fikirler ve merak kancaları yaz.',
-    '4. Her çoklu alanlı şablonda (`requiredExtraFields`) verilen TÜM anahtarları eksiksiz doldur. Hiçbir alan boş, gereksiz uzun paragraf, klişe dolgu söz veya "Yeni Bölüm / Kendi Medyanız / Kanal Adınız / Örnek" gibi kalıp metin olmasın.',
-    '5. İlk sahnede güçlü bir merak kancası kur. Başlık (`title`), alt başlık (`subtitle`) ve rozet (`kicker`) birbirini tekrar etmesin.',
+    '4. CÜMLELERİ ASLA YARIDA KESME! "kelime1 • kelime2" gibi kopuk etiket dizileri veya sonu "..." ile biten yarım cümleler yazma; her başlık, alt başlık, kart ve madde anlamlı, tam ve akıcı Türkçe olsun.',
+    '5. Her çoklu alanlı şablonda (`requiredExtraFields`) verilen TÜM anahtarları eksiksiz doldur. Hiçbir alan boş, klişe dolgu söz veya "Yeni Bölüm / Kendi Medyanız / Kanal Adınız / Örnek" gibi kalıp metin olmasın.',
+    '6. İlk sahnede güçlü bir merak kancası kur. Başlık (`title`), alt başlık (`subtitle`) ve rozet (`kicker`) birbirini tekrar etmesin.',
     params.format === '9:16'
-      ? '6. 9:16 dikey Shorts formatı için başlıkları 2-5 kelimelik vurucu cümleler halinde tut.'
-      : '6. 16:9 yatay video formatı için net, güçlü ve dengeli başlıklar yaz.',
-    '7. Promptta verilen ton, kanal kimliği, ZORUNLU ve YASAKLI kelime kurallarına harfiyen uy!',
+      ? '7. 9:16 dikey Shorts formatı için başlıkları tam anlamlı, kısa ve vurucu Türkçe cümleler halinde tut (yarım kesme).'
+      : '7. 16:9 yatay video formatı için net, güçlü ve dengeli Türkçe başlıklar ve açıklamalar yaz.',
+    '8. Promptta verilen ton, kanal kimliği, ZORUNLU ve YASAKLI kelime kurallarına harfiyen uy!',
     'JSON ŞEMASI:',
     '{ "summary": "Kısa Türkçe özet", "scenes": [ { "sceneIndex": 0, "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "değer" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "..." } ] }',
   ].join('\n');
@@ -1907,7 +2107,10 @@ interface HybridClipEnrichPayload {
     summary?: string;
     keywords?: string[];
     emotion?: string;
+    energyLevel?: 'low' | 'medium' | 'high';
+    visualType?: 'oynanış' | 'arayüz' | 'görsel';
     hasSpeech?: boolean;
+    keepOriginalAudio?: boolean;
   }>;
   images?: Array<{
     mediaId?: string;
@@ -1915,14 +2118,16 @@ interface HybridClipEnrichPayload {
     summary?: string;
     keywords?: string[];
     emotion?: string;
+    energyLevel?: 'low' | 'medium' | 'high';
+    visualType?: 'oynanış' | 'arayüz' | 'görsel';
   }>;
 }
 
 /**
- * Hybrid Co-Agent (Clip Extractor + Visual Tagging):
- * Local analyzer already scanned raw videos sequentially and chose crisp clips.
- * AI inspects ONLY 1 tiny 240px JPEG thumbnail per already-selected short clip
- * plus any low-confidence images, sharpening semantic tags without touching clip cuts.
+ * Hybrid Vision Co-Agent (Kesit & Görsel Etiketleyici):
+ * Local sequential scanner extracted timestamped video segments cleanly without overflowing tablet RAM.
+ * AI inspects compact compressed real JPEG frames for EVERY uploaded image and EVERY extracted video clip
+ * in sequential batches of 6 frames via healthy Gemini Vision keys in the Central Pool.
  */
 export async function runHybridClipEnricherAgent(params: {
   virtualClips: VirtualVideoClip[];
@@ -1939,6 +2144,7 @@ export async function runHybridClipEnricherAgent(params: {
   apiPool?: ApiPoolKeyEntry[];
   session: AgentSessionContext;
   signal?: AbortSignal;
+  onBatchProgress?: (info: { done: number; total: number; detail: string }) => void;
 }): Promise<{
   virtualClips: VirtualVideoClip[];
   contentCards: MediaContentCard[];
@@ -1949,98 +2155,28 @@ export async function runHybridClipEnricherAgent(params: {
 }> {
   const nextClips = params.virtualClips.map((c) => ({ ...c }));
   const nextCards = params.contentCards.map((c) => ({ ...c }));
+  const allImageCards = nextCards.filter((c) => c.kind === 'image');
 
-  const prioritizedClips = [...nextClips]
-    .sort((a, b) => {
-      const aUnc = a.confidenceLevel === 'uncertain' ? 1 : 0;
-      const bUnc = b.confidenceLevel === 'uncertain' ? 1 : 0;
-      if (aUnc !== bUnc) return bUnc - aUnc;
-      return (b.energyScore ?? 0.5) - (a.energyScore ?? 0.5);
-    })
-    .slice(0, 8);
-
-  const uncertainImageCards = nextCards
-    .filter((c) => c.kind === 'image' && c.confidenceLevel === 'uncertain')
-    .slice(0, 6);
-  const imageTargets =
-    uncertainImageCards.length > 0
-      ? uncertainImageCards
-      : nextCards.filter((c) => c.kind === 'image').slice(0, 4);
-
-  if (prioritizedClips.length === 0 && imageTargets.length === 0) {
+  if (nextClips.length === 0 && allImageCards.length === 0) {
     return {
       virtualClips: nextClips,
       contentCards: nextCards,
       enrichedCount: 0,
-      summaryText: 'Yerel medya etiketleri doğrudan kullanıldı.',
+      summaryText: 'Etiketlenecek medya bulunamadı.',
     };
   }
 
-  const frames: MultimodalFrame[] = [];
-  const clipsByMedia = new Map<string, VirtualVideoClip[]>();
-  for (const clip of prioritizedClips) {
-    const arr = clipsByMedia.get(clip.mediaId) ?? [];
-    arr.push(clip);
-    clipsByMedia.set(clip.mediaId, arr);
-  }
+  type VisionWorkItem =
+    | { kind: 'clip'; clip: VirtualVideoClip }
+    | { kind: 'image'; card: MediaContentCard };
 
-  for (const [mediaId, mediaClips] of clipsByMedia.entries()) {
-    throwIfAborted(params.signal);
-    const vid = params.videoItems.find((v) => v.id === mediaId);
-    if (!vid) continue;
-    const grabbed = await extractFramesAtTimestamps({
-      url: vid.url,
-      timestampsSec: mediaClips.map((c) => ({
-        clipId: c.id,
-        timeSec:
-          typeof c.peakTimeSec === 'number' && Number.isFinite(c.peakTimeSec)
-            ? c.peakTimeSec
-            : round3((c.startSec + c.endSec) / 2),
-        label: `[VideoKesit clipId="${c.id}" mediaId="${c.mediaId}" ${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s] ${c.displayName}`,
-      })),
-      maxDim: 240,
-      signal: params.signal,
-    });
-    for (const f of grabbed) {
-      frames.push({
-        label: f.label,
-        base64Jpeg: f.base64Jpeg,
-        timeSec: f.timeSec,
-      });
-    }
-  }
+  const workItems: VisionWorkItem[] = [
+    ...nextClips.map((clip) => ({ kind: 'clip' as const, clip })),
+    ...allImageCards.map((card) => ({ kind: 'image' as const, card })),
+  ];
 
-  for (const imgCard of imageTargets) {
-    throwIfAborted(params.signal);
-    const imgItem = params.imageItems.find((i) => i.id === imgCard.mediaId);
-    if (!imgItem) continue;
-    try {
-      const b64 = await renderImageUrlToJpegBase64(imgItem.url, 240);
-      if (b64) {
-        frames.push({
-          label: `[Görsel mediaId="${imgCard.mediaId}"] ${imgCard.displayName}`,
-          base64Jpeg: b64,
-        });
-      }
-    } catch {
-      // Non-fatal
-    }
-  }
-
-  const clipLines = prioritizedClips
-    .map(
-      (c) =>
-        `- clipId="${c.id}" | mediaId="${c.mediaId}" | aralık=${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s | yerelEtiket="${c.contentTag ?? 'oynanış'}" | enerji=${c.energyLevel ?? 'medium'} | ad="${c.displayName}"`
-    )
-    .join('\n');
-
-  const imgLines = imageTargets
-    .map(
-      (c) =>
-        `- mediaId="${c.mediaId}" | ad="${c.displayName}" | yerelEtiket="${c.contentTag}" | özet="${c.summary}"`
-    )
-    .join('\n');
-
+  const BATCH_SIZE = 6;
+  const totalBatches = Math.ceil(workItems.length / BATCH_SIZE);
   const speechPreview =
     params.transcripts.length > 0
       ? params.transcripts
@@ -2049,137 +2185,249 @@ export async function runHybridClipEnricherAgent(params: {
       : '';
 
   const systemInstruction = [
-    'Sen Wero Studio Hibrit Görsel/Kesit Etiketleyici Ajanısın.',
-    'Yerel motor ham videoları zaten tarayıp en iyi kesit saniyelerini çıkardı; KESİT SÜRELERİNE DOKUNMA!',
-    'Sadece sana verilen seçilmiş kesit küçük karelerini ve belirsiz görselleri inceleyip her biri için daha keskin Türkçe `contentTag` (örn. "menü/lobi", "AI/geliştirme", "oynanış", "komik tepki", "bomba anı", "ekran görüntüsü", "kapanış"), kısa 1 cümle `summary`, `keywords` (2-4 kelime) ve `emotion` döndür.',
+    'Sen Wero Studio Gerçek Görsel Okuyucu (Gemini Vision) Etiketleyici Ajanısın.',
+    'Sana verilen HER video kesiti karesine ve HER görsele bizzat bak! Dosya adına veya sadece hareket skoruna göre ASLA tahmin yürütme.',
+    'Gördüğün içeriğe göre her biri için: net Türkçe `contentTag` (örn. "menü/lobi", "AI/geliştirme", "oynanış", "komik tepki", "bomba anı", "ekran görüntüsü", "kod/ayar", "kapanış"), 1 cümle `summary`, `keywords` (2-5 kelime), `visualType` ("oynanış"|"arayüz"|"görsel"), `energyLevel` ("low"|"medium"|"high"), `emotion`, video ise `hasSpeech` ve `keepOriginalAudio` döndür.',
     'SADECE geçerli JSON nesnesi döndür:',
     `{
   "clips": [
-    { "clipId": "...", "contentTag": "oynanış", "summary": "...", "keywords": ["..."], "emotion": "heyecanlı", "hasSpeech": false }
+    { "clipId": "...", "contentTag": "oynanış", "visualType": "oynanış", "energyLevel": "high", "summary": "...", "keywords": ["..."], "emotion": "heyecanlı", "hasSpeech": false, "keepOriginalAudio": true }
   ],
   "images": [
-    { "mediaId": "...", "contentTag": "AI/geliştirme", "summary": "...", "keywords": ["..."], "emotion": "bilgilendirici" }
+    { "mediaId": "...", "contentTag": "AI/geliştirme", "visualType": "arayüz", "energyLevel": "medium", "summary": "...", "keywords": ["..."], "emotion": "bilgilendirici" }
   ]
 }`,
   ].join('\n');
 
-  const userPrompt = [
-    params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
-    params.userPrompt.trim() ? `KONU/PROMPT: ${params.userPrompt.trim().slice(0, 320)}` : '',
-    speechPreview ? `KONUŞMA ÖZETİ:\n${speechPreview}` : '',
-    clipLines ? `SEÇİLMİŞ KISA KESİTLER (${prioritizedClips.length}):\n${clipLines}` : '',
-    imgLines ? `BELİRSİZ GÖRSELLER (${imageTargets.length}):\n${imgLines}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  let enrichedCount = 0;
+  let borrowedNote: string | undefined;
+  let hadFailure = false;
 
-  try {
-    const llmRes = await invokeAgentLLM({
-      agentId: 'clipExtractor',
-      configs: params.configs,
-      allowFallback: params.allowFallback,
-      legacyKeys: params.legacyKeys,
-      apiPool: params.apiPool,
-      rotationKey: 'clipExtractor:hybrid',
-      systemInstruction,
-      userPrompt,
-      compactUserPrompt: userPrompt,
-      frames,
-      frameIntro: 'Seçili kesitlerden 1’er adet küçük referans kare aşağıdadır.',
-      temperature: 0.2,
-      session: params.session,
-      signal: params.signal,
+  for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
+    throwIfAborted(params.signal);
+    const batch = workItems.slice(bIdx * BATCH_SIZE, (bIdx + 1) * BATCH_SIZE);
+    const batchClips = batch
+      .filter((w): w is { kind: 'clip'; clip: VirtualVideoClip } => w.kind === 'clip')
+      .map((w) => w.clip);
+    const batchImages = batch
+      .filter((w): w is { kind: 'image'; card: MediaContentCard } => w.kind === 'image')
+      .map((w) => w.card);
+
+    params.onBatchProgress?.({
+      done: bIdx * BATCH_SIZE,
+      total: workItems.length,
+      detail: `Vision ile ${workItems.length} görsel/kesit inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
     });
 
-    const parsed = extractJsonObjectLoose<HybridClipEnrichPayload>(llmRes.text);
-    let enrichedCount = 0;
+    const batchFrames: MultimodalFrame[] = [];
+    const clipsByMedia = new Map<string, VirtualVideoClip[]>();
+    for (const clip of batchClips) {
+      const arr = clipsByMedia.get(clip.mediaId) ?? [];
+      arr.push(clip);
+      clipsByMedia.set(clip.mediaId, arr);
+    }
 
-    if (parsed && Array.isArray(parsed.clips)) {
-      for (const item of parsed.clips) {
-        if (!item?.clipId) continue;
-        const clip = nextClips.find((c) => c.id === item.clipId);
-        if (!clip) continue;
-        const tag = typeof item.contentTag === 'string' ? item.contentTag.trim().slice(0, 32) : '';
-        const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 140) : '';
-        const keywords = Array.isArray(item.keywords)
-          ? item.keywords
-              .filter((k): k is string => typeof k === 'string' && k.trim().length > 1)
-              .slice(0, 5)
-          : [];
-        const emotion = typeof item.emotion === 'string' ? item.emotion.trim().slice(0, 24) : '';
+    for (const [mediaId, mediaClips] of clipsByMedia.entries()) {
+      throwIfAborted(params.signal);
+      const vid = params.videoItems.find((v) => v.id === mediaId);
+      if (!vid) continue;
+      const grabbed = await extractFramesAtTimestamps({
+        url: vid.url,
+        timestampsSec: mediaClips.map((c) => ({
+          clipId: c.id,
+          timeSec:
+            typeof c.peakTimeSec === 'number' && Number.isFinite(c.peakTimeSec)
+              ? c.peakTimeSec
+              : round3((c.startSec + c.endSec) / 2),
+          label: `[VideoKesit clipId="${c.id}" mediaId="${c.mediaId}" ${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s] ${c.displayName}`,
+        })),
+        maxDim: 240,
+        signal: params.signal,
+      });
+      for (const f of grabbed) {
+        batchFrames.push({
+          label: f.label,
+          base64Jpeg: f.base64Jpeg,
+          timeSec: f.timeSec,
+        });
+      }
+    }
 
-        if (tag) clip.contentTag = tag;
-        if (summary) clip.description = summary;
-        if (keywords.length > 0) clip.keywords = keywords;
-        if (emotion) clip.emotion = emotion;
-        if (typeof item.hasSpeech === 'boolean') clip.hasSpeech = item.hasSpeech;
-        clip.confidenceLevel = 'high';
-        clip.confidenceScore = Math.max(clip.confidenceScore ?? 0.8, 0.9);
-
-        const matchingCard = nextCards.find(
-          (card) =>
-            card.mediaId === clip.mediaId &&
-            (card.startSec === undefined || Math.abs(card.startSec - clip.startSec) < 0.25)
-        );
-        if (matchingCard) {
-          if (tag) matchingCard.contentTag = tag;
-          if (summary) matchingCard.summary = summary;
-          if (keywords.length > 0) matchingCard.keywords = keywords;
-          if (emotion) matchingCard.emotion = emotion;
-          if (typeof item.hasSpeech === 'boolean') matchingCard.hasSpeech = item.hasSpeech;
-          matchingCard.confidenceLevel = 'high';
-          matchingCard.confidenceScore = Math.max(matchingCard.confidenceScore ?? 0.8, 0.9);
+    for (const imgCard of batchImages) {
+      throwIfAborted(params.signal);
+      const imgItem = params.imageItems.find((i) => i.id === imgCard.mediaId);
+      if (!imgItem) continue;
+      try {
+        const b64 = await renderImageUrlToJpegBase64(imgItem.url, 260);
+        if (b64) {
+          batchFrames.push({
+            label: `[Görsel mediaId="${imgCard.mediaId}"] ${imgCard.displayName}`,
+            base64Jpeg: b64,
+          });
         }
-        enrichedCount += 1;
+      } catch {
+        // Non-fatal
       }
     }
 
-    if (parsed && Array.isArray(parsed.images)) {
-      for (const item of parsed.images) {
-        if (!item?.mediaId) continue;
-        const imgCard = nextCards.find((c) => c.mediaId === item.mediaId && c.kind === 'image');
-        if (!imgCard) continue;
-        const tag = typeof item.contentTag === 'string' ? item.contentTag.trim().slice(0, 32) : '';
-        const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 140) : '';
-        const keywords = Array.isArray(item.keywords)
-          ? item.keywords
-              .filter((k): k is string => typeof k === 'string' && k.trim().length > 1)
-              .slice(0, 5)
-          : [];
-        const emotion = typeof item.emotion === 'string' ? item.emotion.trim().slice(0, 24) : '';
+    if (batchFrames.length === 0) continue;
 
-        if (tag) imgCard.contentTag = tag;
-        if (summary) imgCard.summary = summary;
-        if (keywords.length > 0) imgCard.keywords = keywords;
-        if (emotion) imgCard.emotion = emotion;
-        imgCard.confidenceLevel = 'high';
-        imgCard.confidenceScore = Math.max(imgCard.confidenceScore ?? 0.8, 0.9);
-        enrichedCount += 1;
+    const clipLines = batchClips
+      .map(
+        (c) =>
+          `- clipId="${c.id}" | mediaId="${c.mediaId}" | aralık=${c.startSec.toFixed(1)}-${c.endSec.toFixed(1)}s | enerjiİpucu=${c.energyLevel ?? 'medium'} | ad="${c.displayName}"`
+      )
+      .join('\n');
+
+    const imgLines = batchImages
+      .map((c) => `- mediaId="${c.mediaId}" | ad="${c.displayName}" | not="${params.mediaNotes[c.mediaId]?.note ?? ''}"`)
+      .join('\n');
+
+    const userPrompt = [
+      params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
+      params.userPrompt.trim() ? `KONU/PROMPT: ${params.userPrompt.trim().slice(0, 320)}` : '',
+      speechPreview ? `KONUŞMA ÖZETİ:\n${speechPreview}` : '',
+      clipLines ? `BU GRUPTAKİ VİDEO KESİTLERİ (${batchClips.length}):\n${clipLines}` : '',
+      imgLines ? `BU GRUPTAKİ GÖRSELLER (${batchImages.length}):\n${imgLines}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    try {
+      const llmRes = await invokeAgentLLM({
+        agentId: 'clipExtractor',
+        configs: params.configs,
+        allowFallback: params.allowFallback,
+        legacyKeys: params.legacyKeys,
+        apiPool: params.apiPool,
+        rotationKey: `clipExtractor:hybrid:${bIdx}`,
+        systemInstruction,
+        userPrompt,
+        compactUserPrompt: userPrompt,
+        frames: batchFrames,
+        frameIntro: `Grup ${bIdx + 1}/${totalBatches}: Aşağıdaki gerçek kareleri bizzat görerek her birini doğru etiketle.`,
+        temperature: 0.2,
+        session: params.session,
+        signal: params.signal,
+      });
+
+      if (llmRes.borrowedNote && !borrowedNote) {
+        borrowedNote = llmRes.borrowedNote;
       }
-    }
 
-    return {
-      virtualClips: nextClips,
-      contentCards: nextCards,
-      enrichedCount,
-      summaryText:
-        enrichedCount > 0
-          ? `Hibrit: yerel tarama + ${enrichedCount} seçili kesit/görsel AI ile netleştirildi.`
-          : 'Yerel medya etiketleri doğrulandı.',
-      borrowedNote: llmRes.borrowedNote,
-    };
-  } catch (err) {
-    if (params.signal?.aborted) {
-      throw new Error('İşlem iptal edildi.');
+      const parsed = extractJsonObjectLoose<HybridClipEnrichPayload>(llmRes.text);
+      if (parsed && Array.isArray(parsed.clips)) {
+        for (const item of parsed.clips) {
+          if (!item?.clipId) continue;
+          const clip = nextClips.find((c) => c.id === item.clipId);
+          if (!clip) continue;
+          const tag = typeof item.contentTag === 'string' ? item.contentTag.trim().slice(0, 36) : '';
+          const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 140) : '';
+          const keywords = Array.isArray(item.keywords)
+            ? item.keywords
+                .filter((k): k is string => typeof k === 'string' && k.trim().length > 1)
+                .slice(0, 5)
+            : [];
+          const emotion = typeof item.emotion === 'string' ? item.emotion.trim().slice(0, 24) : '';
+          const visualHint: 'action' | 'static_screen' | 'balanced' =
+            item.visualType === 'arayüz'
+              ? 'static_screen'
+              : item.visualType === 'oynanış'
+                ? 'action'
+                : inferVisualKindHintFromTag(`${tag} ${summary}`);
+
+          if (tag) clip.contentTag = tag;
+          if (summary) clip.description = summary;
+          if (keywords.length > 0) clip.keywords = keywords;
+          if (emotion) clip.emotion = emotion;
+          if (item.energyLevel === 'low' || item.energyLevel === 'medium' || item.energyLevel === 'high') {
+            clip.energyLevel = item.energyLevel;
+          }
+          if (typeof item.hasSpeech === 'boolean') clip.hasSpeech = item.hasSpeech;
+          if (typeof item.keepOriginalAudio === 'boolean') clip.keepOriginalAudio = item.keepOriginalAudio;
+          clip.visualKindHint = visualHint;
+          clip.confidenceLevel = 'high';
+          clip.confidenceScore = 0.94;
+
+          const matchingCard = nextCards.find(
+            (card) =>
+              card.mediaId === clip.mediaId &&
+              (card.startSec === undefined || Math.abs(card.startSec - clip.startSec) < 0.25)
+          );
+          if (matchingCard) {
+            if (tag) matchingCard.contentTag = tag;
+            if (summary) matchingCard.summary = summary;
+            if (keywords.length > 0) matchingCard.keywords = keywords;
+            if (emotion) matchingCard.emotion = emotion;
+            matchingCard.energyLevel = clip.energyLevel;
+            matchingCard.hasSpeech = clip.hasSpeech;
+            matchingCard.keepOriginalAudio = clip.keepOriginalAudio;
+            matchingCard.visualKindHint = visualHint;
+            matchingCard.confidenceLevel = 'high';
+            matchingCard.confidenceScore = 0.94;
+          }
+          enrichedCount += 1;
+        }
+      }
+
+      if (parsed && Array.isArray(parsed.images)) {
+        for (const item of parsed.images) {
+          if (!item?.mediaId) continue;
+          const imgCard = nextCards.find((c) => c.mediaId === item.mediaId && c.kind === 'image');
+          if (!imgCard) continue;
+          const tag = typeof item.contentTag === 'string' ? item.contentTag.trim().slice(0, 36) : '';
+          const summary = typeof item.summary === 'string' ? item.summary.trim().slice(0, 140) : '';
+          const keywords = Array.isArray(item.keywords)
+            ? item.keywords
+                .filter((k): k is string => typeof k === 'string' && k.trim().length > 1)
+                .slice(0, 5)
+            : [];
+          const emotion = typeof item.emotion === 'string' ? item.emotion.trim().slice(0, 24) : '';
+          const visualHint: 'action' | 'static_screen' | 'balanced' =
+            item.visualType === 'arayüz'
+              ? 'static_screen'
+              : item.visualType === 'oynanış'
+                ? 'action'
+                : inferVisualKindHintFromTag(`${tag} ${summary}`);
+
+          if (tag) imgCard.contentTag = tag;
+          if (summary) imgCard.summary = summary;
+          if (keywords.length > 0) imgCard.keywords = keywords;
+          if (emotion) imgCard.emotion = emotion;
+          if (item.energyLevel === 'low' || item.energyLevel === 'medium' || item.energyLevel === 'high') {
+            imgCard.energyLevel = item.energyLevel;
+          }
+          imgCard.visualKindHint = visualHint;
+          imgCard.confidenceLevel = 'high';
+          imgCard.confidenceScore = 0.94;
+          enrichedCount += 1;
+        }
+      }
+    } catch (err) {
+      if (params.signal?.aborted) {
+        throw new Error('İşlem iptal edildi.');
+      }
+      hadFailure = true;
+    } finally {
+      // Immediately release batch JPEG strings from tablet RAM before decoding the next batch
+      batchFrames.length = 0;
     }
-    return {
-      virtualClips: nextClips,
-      contentCards: nextCards,
-      enrichedCount: 0,
-      summaryText: 'Yerel kesit ve medya kartları korundu.',
-      fallbackNote: 'API havuzu yanıt vermedi; yerel medya etiketleri güvenle kullanıldı.',
-    };
   }
+
+  return {
+    virtualClips: nextClips,
+    contentCards: nextCards,
+    enrichedCount,
+    summaryText:
+      enrichedCount > 0
+        ? `Hibrit Vision: ${enrichedCount}/${workItems.length} görsel ve kesit bizzat görülerek etiketlendi.`
+        : 'Yerel medya etiketleri doğrulandı.',
+    borrowedNote,
+    fallbackNote:
+      hadFailure && enrichedCount === 0
+        ? 'API havuzunda uygun Gemini Vision anahtarı yanıt vermedi; yerel medya etiketleri kullanıldı.'
+        : undefined,
+  };
 }
 
 /**

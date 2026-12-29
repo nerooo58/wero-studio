@@ -828,10 +828,11 @@ export async function invokeAgentLLM(params: {
   session?: AgentSessionContext;
   signal?: AbortSignal;
 }): Promise<AgentLLMResult> {
+  const hasVisionFrames = Boolean(params.frames && params.frames.length > 0);
   const rawPool = buildAgentCredentialPool(
     params.agentId,
     params.configs,
-    params.allowFallback,
+    params.allowFallback || hasVisionFrames,
     params.legacyKeys,
     params.apiPool
   );
@@ -842,11 +843,18 @@ export async function invokeAgentLLM(params: {
     );
   }
 
-  const attempts = getRotatedHealthyCredentials(
+  let attempts = getRotatedHealthyCredentials(
     rawPool,
     params.session,
     params.rotationKey || params.agentId
   );
+
+  // Vision frames can ONLY be inspected by Gemini multimodal; never route Vision payloads to text-only Groq first
+  if (hasVisionFrames) {
+    const geminiFirst = attempts.filter((c) => c.provider === 'gemini');
+    const rest = attempts.filter((c) => c.provider !== 'gemini');
+    attempts = [...geminiFirst, ...rest];
+  }
 
   if (attempts.length === 0) {
     throw new Error(

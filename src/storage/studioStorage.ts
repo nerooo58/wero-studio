@@ -4,6 +4,7 @@ import {
   SubtitleSegment,
   SubtitleStyle,
 } from '../subtitles/types';
+import type { AIDiagnosticSummary } from '../aiDirector/types';
 import { THEME_PALETTES } from '../presets';
 import {
   ExportFps,
@@ -43,6 +44,7 @@ export interface SavedProjectRecord {
   speechClips?: SpeechClip[];
   selectedSceneId: string;
   editorPrefs?: ProjectEditorPrefs;
+  aiDiagnosticSummary?: AIDiagnosticSummary;
   createdAt: number;
   updatedAt: number;
 }

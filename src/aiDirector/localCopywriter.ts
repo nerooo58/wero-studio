@@ -58,7 +58,7 @@ export function compactDisplayText(text: string, maxChars: number): string {
   if (cleaned.length <= maxChars) return cleaned;
   const sliced = cleaned.slice(0, maxChars);
   const lastSpace = sliced.lastIndexOf(' ');
-  const cut = lastSpace >= maxChars * 0.55 ? sliced.slice(0, lastSpace) : sliced;
+  const cut = lastSpace >= maxChars * 0.4 ? sliced.slice(0, lastSpace) : lastSpace > 0 ? sliced.slice(0, lastSpace) : sliced;
   return cut.replace(/[.,;:\-–—]+$/g, '').trim();
 }
 
@@ -164,7 +164,7 @@ export function buildLocalCopyInsights(params: {
   for (const ps of promptSentences) {
     // Strip meta-instructions like "16:9 olsun" or "9:16 yap"
     if (/^\d+:\d+|süre|kelime\s*yasak|yasak\s*kelime/i.test(ps)) continue;
-    actionPoints.push(compactDisplayText(ps, isShort ? 34 : 44));
+    actionPoints.push(compactDisplayText(ps, isShort ? 58 : 74));
     if (actionPoints.length >= 4) break;
   }
 
@@ -173,7 +173,7 @@ export function buildLocalCopyInsights(params: {
     if (vc.energyLevel === 'high' && vc.contentTag) {
       const label = capitalizeTr(vc.contentTag);
       if (!actionPoints.some((a) => a.toLocaleLowerCase('tr-TR').includes(label.toLocaleLowerCase('tr-TR')))) {
-        actionPoints.push(`${label} — Yüksek Enerji`);
+        actionPoints.push(`${label} — Yüksek Enerjili An`);
       }
     }
   }
@@ -181,41 +181,42 @@ export function buildLocalCopyInsights(params: {
   if (actionPoints.length < 2 && keywords.length > 0) {
     for (const kw of keywords) {
       if (actionPoints.length >= 4) break;
-      actionPoints.push(capitalizeTr(kw));
+      actionPoints.push(`${capitalizeTr(kw)} Bölümü`);
     }
   }
 
-  // Short, punchy opening headline (never raw multi-sentence prompt dump)
+  // Short, punchy opening headline (complete Turkish phrase, never cut mid-word)
   let shortHeadline = '';
   if (actionPoints.length > 0) {
-    const firstWords = actionPoints[0].split(/\s+/).slice(0, isShort ? 4 : 6).join(' ');
-    shortHeadline = compactDisplayText(firstWords, isShort ? 28 : 40);
+    shortHeadline = compactDisplayText(actionPoints[0], isShort ? 48 : 66);
   } else if (keywords.length >= 2) {
-    shortHeadline = capitalizeTr(keywords.slice(0, 3).join(' '));
+    shortHeadline = compactDisplayText(`${capitalizeTr(keywords[0])} ve ${keywords[1].toLocaleLowerCase('tr-TR')}`, isShort ? 44 : 60);
   } else {
     shortHeadline =
       videoStyle === 'shorts_fast'
         ? 'Kaçırmaman Gereken An'
         : videoStyle === 'tutorial'
-          ? 'Adım Adım Özet'
+          ? 'Adım Adım Net Anlatım'
           : videoStyle === 'documentary'
             ? 'Öne Çıkan Dosya'
             : 'En İyi Anlar';
   }
   shortHeadline = sanitizeForbiddenWords(shortHeadline, rulebook) || 'Öne Çıkan Anlar';
 
-  // Crisp sub-headline honoring required prompt words
+  // Crisp, natural Turkish sub-headline honoring required prompt words
   let subHeadline = '';
   if (rulebook.requiredWords.length > 0) {
-    subHeadline = rulebook.requiredWords.slice(0, 3).join(' • ');
+    subHeadline = `${rulebook.requiredWords.slice(0, 3).join(', ')} vurgusuyla`;
   } else if (stats.length > 0) {
-    subHeadline = `${stats[0].value}${stats[0].suffix} • ${compactDisplayText(stats[0].label, 24)}`;
+    subHeadline = `${stats[0].value}${stats[0].suffix} ${compactDisplayText(stats[0].label, 36)}`;
+  } else if (actionPoints.length > 1) {
+    subHeadline = actionPoints[1];
   } else if (keywords.length >= 2) {
-    subHeadline = keywords.slice(0, 3).map(capitalizeTr).join(' • ');
+    subHeadline = `${capitalizeTr(keywords[0])} ve ${keywords[1].toLocaleLowerCase('tr-TR')} odaklı akıcı kurgu`;
   } else {
-    subHeadline = isShort ? 'Hızlı ve net kurgu' : 'Akıcı hikâye akışı';
+    subHeadline = isShort ? 'Hızlı ve net kurgu akışı' : 'Adım adım akıcı hikâye anlatımı';
   }
-  subHeadline = sanitizeForbiddenWords(compactDisplayText(subHeadline, 56), rulebook);
+  subHeadline = sanitizeForbiddenWords(compactDisplayText(subHeadline, 90), rulebook);
 
   // Prompt-aware CTA
   const wantsSubscribe = /abone|subscribe/i.test(userPrompt);
@@ -302,8 +303,8 @@ export function enrichLocalSceneCopy(params: {
   isShort: boolean;
 }): DirectorPlanSceneRaw[] {
   const { scenes, insights, rulebook, isShort } = params;
-  const maxTitle = isShort ? 30 : 42;
-  const maxSub = isShort ? 54 : 74;
+  const maxTitle = isShort ? 56 : 74;
+  const maxSub = isShort ? 110 : 140;
 
   const enriched = scenes.map((raw, idx) => {
     const sc: DirectorPlanSceneRaw = { ...raw };
@@ -315,13 +316,13 @@ export function enrichLocalSceneCopy(params: {
       sc.subtitle = sanitizeForbiddenWords(compactDisplayText(sc.subtitle, maxSub), rulebook);
     }
     if (sc.kicker) {
-      sc.kicker = sanitizeForbiddenWords(compactDisplayText(sc.kicker, 20), rulebook);
+      sc.kicker = sanitizeForbiddenWords(compactDisplayText(sc.kicker, 32), rulebook);
     }
 
     if (sc.type === 'title') {
       if (!sc.title) sc.title = insights.shortHeadline;
       if (!sc.subtitle) sc.subtitle = insights.subHeadline;
-      if (!sc.kicker) sc.kicker = idx === 0 ? 'BAŞLIYORUZ' : 'BÖLÜM';
+      if (!sc.kicker) sc.kicker = idx === 0 ? 'BAŞLIYORUZ' : 'YENİ BÖLÜM';
       sc.aiEnhanceCandidate = true;
     } else if (sc.type === 'cta') {
       if (!sc.title) sc.title = insights.ctaTitle;
@@ -335,23 +336,26 @@ export function enrichLocalSceneCopy(params: {
       if (!Array.isArray(sc.cards) || sc.cards.length === 0) {
         const pts = insights.actionPoints.length >= 2
           ? insights.actionPoints.slice(0, 3)
-          : ['Ana Kanca', 'Öne Çıkan Anlar', 'Sonuç'];
+          : ['Güçlü Açılış', 'Öne Çıkan Anlar', 'Net Sonuç'];
         sc.cards = pts.map((p, i) => ({
           label: `0${i + 1}`,
-          title: compactDisplayText(p, 28),
-          description: compactDisplayText(insights.keywords[i] ? `${capitalizeTr(insights.keywords[i])} vurgusu` : 'Temel detay', 56),
+          title: compactDisplayText(p, 48),
+          description: compactDisplayText(
+            insights.keywords[i] ? `${capitalizeTr(insights.keywords[i])} üzerine öne çıkan detay` : 'Anlatımın temel vurgusu',
+            96
+          ),
         }));
       }
       sc.aiEnhanceCandidate = true;
     } else if (sc.type === 'list') {
-      if (!sc.title) sc.title = 'Öne Çıkanlar';
+      if (!sc.title) sc.title = 'Öne Çıkan Adımlar';
       if (!sc.subtitle) sc.subtitle = insights.subHeadline;
       if (!Array.isArray(sc.items) || sc.items.length === 0) {
         const pts = insights.actionPoints.length >= 2
           ? insights.actionPoints.slice(0, 4)
-          : ['Hızlı giriş', 'Kritik sahneler', 'Temiz kapanış'];
+          : ['Hızlı giriş ve kanca', 'Kritik aksiyon sahneleri', 'Temiz kapanış'];
         sc.items = pts.map((p, i) => ({
-          title: compactDisplayText(p, 34),
+          title: compactDisplayText(p, 64),
           value: `#${i + 1}`,
         }));
       }
@@ -386,8 +390,8 @@ export function enrichLocalSceneCopy(params: {
     if (missing.length > 0) {
       const opener = enriched[0];
       opener.subtitle = compactDisplayText(
-        [opener.subtitle, ...missing].filter(Boolean).join(' • '),
-        maxSub + 20
+        [opener.subtitle, ...missing].filter(Boolean).join(' · '),
+        maxSub + 30
       );
     }
   }

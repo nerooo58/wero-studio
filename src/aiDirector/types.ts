@@ -386,6 +386,9 @@ export interface DirectorPlanSceneRaw {
   }>;
   topicTag?: string;
   speechMatch?: string;
+  speechClipId?: string;
+  speechClipIds?: string[];
+  visualSelectionReason?: string;
   isSilentGameplay?: boolean;
   layout?: string;
   fit?: string;
@@ -485,6 +488,39 @@ export interface DirectorPlanResult {
     uncertainSceneCount: number;
     aiEnhanceSceneIndices: number[];
   };
+  diagnosticSummary?: AIDiagnosticSummary;
+}
+
+export interface AIDiagnosticMediaEntry {
+  mediaId: string;
+  displayName: string;
+  kind: 'image' | 'video';
+  contentTag: string;
+  summary: string;
+  visionVerified?: boolean;
+  startSec?: number;
+  endSec?: number;
+}
+
+export interface AIDiagnosticSceneEntry {
+  sceneIndex: number;
+  type: SceneType;
+  startSec: number;
+  endSec: number;
+  title: string;
+  topicTag?: string;
+  speechSummary?: string;
+  isSilentGameplay?: boolean;
+  visualLabel?: string;
+  selectionReason: string;
+}
+
+export interface AIDiagnosticSummary {
+  runMode: DirectorRunMode;
+  visionInspectedCount: number;
+  totalVisualAssetsCount: number;
+  mediaTags: AIDiagnosticMediaEntry[];
+  scenes: AIDiagnosticSceneEntry[];
 }
 
 export interface DirectorGenerateOptions {

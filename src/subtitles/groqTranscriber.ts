@@ -137,20 +137,32 @@ export function sanitizeSubtitleSegments(segments: SubtitleSegment[]): SubtitleS
         if (curr.startSec < prev.startSec + 0.015) {
           // True duplicate timestamp — place gently right after prev without snowballing future anchors
           const minShift = round3(prev.startSec + 0.02);
+          const nudge = round3(minShift - curr.startSec);
           curr.startSec = minShift;
+          if (curr.relStartSec !== undefined) {
+            curr.relStartSec = round3(Math.max(0, curr.relStartSec + nudge));
+          }
           if (curr.endSec < curr.startSec + 0.04) {
             curr.endSec = round3(curr.startSec + 0.04);
+            if (curr.relStartSec !== undefined) {
+              curr.relEndSec = round3(Math.max(curr.relStartSec + 0.04, (curr.relEndSec ?? curr.relStartSec + 0.04)));
+            }
           }
         }
         if (prev.endSec > curr.startSec) {
+          const prevOrigEnd = prev.endSec;
           prev.endSec = round3(Math.max(prev.startSec + 0.02, curr.startSec));
           if (prev.relStartSec !== undefined && prev.relEndSec !== undefined) {
-            prev.relEndSec = round3(Math.max(prev.relStartSec + 0.02, prev.relEndSec - (rawWords[i - 1].endSec - prev.endSec)));
+            const delta = Math.max(0, prevOrigEnd - prev.endSec);
+            prev.relEndSec = round3(Math.max(prev.relStartSec + 0.02, prev.relEndSec - delta));
           }
         }
       }
       if (curr.endSec < curr.startSec + 0.04) {
         curr.endSec = round3(curr.startSec + 0.04);
+        if (curr.relStartSec !== undefined) {
+          curr.relEndSec = round3(Math.max(curr.relStartSec + 0.04, curr.relEndSec ?? curr.relStartSec + 0.04));
+        }
       }
       fixedWords.push(curr);
     }
@@ -176,7 +188,14 @@ export function sanitizeSubtitleSegments(segments: SubtitleSegment[]): SubtitleS
       prev.endSec = round3(Math.max(prev.startSec + 0.08, curr.startSec));
       const lastWord = prev.words[prev.words.length - 1];
       if (lastWord && lastWord.endSec > prev.endSec) {
+        const trimAmount = Math.max(0, lastWord.endSec - prev.endSec);
         lastWord.endSec = round3(Math.max(lastWord.startSec + 0.03, prev.endSec));
+        if (lastWord.relStartSec !== undefined && lastWord.relEndSec !== undefined) {
+          lastWord.relEndSec = round3(Math.max(lastWord.relStartSec + 0.03, lastWord.relEndSec - trimAmount));
+        }
+        if (lastWord.relEndSec !== undefined) {
+          prev.relEndSec = lastWord.relEndSec;
+        }
       }
     }
   }

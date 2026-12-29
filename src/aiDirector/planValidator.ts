@@ -162,11 +162,15 @@ const GENERIC_CHANNEL_VALUES = new Set([
   '@kanaladı',
 ]);
 
-function safeStr(val: unknown, maxLen = 220): string | undefined {
+function safeStr(val: unknown, maxLen = 240): string | undefined {
   if (val === null || val === undefined) return undefined;
   const s = String(val).replace(/\s+/g, ' ').trim();
   if (!s) return undefined;
-  return s.length > maxLen ? s.slice(0, maxLen).trim() : s;
+  if (s.length <= maxLen) return s;
+  const sliced = s.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.45) ? sliced.slice(0, lastSpace) : sliced;
+  return cut.replace(/[.,;:\-–—]+$/g, '').trim();
 }
 
 function clampDuration(val: unknown, fallback = 4): number {
@@ -276,9 +280,10 @@ function resolveCleanVisualCaption(
     return { title: cleanName, subtitle: note };
   }
   if (note) {
+    const cleanNote = safeStr(note, 72) || note;
     return {
-      title: note.length <= 44 ? note : `${note.slice(0, 40).trim()}...`,
-      subtitle: note.length > 44 ? note : '',
+      title: cleanNote,
+      subtitle: note.length > cleanNote.length ? note : '',
     };
   }
   if (cleanName) {
@@ -1190,9 +1195,9 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       computeSmartFallbackDuration(rawScene, type, firstMatchedMedia)
     );
 
-    const rawCleanTitle = safeStr(rawScene.title, 120);
-    const rawCleanSubtitle = safeStr(rawScene.subtitle, 220);
-    const rawCleanKicker = safeStr(rawScene.kicker, 48);
+    const rawCleanTitle = safeStr(rawScene.title, 160);
+    const rawCleanSubtitle = safeStr(rawScene.subtitle, 260);
+    const rawCleanKicker = safeStr(rawScene.kicker, 64);
     const cleanTitle =
       rawCleanTitle && !isSuspiciousBoilerplateText(rawCleanTitle) && !isRawCameraFileName(rawCleanTitle)
         ? rawCleanTitle
@@ -1246,7 +1251,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       const fallbackTitle =
         multiResolved.titleOverride ||
         cleanTitle ||
-        (resolvedSubtitle ? resolvedSubtitle.slice(0, 48).trim() : '') ||
+        (resolvedSubtitle ? safeStr(resolvedSubtitle, 80) || '' : '') ||
         (idx === 0 ? 'Ana Başlık' : `Bölüm ${idx + 1}`);
       scene = {
         ...scene,
@@ -1470,8 +1475,9 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
     Boolean(params.preserveDesignerTiming) ||
     (Array.isArray(params.raw?.audioPlacements) && params.raw.audioPlacements.length > 0) ||
     rawScenes.some((s) => Boolean(s?.isSilentGameplay) || Boolean(s?.topicTag));
+  const hasAnyMediaScene = builtScenes.some((s) => s.type === 'media');
 
-  if (!explicitSkipAll && !hasExplicitSilentOrDesigner && params.visualItems.length > 0) {
+  if (!explicitSkipAll && !hasExplicitSilentOrDesigner && !hasAnyMediaScene && params.visualItems.length > 0) {
     const unusedVisuals = params.visualItems.filter((v) => !usedMediaIds.has(v.id));
     if (unusedVisuals.length > 0) {
       const extraMediaScenes: Scene[] = [];
@@ -2376,7 +2382,7 @@ export function applyDeterministicCriticalRepairs(params: {
         type: 'title',
         templateId: 1,
         title: 'Öne Çıkan Anlar',
-        subtitle: params.userPrompt?.trim().slice(0, 90) || 'Hızlı kurgu özeti',
+        subtitle: safeStr(params.userPrompt, 120) || 'Hızlı kurgu özeti',
         duration: 3.5,
         transition: 'fade',
       },
@@ -2480,8 +2486,9 @@ export function applyDeterministicCriticalRepairs(params: {
     return next;
   });
 
-  // 2. Ensure unplaced visuals are included if user uploaded media
-  if (params.visualItems.length > 0 && !params.rulebook?.skipAllVisuals) {
+  // 2. Recover visuals ONLY if zero media scenes exist at all (never dump unrelated gameplay onto curated scenes)
+  const hasAnyMediaSceneInDraft = nextDraft.scenes.some((s) => s.type === 'media');
+  if (!hasAnyMediaSceneInDraft && params.visualItems.length > 0 && !params.rulebook?.skipAllVisuals) {
     const missing = params.visualItems.filter((v) => !usedVisualIds.has(v.id));
     if (missing.length > 0) {
       const insertAt = Math.max(1, nextDraft.scenes.length - 1);
@@ -2622,7 +2629,7 @@ export function applyDeterministicCriticalRepairs(params: {
     if (missingRequired.length > 0) {
       const targetScene = nextDraft.scenes[0];
       const existingSub = safeStr(targetScene.subtitle, 160) || '';
-      targetScene.subtitle = [existingSub, ...missingRequired].filter(Boolean).join(' • ').slice(0, 200);
+      targetScene.subtitle = safeStr([existingSub, ...missingRequired].filter(Boolean).join(' · '), 220) || existingSub;
       fixesApplied.push(`Zorunlu prompt kelimesi (${missingRequired.join(', ')}) eklendi.`);
     }
   }

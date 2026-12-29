@@ -1,12 +1,16 @@
 import { useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Copy,
   GripVertical,
   Plus,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
+import type { AIDiagnosticSummary } from '../aiDirector/types';
 import { Scene, SceneTiming, SceneType } from '../types';
 import { SCENE_TYPE_META } from '../presets';
 import { formatTime } from '../engine/easing';
@@ -16,6 +20,7 @@ interface TimelineProps {
   timings: SceneTiming[];
   selectedSceneId: string;
   activeSceneId: string | null;
+  aiDiagnosticSummary?: AIDiagnosticSummary;
   onSelectScene: (scene: Scene, startTime: number) => void;
   onOpenAddModal: () => void;
   onDuplicateScene: (sceneId: string) => void;
@@ -33,10 +38,18 @@ const CATEGORY_COLORS: Record<SceneType, string> = {
   cta: 'bg-[#F43F5E]',
 };
 
+function formatSummaryClock(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
 export function Timeline({
   timings,
   selectedSceneId,
   activeSceneId,
+  aiDiagnosticSummary,
   onSelectScene,
   onOpenAddModal,
   onDuplicateScene,
@@ -46,20 +59,37 @@ export function Timeline({
 }: TimelineProps) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
 
   return (
     <section
       aria-label="Sahne Zaman Çizelgesi"
       className="shrink-0 lg:border-t border-white/[0.08] bg-[#11141B] px-3 sm:px-5 py-3.5"
     >
-      <div className="flex items-center justify-between gap-3 mb-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center justify-between gap-2.5 mb-3">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <span className="text-sm font-bold text-[#F4F6FA] whitespace-nowrap">
             Zaman Çizelgesi
           </span>
           <span className="px-2 py-0.5 rounded-full bg-[#1B212E] text-[11px] font-mono tabular-nums text-[#9AA5BA] whitespace-nowrap">
             {timings.length} sahne
           </span>
+          {aiDiagnosticSummary && (
+            <button
+              type="button"
+              onClick={() => setSummaryOpen((v) => !v)}
+              aria-expanded={summaryOpen}
+              className="inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-1 rounded-lg border border-[#3B82F6]/30 bg-[#172133] hover:bg-[#1E2B42] text-[11px] font-semibold text-[#93C5FD] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Sparkles className="w-3 h-3 text-[#60A5FA]" />
+              <span>AI Kurgu Özeti</span>
+              {summaryOpen ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+          )}
         </div>
 
         <button
@@ -71,6 +101,78 @@ export function Timeline({
           <span>Sahne Ekle</span>
         </button>
       </div>
+
+      {summaryOpen && aiDiagnosticSummary && (
+        <div className="mb-3 rounded-xl border border-white/[0.1] bg-[#0B0E14] p-3 max-h-[220px] overflow-y-auto space-y-2.5">
+          {aiDiagnosticSummary.mediaTags.length > 0 && (
+            <div>
+              <div className="text-[11px] font-semibold text-[#9AA5BA] mb-1.5">
+                Medya &amp; Kesit Görsel Etiketleri ({aiDiagnosticSummary.mediaTags.length})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {aiDiagnosticSummary.mediaTags.map((m, i) => (
+                  <div
+                    key={`${m.mediaId}-${i}`}
+                    title={m.summary}
+                    className="px-2 py-1 rounded-lg bg-[#141923] border border-white/[0.07] text-[11px] text-[#E2E8F0] max-w-full"
+                  >
+                    <span className="font-semibold text-[#60A5FA]">{m.contentTag}</span>
+                    <span className="text-[#64748B] mx-1">·</span>
+                    <span className="text-[#CBD5E1]">{m.displayName}</span>
+                    {m.summary && (
+                      <span className="text-[#94A3B8]"> — {m.summary}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {aiDiagnosticSummary.scenes.length > 0 && (
+            <div>
+              <div className="text-[11px] font-semibold text-[#9AA5BA] mb-1.5">
+                Sahne Konuşma &amp; Görsel Seçim Nedenleri ({aiDiagnosticSummary.scenes.length})
+              </div>
+              <div className="space-y-1">
+                {aiDiagnosticSummary.scenes.map((sc) => {
+                  const targetTiming = timings[sc.sceneIndex];
+                  return (
+                    <button
+                      key={`diag-scene-${sc.sceneIndex}`}
+                      type="button"
+                      onClick={() => {
+                        if (targetTiming) {
+                          onSelectScene(targetTiming.scene, targetTiming.start);
+                        }
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[#131822] hover:bg-[#1A2130] border border-white/[0.06] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span className="font-mono text-[#60A5FA] shrink-0">
+                          {formatSummaryClock(sc.startSec)}–{formatSummaryClock(sc.endSec)}
+                        </span>
+                        <span className="font-semibold text-[#F4F6FA] truncate">
+                          Sahne {sc.sceneIndex + 1}: {sc.title}
+                        </span>
+                        {sc.isSilentGameplay && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold shrink-0">
+                            Sessiz Aksiyon
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#9AA5BA] mt-0.5">
+                        <span className="text-[#CBD5E1]">Konuşma:</span> {sc.speechSummary || 'Konuşmasız sahne'}
+                        <span className="text-[#64748B] mx-1.5">|</span>
+                        <span className="text-[#CBD5E1]">Seçim:</span> {sc.selectionReason}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {timings.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#0D1016] px-5 py-7 flex flex-col sm:flex-row items-center justify-center gap-3 text-center">

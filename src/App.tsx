@@ -100,7 +100,7 @@ import {
   retryInstallDownloadedApk,
 } from './updater/updaterService';
 import { AIDirectorModal } from './aiDirector/AIDirectorModal';
-import { DirectorPlanResult } from './aiDirector/types';
+import { AIDiagnosticSummary, DirectorPlanResult } from './aiDirector/types';
 
 function detectMediaKind(file: File): MediaKind | null {
   const mime = (file.type || '').toLowerCase();
@@ -150,6 +150,9 @@ export default function App() {
     () => initialDefaultsRef.current.subtitleStyle
   );
   const [speechClips, setSpeechClips] = useState<SpeechClip[]>([]);
+  const [aiDiagnosticSummary, setAiDiagnosticSummary] = useState<AIDiagnosticSummary | undefined>(
+    undefined
+  );
   const [editorPrefs, setEditorPrefs] = useState<ProjectEditorPrefs>(
     () => initialDefaultsRef.current.editorPrefs
   );
@@ -255,6 +258,7 @@ export default function App() {
     subtitles,
     subtitleStyle,
     speechClips,
+    aiDiagnosticSummary,
     editorPrefs,
     mediaItems,
   });
@@ -270,6 +274,7 @@ export default function App() {
     subtitles,
     subtitleStyle,
     speechClips,
+    aiDiagnosticSummary,
     editorPrefs,
     mediaItems,
   };
@@ -1084,6 +1089,7 @@ export default function App() {
       speechClips: snap.speechClips,
       selectedSceneId: snap.selectedSceneId,
       editorPrefs: normalizeEditorPrefs(snap.editorPrefs),
+      aiDiagnosticSummary: snap.aiDiagnosticSummary,
       createdAt: projectCreatedAtRef.current,
       updatedAt: Date.now(),
     };
@@ -1119,6 +1125,7 @@ export default function App() {
     subtitles,
     subtitleStyle,
     speechClips,
+    aiDiagnosticSummary,
     editorPrefs,
     effectiveSelectedId,
     flushCurrentProjectSave,
@@ -1453,6 +1460,7 @@ export default function App() {
       setSubtitles(proj.subtitles || []);
       setSubtitleStyle(nextSubStyle);
       setSpeechClips(proj.speechClips || []);
+      setAiDiagnosticSummary(proj.aiDiagnosticSummary);
       setEditorPrefs(nextPrefs);
       if (nextPrefs.activeTab) setActiveTab(nextPrefs.activeTab);
       if (nextPrefs.mobileTab) setMobileTab(nextPrefs.mobileTab);
@@ -1821,6 +1829,7 @@ export default function App() {
         speechClips: plan.speechClips,
         selectedSceneId: plan.scenes[0]?.id ?? '',
         editorPrefs: nextPrefs,
+        aiDiagnosticSummary: plan.diagnosticSummary,
         createdAt: now,
         updatedAt: now,
       };
@@ -1909,6 +1918,7 @@ export default function App() {
               timings={timings}
               selectedSceneId={effectiveSelectedId}
               activeSceneId={activeInfo?.current.scene.id ?? null}
+              aiDiagnosticSummary={aiDiagnosticSummary}
               onSelectScene={handleSelectSceneFromTimeline}
               onOpenAddModal={handleOpenAddSceneModal}
               onDuplicateScene={handleDuplicateScene}
@@ -1966,6 +1976,7 @@ export default function App() {
               timings={timings}
               selectedSceneId={effectiveSelectedId}
               activeSceneId={activeInfo?.current.scene.id ?? null}
+              aiDiagnosticSummary={aiDiagnosticSummary}
               onSelectScene={handleSelectSceneFromTimeline}
               onOpenAddModal={handleOpenAddSceneModal}
               onDuplicateScene={handleDuplicateScene}

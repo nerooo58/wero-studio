@@ -36,6 +36,7 @@ import {
   runHybridDesignerRefinerAgent,
   runQAInspectorAgent,
   runTranscriberAgent,
+  splitAudioTranscriptsIntoTopicClips,
 } from './multiAgentOrchestrator';
 import {
   applyDesignerAudioPlacements,
@@ -61,6 +62,9 @@ import {
   loadApiPool,
 } from './settings';
 import {
+  AIDiagnosticMediaEntry,
+  AIDiagnosticSceneEntry,
+  AIDiagnosticSummary,
   AgentConfigsMap,
   AgentId,
   AgentRunStatus,
@@ -71,9 +75,11 @@ import {
   DirectorGenerateOptions,
   DirectorPlanRaw,
   DirectorPlanResult,
+  DirectorPlanSceneRaw,
   DirectorProvider,
   DirectorRunMode,
   MediaContentCard,
+  PlannedAudioPlacement,
   PromptRulebook,
   QAAuditReport,
   VirtualVideoClip,
@@ -739,6 +745,23 @@ export async function runAIDirectorPipeline(
         agentsSummary.transcriber = `${localAudioFallback.summaryText} (Groq atlandı)`;
       } else {
         agentStatuses.transcriber = 'done';
+        if (transcripts.length > 0 && speechClips.length > 0) {
+          const prevCount = speechClips.length;
+          const topicSplit = splitAudioTranscriptsIntoTopicClips({
+            transcripts,
+            speechClips,
+            allSubtitles,
+            isFastTempo: rulebook.tempo === 'fast',
+          });
+          transcripts = topicSplit.transcripts;
+          speechClips = topicSplit.speechClips;
+          allSubtitles = topicSplit.allSubtitles;
+          if (speechClips.length > prevCount) {
+            pushHandoffNote(
+              `Konuşma Konu Bölümleme: ${prevCount} uzun anlatım doğal duraklamalardan ${speechClips.length} konu parçasına ayrıldı.`
+            );
+          }
+        }
         if (trRes.note) {
           agentNotes.transcriber = trRes.note;
           pushHandoffNote(`Ses Çözümleyici: ${trRes.note}`);
@@ -892,14 +915,15 @@ export async function runAIDirectorPipeline(
     }
 
     if (clipExtractorEnabled && clipExtractorPoolHealthy) {
+      const totalVisionCount = virtualClips.length + imageItems.length;
       emit({
         phase: 'clip_extracting',
         activeAgent: 'clipExtractor',
-        message: 'Seçili kesitler AI ile netleştiriliyor (Hibrit)',
-        detail: `Yalnızca ${Math.min(8, virtualClips.length)} seçilmiş kısa kesit karesi havuza gönderiliyor`,
+        message: 'Tüm kesitler ve görseller Gemini Vision ile etiketleniyor',
+        detail: `${totalVisionCount} medya/kesit 6’şarlı güvenli paketlerle havuza gönderiliyor`,
         localWorkNote: `Yerel: ${virtualClips.length} kesit & ${localAnalyzed.removedDuplicateCount} tekrar temizliği tamam`,
-        aiSupportNote: 'AI Destek: Seçili kesit küçük kareleri ve belirsiz görseller etiketleniyor',
-        percent: 38,
+        aiSupportNote: 'AI Destek: Gerçek kareler görerek okunuyor ve etiketleniyor',
+        percent: 36,
       });
 
       const hybClipRes = await runHybridClipEnricherAgent({
@@ -917,6 +941,20 @@ export async function runAIDirectorPipeline(
         apiPool,
         session,
         signal: options.signal,
+        onBatchProgress: ({ done, total, detail }) => {
+          const frac = total > 0 ? done / total : 1;
+          emit({
+            phase: 'clip_extracting',
+            activeAgent: 'clipExtractor',
+            message: `Görsel Okuma & Etiketleme (${done}/${total})`,
+            detail: detail || '6’şarlı güvenli kare paketleri Gemini Vision havuzunda işleniyor',
+            localWorkNote: 'Yerel RAM Koruması: İşlenen kareler anında serbest bırakılıyor',
+            aiSupportNote: `AI Destek: ${done}/${total} görsel/kesit etiketlendi`,
+            currentIndex: done,
+            totalCount: total,
+            percent: Math.round(36 + frac * 8),
+          });
+        },
       });
       virtualClips = hybClipRes.virtualClips;
       contentCards = hybClipRes.contentCards;
@@ -1803,22 +1841,23 @@ export async function runAIDirectorPipeline(
         signal: options.signal,
       });
       // Faithfully lock Designer's approved scene order, durations, transitions, templates, media slots, and audio placements
-      // Plus enforce local canvas length guard so AI polish never overflows 9:16 or 16:9 screens
-      const titleCap = options.format === '9:16' ? 48 : 64;
-      const subCap = options.format === '9:16' ? 96 : 120;
+      // Preserve AI Copywriter's complete Turkish titles/subtitles/extraFields with generous word-boundary safety only
+      const titleCap = options.format === '9:16' ? 110 : 150;
+      const subCap = options.format === '9:16' ? 200 : 260;
       const approvedScenes = Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes : [];
       const polishedScenes = Array.isArray(copyRes.draft.scenes) ? copyRes.draft.scenes : [];
       const lockedScenes = approvedScenes.map((orig, idx) => {
         const pol = polishedScenes[idx];
         if (!pol) return orig;
         return {
+          ...orig,
           ...pol,
-          title: typeof pol.title === 'string' ? compactDisplayText(pol.title, titleCap) : orig.title,
+          title: typeof pol.title === 'string' && pol.title.trim() ? compactDisplayText(pol.title, titleCap) : orig.title,
           subtitle:
-            typeof pol.subtitle === 'string'
+            typeof pol.subtitle === 'string' && pol.subtitle.trim()
               ? compactDisplayText(pol.subtitle, subCap)
               : orig.subtitle,
-          kicker: typeof pol.kicker === 'string' ? compactDisplayText(pol.kicker, 36) : orig.kicker,
+          kicker: typeof pol.kicker === 'string' && pol.kicker.trim() ? compactDisplayText(pol.kicker, 56) : orig.kicker,
           type: orig.type,
           templateId: orig.templateId,
           duration: orig.duration,
@@ -1830,6 +1869,9 @@ export async function runAIDirectorPipeline(
           mediaSlots: orig.mediaSlots,
           topicTag: orig.topicTag,
           speechMatch: orig.speechMatch,
+          speechClipId: orig.speechClipId,
+          speechClipIds: orig.speechClipIds,
+          visualSelectionReason: orig.visualSelectionReason,
           isSilentGameplay: orig.isSilentGameplay,
           layout: orig.layout,
           fit: orig.fit,
@@ -1890,10 +1932,16 @@ export async function runAIDirectorPipeline(
     percent: 94,
   });
 
+  const sceneDerivedPlacements = deriveSceneBoundAudioPlacements(
+    Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes : [],
+    speechClips,
+    parsedRaw.audioPlacements
+  );
+
   const placementResult = applyDesignerAudioPlacements(
     speechClips,
     allSubtitles,
-    parsedRaw.audioPlacements
+    sceneDerivedPlacements
   );
 
   const result = validateAndBuildDirectorPlan({
@@ -1934,6 +1982,15 @@ export async function runAIDirectorPipeline(
     .map((s, idx) => (s.aiEnhanceCandidate ? idx : -1))
     .filter((idx) => idx >= 0);
 
+  const diagnosticSummary = buildDiagnosticSummary({
+    mode: options.runMode ?? 'hybrid',
+    contentCards,
+    virtualClips,
+    builtScenes: result.scenes,
+    rawScenes: plannedScenesList,
+    subtitles: result.subtitles,
+  });
+
   const finalResult: DirectorPlanResult = {
     ...result,
     recommendedBgMusicAutoDuck: finalRecommendedAutoDuck,
@@ -1952,6 +2009,7 @@ export async function runAIDirectorPipeline(
       uncertainSceneCount,
       aiEnhanceSceneIndices,
     },
+    diagnosticSummary,
   };
 
   emit({
@@ -1965,4 +2023,183 @@ export async function runAIDirectorPipeline(
   });
 
   return finalResult;
+}
+
+/**
+ * Derives non-overlapping audioPlacements anchored to owning scenes whenever
+ * scenes explicitly carry `speechClipIds` / `speechClipId`, preserving silence gaps.
+ */
+function deriveSceneBoundAudioPlacements(
+  rawScenes: DirectorPlanSceneRaw[],
+  speechClips: SpeechClip[],
+  existingPlacements?: PlannedAudioPlacement[]
+): PlannedAudioPlacement[] | undefined {
+  if (speechClips.length === 0) return existingPlacements;
+
+  const sceneStartTimes: number[] = [];
+  let cursor = 0;
+  for (const sc of rawScenes) {
+    sceneStartTimes.push(round3(cursor));
+    const dur =
+      typeof sc?.duration === 'number' && Number.isFinite(sc.duration)
+        ? Math.max(1.5, Math.min(30, sc.duration))
+        : 4;
+    cursor = round3(cursor + dur);
+  }
+
+  const sceneBoundStarts = new Map<string, number>();
+  const seenScenes = new Map<number, number>();
+  for (let idx = 0; idx < rawScenes.length; idx++) {
+    const sc = rawScenes[idx];
+    const boundIds = [
+      ...(Array.isArray(sc?.speechClipIds) ? sc.speechClipIds : []),
+      ...(sc?.speechClipId ? [sc.speechClipId] : []),
+    ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    if (boundIds.length === 0) continue;
+
+    let localCursor = sceneStartTimes[idx] ?? 0;
+    const prevEnd = seenScenes.get(idx);
+    if (prevEnd !== undefined && prevEnd > localCursor) {
+      localCursor = prevEnd;
+    }
+    for (const cid of boundIds) {
+      if (sceneBoundStarts.has(cid)) continue;
+      const clip = speechClips.find((c) => c.id === cid);
+      if (!clip) continue;
+      sceneBoundStarts.set(cid, round3(localCursor));
+      localCursor = round3(localCursor + clip.durationSec + 0.25);
+    }
+    seenScenes.set(idx, localCursor);
+  }
+
+  if (sceneBoundStarts.size === 0) {
+    return existingPlacements;
+  }
+
+  const merged: PlannedAudioPlacement[] = [];
+  let fallbackCursor = 0;
+  for (const clip of speechClips) {
+    const boundStart = sceneBoundStarts.get(clip.id);
+    const existing = existingPlacements?.find(
+      (p) => (p.clipId && p.clipId === clip.id) || (p.mediaId && p.mediaId === clip.mediaId)
+    );
+    const candidateStart =
+      boundStart !== undefined
+        ? boundStart
+        : existing && Number.isFinite(existing.timelineStartSec)
+          ? existing.timelineStartSec
+          : clip.timelineStartSec;
+    const safeStart = round3(Math.max(fallbackCursor, candidateStart));
+    merged.push({
+      clipId: clip.id,
+      mediaId: clip.mediaId,
+      timelineStartSec: safeStart,
+      reason: boundStart !== undefined ? 'Sahne konusuna doğrudan kilitlendi' : existing?.reason,
+    });
+    fallbackCursor = round3(safeStart + clip.durationSec + 0.15);
+  }
+  return merged;
+}
+
+function buildDiagnosticSummary(params: {
+  mode: DirectorRunMode;
+  contentCards: MediaContentCard[];
+  virtualClips: VirtualVideoClip[];
+  builtScenes: DirectorPlanResult['scenes'];
+  rawScenes: DirectorPlanSceneRaw[];
+  subtitles: SubtitleSegment[];
+}): AIDiagnosticSummary {
+  const { mode, contentCards, virtualClips, builtScenes, rawScenes, subtitles } = params;
+  const mediaTags: AIDiagnosticMediaEntry[] = [];
+  const seenMedia = new Set<string>();
+
+  for (const vc of virtualClips) {
+    seenMedia.add(`${vc.mediaId}:${vc.id}`);
+    mediaTags.push({
+      mediaId: vc.mediaId,
+      displayName: `${vc.displayName} (${formatSecTimestamp(vc.startSec)}–${formatSecTimestamp(vc.endSec)})`,
+      kind: 'video',
+      contentTag: vc.contentTag || 'oynanış',
+      summary: vc.description,
+      visionVerified: vc.confidenceLevel === 'high' && mode !== 'local_only',
+      startSec: vc.startSec,
+      endSec: vc.endSec,
+    });
+  }
+  for (const card of contentCards) {
+    if (card.kind === 'audio') continue;
+    if (card.kind === 'video' && virtualClips.some((vc) => vc.mediaId === card.mediaId)) {
+      continue;
+    }
+    const k = `${card.mediaId}:${card.id}`;
+    if (seenMedia.has(k)) continue;
+    seenMedia.add(k);
+    mediaTags.push({
+      mediaId: card.mediaId,
+      displayName: card.displayName,
+      kind: card.kind,
+      contentTag: card.contentTag || 'görsel',
+      summary: card.summary,
+      visionVerified: card.confidenceLevel === 'high' && mode !== 'local_only',
+      startSec: card.startSec,
+      endSec: card.endSec,
+    });
+  }
+
+  let cursor = 0;
+  const scenes: AIDiagnosticSceneEntry[] = builtScenes.map((sc, idx) => {
+    const startSec = round3(cursor);
+    const endSec = round3(cursor + sc.duration);
+    cursor = endSec;
+
+    const raw = rawScenes[idx];
+    const windowSubs = subtitles
+      .filter((sub) => sub.endSec > startSec + 0.05 && sub.startSec < endSec - 0.05)
+      .map((sub) => sub.words.map((w) => w.text).join(' ').trim())
+      .filter(Boolean);
+
+    const speechSummary =
+      raw?.speechMatch?.trim() ||
+      (windowSubs.length > 0
+        ? compactDisplayText(windowSubs.join(' '), 160)
+        : raw?.isSilentGameplay
+          ? 'Konuşmasız yüksek enerjili oynanış penceresi'
+          : 'Konuşmasız görsel / tipografi sahnesi');
+
+    const selectionReason =
+      raw?.visualSelectionReason?.trim() ||
+      (sc.type === 'media'
+        ? raw?.isSilentGameplay
+          ? 'Yüksek enerjili aksiyon kesiti doğal ses ve yükseltilmiş müzikle seçildi'
+          : raw?.topicTag
+            ? `"${raw.topicTag}" konusuyla eşleşen görsel/kesit yerleştirildi`
+            : 'Anlatım akışına uygun görsel sahne seçildi'
+        : sc.type === 'title'
+          ? 'Bölüm / açılış kancası için temiz tipografi şablonu kullanıldı'
+          : sc.type === 'cta'
+            ? 'Kapanış ve izleyici yönlendirmesi için CTA şablonu kullanıldı'
+            : 'Konuşmaya uygun temiz bilgi/kart şablonu kullanıldı');
+
+    return {
+      sceneIndex: idx,
+      title: sc.title || `Sahne ${idx + 1}`,
+      type: sc.type,
+      startSec,
+      endSec,
+      speechSummary,
+      selectionReason,
+      topicTag: raw?.topicTag,
+      isSilentGameplay: raw?.isSilentGameplay,
+    };
+  });
+
+  const visionInspectedCount = mediaTags.filter((m) => m.visionVerified).length;
+
+  return {
+    runMode: mode,
+    visionInspectedCount,
+    totalVisualAssetsCount: mediaTags.length,
+    mediaTags,
+    scenes,
+  };
 }
