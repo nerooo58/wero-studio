@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.39",
-  "versionCode": 40,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.39+40/wero-studio-1.0.39-40.apk",
-  "sha256": "e142e468ed9b365dc567877280297ee2dc3e238679279df852d5d3eeba7b1acf",
-  "releaseNotes": "feat(media): optimize video poster caching and metadata processing"
+  "version": "1.0.40",
+  "versionCode": 41,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.40+41/wero-studio-1.0.40-41.apk",
+  "sha256": "e52bf28bed610d44425136a5e47eb6a5960eaf52f298710cf97428dde15395a7",
+  "releaseNotes": "feat(android): add native export plugin and upgrade version"
 }
