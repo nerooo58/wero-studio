@@ -3,6 +3,6 @@
   "version": "1.0.36",
   "versionCode": 37,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.36+37/wero-studio-1.0.36-37.apk",
-  "sha256": "9e0dbc86992c7aadecfb4beb9cbd6b46360ab08a87ac8baed3f1402ef8d00cd0",
-  "releaseNotes": "fix(director): speechSegmentId lock & validation for hybrid AI copy, varied fallback descriptions, beat-snap guard, and npm ci in CI (v1.0.36)"
+  "sha256": "ce624ce62bf1713ddec23a34246f1e9c4b5991c17508483a4fb646e3d55c0961",
+  "releaseNotes": "chore: bump version to 1.0.36 and add mp4-muxer dependency"
 }
