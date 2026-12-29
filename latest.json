@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.23",
-  "versionCode": 24,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.23+24/wero-studio-1.0.23-24.apk",
-  "sha256": "4567b68c215271c00b3a312e2a12392457753330cc424e96bae05cea431f5e4f",
-  "releaseNotes": "feat: improve video playback stability and UI themes"
+  "version": "1.0.30",
+  "versionCode": 31,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.30+31/wero-studio-1.0.30-31.apk",
+  "sha256": "068929b194a8a44a6651c3e86ecf191678d0d34577d475166d1761630c3060c0",
+  "releaseNotes": "refactor(updater): enhance security and validation for APK updates"
 }
