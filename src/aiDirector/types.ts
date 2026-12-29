@@ -379,6 +379,8 @@ export interface AudioTranscriptEntry {
 export interface DirectorPlanSceneRaw {
   type?: string;
   templateId?: number;
+  /** True when templateId was manually selected/locked by the user and must never be swapped automatically. */
+  manualTemplateLocked?: boolean;
   title?: string;
   subtitle?: string;
   kicker?: string;
@@ -400,6 +402,8 @@ export interface DirectorPlanSceneRaw {
   speechMatch?: string;
   speechClipId?: string;
   speechClipIds?: string[];
+  /** Exact aligned speech segment or clip ID that anchors AI-polished screen copy (no invented timestamps). */
+  speechSegmentId?: string;
   visualSelectionReason?: string;
   isSilentGameplay?: boolean;
   layout?: string;

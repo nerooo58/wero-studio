@@ -214,17 +214,47 @@ function findNearestBeatTime(
 function isCutSafeAgainstSpeech(
   cutTimeSec: number,
   speechClips: SpeechClip[],
-  subtitles: SubtitleSegment[]
+  subtitles: SubtitleSegment[],
+  originalCutSec?: number
 ): boolean {
   const padWord = 0.045;
+  const hasOrigin = typeof originalCutSec === 'number' && Number.isFinite(originalCutSec);
+  const shiftMin = hasOrigin ? Math.min(originalCutSec!, cutTimeSec) : cutTimeSec;
+  const shiftMax = hasOrigin ? Math.max(originalCutSec!, cutTimeSec) : cutTimeSec;
+  const shiftedEnough = hasOrigin && Math.abs(cutTimeSec - originalCutSec!) > 0.005;
+
   for (const seg of subtitles) {
     if (Array.isArray(seg.words) && seg.words.length > 0) {
       for (const w of seg.words) {
         if (cutTimeSec > w.startSec - padWord && cutTimeSec < w.endSec + padWord) {
           return false;
         }
+        // Reject beat snaps that jump across a spoken word from originalCutSec
+        if (shiftedEnough && w.endSec > shiftMin + 0.015 && w.startSec < shiftMax - 0.015) {
+          return false;
+        }
+      }
+      // Reject snaps landing mid-sentence inside a continuous spoken segment
+      if (cutTimeSec > seg.startSec + 0.06 && cutTimeSec < seg.endSec - 0.06) {
+        const atWordPause = seg.words.some(
+          (w, wi) =>
+            wi < seg.words.length - 1 &&
+            seg.words[wi + 1].startSec - w.endSec >= 0.22 &&
+            cutTimeSec >= w.endSec &&
+            cutTimeSec <= seg.words[wi + 1].startSec
+        );
+        if (!atWordPause) return false;
       }
     } else if (cutTimeSec > seg.startSec + 0.05 && cutTimeSec < seg.endSec - 0.05) {
+      return false;
+    }
+
+    // Do not jump across a subtitle segment boundary
+    if (
+      shiftedEnough &&
+      ((seg.startSec > shiftMin + 0.02 && seg.startSec < shiftMax - 0.02) ||
+        (seg.endSec > shiftMin + 0.02 && seg.endSec < shiftMax - 0.02))
+    ) {
       return false;
     }
   }
@@ -249,7 +279,8 @@ export interface BeatSnapResult {
 
 /**
  * Gently snaps scene cut boundaries to nearby strong background-music beats
- * WITHOUT splitting spoken words, WITHOUT touching subtitle relStartSec/relEndSec locks,
+ * WITHOUT splitting spoken words, WITHOUT crossing speech boundaries,
+ * WITHOUT touching subtitle relStartSec/relEndSec locks,
  * and preserving valid timeline durations ([2s..30s]).
  */
 export function snapScenesToMusicBeats(params: {
@@ -265,7 +296,13 @@ export function snapScenesToMusicBeats(params: {
     return { scenes, snappedCutsCount: 0 };
   }
 
-  const maxShift = Math.max(0.15, Math.min(0.65, params.maxShiftPerCutSec ?? 0.38));
+  const hasSpeechContext =
+    speechClips.some((c) => !c.muted && c.volume > 0.001) || subtitles.length > 0;
+  // Tighter tolerance when speech/subtitles exist so speech phrasing boundaries stay intact
+  const maxShift = hasSpeechContext
+    ? Math.max(0.08, Math.min(0.18, params.maxShiftPerCutSec ?? 0.16))
+    : Math.max(0.15, Math.min(0.65, params.maxShiftPerCutSec ?? 0.38));
+
   const working = scenes.map((s) => ({
     ...s,
     duration: Math.max(2, Math.min(30, Number(s.duration) || 4)),
@@ -300,7 +337,7 @@ export function snapScenesToMusicBeats(params: {
         nextCurDur <= 30 &&
         nextNextDur >= minNext &&
         nextNextDur <= 30 &&
-        isCutSafeAgainstSpeech(nearestBeat, speechClips, subtitles)
+        isCutSafeAgainstSpeech(nearestBeat, speechClips, subtitles, curCut)
       ) {
         cur.duration = nextCurDur;
         next.duration = nextNextDur;

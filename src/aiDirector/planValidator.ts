@@ -37,7 +37,22 @@ import {
   VideoFormat,
 } from '../types';
 import { getTemplateMultiFieldSchema } from './catalogSummary';
+import { summarizeSubtitleWindowForScene } from './localCopywriter';
 import { enforceCentralRulePriorities } from './rulePriority';
+import {
+  alignPromptToTranscript,
+  enforceSingleTimelineLock,
+  findAlignedClauseForWindow,
+  findSceneSpeechBoundaryViolations,
+  findSubtitleSceneOverflowIssues,
+  snapDraftSceneDurationsToSafeSpeechBoundaries,
+} from './scriptAlignment';
+import {
+  createTemplateVarietyTracker,
+  getMaxTemplateUsageForSceneCount,
+  getRoleTemplatePool,
+  NarrativeRole,
+} from './semanticMatcher';
 import {
   AudioTranscriptEntry,
   DirectorDesignerPatchRaw,
@@ -46,6 +61,7 @@ import {
   DirectorPlanResult,
   DirectorPlanSceneRaw,
   DirectorProvider,
+  DirectorVideoStyle,
   MediaContentCard,
   PlannedAudioPlacement,
   PromptRulebook,
@@ -184,6 +200,300 @@ function clampDuration(val: unknown, fallback = 4): number {
   return Math.round(Math.max(2, Math.min(30, n)) * 10) / 10;
 }
 
+export interface FormatPacingProfile {
+  isShort: boolean;
+  minSceneSec: number;
+  targetAvgSec: number;
+  maxSceneBeatSec: number;
+  openerSec: number;
+  ctaSec: number;
+}
+
+export function getFormatPacingProfile(
+  format: VideoFormat = '16:9',
+  videoStyle?: DirectorVideoStyle,
+  tempo?: 'fast' | 'medium' | 'calm'
+): FormatPacingProfile {
+  const isShort = format === '9:16' || videoStyle === 'shorts_fast';
+  if (isShort) {
+    return {
+      isShort: true,
+      minSceneSec: 2.4,
+      targetAvgSec: 2.7,
+      maxSceneBeatSec: 3.8,
+      openerSec: 2.1,
+      ctaSec: 2.3,
+    };
+  }
+  const isDoc = videoStyle === 'documentary';
+  return {
+    isShort: false,
+    minSceneSec: isDoc ? 6.0 : 5.2,
+    targetAvgSec: isDoc ? 7.0 : tempo === 'fast' ? 5.6 : 6.2,
+    maxSceneBeatSec: isDoc ? 11.0 : tempo === 'fast' ? 7.6 : 9.0,
+    openerSec: isDoc ? 3.8 : 3.4,
+    ctaSec: isDoc ? 5.8 : 5.0,
+  };
+}
+
+export function computeTargetSceneCountBounds(params: {
+  targetDurationSec: number;
+  format?: VideoFormat;
+  videoStyle?: DirectorVideoStyle;
+  tempo?: 'fast' | 'medium' | 'calm';
+  speechClipCount?: number;
+}): { minScenes: number; targetScenes: number; maxScenes: number; minAvgSec: number } {
+  const total = Math.max(8, params.targetDurationSec || 20);
+  const pacing = getFormatPacingProfile(params.format ?? '16:9', params.videoStyle, params.tempo);
+  if (pacing.isShort) {
+    const minScenes = Math.max(3, Math.floor(total / 5.5));
+    return {
+      minScenes,
+      targetScenes: Math.max(minScenes, Math.round(total / pacing.targetAvgSec)),
+      maxScenes: Math.max(4, Math.ceil(total / 2.2) + 1),
+      minAvgSec: 2.2,
+    };
+  }
+  const minScenes = Math.max(3, Math.floor(total / 14));
+  const targetScenes = Math.max(minScenes, Math.round(total / pacing.targetAvgSec));
+  const baseMax = Math.max(4, Math.floor(total / 5.0));
+  const speechCount = params.speechClipCount ?? 0;
+  const maxScenes =
+    speechCount > 0
+      ? Math.max(baseMax, Math.min(Math.floor(total / 3.8), speechCount + 2))
+      : baseMax;
+  return {
+    minScenes,
+    targetScenes: Math.min(targetScenes, maxScenes),
+    maxScenes,
+    minAvgSec: 5.0,
+  };
+}
+
+function getStandaloneShortSpeechClipSet(
+  scenes: DirectorPlanSceneRaw[],
+  speechClips: SpeechClip[] | undefined,
+  minSceneSec: number
+): Set<string> {
+  const out = new Set<string>();
+  if (!speechClips || speechClips.length === 0) return out;
+  const counts = new Map<string, number>();
+  for (const sc of scenes) {
+    const cid = sc.speechClipId || (sc.speechClipIds?.length === 1 ? sc.speechClipIds[0] : undefined);
+    if (cid) counts.set(cid, (counts.get(cid) ?? 0) + 1);
+  }
+  for (const clip of speechClips) {
+    if (clip.durationSec < minSceneSec && (counts.get(clip.id) ?? 0) === 1) {
+      out.add(clip.id);
+    }
+  }
+  return out;
+}
+
+function getSingleBoundSpeechClipId(sc: DirectorPlanSceneRaw): string | undefined | 'multi' {
+  if (Array.isArray(sc.speechClipIds) && sc.speechClipIds.length > 1) return 'multi';
+  if (sc.speechClipId) return sc.speechClipId;
+  if (Array.isArray(sc.speechClipIds) && sc.speechClipIds.length === 1) return sc.speechClipIds[0];
+  return undefined;
+}
+
+function mergeAdjacentHorizontalScenes(
+  a: DirectorPlanSceneRaw,
+  b: DirectorPlanSceneRaw,
+  maxMergedDuration = 28
+): DirectorPlanSceneRaw {
+  const durA = clampDuration(a.duration, 4);
+  const durB = clampDuration(b.duration, 4);
+  const combinedDur = Math.round(Math.min(maxMergedDuration, Math.max(2, durA + durB)) * 10) / 10;
+
+  const isMediaA = a.type === 'media' && Array.isArray(a.mediaSlots) && a.mediaSlots.length > 0;
+  const isMediaB = b.type === 'media' && Array.isArray(b.mediaSlots) && b.mediaSlots.length > 0;
+  const base: DirectorPlanSceneRaw = isMediaA
+    ? { ...a }
+    : isMediaB
+      ? { ...b }
+      : { ...a };
+
+  if (isMediaA && isMediaB) {
+    const dedupSlots: NonNullable<DirectorPlanSceneRaw['mediaSlots']> = [];
+    const seen = new Set<string>();
+    for (const sl of [...(a.mediaSlots ?? []), ...(b.mediaSlots ?? [])]) {
+      const key = `${sl.mediaId || sl.fileName || ''}:${Math.round((sl.startOffset ?? 0) * 10)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        dedupSlots.push({ ...sl });
+      }
+    }
+    const cappedSlots = dedupSlots.slice(0, 4);
+    base.type = 'media';
+    base.mediaSlots = cappedSlots;
+    base.templateId = getClassicMediaTemplateForSlots(cappedSlots.length);
+  }
+
+  const titleA = safeStr(a.title, 72);
+  const titleB = safeStr(b.title, 72);
+  if (titleA && titleB && titleA.toLocaleLowerCase('tr-TR') !== titleB.toLocaleLowerCase('tr-TR')) {
+    base.title = titleA;
+    if (!safeStr(base.subtitle, 120)) {
+      base.subtitle = titleB;
+    }
+  } else {
+    base.title = titleA || titleB || base.title;
+  }
+  if (!safeStr(base.subtitle, 140)) {
+    base.subtitle = safeStr(b.subtitle, 140) || safeStr(a.subtitle, 140);
+  }
+
+  const matchA = safeStr(a.speechMatch, 60);
+  const matchB = safeStr(b.speechMatch, 60);
+  if (matchA || matchB) {
+    base.speechMatch = safeStr([matchA, matchB].filter(Boolean).join(' · '), 120);
+  }
+
+  const clipIdsMerged = Array.from(
+    new Set([
+      ...(Array.isArray(a.speechClipIds) ? a.speechClipIds : []),
+      ...(Array.isArray(b.speechClipIds) ? b.speechClipIds : []),
+    ])
+  );
+  if (a.speechClipId || b.speechClipId) {
+    base.speechClipId = a.speechClipId || b.speechClipId;
+  }
+  if (clipIdsMerged.length > 0) {
+    base.speechClipIds = clipIdsMerged;
+  }
+
+  base.isSilentGameplay =
+    a.isSilentGameplay && b.isSilentGameplay
+      ? true
+      : a.isSilentGameplay || b.isSilentGameplay
+        ? Boolean(base.mediaSlots?.every((sl) => sl.muteVideo === false))
+        : undefined;
+  base.duration = combinedDur;
+  base.transition = a.transition || b.transition;
+  base.transitionDuration = a.transitionDuration ?? b.transitionDuration;
+  return base;
+}
+
+/**
+ * Consolidates micro-cuts / flickering short clips into balanced 5-6s+ horizontal scenes
+ * without breaking speech-clip timeline locks, cutting words mid-utterance, or dropping uploaded visuals.
+ */
+export function consolidateShortScenesForHorizontal(params: {
+  scenes: DirectorPlanSceneRaw[];
+  format?: VideoFormat;
+  videoStyle?: DirectorVideoStyle;
+  tempo?: 'fast' | 'medium' | 'calm';
+  targetDurationSec?: number | null;
+  speechClips?: SpeechClip[];
+}): { scenes: DirectorPlanSceneRaw[]; mergedCount: number } {
+  const pacing = getFormatPacingProfile(params.format ?? '16:9', params.videoStyle, params.tempo);
+  if (pacing.isShort || params.scenes.length <= 2) {
+    return { scenes: params.scenes.map((s) => ({ ...s })), mergedCount: 0 };
+  }
+
+  let next = params.scenes.map((s) => ({
+    ...s,
+    ...(Array.isArray(s.mediaSlots) ? { mediaSlots: s.mediaSlots.map((sl) => ({ ...sl })) } : {}),
+  }));
+  let mergedCount = 0;
+
+  const canPairMerge = (idx: number, allowOpenerMerge: boolean, maxCombinedDur = 24): boolean => {
+    if (idx < 0 || idx >= next.length - 1) return false;
+    if (!allowOpenerMerge && idx === 0 && next[0]?.type === 'title') return false;
+    const a = next[idx];
+    const b = next[idx + 1];
+    if (a.type === 'cta' || b.type === 'cta') return false;
+
+    const clipA = getSingleBoundSpeechClipId(a);
+    const clipB = getSingleBoundSpeechClipId(b);
+    if (clipA === 'multi' || clipB === 'multi') return false;
+    // Never merge across two different speech clips or merge a speech scene with a speechless one
+    if (Boolean(clipA) !== Boolean(clipB)) return false;
+    if (clipA && clipB && clipA !== clipB) return false;
+
+    const durA = clampDuration(a.duration, 4);
+    const durB = clampDuration(b.duration, 4);
+    if (durA + durB > maxCombinedDur) return false;
+
+    // Never silently drop a media slot beyond template max (4 slots)
+    if (a.type === 'media' && b.type === 'media') {
+      const seen = new Set<string>();
+      for (const sl of [...(a.mediaSlots ?? []), ...(b.mediaSlots ?? [])]) {
+        seen.add(`${sl.mediaId || sl.fileName || ''}:${Math.round((sl.startOffset ?? 0) * 10)}`);
+      }
+      if (seen.size > 4) return false;
+    }
+
+    return true;
+  };
+
+  // Pass 1: Merge short (< pacing.minSceneSec) body scenes with adjacent compatible neighbor
+  let guard = 0;
+  while (guard++ < 80) {
+    const standaloneShort = getStandaloneShortSpeechClipSet(next, params.speechClips, pacing.minSceneSec);
+    let bestIdx = -1;
+    let bestCombined = Infinity;
+    for (let i = 0; i < next.length - 1; i++) {
+      if (!canPairMerge(i, false, 22)) continue;
+      const a = next[i];
+      const b = next[i + 1];
+      const cidA = getSingleBoundSpeechClipId(a);
+      const cidB = getSingleBoundSpeechClipId(b);
+      if (typeof cidA === 'string' && standaloneShort.has(cidA)) continue;
+      if (typeof cidB === 'string' && standaloneShort.has(cidB)) continue;
+
+      const durA = clampDuration(a.duration, 4);
+      const durB = clampDuration(b.duration, 4);
+      const isBodyShortA = !(i === 0 && a.type === 'title') && durA < pacing.minSceneSec;
+      const isBodyShortB = b.type !== 'cta' && durB < pacing.minSceneSec;
+      if (!isBodyShortA && !isBodyShortB) continue;
+
+      const sum = durA + durB;
+      if (sum < bestCombined) {
+        bestCombined = sum;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) break;
+    next.splice(bestIdx, 2, mergeAdjacentHorizontalScenes(next[bestIdx], next[bestIdx + 1], 24));
+    mergedCount += 1;
+  }
+
+  // Pass 2: Enforce horizontal scene-count budget if scenes overflow target maxScenes
+  const totalPlanned = next.reduce((s, sc) => s + clampDuration(sc.duration, 4), 0);
+  const estTarget =
+    params.targetDurationSec && params.targetDurationSec > 0
+      ? Math.max(totalPlanned, params.targetDurationSec)
+      : totalPlanned;
+  const bounds = computeTargetSceneCountBounds({
+    targetDurationSec: estTarget,
+    format: params.format,
+    videoStyle: params.videoStyle,
+    tempo: params.tempo,
+    speechClipCount: params.speechClips?.length ?? 0,
+  });
+
+  guard = 0;
+  while (next.length > bounds.maxScenes && guard++ < 80) {
+    let bestIdx = -1;
+    let bestCombined = Infinity;
+    for (let i = 0; i < next.length - 1; i++) {
+      if (!canPairMerge(i, next.length > bounds.maxScenes + 1, 28)) continue;
+      const sum = clampDuration(next[i].duration, 4) + clampDuration(next[i + 1].duration, 4);
+      if (sum < bestCombined) {
+        bestCombined = sum;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) break;
+    next.splice(bestIdx, 2, mergeAdjacentHorizontalScenes(next[bestIdx], next[bestIdx + 1], 28));
+    mergedCount += 1;
+  }
+
+  return { scenes: next, mergedCount };
+}
+
 const GENERIC_PLACEHOLDER_TITLES = new Set([
   'yeni bölüm',
   'kendi medyanız',
@@ -266,7 +576,7 @@ export function isRawCameraFileName(rawName: string): boolean {
   return false;
 }
 
-function isSuspiciousBoilerplateText(text?: string): boolean {
+export function isSuspiciousBoilerplateText(text?: string): boolean {
   if (!text) return false;
   const lower = text.trim().toLocaleLowerCase('tr-TR');
   if (!lower) return false;
@@ -732,7 +1042,55 @@ function reconcileScenesToAudioDuration(scenes: Scene[], targetTotalSec: number,
   const diff = targetTotalSec - currentTotal;
   if (Math.abs(diff) <= 1.2) return scenes;
 
-  // Try proportional gentle scaling within [2, 30]s per scene
+  const hasSpeechBoundScenes = scenes.some((s) => Boolean(s.speechClipId));
+  if (hasSpeechBoundScenes) {
+    // Preserve spoken scene durations/cuts strictly; absorb deficit/excess on trailing or speech-free scenes only
+    const adjusted = scenes.map((s) => ({ ...s }));
+    let remaining = Math.round(diff * 10) / 10;
+
+    for (let i = adjusted.length - 1; i >= 0 && Math.abs(remaining) > 0.2; i--) {
+      if (adjusted[i].speechClipId) continue;
+      const curD = adjusted[i].duration;
+      const nextD = Math.round(Math.max(2, Math.min(30, curD + remaining)) * 10) / 10;
+      const applied = nextD - curD;
+      if (Math.abs(applied) >= 0.1) {
+        adjusted[i] = { ...adjusted[i], duration: nextD };
+        remaining = Math.round((remaining - applied) * 10) / 10;
+      }
+    }
+
+    // If still expanding beyond last non-speech scenes, extend tail scene or append continuation scene
+    if (remaining > 0.4) {
+      const tail = adjusted[adjusted.length - 1];
+      const nextTail = Math.round(Math.max(2, Math.min(30, tail.duration + remaining)) * 10) / 10;
+      const applied = nextTail - tail.duration;
+      adjusted[adjusted.length - 1] = { ...tail, duration: nextTail };
+      remaining = Math.round((remaining - applied) * 10) / 10;
+    }
+
+    let guard = 0;
+    while (remaining > 1.5 && guard < 12) {
+      guard++;
+      const chunkDur = Math.min(18, Math.max(3, Math.round(remaining * 10) / 10));
+      const filler = createSceneByType('title', 6);
+      if (filler.type === 'title') {
+        filler.kicker = `BÖLÜM ${adjusted.length}`;
+        filler.title = 'Öne Çıkan Detay';
+        filler.subtitle = 'Ses akışındaki bir sonraki vurguya geçiş';
+      }
+      filler.duration = chunkDur;
+      filler.transition = 'fade';
+      adjusted.splice(Math.max(0, adjusted.length - 1), 0, filler);
+      remaining = Math.round((remaining - chunkDur) * 10) / 10;
+    }
+
+    fixes.push(
+      `Toplam sahne süresi konuşma kesimleri korunarak (${Math.round(targetTotalSec * 10) / 10} sn) ses uzunluğuna dengelendi.`
+    );
+    return adjusted;
+  }
+
+  // Try proportional gentle scaling within [2, 30]s per scene when no speech-bound scenes exist
   const factor = targetTotalSec / Math.max(1, currentTotal);
   const scaled = scenes.map((s) => ({
     ...s,
@@ -1200,6 +1558,15 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
   let totalMediaSlotsFilled = 0;
 
   const builtScenes: Scene[] = [];
+  const scriptAlignment =
+    params.subtitles.length > 0
+      ? alignPromptToTranscript({
+          userPrompt: params.userPrompt || '',
+          subtitles: params.subtitles,
+          speechClips: params.speechClips,
+        })
+      : null;
+  let timelineCursorSec = 0;
 
   rawScenes.forEach((rawScene: DirectorPlanSceneRaw, idx: number) => {
     if (!rawScene || typeof rawScene !== 'object') return;
@@ -1283,6 +1650,16 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
     }
 
     let scene: Scene = createSceneByType(type, templateId);
+    const sceneWinStart = timelineCursorSec;
+    const sceneWinEnd = sceneWinStart + duration;
+    timelineCursorSec = sceneWinEnd;
+
+    const rawBoundSpeechId =
+      typeof rawScene.speechClipId === 'string' && rawScene.speechClipId.trim()
+        ? rawScene.speechClipId.trim()
+        : Array.isArray(rawScene.speechClipIds) && typeof rawScene.speechClipIds[0] === 'string'
+          ? rawScene.speechClipIds[0].trim()
+          : undefined;
     scene.duration = duration;
     scene.transition = transition;
     scene.transitionDuration = resolveSmartTransitionDuration(
@@ -1293,17 +1670,34 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
     scene.transitionDirection = transitionDirection;
     scene.motionStyle = motionStyle;
     scene.textAnimation = textAnimation;
+    if (rawBoundSpeechId) {
+      scene.speechClipId = rawBoundSpeechId;
+    }
 
     const resolvedSubtitle =
       multiResolved.subtitleOverride ?? cleanSubtitle ?? '';
 
     if (type === 'title' && scene.type === 'title') {
-      const promptFallbackTitle = safeStr(params.userPrompt, 54);
+      const matchedClause = scriptAlignment
+        ? findAlignedClauseForWindow(scriptAlignment, sceneWinStart, sceneWinEnd)
+        : undefined;
+      const transcriptFallback =
+        params.subtitles.length > 0
+          ? summarizeSubtitleWindowForScene(
+              params.subtitles,
+              sceneWinStart,
+              sceneWinEnd,
+              params.rulebook,
+              54
+            )
+          : null;
       const fallbackTitle =
         multiResolved.titleOverride ||
         cleanTitle ||
         (resolvedSubtitle ? safeStr(resolvedSubtitle, 80) || '' : '') ||
-        (idx === 0 ? (promptFallbackTitle || 'Öne Çıkan An') : `Bölüm ${idx + 1}`);
+        safeStr(matchedClause?.matchedText, 54) ||
+        safeStr(transcriptFallback, 54) ||
+        (idx === 0 ? 'Öne Çıkan An' : `Bölüm ${idx + 1}`);
       scene = {
         ...scene,
         kicker: multiResolved.kickerOverride ?? cleanKicker ?? '',
@@ -1635,7 +2029,24 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
 
   // Drift-proof final lock: anchor every subtitle word strictly to its parent SpeechClip
   const lockedSubtitles = lockSubtitlesToSpeechClips(params.subtitles, params.speechClips);
-  const cleanSubtitles = sanitizeSubtitleSegments(lockedSubtitles);
+  const preLockSubtitles = sanitizeSubtitleSegments(lockedSubtitles);
+
+  // Single-Timeline Lock: guarantee 0 mid-word cuts, align subtitles inside owning scene bounds,
+  // and bind every spoken scene to its owning `speechClipId`.
+  const timelineLock = enforceSingleTimelineLock({
+    scenes: finalScenes,
+    subtitles: preLockSubtitles,
+    speechClips: params.speechClips,
+  });
+  finalScenes = timelineLock.scenes;
+  const cleanSubtitles = timelineLock.subtitles;
+  if (timelineLock.boundaryFixesCount > 0) {
+    fixes.push(`${timelineLock.boundaryFixesCount} sahne kesimi konuşma/kelime sınırına hizalandı.`);
+  }
+  if (timelineLock.subtitleSplitsCount > 0) {
+    fixes.push(`${timelineLock.subtitleSplitsCount} altyazı satırı sahne sınırlarına tam kilitlendi.`);
+  }
+
   const subtitleWordCount = cleanSubtitles.reduce((sum, s) => sum + s.words.length, 0);
   const subtitleDurationSec =
     cleanSubtitles.length > 0
@@ -1922,17 +2333,23 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     const sceneText = collectSceneAllText(sc);
     if (sceneText) allPlanTextParts.push(sceneText);
 
-    // Consecutive identical template check
+    // Consecutive identical template check (skip only when manually locked by user)
     if (idx > 0) {
       const prevSc = rawScenes[idx - 1];
-      if (prevSc && prevSc.type === sc.type && Number(prevSc.templateId) === Number(sc.templateId)) {
+      if (
+        prevSc &&
+        prevSc.type === sc.type &&
+        Number(prevSc.templateId) === Number(sc.templateId) &&
+        !(sc.manualTemplateLocked && prevSc.manualTemplateLocked)
+      ) {
         issues.push({
           category: 'transition',
-          severity: 'medium',
+          severity: 'high',
+          isCritical: true,
           sceneIndex: idx,
           timeRangeLabel,
           message: `Sahne ${idx} ve Sahne ${idx + 1} art arda aynı şablonu (${sc.type}#${sc.templateId}) kullanıyor.`,
-          fixInstruction: `Sahne ${idx + 1} için aynı türde farklı bir templateId veya tamamlayıcı başka bir sahne türü seç.`,
+          fixInstruction: `Sahne ${idx + 1} için aynı türde farklı ve daha az kullanılan bir templateId seç.`,
         });
       }
     }
@@ -2202,6 +2619,140 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     });
   }
 
+  // Mid-word / mid-sentence scene cut detection & subtitle-across-scene overflow detection
+  if (params.subtitles && params.subtitles.length > 0 && rawScenes.length >= 2) {
+    const boundaryViolations = findSceneSpeechBoundaryViolations(
+      rawScenes,
+      params.subtitles,
+      params.speechClips ?? []
+    );
+    for (const v of boundaryViolations.slice(0, 4)) {
+      issues.push({
+        category: 'subtitle_sync',
+        severity: 'high',
+        isCritical: true,
+        sceneIndex: v.boundaryIndex,
+        timeRangeLabel: fmtShortRange(Math.max(0, v.boundarySec - 0.8), v.boundarySec + 0.8),
+        message:
+          v.kind === 'mid_word'
+            ? `Sahne ${v.boundaryIndex + 1} geçişi (${v.boundarySec.toFixed(2)}s) "${v.wordText || 'kelime'}" kelimesinin ortasından kesiyor.`
+            : `Sahne ${v.boundaryIndex + 1} geçişi (${v.boundarySec.toFixed(2)}s) konuşma cümlesinin ortasında yer alıyor.`,
+        fixInstruction: `Sahne ${v.boundaryIndex + 1} süresini cümle/segment bitişine hizala.`,
+      });
+    }
+
+    const overflows = findSubtitleSceneOverflowIssues(rawScenes, params.subtitles);
+    for (const ov of overflows.slice(0, 4)) {
+      issues.push({
+        category: 'subtitle_sync',
+        severity: 'high',
+        isCritical: true,
+        sceneIndex: ov.sceneIndex,
+        timeRangeLabel: fmtShortRange(ov.segStartSec, ov.segEndSec),
+        message: `Altyazı satırı (${ov.segStartSec.toFixed(2)}–${ov.segEndSec.toFixed(2)}s) Sahne ${ov.sceneIndex + 1} sınırını ([${ov.sceneStartSec.toFixed(2)}–${ov.sceneEndSec.toFixed(2)}s]) aşıyor.`,
+        fixInstruction: 'Sahne kesimlerini cümle sonuna hizala veya altyazıyı sahne sınırında temiz böl.',
+      });
+    }
+  }
+
+  // Horizontal (16:9 / normal) pacing & scene-count checks (Shorts keeps ~2.4s dynamic cadence)
+  const isHorizontal = (params.format ?? params.rulebook?.detectedFormatHint ?? '16:9') !== '9:16';
+  if (isHorizontal && rawScenes.length >= 4 && totalPlannedDur > 0) {
+    const pacing = getFormatPacingProfile(params.format ?? '16:9', undefined, params.rulebook?.tempo);
+    const standaloneShortIds = getStandaloneShortSpeechClipSet(
+      rawScenes,
+      params.speechClips,
+      pacing.minSceneSec
+    );
+    const shortBodyScenes: number[] = [];
+    const tinyBodyScenes: number[] = [];
+
+    rawScenes.forEach((sc, idx) => {
+      if (idx === 0 && sc.type === 'title') return;
+      if (sc.type === 'cta') return;
+      const cid = getSingleBoundSpeechClipId(sc);
+      if (typeof cid === 'string' && standaloneShortIds.has(cid)) return;
+      const dur = clampDuration(sc.duration, computeSmartFallbackDuration(sc, sc.type as SceneType));
+      if (dur < 4.2) tinyBodyScenes.push(idx);
+      if (dur < 5.0) shortBodyScenes.push(idx);
+    });
+
+    const avgSceneDur = totalPlannedDur / rawScenes.length;
+    const estTargetForBounds =
+      params.rulebook?.targetDurationSec && params.rulebook.targetDurationSec > 0
+        ? Math.max(totalPlannedDur, params.rulebook.targetDurationSec)
+        : totalPlannedDur;
+    const bounds = computeTargetSceneCountBounds({
+      targetDurationSec: estTargetForBounds,
+      format: params.format ?? '16:9',
+      tempo: params.rulebook?.tempo,
+      speechClipCount: params.speechClips?.length ?? 0,
+    });
+
+    if (
+      tinyBodyScenes.length >= 1 ||
+      shortBodyScenes.length >= 2 ||
+      (rawScenes.length >= 5 && avgSceneDur < 4.8)
+    ) {
+      const sampleIdx = tinyBodyScenes[0] ?? shortBodyScenes[0] ?? 1;
+      issues.push({
+        category: 'duration_sync',
+        severity: 'high',
+        isCritical: true,
+        sceneIndex: sampleIdx,
+        message: `Yatay videoda aşırı kısa sahne yığılması var (${Math.max(shortBodyScenes.length, tinyBodyScenes.length)} kısa sahne, ortalama ${avgSceneDur.toFixed(1)} sn).`,
+        fixInstruction:
+          'Kısa klipleri komşu uygun sahnelerle birleştirerek yatay sahneleri 5.2–6.0 sn bandında dengele; cümle/kelime ortasından kesme.',
+      });
+    }
+
+    if (rawScenes.length > bounds.maxScenes) {
+      issues.push({
+        category: 'duration_sync',
+        severity: 'high',
+        isCritical: true,
+        message: `Yatay videoda hedef sahne sayısı taşması var (${rawScenes.length} sahne üretildi, hedef en fazla ~${bounds.maxScenes} sahne).`,
+        fixInstruction: `Bitişik kısa görsel veya aynı konuşma alt-sahnelerini birleştirerek sahne sayısını ~${bounds.targetScenes}–${bounds.maxScenes} aralığına indir.`,
+      });
+    }
+  }
+
+  // Video-wide template usage ceiling check: no template may exceed ceil(sceneCount * 0.10) (min 1)
+  if (rawScenes.length >= 2) {
+    const maxAllowed = getMaxTemplateUsageForSceneCount(rawScenes.length);
+    const occurrences = new Map<string, { type: string; tplId: number; indices: number[]; unlockedIndices: number[] }>();
+    rawScenes.forEach((sc, idx) => {
+      if (!sc || typeof sc !== 'object') return;
+      const t = typeof sc.type === 'string' ? sc.type : '';
+      const tid = Number(sc.templateId);
+      if (!VALID_SCENE_TYPES.includes(t as SceneType) || !Number.isFinite(tid) || tid <= 0) return;
+      const key = `${t}:${Math.round(tid)}`;
+      let entry = occurrences.get(key);
+      if (!entry) {
+        entry = { type: t, tplId: Math.round(tid), indices: [], unlockedIndices: [] };
+        occurrences.set(key, entry);
+      }
+      entry.indices.push(idx);
+      if (!sc.manualTemplateLocked) {
+        entry.unlockedIndices.push(idx);
+      }
+    });
+
+    for (const entry of occurrences.values()) {
+      if (entry.indices.length > maxAllowed && entry.unlockedIndices.length > 0) {
+        const offendingIdx = entry.unlockedIndices[entry.unlockedIndices.length - 1];
+        issues.push({
+          category: 'transition',
+          severity: 'high',
+          isCritical: true,
+          sceneIndex: offendingIdx,
+          message: `${entry.type}#${entry.tplId} şablonu video genelinde ${entry.indices.length} kez tekrarlanmış (%10 sınırı: en fazla ${maxAllowed} kullanım).`,
+          fixInstruction: `${entry.type}#${entry.tplId} tekrarlarını aynı kategorideki en az kullanılan uyumlu şablonlarla değiştir; manuel seçili şablonlara dokunma.`,
+        });
+      }
+    }
+  }
+
   // Normalize isCritical across all deterministic issues
   const normalized = issues.map((issue) => ({
     ...issue,
@@ -2270,9 +2821,126 @@ export function scoreDirectorPlan(params: {
   };
 }
 
+export function enforceVideoWideTemplateDiversity(params: {
+  scenes: DirectorPlanSceneRaw[];
+  format?: VideoFormat;
+  videoStyle?: DirectorVideoStyle;
+  seed?: number;
+}): { scenes: DirectorPlanSceneRaw[]; replacedCount: number; maxAllowedPerTemplate: number } {
+  const totalScenes = params.scenes.length;
+  const maxAllowedPerTemplate = getMaxTemplateUsageForSceneCount(totalScenes);
+  if (totalScenes <= 1) {
+    return {
+      scenes: params.scenes.map((s) => ({ ...s })),
+      replacedCount: 0,
+      maxAllowedPerTemplate,
+    };
+  }
+
+  const nextScenes = params.scenes.map((s) => ({ ...s }));
+  const tracker = createTemplateVarietyTracker(params.seed ?? totalScenes * 97 + 17);
+  const isShort = params.format === '9:16' || params.videoStyle === 'shorts_fast';
+  const style: DirectorVideoStyle = params.videoStyle ?? (isShort ? 'shorts_fast' : 'energetic_youtube');
+
+  // Pre-seed tracker with user-locked templates so we NEVER alter manual user choices
+  for (const sc of nextScenes) {
+    if (!sc.manualTemplateLocked) continue;
+    const sType = sc.type as SceneType;
+    const tid = Math.round(Number(sc.templateId) || 0);
+    if (VALID_SCENE_TYPES.includes(sType) && tid > 0) {
+      tracker.recordUsage(sType, tid, 1);
+    }
+  }
+
+  let replacedCount = 0;
+  for (let i = 0; i < nextScenes.length; i++) {
+    const sc = nextScenes[i];
+    if (sc.manualTemplateLocked) continue;
+    const sType = (VALID_SCENE_TYPES.includes(sc.type as SceneType) ? sc.type : 'title') as SceneType;
+    const rawTid = Math.round(Number(sc.templateId) || 1);
+    const catalogIds = TEMPLATE_CATALOG[sType].map((m) => m.id);
+    const currValid = catalogIds.includes(rawTid);
+    const currTid = currValid ? rawTid : CLASSIC_FALLBACK_TEMPLATE[sType];
+
+    const prev = i > 0 ? nextScenes[i - 1] : undefined;
+    const nextLocked = i + 1 < nextScenes.length && nextScenes[i + 1]?.manualTemplateLocked ? nextScenes[i + 1] : undefined;
+    const avoidPrevId = prev && prev.type === sType ? Math.round(Number(prev.templateId) || 0) : undefined;
+    const avoidNextId = nextLocked && nextLocked.type === sType ? Math.round(Number(nextLocked.templateId) || 0) : undefined;
+
+    const currentUsage = tracker.getUsageCount(sType, currTid);
+    const exceedsCap = currentUsage >= maxAllowedPerTemplate;
+    const hitsAdjacent = currTid === avoidPrevId || currTid === avoidNextId;
+
+    if (currValid && !exceedsCap && !hitsAdjacent) {
+      tracker.recordUsage(sType, currTid, 1);
+      continue;
+    }
+
+    const reqSlots =
+      sType === 'media'
+        ? Array.isArray(sc.mediaSlots) && sc.mediaSlots.length > 0
+          ? Math.min(4, sc.mediaSlots.length)
+          : getMediaSlotCount(currTid)
+        : undefined;
+    const role: NarrativeRole =
+      sType === 'cta'
+        ? 'closing_cta'
+        : sType === 'title' && i === 0
+          ? 'hook'
+          : sType === 'list'
+            ? 'step_list'
+            : sType === 'stat'
+              ? 'stat_highlight'
+              : sType === 'media'
+                ? 'media_showcase'
+                : 'emphasis_card';
+
+    const { rolePool, categoryPool } = getRoleTemplatePool({
+      role,
+      sceneType: sType,
+      videoStyle: style,
+      isShort,
+      requiredMediaSlots: reqSlots,
+    });
+    // Include all slot-matched catalog templates as ultimate spillover if classic ones all reach cap
+    const fullSlotPool =
+      sType === 'media' && reqSlots
+        ? TEMPLATE_CATALOG.media.filter((m) => getMediaSlotCount(m.id) === reqSlots).map((m) => m.id)
+        : catalogIds.filter((id) => id <= 20);
+
+    const safeRolePool = rolePool.filter((id) => id <= 20);
+    const avoidIds = [avoidPrevId, avoidNextId].filter((x): x is number => x !== undefined && x > 0);
+    const picked = tracker.pickNext({
+      sceneType: sType,
+      rolePool: safeRolePool.length > 0 ? safeRolePool : categoryPool,
+      categoryPool: Array.from(new Set([...categoryPool, ...fullSlotPool])),
+      avoidIds,
+      maxUsagePerTemplate: maxAllowedPerTemplate,
+      bagKey: `div:${sType}:${reqSlots ?? 1}`,
+      record: true,
+    });
+
+    if (picked !== currTid) {
+      if (currTid > 20 && picked <= 20 && sc.extraFields && Object.keys(sc.extraFields).length > 0) {
+        const extraVals = Object.values(sc.extraFields)
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .slice(0, 2);
+        if (!safeStr(sc.subtitle, 120) && extraVals.length > 0) {
+          sc.subtitle = safeStr(extraVals.join(' · '), 140);
+        }
+        delete sc.extraFields;
+      }
+      sc.templateId = picked;
+      replacedCount += 1;
+    }
+  }
+
+  return { scenes: nextScenes, replacedCount, maxAllowedPerTemplate };
+}
+
 /**
- * Fixes trivial/minor deterministic glitches directly in-place (consecutive duplicate templates,
- * >70% monotonous transitions, forbidden words) without wasting an LLM repair round.
+ * Fixes trivial/minor deterministic glitches directly in-place (video-wide & consecutive
+ * duplicate templates, >70% monotonous transitions, forbidden words) without wasting an LLM repair round.
  */
 export function applyMinorInPlacePolishes(
   raw: DirectorPlanRaw,
@@ -2291,28 +2959,14 @@ export function applyMinorInPlacePolishes(
 
   let nextScenes = origScenes.map((s) => ({ ...s }));
 
-  // Break consecutive identical (type, templateId) pairs for safe classic/same-slot templates
-  for (let i = 1; i < nextScenes.length; i++) {
-    const prev = nextScenes[i - 1];
-    const curr = nextScenes[i];
-    if (prev.type === curr.type && Number(prev.templateId) === Number(curr.templateId)) {
-      const currId = Number(curr.templateId) || 1;
-      // Do not swap multi-field 21-40 templates that hold explicit extraFields schema data
-      if (currId > 20 && curr.extraFields && Object.keys(curr.extraFields).length > 0) {
-        continue;
-      }
-      const type = (VALID_SCENE_TYPES.includes(curr.type as SceneType) ? curr.type : 'title') as SceneType;
-      const desiredSlots = type === 'media' ? getMediaSlotCount(currId) : 0;
-      const alt = TEMPLATE_CATALOG[type].find((m) => {
-        if (m.id === currId || m.id > 20) return false;
-        if (type === 'media') return getMediaSlotCount(m.id) === desiredSlots;
-        return true;
-      });
-      if (alt) {
-        curr.templateId = alt.id;
-        polishedCount += 1;
-      }
-    }
+  // Enforce video-wide <=10% template ceiling + non-consecutive repetition (respects manualTemplateLocked)
+  const divRes = enforceVideoWideTemplateDiversity({
+    scenes: nextScenes,
+    format: formatHint ?? rulebook?.detectedFormatHint,
+  });
+  if (divRes.replacedCount > 0) {
+    nextScenes = divRes.scenes;
+    polishedCount += divRes.replacedCount;
   }
 
   // Harmonize transitions into a cohesive 2-3 transition family & break monotony / repeats
@@ -2419,12 +3073,15 @@ export function applyDeterministicCriticalRepairs(params: {
   visualItems: MediaItem[];
   mediaNotes: Record<string, DirectorMediaNote>;
   speechClips: SpeechClip[];
+  subtitles?: SubtitleSegment[];
   virtualClips: VirtualVideoClip[];
   rulebook?: PromptRulebook;
   userPrompt?: string;
+  format?: VideoFormat;
+  videoStyle?: DirectorVideoStyle;
 }): { draft: DirectorPlanRaw; fixesApplied: string[] } {
   const fixesApplied: string[] = [];
-  const polished = applyMinorInPlacePolishes(params.raw, params.rulebook);
+  const polished = applyMinorInPlacePolishes(params.raw, params.rulebook, params.format);
   let nextDraft = {
     ...polished.draft,
     scenes: Array.isArray(polished.draft.scenes)
@@ -2441,7 +3098,7 @@ export function applyDeterministicCriticalRepairs(params: {
         type: 'title',
         templateId: 1,
         title: 'Öne Çıkan Anlar',
-        subtitle: safeStr(params.userPrompt, 120) || 'Hızlı kurgu özeti',
+        subtitle: 'Hızlı kurgu özeti',
         duration: 3.5,
         transition: 'fade',
       },
@@ -2574,6 +3231,45 @@ export function applyDeterministicCriticalRepairs(params: {
     }
   }
 
+  // 2.5 Horizontal (16:9 / normal) short-scene consolidation & target scene count balance
+  const effectiveFormat: VideoFormat =
+    params.format ?? params.rulebook?.detectedFormatHint ?? params.rulebook?.targetFormat ?? '16:9';
+  if (effectiveFormat !== '9:16' && params.videoStyle !== 'shorts_fast' && nextDraft.scenes.length >= 4) {
+    const consolidated = consolidateShortScenesForHorizontal({
+      scenes: nextDraft.scenes,
+      format: effectiveFormat,
+      videoStyle: params.videoStyle,
+      tempo: params.rulebook?.tempo,
+      targetDurationSec: params.rulebook?.targetDurationSec,
+      speechClips: params.speechClips,
+    });
+    if (consolidated.mergedCount > 0) {
+      nextDraft.scenes = consolidated.scenes;
+      fixesApplied.push(
+        `Yatay akışta ${consolidated.mergedCount} kısa sahne komşusuyla birleştirilip tempo dengelendi.`
+      );
+    }
+
+    // If pure-visual body scenes are still < minSceneSec (e.g. single 3.8s image/clip), safely lift to horizontal min
+    const pacing = getFormatPacingProfile(effectiveFormat, params.videoStyle, params.rulebook?.tempo);
+    if (params.speechClips.length === 0) {
+      let liftedCount = 0;
+      nextDraft.scenes = nextDraft.scenes.map((sc, idx) => {
+        if (idx === 0 && sc.type === 'title') return sc;
+        if (sc.type === 'cta') return sc;
+        const d = clampDuration(sc.duration, pacing.targetAvgSec);
+        if (d < pacing.minSceneSec) {
+          liftedCount += 1;
+          return { ...sc, duration: pacing.minSceneSec };
+        }
+        return sc;
+      });
+      if (liftedCount > 0) {
+        fixesApplied.push(`${liftedCount} yatay sahne minimum ${pacing.minSceneSec.toFixed(1)} sn bandına çıkarıldı.`);
+      }
+    }
+  }
+
   // 3. Smart Audio Continuity repair: fix true overlaps always; only open 0:00 block when NOT fast-tempo and fills whole video
   if (params.speechClips.length >= 2) {
     const existingPlacements = Array.isArray(nextDraft.audioPlacements) ? nextDraft.audioPlacements : [];
@@ -2693,6 +3389,39 @@ export function applyDeterministicCriticalRepairs(params: {
     }
   }
 
+  // 5.5 Speech-boundary snap repair (eliminate mid-word and mid-sentence scene cuts)
+  if (params.subtitles && params.subtitles.length > 0 && nextDraft.scenes.length >= 2) {
+    const placedForSnap = applyDesignerAudioPlacements(
+      params.speechClips,
+      params.subtitles,
+      nextDraft.audioPlacements
+    );
+    const snapped = snapDraftSceneDurationsToSafeSpeechBoundaries({
+      scenes: nextDraft.scenes,
+      subtitles: placedForSnap.subtitles,
+      speechClips: placedForSnap.speechClips,
+    });
+    if (snapped.adjustedCuts > 0) {
+      nextDraft.scenes = snapped.scenes;
+      fixesApplied.push(`${snapped.adjustedCuts} sahne kesimi konuşma/kelime sınırına çekildi.`);
+    }
+  }
+
+  // 5.6 Final video-wide template diversity pass (handles any scenes added/merged during repair steps)
+  if (nextDraft.scenes.length >= 2) {
+    const divAfterRepair = enforceVideoWideTemplateDiversity({
+      scenes: nextDraft.scenes,
+      format: effectiveFormat,
+      videoStyle: params.videoStyle,
+    });
+    if (divAfterRepair.replacedCount > 0) {
+      nextDraft.scenes = divAfterRepair.scenes;
+      fixesApplied.push(
+        `Video genelinde ${divAfterRepair.replacedCount} tekrar eden şablon %10 sınırı içinde çeşitlendirildi.`
+      );
+    }
+  }
+
   // 6. Central Rule Priority guard (Priorities 1-4 final invariant enforcement)
   const priorityGuard = enforceCentralRulePriorities({
     raw: nextDraft,
@@ -2700,6 +3429,7 @@ export function applyDeterministicCriticalRepairs(params: {
     visualItems: params.visualItems,
     mediaNotes: params.mediaNotes,
     speechClips: params.speechClips,
+    format: effectiveFormat,
   });
   if (priorityGuard.resolutionNotes.length > 0) {
     fixesApplied.push(...priorityGuard.resolutionNotes);

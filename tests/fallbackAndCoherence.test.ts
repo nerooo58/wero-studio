@@ -294,6 +294,45 @@ describe('buildFallbackVirtualClipsForVideo — çeşitlendirilmiş yedek klip a
     const noteCount = clips.filter((c) => c.description.includes('Final maçı kaydı')).length;
     assert.ok(noteCount <= 1, 'Kullanıcı notu her klibe birebir yapıştırılmamalı');
   });
+
+  it('transkript ve enerji bilgisi olmadan da açıklamaları ve gerekçeleri çeşitlendirir; çakışan altyazıyı tekrarlamaz', () => {
+    const video = makeVideo('vid-2', 'ham_kayit.mp4', 650);
+    const clipsNoMeta = buildFallbackVirtualClipsForVideo(video, 'Oyun Kaydı', 650);
+    assert.equal(clipsNoMeta.length, 4);
+    assert.equal(new Set(clipsNoMeta.map((c) => c.description)).size, 4);
+    assert.equal(new Set(clipsNoMeta.map((c) => c.reason)).size, 4);
+    for (let i = 0; i < clipsNoMeta.length; i++) {
+      for (let j = i + 1; j < clipsNoMeta.length; j++) {
+        const sim = computeTurkishTextSimilarity(clipsNoMeta[i].description, clipsNoMeta[j].description);
+        assert.ok(sim < SIMILARITY_REPEAT_THRESHOLD, `Yedek açıklamalar aşırı benzer (${sim.toFixed(2)})`);
+      }
+    }
+
+    const overlappingSubs = [
+      {
+        id: 'sub-span',
+        clipId: 'clip-1',
+        startSec: 0,
+        endSec: 650,
+        relStartSec: 0,
+        relEndSec: 650,
+        words: [
+          { text: 'Ortak', startSec: 0, endSec: 2, relStartSec: 0, relEndSec: 2 },
+          { text: 'uzun', startSec: 2, endSec: 4, relStartSec: 2, relEndSec: 4 },
+          { text: 'cümle', startSec: 4, endSec: 6, relStartSec: 4, relEndSec: 6 },
+          { text: 'parçası.', startSec: 6, endSec: 8, relStartSec: 6, relEndSec: 8 },
+        ],
+      },
+    ];
+    const clipsWithOverlap = buildFallbackVirtualClipsForVideo(video, 'Oyun Kaydı', 650, {
+      subtitles: overlappingSubs,
+      hasSpeech: true,
+    });
+    const repeatedQuoteCount = clipsWithOverlap.filter((c) =>
+      c.description.includes('Ortak uzun cümle parçası')
+    ).length;
+    assert.equal(repeatedQuoteCount, 1, 'Aynı altyazı parçası birden fazla yedek klibe kopyalanmamalı');
+  });
 });
 
 describe('coherenceAudit — Türkçe normalize edilmiş metin benzerliği', () => {

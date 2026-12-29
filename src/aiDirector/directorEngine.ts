@@ -1853,9 +1853,12 @@ export async function runAIDirectorPipeline(
           visualItems,
           mediaNotes: options.mediaNotes,
           speechClips,
+          subtitles: allSubtitles,
           virtualClips,
           rulebook,
           userPrompt: options.prompt,
+          format: options.format,
+          videoStyle: options.videoStyle,
         });
         parsedRaw = autoRepaired.draft;
         repairPassUsed = true;
@@ -2047,9 +2050,12 @@ export async function runAIDirectorPipeline(
           visualItems,
           mediaNotes: options.mediaNotes,
           speechClips,
+          subtitles: allSubtitles,
           virtualClips,
           rulebook,
           userPrompt: options.prompt,
+          format: options.format,
+          videoStyle: options.videoStyle,
         });
         parsedRaw = safetyFixed.draft;
         if (safetyFixed.fixesApplied.length > 0) {
@@ -2080,6 +2086,11 @@ export async function runAIDirectorPipeline(
     });
 
     try {
+      const preCopyPlaced = applyDesignerAudioPlacements(
+        speechClips,
+        allSubtitles,
+        parsedRaw.audioPlacements
+      );
       const copyRes = await runCopywriterAgent({
         draft: parsedRaw,
         format: options.format,
@@ -2087,6 +2098,8 @@ export async function runAIDirectorPipeline(
         userPrompt: options.prompt,
         transcripts,
         virtualClips,
+        speechClips: preCopyPlaced.speechClips,
+        subtitles: preCopyPlaced.subtitles,
         rulebook,
         configs,
         allowFallback: options.allowFallback,
@@ -2096,7 +2109,7 @@ export async function runAIDirectorPipeline(
         signal: options.signal,
       });
       // Faithfully lock Designer's approved scene order, durations, transitions, templates, media slots, and audio placements
-      // Preserve AI Copywriter's complete Turkish titles/subtitles/extraFields with generous word-boundary safety only
+      // Copy ONLY validated editable text fields + locked speechSegmentId (never spread arbitrary AI keys or timestamps)
       const titleCap = options.format === '9:16' ? 110 : 150;
       const subCap = options.format === '9:16' ? 200 : 260;
       const approvedScenes = Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes : [];
@@ -2106,31 +2119,24 @@ export async function runAIDirectorPipeline(
         if (!pol) return orig;
         return {
           ...orig,
-          ...pol,
           title: typeof pol.title === 'string' && pol.title.trim() ? compactDisplayText(pol.title, titleCap) : orig.title,
           subtitle:
             typeof pol.subtitle === 'string' && pol.subtitle.trim()
               ? compactDisplayText(pol.subtitle, subCap)
               : orig.subtitle,
           kicker: typeof pol.kicker === 'string' && pol.kicker.trim() ? compactDisplayText(pol.kicker, 56) : orig.kicker,
-          type: orig.type,
-          templateId: orig.templateId,
-          duration: orig.duration,
-          transition: orig.transition,
-          transitionDuration: orig.transitionDuration,
-          transitionDirection: orig.transitionDirection,
-          motionStyle: orig.motionStyle,
-          textAnimation: orig.textAnimation,
-          mediaSlots: orig.mediaSlots,
-          topicTag: orig.topicTag,
-          speechMatch: orig.speechMatch,
-          speechClipId: orig.speechClipId,
-          speechClipIds: orig.speechClipIds,
-          visualSelectionReason: orig.visualSelectionReason,
-          isSilentGameplay: orig.isSilentGameplay,
-          layout: orig.layout,
-          fit: orig.fit,
-          showCaption: orig.showCaption,
+          ...(pol.extraFields ? { extraFields: pol.extraFields } : {}),
+          ...(orig.type === 'cards' && Array.isArray(pol.cards) ? { cards: pol.cards } : {}),
+          ...(orig.type === 'list' && Array.isArray(pol.items) ? { items: pol.items } : {}),
+          ...(orig.type === 'stat' && typeof pol.unitLabel === 'string' ? { unitLabel: pol.unitLabel } : {}),
+          ...(orig.type === 'cta'
+            ? {
+                ...(typeof pol.channelName === 'string' ? { channelName: pol.channelName } : {}),
+                ...(typeof pol.handle === 'string' ? { handle: pol.handle } : {}),
+                ...(typeof pol.buttonText === 'string' ? { buttonText: pol.buttonText } : {}),
+              }
+            : {}),
+          ...(pol.speechSegmentId ? { speechSegmentId: pol.speechSegmentId } : {}),
         };
       });
       parsedRaw = {

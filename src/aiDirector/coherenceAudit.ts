@@ -3,9 +3,16 @@ import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { round3 } from './agentProviders';
 import { compactDisplayText, sanitizeForbiddenWords } from './localCopywriter';
 import { findForbiddenWordsInText } from './promptRulebook';
+import { enforceVideoWideTemplateDiversity } from './planValidator';
 import { enforceCentralRulePriorities } from './rulePriority';
 import {
+  collectSafeSpeechCutPoints,
+  snapDraftSceneDurationsToSafeSpeechBoundaries,
+} from './scriptAlignment';
+import {
+  createTemplateVarietyTracker,
   detectEditorialRoleFromText,
+  getMaxTemplateUsageForSceneCount,
   pickEnergyAlignedTransition,
   pickRoleBasedTemplate,
   scoreVisualFourSignals,
@@ -240,6 +247,12 @@ export function runCoherenceSelfAuditPass(params: {
     }
   }
 
+  const auditTracker = createTemplateVarietyTracker(
+    nextScenes.length * 131 + params.visualItems.length * 19 + 7
+  );
+  auditTracker.seedFromScenes(nextScenes);
+  const auditMaxTemplateUsage = getMaxTemplateUsageForSceneCount(nextScenes.length);
+
   // 1. Opening Hook Audit (First scene without bound audio should not drag > 3.6s in Shorts or > 4.2s in 16:9)
   const firstScene = nextScenes[0];
   if (
@@ -418,6 +431,8 @@ export function runCoherenceSelfAuditPass(params: {
           videoStyle: params.videoStyle,
           isShort,
           cursor: i,
+          tracker: auditTracker,
+          maxUsagePerTemplate: auditMaxTemplateUsage,
         });
         const cleanHeading = sanitizeForbiddenWords(
           compactDisplayText(topicText, isShort ? 52 : 68),
@@ -456,17 +471,28 @@ export function runCoherenceSelfAuditPass(params: {
     fixesApplied.push(`${offTopicFixed} alakasız/uyumsuz görsel eşleşmesi tek turda düzeltildi.`);
   }
 
-  // 3. Visual Liveness Cadence Audit (split overly long static/single-visual scenes WITHOUT splitting speech audio!)
-  const maxVisualSpan = isShort ? 4.1 : params.videoStyle === 'documentary' ? 9.5 : 7.5;
+  // 3. Visual Liveness Cadence Audit (split overly long static/single-visual scenes WITHOUT splitting speech audio or words!)
+  const minSplitPartDur = isShort ? 2.0 : params.videoStyle === 'documentary' ? 6.0 : 5.2;
+  const maxVisualSpan = isShort ? 4.1 : params.videoStyle === 'documentary' ? 14.0 : 12.0;
+  const targetSplitStep = isShort ? 2.8 : params.videoStyle === 'documentary' ? 7.2 : 6.2;
+  const safeSpeechCutPoints =
+    params.subtitles.length > 0
+      ? collectSafeSpeechCutPoints(params.subtitles, params.speechClips)
+      : [];
   const livelyScenes: DirectorPlanSceneRaw[] = [];
   let livenessSplits = 0;
+  let sceneCursor = 0;
 
   for (let i = 0; i < nextScenes.length; i++) {
     const sc = nextScenes[i];
     const dur = sc.duration ?? 4.0;
+    const scStart = round3(sceneCursor);
+    const scEnd = round3(sceneCursor + dur);
+    sceneCursor = scEnd;
+
     const canSplitVisual =
       dur > maxVisualSpan &&
-      dur >= 5.2 &&
+      dur >= minSplitPartDur * 2 &&
       sc.type !== 'cta' &&
       !sc.isSilentGameplay &&
       livelyScenes.length < 28;
@@ -476,17 +502,74 @@ export function runCoherenceSelfAuditPass(params: {
       continue;
     }
 
-    const parts = Math.min(3, Math.max(2, Math.ceil(dur / (isShort ? 2.8 : 5.2))));
-    const partDur = round3(dur / parts);
+    const hasOverlappingSpeech = params.subtitles.some(
+      (sub) => sub.endSec > scStart + 0.05 && sub.startSec < scEnd - 0.05
+    );
 
+    let splitBoundaries: number[] | null = null;
+    if (hasOverlappingSpeech) {
+      const innerCandidates = safeSpeechCutPoints.filter(
+        (sp) => sp.timeSec >= scStart + minSplitPartDur && sp.timeSec <= scEnd - minSplitPartDur
+      );
+      const pickedCuts: number[] = [];
+      let winStart = scStart;
+      while (scEnd - winStart > maxVisualSpan && pickedCuts.length < 2) {
+        const sentenceSegPool = innerCandidates.filter(
+          (sp) =>
+            sp.priority >= 3 &&
+            sp.timeSec >= winStart + minSplitPartDur &&
+            sp.timeSec <= scEnd - minSplitPartDur
+        );
+        const pausePool =
+          sentenceSegPool.length > 0
+            ? sentenceSegPool
+            : innerCandidates.filter(
+                (sp) =>
+                  sp.priority >= 2 &&
+                  sp.timeSec >= winStart + minSplitPartDur &&
+                  sp.timeSec <= scEnd - minSplitPartDur
+              );
+        if (pausePool.length === 0) break;
+        const ideal = winStart + targetSplitStep;
+        pausePool.sort((a, b) => {
+          if (b.priority !== a.priority) return b.priority - a.priority;
+          return Math.abs(a.timeSec - ideal) - Math.abs(b.timeSec - ideal);
+        });
+        pickedCuts.push(pausePool[0].timeSec);
+        winStart = pausePool[0].timeSec;
+      }
+      if (pickedCuts.length > 0) {
+        splitBoundaries = [scStart, ...pickedCuts, scEnd];
+      } else {
+        // No sentence/segment/pause boundary inside this speech scene -> preserve intact (0 mid-word/mid-sentence cuts)
+        livelyScenes.push(sc);
+        continue;
+      }
+    } else {
+      const maxPartsByMinDur = Math.max(1, Math.floor(dur / minSplitPartDur));
+      const parts = Math.min(3, maxPartsByMinDur, Math.max(2, Math.ceil(dur / targetSplitStep)));
+      if (parts < 2) {
+        livelyScenes.push(sc);
+        continue;
+      }
+      const partDur = round3(dur / parts);
+      splitBoundaries = [scStart];
+      for (let p = 1; p < parts; p++) {
+        splitBoundaries.push(round3(scStart + partDur * p));
+      }
+      splitBoundaries.push(scEnd);
+    }
+
+    const parts = splitBoundaries.length - 1;
     for (let p = 0; p < parts; p++) {
+      const partDur = round3(Math.max(minSplitPartDur, splitBoundaries[p + 1] - splitBoundaries[p]));
       if (p === 0) {
         livelyScenes.push({
           ...sc,
           duration: partDur,
           visualSelectionReason:
             sc.visualSelectionReason ||
-            'Görsel canlılık kuralı gereği uzun anlatım görsel ritimle bölündü (konuşma kesilmedi).',
+            'Görsel canlılık kuralı gereği uzun anlatım konuşma sınırlarından bölündü (kelime/cümle kesilmedi).',
         });
       } else {
         // Create a fresh complementary visual beat without altering audio ownership (`speechClipIds` stays only on part 0!)
@@ -501,6 +584,8 @@ export function runCoherenceSelfAuditPass(params: {
           prevTemplateId: prev?.templateId,
           prevSceneType: prev?.type as SceneType | undefined,
           cursor: i + p,
+          tracker: auditTracker,
+          maxUsagePerTemplate: auditMaxTemplateUsage,
         });
         const altTrans = pickEnergyAlignedTransition({
           energy: params.rulebook.tempo === 'fast' ? 'high' : 'medium',
@@ -538,9 +623,10 @@ export function runCoherenceSelfAuditPass(params: {
           transition: altTrans.transition,
           transitionDuration: altTrans.durationSec,
           topicTag: sc.topicTag,
+          speechClipId: sc.speechClipId,
           speechMatch: sc.speechMatch,
           visualSelectionReason:
-            'Konuşma kesilmeden ekrandaki statik süreyi kırmak için tamamlayıcı görsel değişim eklendi.',
+            'Konuşma kesilmeden ekrandaki statik süreyi kırmak için cümle sınırında tamamlayıcı görsel değişim eklendi.',
           matchConfidence: 'high',
           matchConfidenceScore: 0.85,
         });
@@ -550,8 +636,24 @@ export function runCoherenceSelfAuditPass(params: {
   }
   if (livenessSplits > 0) {
     fixesApplied.push(
-      `${livenessSplits} uzun sabit sahne konuşma kesilmeden ritmik görsel değişimlere bölündü.`
+      `${livenessSplits} uzun sabit sahne konuşma ve kelime sınırları korunarak görsel değişimlere bölündü.`
     );
+  }
+
+  if (params.subtitles.length > 0 && livelyScenes.length >= 2) {
+    const snappedAfterLiveness = snapDraftSceneDurationsToSafeSpeechBoundaries({
+      scenes: livelyScenes,
+      subtitles: params.subtitles,
+      speechClips: params.speechClips,
+    });
+    if (snappedAfterLiveness.adjustedCuts > 0) {
+      for (let idx = 0; idx < livelyScenes.length; idx++) {
+        livelyScenes[idx] = snappedAfterLiveness.scenes[idx];
+      }
+      fixesApplied.push(
+        `${snappedAfterLiveness.adjustedCuts} sahne sınırı güvenli konuşma/cümle sonuna hizalandı.`
+      );
+    }
   }
 
   // 4. Final anti-repetition, clip slice deduplication, and forbidden word sweep
@@ -571,22 +673,9 @@ export function runCoherenceSelfAuditPass(params: {
     sc.subtitle = cleanSub;
     if (sc.kicker) sc.kicker = sanitizeForbiddenWords(sc.kicker, params.rulebook);
 
-    // Prevent consecutive identical template IDs in same type & consecutive transitions
+    // Prevent consecutive identical transitions
     if (i > 0) {
       const prev = livelyScenes[i - 1];
-      if (sc.type === prev.type && sc.templateId === prev.templateId) {
-        const sType = (sc.type as SceneType) || 'media';
-        sc.templateId = pickRoleBasedTemplate({
-          role: sType === 'cta' ? 'closing_cta' : sType === 'title' ? 'hook' : 'emphasis_card',
-          sceneType: sType,
-          videoStyle: params.videoStyle,
-          isShort,
-          prevTemplateId: prev.templateId,
-          prevSceneType: prev.type as SceneType,
-          cursor: i + 3,
-        });
-        repeatFixes += 1;
-      }
       if (sc.transition && sc.transition === prev.transition) {
         const tr = pickEnergyAlignedTransition({
           energy: sc.isSilentGameplay ? 'high' : 'medium',
@@ -625,8 +714,19 @@ export function runCoherenceSelfAuditPass(params: {
       }
     }
   }
+  const diversityAudit = enforceVideoWideTemplateDiversity({
+    scenes: livelyScenes,
+    format: params.format,
+    videoStyle: params.videoStyle,
+  });
+  if (diversityAudit.replacedCount > 0) {
+    for (let idx = 0; idx < livelyScenes.length; idx++) {
+      livelyScenes[idx] = diversityAudit.scenes[idx];
+    }
+    repeatFixes += diversityAudit.replacedCount;
+  }
   if (repeatFixes > 0) {
-    fixesApplied.push(`${repeatFixes} arka arkaya şablon/geçiş tekrarı giderildi.`);
+    fixesApplied.push(`${repeatFixes} tekrar eden/aşırı kullanılan şablon ve geçiş çeşitlendirildi.`);
   }
 
   // 5. Turkish-normalized sentence/title/card similarity audit (preserves user-mandated phrases)

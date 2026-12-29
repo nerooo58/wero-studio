@@ -1,3 +1,5 @@
+import { getMediaSlotCount } from '../scenes/mediaSlots';
+import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
 import { SceneType, TransitionType, VideoFormat } from '../types';
 import { DirectorVideoStyle, PromptRulebook } from './types';
 
@@ -401,7 +403,336 @@ export function detectEditorialRoleFromText(text: string): {
 }
 
 /**
- * Verified role-based template pools matching exact IDs in TEMPLATE_CATALOG (src/scenes/templates/catalog.ts).
+ * Returns the maximum number of times any single template (type + templateId) may appear
+ * across a video: max 1 in short 3-10 scene videos, and ceil(sceneCount * 0.10) in longer videos.
+ */
+export function getMaxTemplateUsageForSceneCount(totalScenes: number): number {
+  const safeCount = Math.max(1, Math.round(totalScenes));
+  return Math.max(1, Math.ceil(safeCount * 0.1));
+}
+
+/**
+ * Lists all classic (1-20) templates in a category, strictly matching media slot count for media scenes.
+ */
+export function getClassicTemplatesForCategory(
+  sceneType: SceneType,
+  requiredMediaSlots?: number
+): number[] {
+  const items = TEMPLATE_CATALOG[sceneType] ?? [];
+  if (sceneType !== 'media') {
+    return items.filter((m) => m.id <= 20).map((m) => m.id);
+  }
+  const targetSlots =
+    typeof requiredMediaSlots === 'number' && requiredMediaSlots >= 1
+      ? Math.min(4, Math.round(requiredMediaSlots))
+      : 1;
+  const classicMatched = items
+    .filter((m) => m.id <= 20 && getMediaSlotCount(m.id) === targetSlots)
+    .map((m) => m.id);
+  if (classicMatched.length > 0) return classicMatched;
+  return items.filter((m) => getMediaSlotCount(m.id) === targetSlots).map((m) => m.id);
+}
+
+/**
+ * Computes the curated role pool PLUS remaining compatible classic templates in the same category
+ * so shuffle-bag selection prioritizes role-fit templates first and spills into the full category
+ * before repeating any template.
+ */
+export function getRoleTemplatePool(params: {
+  role: NarrativeRole;
+  sceneType: SceneType;
+  videoStyle: DirectorVideoStyle;
+  isShort: boolean;
+  isPortraitMedia?: boolean;
+  visualKindHint?: 'action' | 'static_screen' | 'balanced';
+  requiredMediaSlots?: number;
+}): { rolePool: number[]; categoryPool: number[] } {
+  const categoryPool = getClassicTemplatesForCategory(params.sceneType, params.requiredMediaSlots);
+  let rolePool: number[] = [1, 2, 6];
+
+  if (params.sceneType === 'title') {
+    if (params.role === 'hook') {
+      rolePool = params.isShort
+        ? [18, 11, 1, 10, 14]
+        : params.videoStyle === 'documentary'
+          ? [6, 9, 7, 4]
+          : params.videoStyle === 'tutorial'
+            ? [15, 6, 3, 2]
+            : [1, 10, 18, 11, 6];
+    } else if (params.role === 'comparison') {
+      rolePool = [13, 19, 4];
+    } else if (params.role === 'step_list') {
+      rolePool = [15, 2, 8];
+    } else {
+      rolePool = [6, 12, 9, 7, 3];
+    }
+  } else if (params.sceneType === 'media') {
+    const reqSlots =
+      typeof params.requiredMediaSlots === 'number' && params.requiredMediaSlots >= 1
+        ? Math.min(4, Math.round(params.requiredMediaSlots))
+        : 1;
+    if (reqSlots >= 2) {
+      rolePool = [...categoryPool];
+    } else if (params.role === 'hook') {
+      rolePool = params.isShort ? [12, 1, 11] : [1, 11, 12, 7];
+    } else if (params.isPortraitMedia && !params.isShort) {
+      rolePool = [4, 2, 6, 12];
+    } else if (params.visualKindHint === 'static_screen') {
+      rolePool = [5, 2, 3, 8, 19, 10];
+    } else if (params.visualKindHint === 'action') {
+      rolePool = params.isShort ? [12, 1, 11, 7] : [1, 11, 7, 10, 13];
+    } else {
+      rolePool = params.isShort ? [12, 2, 1, 4, 11] : [2, 5, 3, 1, 6, 8, 10];
+    }
+  } else if (params.sceneType === 'cards') {
+    if (params.role === 'comparison') {
+      rolePool = [7, 12, 11, 19];
+    } else if (params.role === 'step_list') {
+      rolePool = [9, 5, 15, 1];
+    } else {
+      rolePool = [6, 13, 20, 4, 2, 17];
+    }
+  } else if (params.sceneType === 'list') {
+    if (params.role === 'comparison') {
+      rolePool = [10, 16, 14];
+    } else if (params.role === 'step_list') {
+      rolePool = [13, 1, 2, 8, 3];
+    } else {
+      rolePool = [1, 4, 7, 9, 5];
+    }
+  } else if (params.sceneType === 'stat') {
+    if (params.role === 'comparison') {
+      rolePool = [5, 4, 15, 19];
+    } else {
+      rolePool = [2, 1, 11, 14, 17, 6, 8];
+    }
+  } else if (params.sceneType === 'cta') {
+    if (params.isShort || params.videoStyle === 'shorts_fast') {
+      rolePool = [20, 35, 32, 21, 24, 10, 13, 1];
+    } else if (params.videoStyle === 'tutorial') {
+      rolePool = [38, 36, 22, 17, 29, 1, 5, 10];
+    } else if (params.videoStyle === 'documentary') {
+      rolePool = [31, 40, 27, 30, 3, 9, 16, 5];
+    } else {
+      rolePool = [21, 22, 23, 25, 26, 28, 33, 34, 37, 39, 13, 2, 10, 1, 19];
+    }
+  }
+
+  return { rolePool, categoryPool };
+}
+
+function hashSeedString(seed: number, key: string): number {
+  let h = (seed | 0) ^ 0x9e3779b9;
+  for (let i = 0; i < key.length; i++) {
+    h = Math.imul(h ^ key.charCodeAt(i), 0x85ebca6b);
+    h = (h >>> 13) ^ h;
+  }
+  return h >>> 0;
+}
+
+function shuffleWithDeterministicSeed(items: number[], seed: number): number[] {
+  const arr = [...items];
+  let s = (seed >>> 0) || 1337;
+  for (let i = arr.length - 1; i > 0; i--) {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    const j = s % (i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+/**
+ * Video-wide template usage counter + shuffle-bag distributor.
+ * Ensures each role/category pool is shuffled and drawn without repeating until exhausted,
+ * always favoring the least-used compatible template across the entire video.
+ */
+export class TemplateVarietyTracker {
+  private readonly usageCounts = new Map<string, number>();
+  private readonly bags = new Map<string, number[]>();
+  private readonly refillCounts = new Map<string, number>();
+  private readonly baseSeed: number;
+
+  constructor(seed = 2026) {
+    this.baseSeed = (Math.round(seed) >>> 0) || 2026;
+  }
+
+  private key(sceneType: SceneType, templateId: number): string {
+    return `${sceneType}:${templateId}`;
+  }
+
+  getUsageCount(sceneType: SceneType, templateId: number): number {
+    return this.usageCounts.get(this.key(sceneType, templateId)) ?? 0;
+  }
+
+  getAllUsageCounts(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [k, v] of this.usageCounts.entries()) {
+      out[k] = v;
+    }
+    return out;
+  }
+
+  recordUsage(sceneType: SceneType, templateId: number, delta = 1): number {
+    const k = this.key(sceneType, templateId);
+    const next = Math.max(0, (this.usageCounts.get(k) ?? 0) + delta);
+    this.usageCounts.set(k, next);
+    return next;
+  }
+
+  seedFromScenes(scenes: Array<{ type?: string; templateId?: number }>): void {
+    this.usageCounts.clear();
+    for (const sc of scenes) {
+      const t = sc.type as SceneType | undefined;
+      if (!t || !TEMPLATE_CATALOG[t]) continue;
+      const tid = Number(sc.templateId);
+      if (Number.isFinite(tid) && tid > 0) {
+        this.recordUsage(t, Math.round(tid), 1);
+      }
+    }
+  }
+
+  private ensureBag(bagKey: string, pool: number[]): number[] {
+    let bag = this.bags.get(bagKey);
+    if (!bag || bag.length === 0) {
+      const refills = this.refillCounts.get(bagKey) ?? 0;
+      this.refillCounts.set(bagKey, refills + 1);
+      const unique = Array.from(new Set(pool));
+      bag = shuffleWithDeterministicSeed(
+        unique,
+        hashSeedString(this.baseSeed + refills * 7919, bagKey)
+      );
+      this.bags.set(bagKey, bag);
+    }
+    return bag;
+  }
+
+  /**
+   * Draws from the role/category shuffle-bag favoring templates not yet used in the bag AND
+   * having the lowest video-wide usage count, respecting `maxUsagePerTemplate` and `avoidIds`.
+   */
+  pickNext(params: {
+    sceneType: SceneType;
+    rolePool: number[];
+    categoryPool?: number[];
+    avoidIds?: number[];
+    maxUsagePerTemplate?: number;
+    bagKey?: string;
+    record?: boolean;
+  }): number {
+    const avoid = new Set((params.avoidIds ?? []).filter((n) => Number.isFinite(n)));
+    const cap =
+      typeof params.maxUsagePerTemplate === 'number' && params.maxUsagePerTemplate >= 1
+        ? params.maxUsagePerTemplate
+        : Infinity;
+
+    const primaryUnique = Array.from(new Set(params.rolePool));
+    const categoryUnique = Array.from(
+      new Set([...(params.categoryPool ?? []), ...primaryUnique])
+    );
+    const fallbackItems = categoryUnique.filter((id) => !primaryUnique.includes(id));
+
+    const roleBagKey = params.bagKey ?? `${params.sceneType}:role:${primaryUnique.join(',')}`;
+    const catBagKey = `${params.sceneType}:cat:${roleBagKey}:${fallbackItems.join(',')}`;
+
+    if (!this.bags.has(roleBagKey)) {
+      this.ensureBag(roleBagKey, primaryUnique);
+    }
+    if (fallbackItems.length > 0 && !this.bags.has(catBagKey)) {
+      this.ensureBag(catBagKey, fallbackItems);
+    }
+
+    const pickBestFromList = (list: number[], enforceCap: boolean, enforceAvoid: boolean): number | undefined => {
+      let bestId: number | undefined;
+      let bestCount = Infinity;
+      for (const id of list) {
+        if (enforceAvoid && avoid.has(id)) continue;
+        const cnt = this.getUsageCount(params.sceneType, id);
+        if (enforceCap && cnt >= cap) continue;
+        if (cnt < bestCount) {
+          bestCount = cnt;
+          bestId = id;
+          if (cnt === 0) break;
+        }
+      }
+      return bestId;
+    };
+
+    let roleBag = this.bags.get(roleBagKey) ?? [];
+    let catBag = this.bags.get(catBagKey) ?? [];
+
+    // 1. Prefer an unseen/eligible candidate from current roleBag
+    const roleCand = pickBestFromList(roleBag, true, true);
+    const roleCandCnt =
+      roleCand !== undefined ? this.getUsageCount(params.sceneType, roleCand) : Infinity;
+    if (roleCand !== undefined && roleCandCnt === 0) {
+      const idx = roleBag.indexOf(roleCand);
+      if (idx >= 0) roleBag.splice(idx, 1);
+      if (params.record !== false) this.recordUsage(params.sceneType, roleCand);
+      return roleCand;
+    }
+
+    // 2. Spill over to remaining full-category templates before repeating rolePool
+    const catCand = fallbackItems.length > 0 ? pickBestFromList(catBag, true, true) : undefined;
+    const catCandCnt =
+      catCand !== undefined ? this.getUsageCount(params.sceneType, catCand) : Infinity;
+    if (catCand !== undefined && (roleCand === undefined || catCandCnt <= roleCandCnt)) {
+      const idx = catBag.indexOf(catCand);
+      if (idx >= 0) catBag.splice(idx, 1);
+      if (params.record !== false) this.recordUsage(params.sceneType, catCand);
+      return catCand;
+    }
+
+    if (roleCand !== undefined) {
+      const idx = roleBag.indexOf(roleCand);
+      if (idx >= 0) roleBag.splice(idx, 1);
+      if (params.record !== false) this.recordUsage(params.sceneType, roleCand);
+      return roleCand;
+    }
+
+    // 3. Both bags exhausted -> refill bags for the next cycle while honoring cap & lowest usage
+    roleBag = this.ensureBag(roleBagKey, primaryUnique);
+    if (fallbackItems.length > 0) {
+      catBag = this.ensureBag(catBagKey, fallbackItems);
+    }
+
+    const refilledRole = pickBestFromList(roleBag, true, true);
+    if (refilledRole !== undefined) {
+      const idx = roleBag.indexOf(refilledRole);
+      if (idx >= 0) roleBag.splice(idx, 1);
+      if (params.record !== false) this.recordUsage(params.sceneType, refilledRole);
+      return refilledRole;
+    }
+
+    // 4. Ultimate fallback across full shuffled category (lowest usage, avoiding back-to-back)
+    const allShuffled = shuffleWithDeterministicSeed(
+      categoryUnique,
+      hashSeedString(this.baseSeed, `${roleBagKey}:all`)
+    );
+    const chosen =
+      pickBestFromList(allShuffled, true, true) ??
+      pickBestFromList(allShuffled, true, false) ??
+      pickBestFromList(allShuffled, false, true) ??
+      categoryUnique[0] ??
+      1;
+
+    const rIdx = roleBag.indexOf(chosen);
+    if (rIdx >= 0) roleBag.splice(rIdx, 1);
+    const cIdx = catBag.indexOf(chosen);
+    if (cIdx >= 0) catBag.splice(cIdx, 1);
+    if (params.record !== false) this.recordUsage(params.sceneType, chosen);
+    return chosen;
+  }
+}
+
+export function createTemplateVarietyTracker(seed = 2026): TemplateVarietyTracker {
+  return new TemplateVarietyTracker(seed);
+}
+
+/**
+ * Verified role-based template selector matching exact IDs in TEMPLATE_CATALOG (src/scenes/templates/catalog.ts).
+ * When a TemplateVarietyTracker is supplied, draws via shuffle-bag and video-wide least-used counts.
  */
 export function pickRoleBasedTemplate(params: {
   role: NarrativeRole;
@@ -410,80 +741,41 @@ export function pickRoleBasedTemplate(params: {
   isShort: boolean;
   isPortraitMedia?: boolean;
   visualKindHint?: 'action' | 'static_screen' | 'balanced';
+  requiredMediaSlots?: number;
   prevTemplateId?: number;
   prevSceneType?: SceneType;
   cursor: number;
+  tracker?: TemplateVarietyTracker;
+  maxUsagePerTemplate?: number;
 }): number {
   const avoidId = params.prevSceneType === params.sceneType ? params.prevTemplateId : undefined;
+  const { rolePool, categoryPool } = getRoleTemplatePool({
+    role: params.role,
+    sceneType: params.sceneType,
+    videoStyle: params.videoStyle,
+    isShort: params.isShort,
+    isPortraitMedia: params.isPortraitMedia,
+    visualKindHint: params.visualKindHint,
+    requiredMediaSlots: params.requiredMediaSlots,
+  });
 
-  let pool: number[] = [1, 2, 6];
-  if (params.sceneType === 'title') {
-    if (params.role === 'hook') {
-      pool = params.isShort
-        ? [18, 11, 1, 10, 14]
-        : params.videoStyle === 'documentary'
-          ? [6, 9, 7, 4]
-          : params.videoStyle === 'tutorial'
-            ? [15, 6, 3, 2]
-            : [1, 10, 18, 11, 6];
-    } else if (params.role === 'comparison') {
-      pool = [13, 19, 4];
-    } else if (params.role === 'step_list') {
-      pool = [15, 2, 8];
-    } else {
-      pool = [6, 12, 9, 7, 3];
-    }
-  } else if (params.sceneType === 'media') {
-    if (params.role === 'hook') {
-      pool = params.isShort ? [12, 1, 11] : [1, 11, 12, 7];
-    } else if (params.isPortraitMedia && !params.isShort) {
-      pool = [4, 2, 6, 12];
-    } else if (params.visualKindHint === 'static_screen') {
-      pool = [5, 2, 3, 8, 19, 10];
-    } else if (params.visualKindHint === 'action') {
-      pool = params.isShort ? [12, 1, 11, 7] : [1, 11, 7, 10, 13];
-    } else {
-      pool = params.isShort ? [12, 2, 1, 4, 11] : [2, 5, 3, 1, 6, 8, 10];
-    }
-  } else if (params.sceneType === 'cards') {
-    if (params.role === 'comparison') {
-      pool = [7, 12, 11, 19];
-    } else if (params.role === 'step_list') {
-      pool = [9, 5, 15, 1];
-    } else {
-      pool = [6, 13, 20, 4, 2, 17];
-    }
-  } else if (params.sceneType === 'list') {
-    if (params.role === 'comparison') {
-      pool = [10, 16, 14];
-    } else if (params.role === 'step_list') {
-      pool = [13, 1, 2, 8, 3];
-    } else {
-      pool = [1, 4, 7, 9, 5];
-    }
-  } else if (params.sceneType === 'stat') {
-    if (params.role === 'comparison') {
-      pool = [5, 4, 15, 19];
-    } else {
-      pool = [2, 1, 11, 14, 17, 6, 8];
-    }
-  } else if (params.sceneType === 'cta') {
-    if (params.isShort || params.videoStyle === 'shorts_fast') {
-      pool = [20, 35, 32, 21, 24, 10, 13, 1];
-    } else if (params.videoStyle === 'tutorial') {
-      pool = [38, 36, 22, 17, 29, 1, 5, 10];
-    } else if (params.videoStyle === 'documentary') {
-      pool = [31, 40, 27, 30, 3, 9, 16, 5];
-    } else {
-      pool = [21, 22, 23, 25, 26, 28, 33, 34, 37, 39, 13, 2, 10, 1, 19];
-    }
+  if (params.tracker) {
+    return params.tracker.pickNext({
+      sceneType: params.sceneType,
+      rolePool,
+      categoryPool,
+      avoidIds: avoidId !== undefined ? [avoidId] : undefined,
+      maxUsagePerTemplate: params.maxUsagePerTemplate,
+      bagKey: `${params.sceneType}:${params.role}:${params.visualKindHint ?? 'std'}:${params.requiredMediaSlots ?? 1}`,
+    });
   }
 
-  for (let i = 0; i < pool.length; i++) {
-    const candidate = pool[(params.cursor + i) % pool.length];
+  const combined = Array.from(new Set([...rolePool, ...categoryPool]));
+  for (let i = 0; i < combined.length; i++) {
+    const candidate = combined[(params.cursor + i) % combined.length];
     if (candidate !== avoidId) return candidate;
   }
-  return pool[0];
+  return combined[0] ?? 1;
 }
 
 const SHARP_PUNCH_TRANSITIONS: TransitionType[] = [

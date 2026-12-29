@@ -32,10 +32,13 @@ import {
   buildUltraCompactCatalogPromptBlock,
   getTemplateMultiFieldSchema,
 } from './catalogSummary';
+import { sanitizeForbiddenWords } from './localCopywriter';
 import {
   applyMinorInPlacePolishes,
   auditAssembledProjectPlan,
   isIssueCriticalBlocking,
+  isRawCameraFileName,
+  isSuspiciousBoilerplateText,
   mergeDesignerScenePatches,
   scoreDirectorPlan,
 } from './planValidator';
@@ -955,45 +958,102 @@ function classifyWindowEnergy(
   return { level: 'medium', label: 'dengeli görsel akış', emotion: 'dengeli' };
 }
 
-function extractClipTranscriptSnippet(
-  startSec: number,
-  endSec: number,
-  clipIndex: number,
-  totalClips: number,
-  ctx?: FallbackClipContext
-): string {
-  if (ctx?.subtitles && ctx.subtitles.length > 0) {
-    const matching = ctx.subtitles
-      .filter((s) => s.endSec > startSec + 0.05 && s.startSec < endSec - 0.05)
-      .map((s) => s.words.map((w) => w.text).join(' ').trim())
-      .filter(Boolean)
-      .join(' ');
-    if (matching) return compactDisplayText(matching, 68);
-  }
-  const rawText = ctx?.transcriptText?.replace(/\s+/g, ' ').trim();
-  if (!rawText) return '';
-  const words = rawText.split(' ').filter(Boolean);
-  if (words.length <= 4) return clipIndex === 0 ? compactDisplayText(rawText, 64) : '';
-  const chunkSize = Math.max(4, Math.ceil(words.length / Math.max(1, totalClips)));
-  const sliceStart = Math.min(words.length - 1, clipIndex * chunkSize);
-  const sliceWords = words.slice(sliceStart, sliceStart + Math.min(chunkSize, 10));
-  if (sliceWords.length < 3 || sliceStart >= words.length) return '';
-  return compactDisplayText(sliceWords.join(' '), 68);
-}
-
 const FALLBACK_POSITION_LABELS = [
   'Açılış kesiti',
-  'Gelişme bölümü',
+  'İlk gelişme',
+  'Orta bölüm',
   'Vurgu anı',
+  'Geçiş sekansı',
   'Kapanış kesiti',
+];
+
+const FALLBACK_UNTRANSCRIBED_ANGLES = [
+  'giriş temposu ve kadraj kurulumu',
+  'temel aksiyon ve akış değişimi',
+  'orta bölüm ritmi ve görsel detay',
+  'doruk noktasına geçiş hamlesi',
+  'kapanış öncesi özet sekansı',
+];
+
+const FALLBACK_REASON_TEMPLATES = [
+  (idx: number, total: number, range: string, dur: string, energy: string) =>
+    `Yerel yedek seçim (${idx}/${total}): ${range} penceresinde ${dur} sn ${energy} akışı korundu.`,
+  (idx: number, total: number, range: string, dur: string, energy: string) =>
+    `Plan dışı kesinti önleme (${idx}/${total}): ${range} arasındaki ${dur} sn bölüm (${energy}) alındı.`,
+  (idx: number, total: number, range: string, dur: string, energy: string) =>
+    `Dengeli zaman aralığı (${idx}/${total}): ${range} diliminden ${dur} sn ${energy} kesiti seçildi.`,
+  (idx: number, total: number, range: string, dur: string, energy: string) =>
+    `Son aşama yedek kesiti (${idx}/${total}): ${range} aralığındaki ${dur} sn (${energy}) kullanıldı.`,
 ];
 
 function getFallbackPositionLabel(index: number, total: number): string {
   if (total <= 1) return 'Tam kayıt kesiti';
   if (index === 0) return FALLBACK_POSITION_LABELS[0];
-  if (index === total - 1) return FALLBACK_POSITION_LABELS[3];
-  if (total === 3) return FALLBACK_POSITION_LABELS[1];
-  return index % 2 === 1 ? FALLBACK_POSITION_LABELS[1] : FALLBACK_POSITION_LABELS[2];
+  if (index === total - 1) return FALLBACK_POSITION_LABELS[FALLBACK_POSITION_LABELS.length - 1];
+  const innerPool = FALLBACK_POSITION_LABELS.slice(1, -1);
+  return innerPool[(index - 1) % innerPool.length];
+}
+
+function getVariedFallbackEnergyLabel(
+  energy: { level: 'low' | 'medium' | 'high'; label: string },
+  index: number
+): string {
+  if (energy.label !== 'dengeli görsel akış' && energy.label !== 'dengeli akış') {
+    return energy.label;
+  }
+  const neutralVariants = [
+    'sakin giriş akışı',
+    'dengeli tempo geçişi',
+    'kararlı görsel ritim',
+    'yumuşak kapanış temposu',
+  ];
+  return neutralVariants[index % neutralVariants.length];
+}
+
+function extractClipTranscriptSnippet(
+  startSec: number,
+  endSec: number,
+  clipIndex: number,
+  totalClips: number,
+  ctx?: FallbackClipContext,
+  usedSnippets?: Set<string>
+): string {
+  const tryUnique = (candidate: string): string => {
+    const cleaned = compactDisplayText(candidate, 68);
+    if (!cleaned) return '';
+    const norm = cleaned.toLocaleLowerCase('tr-TR');
+    if (usedSnippets?.has(norm)) return '';
+    usedSnippets?.add(norm);
+    return cleaned;
+  };
+
+  if (ctx?.subtitles && ctx.subtitles.length > 0) {
+    const matching = ctx.subtitles
+      .filter((s) => s.endSec > startSec + 0.05 && s.startSec < endSec - 0.05)
+      .map((s) => s.words.map((w) => w.text).join(' ').trim())
+      .filter(Boolean);
+    for (const segText of matching) {
+      const unique = tryUnique(segText);
+      if (unique) return unique;
+    }
+    const joined = matching.join(' ');
+    if (joined) {
+      const unique = tryUnique(joined);
+      if (unique) return unique;
+    }
+  }
+
+  const rawText = ctx?.transcriptText?.replace(/\s+/g, ' ').trim();
+  if (!rawText) return '';
+  const words = rawText.split(' ').filter(Boolean);
+  if (words.length <= 4) {
+    return clipIndex === 0 ? tryUnique(rawText) : '';
+  }
+  const chunkSize = Math.max(4, Math.ceil(words.length / Math.max(1, totalClips)));
+  const sliceStart = Math.min(words.length - 1, clipIndex * chunkSize);
+  const sliceWords = words.slice(sliceStart, sliceStart + Math.min(chunkSize, 10));
+  if (sliceWords.length < 3 || sliceStart >= words.length) return '';
+  return tryUnique(sliceWords.join(' '));
 }
 
 export function buildFallbackVirtualClipsForVideo(
@@ -1006,16 +1066,18 @@ export function buildFallbackVirtualClipsForVideo(
     typeof noteOrContext === 'string' ? { note: noteOrContext } : noteOrContext ?? {};
   const trimmedNote = ctx.note?.trim() || '';
   const safeDur = Math.max(2, durationSec);
+  const usedSnippets = new Set<string>();
 
   if (safeDur <= 14) {
     const start = 0;
     const end = round3(safeDur);
     const dur = round3(end - start);
     const energy = classifyWindowEnergy(start, end, ctx.energyInfo);
-    const snippet = extractClipTranscriptSnippet(start, end, 0, 1, ctx);
+    const energyLabel = getVariedFallbackEnergyLabel(energy, 0);
+    const snippet = extractClipTranscriptSnippet(start, end, 0, 1, ctx, usedSnippets);
     const descParts = [
       `Tam kayıt (${formatSecTimestamp(start)}–${formatSecTimestamp(end)}, ${dur.toFixed(1)} sn)`,
-      energy.label,
+      energyLabel,
     ];
     if (snippet) descParts.push(`"${snippet}"`);
     else if (trimmedNote) descParts.push(compactDisplayText(trimmedNote, 56));
@@ -1031,8 +1093,8 @@ export function buildFallbackVirtualClipsForVideo(
         endSec: end,
         durationSec: dur,
         description: compactDisplayText(descParts.join(' · '), 140),
-        reason: `Yerel yedek seçim: kısa kaydın tamamı (${dur.toFixed(1)} sn, ${energy.label}) korundu.`,
-        hasSpeech: ctx.hasSpeech,
+        reason: `Yerel yedek seçim (1/1): kısa kaydın tamamı (${dur.toFixed(1)} sn, ${energyLabel}) korundu.`,
+        hasSpeech: snippet ? true : ctx.hasSpeech,
         energyLevel: energy.level,
         emotion: energy.emotion,
       },
@@ -1052,28 +1114,33 @@ export function buildFallbackVirtualClipsForVideo(
     const rangeLabel = `${formatSecTimestamp(start)}–${formatSecTimestamp(end)}`;
     const positionLabel = getFallbackPositionLabel(i, desiredCount);
     const energy = classifyWindowEnergy(start, end, ctx.energyInfo);
-    const snippet = extractClipTranscriptSnippet(start, end, i, desiredCount, ctx);
+    const energyLabel = getVariedFallbackEnergyLabel(energy, i);
+    const snippet = extractClipTranscriptSnippet(start, end, i, desiredCount, ctx, usedSnippets);
+    const pct = Math.max(1, Math.min(99, Math.round((start / safeDur) * 100)));
 
     const descParts = [
       `${positionLabel} (${i + 1}/${desiredCount}) · ${rangeLabel} (${dur.toFixed(1)} sn)`,
-      energy.label,
+      energyLabel,
     ];
     if (snippet) {
       descParts.push(`"${snippet}"`);
     } else if (trimmedNote && i === 0) {
       descParts.push(`Not: ${compactDisplayText(trimmedNote, 52)}`);
     } else if (i === desiredCount - 1) {
-      descParts.push(`${displayName} son bölüm özeti`);
+      descParts.push(`${displayName} final dilimi (%${pct})`);
     } else {
-      descParts.push(`${displayName} ${Math.round((start / safeDur) * 100)}. yüzdelik dilim`);
+      const angle = FALLBACK_UNTRANSCRIBED_ANGLES[i % FALLBACK_UNTRANSCRIBED_ANGLES.length];
+      descParts.push(`${displayName} — ${angle} (%${pct})`);
     }
 
-    const reasonParts = [
-      `Yerel yedek kesit ${i + 1}/${desiredCount}`,
-      `${rangeLabel} aralığı (${dur.toFixed(1)} sn)`,
-      energy.label,
-    ];
-    if (snippet) reasonParts.push('ilgili konuşma eşleşti');
+    const reasonBase = FALLBACK_REASON_TEMPLATES[i % FALLBACK_REASON_TEMPLATES.length](
+      i + 1,
+      desiredCount,
+      rangeLabel,
+      dur.toFixed(1),
+      energyLabel
+    );
+    const reasonText = snippet ? `${reasonBase} Eşleşen konuşma parçası bağlandı.` : reasonBase;
 
     out.push({
       id: createId('vclip'),
@@ -1084,7 +1151,7 @@ export function buildFallbackVirtualClipsForVideo(
       endSec: end,
       durationSec: dur,
       description: compactDisplayText(descParts.join(' · '), 140),
-      reason: compactDisplayText(reasonParts.join(' — '), 180),
+      reason: compactDisplayText(reasonText, 180),
       hasSpeech: snippet ? true : ctx.hasSpeech,
       energyLevel: energy.level,
       emotion: energy.emotion,
@@ -2090,6 +2157,7 @@ export async function runDesignerAgent(params: {
 
 interface RawCopywriterScenePatch {
   sceneIndex?: number;
+  speechSegmentId?: string;
   kicker?: string;
   title?: string;
   subtitle?: string;
@@ -2100,11 +2168,176 @@ interface RawCopywriterScenePatch {
   channelName?: string;
   handle?: string;
   buttonText?: string;
+  // Explicitly recognized only to detect & strip AI-invented timestamps
+  startSec?: unknown;
+  endSec?: unknown;
+  duration?: unknown;
+  timelineStartSec?: unknown;
+  alignedStartSec?: unknown;
+  alignedEndSec?: unknown;
 }
 
 interface RawCopywriterPayload {
   summary?: string;
   scenes?: RawCopywriterScenePatch[];
+}
+
+export interface CopywriterSpeechBinding {
+  sceneIndex: number;
+  speechSegmentId?: string;
+  allowedSegmentIds: string[];
+  alignedStartSec: number;
+  alignedEndSec: number;
+  alignedSpeechSnippet: string;
+}
+
+export interface CopywriterPatchStats {
+  updatedCount: number;
+  rejectedIdCount: number;
+  cleanedFieldCount: number;
+  droppedTimeFieldsCount: number;
+}
+
+/**
+ * Computes code-owned aligned speech bindings per scene so the AI Copywriter
+ * receives ONLY the matching speech segment ID & text (never the entire video transcript).
+ */
+export function buildCopywriterSpeechBindings(
+  scenes: DirectorPlanSceneRaw[],
+  speechClips?: SpeechClip[],
+  subtitles?: SubtitleSegment[]
+): CopywriterSpeechBinding[] {
+  const subs = Array.isArray(subtitles) ? subtitles : [];
+  const clips = Array.isArray(speechClips) ? speechClips : [];
+  const bindings: CopywriterSpeechBinding[] = [];
+  let cursor = 0;
+
+  for (let idx = 0; idx < scenes.length; idx++) {
+    const sc = scenes[idx];
+    const dur = Math.max(1.5, Number(sc.duration) || 4);
+    const winStart = round3(cursor);
+    const winEnd = round3(cursor + dur);
+    cursor = winEnd;
+
+    const matchingSubs = subs
+      .filter((s) => {
+        if (!s?.id || !Array.isArray(s.words) || s.words.length === 0) return false;
+        const overlapsWindow = s.endSec > winStart + 0.1 && s.startSec < winEnd - 0.1;
+        return overlapsWindow;
+      })
+      .sort((a, b) => a.startSec - b.startSec);
+
+    if (matchingSubs.length > 0) {
+      const allowedIds = matchingSubs.map((s) => s.id);
+      const joinedText = matchingSubs
+        .map((s) => s.words.map((w) => w.text).join(' ').trim())
+        .filter(Boolean)
+        .join(' ');
+      bindings.push({
+        sceneIndex: idx,
+        speechSegmentId: matchingSubs[0].id,
+        allowedSegmentIds: allowedIds,
+        alignedStartSec: round3(matchingSubs[0].startSec),
+        alignedEndSec: round3(matchingSubs[matchingSubs.length - 1].endSec),
+        alignedSpeechSnippet: compactDisplayText(joinedText, 180),
+      });
+      continue;
+    }
+
+    const boundClipId =
+      (typeof sc.speechClipId === 'string' && sc.speechClipId.trim()) ||
+      (Array.isArray(sc.speechClipIds) && sc.speechClipIds[0]?.trim()) ||
+      '';
+    if (boundClipId) {
+      const clip = clips.find((c) => c.id === boundClipId);
+      const clipSubs = subs
+        .filter((s) => s.clipId === boundClipId && s.words?.length > 0)
+        .sort((a, b) => a.startSec - b.startSec);
+      const snippetText =
+        clipSubs.length > 0
+          ? clipSubs
+              .slice(0, 2)
+              .map((s) => s.words.map((w) => w.text).join(' ').trim())
+              .join(' ')
+          : sc.speechMatch || '';
+      bindings.push({
+        sceneIndex: idx,
+        speechSegmentId: clipSubs[0]?.id || boundClipId,
+        allowedSegmentIds: clipSubs.length > 0 ? clipSubs.map((s) => s.id) : [boundClipId],
+        alignedStartSec: round3(clip ? clip.timelineStartSec : winStart),
+        alignedEndSec: round3(clip ? clip.timelineStartSec + clip.durationSec : winEnd),
+        alignedSpeechSnippet: compactDisplayText(snippetText, 180),
+      });
+      continue;
+    }
+
+    bindings.push({
+      sceneIndex: idx,
+      speechSegmentId: undefined,
+      allowedSegmentIds: [],
+      alignedStartSec: winStart,
+      alignedEndSec: winEnd,
+      alignedSpeechSnippet: '',
+    });
+  }
+
+  return bindings;
+}
+
+/**
+ * Validates and cleans a single AI-returned copy field:
+ * strips forbidden words, rejects empty/placeholder/raw-filename/dangling-ellipsis/bullet-dump strings,
+ * and clamps length at clean word boundaries. Falls back safely to existing local text on failure.
+ */
+export function sanitizeCopywriterTextField(
+  rawValue: unknown,
+  opts: {
+    maxChars: number;
+    rulebook?: PromptRulebook;
+    fallback?: string;
+    allowRawHandle?: boolean;
+  }
+): { value: string | undefined; changed: boolean } {
+  if (typeof rawValue !== 'string') {
+    return { value: opts.fallback, changed: false };
+  }
+  const normalized = rawValue.replace(/\s+/g, ' ').trim();
+  if (!normalized) {
+    return { value: opts.fallback, changed: true };
+  }
+
+  // Reject pipe/bullet tag dumps like "A • B • C" or "x | y | z"
+  const separatorHits = (normalized.match(/[•|]/g) || []).length;
+  if (separatorHits >= 2 && normalized.split(/[•|]/).every((part) => part.trim().split(/\s+/).length <= 3)) {
+    return { value: opts.fallback, changed: true };
+  }
+
+  // Reject dangling ellipsis cuts
+  let cleaned = normalized.replace(/(?:\.{2,}|…+)\s*$/g, '').trim();
+  if (!cleaned) {
+    return { value: opts.fallback, changed: true };
+  }
+
+  const withoutForbidden = sanitizeForbiddenWords(cleaned, opts.rulebook);
+  if (withoutForbidden !== cleaned) {
+    cleaned = withoutForbidden;
+  }
+
+  if (
+    cleaned.length < 2 ||
+    isSuspiciousBoilerplateText(cleaned) ||
+    (!opts.allowRawHandle && isRawCameraFileName(cleaned))
+  ) {
+    return { value: opts.fallback, changed: true };
+  }
+
+  const clamped = compactDisplayText(cleaned, opts.maxChars);
+  if (clamped.length < 2) {
+    return { value: opts.fallback, changed: true };
+  }
+
+  const wasCleaned = clamped !== normalized;
+  return { value: clamped, changed: wasCleaned };
 }
 
 export async function runCopywriterAgent(params: {
@@ -2114,6 +2347,8 @@ export async function runCopywriterAgent(params: {
   userPrompt: string;
   transcripts: AudioTranscriptEntry[];
   virtualClips: VirtualVideoClip[];
+  speechClips?: SpeechClip[];
+  subtitles?: SubtitleSegment[];
   rulebook?: PromptRulebook;
   configs: AgentConfigsMap;
   allowFallback: boolean;
@@ -2121,7 +2356,12 @@ export async function runCopywriterAgent(params: {
   apiPool?: ApiPoolKeyEntry[];
   session?: AgentSessionContext;
   signal?: AbortSignal;
-}): Promise<{ draft: DirectorPlanRaw; summaryText: string; borrowedNote?: string }> {
+}): Promise<{
+  draft: DirectorPlanRaw;
+  summaryText: string;
+  borrowedNote?: string;
+  stats?: CopywriterPatchStats;
+}> {
   const scenes = Array.isArray(params.draft?.scenes) ? params.draft.scenes : [];
   if (scenes.length === 0) {
     return { draft: params.draft, summaryText: 'Düzenlenecek sahne bulunamadı.' };
@@ -2131,14 +2371,24 @@ export async function runCopywriterAgent(params: {
     DIRECTOR_VIDEO_STYLES.find((s) => s.id === params.videoStyle) ??
     DIRECTOR_VIDEO_STYLES[0];
 
-  // Only minimal editable text fields per scene — omit durations, mediaSlots, and transitions per contract
+  const bindings = buildCopywriterSpeechBindings(scenes, params.speechClips, params.subtitles);
+  const hasAnyAlignedSpeech = bindings.some((b) => Boolean(b.speechSegmentId));
+
+  // Send ONLY minimal editable text fields + aligned speechSegmentId & snippet (zero full-video transcript dump!)
   const sceneBriefs = scenes.map((sc, idx) => {
     const type = (sc.type || 'title') as SceneType;
     const tplId = Number(sc.templateId || 1);
     const schema = getTemplateMultiFieldSchema(type, tplId);
+    const binding = bindings[idx];
     return {
       sceneIndex: idx,
       type,
+      ...(binding.speechSegmentId
+        ? {
+            speechSegmentId: binding.speechSegmentId,
+            alignedSpeechSnippet: binding.alignedSpeechSnippet,
+          }
+        : {}),
       ...(sc.topicTag ? { topicTag: sc.topicTag } : {}),
       currentKicker: sc.kicker || '',
       currentTitle: sc.title || '',
@@ -2162,52 +2412,48 @@ export async function runCopywriterAgent(params: {
     };
   });
 
-  const clipContext =
-    params.virtualClips.length > 0
-      ? params.virtualClips
-          .slice(0, 10)
-          .map((c) => `- ${c.contentTag || c.displayName}: ${compactDisplayText(c.description, 100)}`)
-          .join('\n')
-      : '';
-
-  const speechContext =
-    params.transcripts.length > 0
+  // Compact context hint only when no aligned subtitle/clip segments exist at all (never full raw transcript)
+  const fallbackTopicHint =
+    !hasAnyAlignedSpeech && params.virtualClips.length > 0
       ? compactDisplayText(
-          params.transcripts.map((t) => `[${t.displayName}]: ${t.fullText}`).join(' '),
-          420
+          params.virtualClips
+            .slice(0, 6)
+            .map((c) => c.contentTag || c.displayName)
+            .filter(Boolean)
+            .join(', '),
+          140
         )
       : '';
 
   const systemInstruction = [
     'Sen Wero Studio Metin & Kanca Yazarı (Ekran Metni ve Başlık Uzmanı) Ajanısın.',
     formatRulePriorityForPrompt(true),
-    'Görevin: Onaylanan sahnelerin TÜM yazı alanlarını dikkat çekici, merak uyandıran, eksiksiz, hatasız ve doğal Türkçeyle güçlendirmek.',
+    'Görevin: Onaylanan sahnelerin yazı alanlarını dikkat çekici, eksiksiz ve doğal Türkçeyle güçlendirmek.',
     'KURALLAR:',
     '1. SADECE geçerli JSON nesnesi döndür.',
-    '2. Sahne sırasını, sayısını, `type`, `templateId`, `duration`, `mediaSlots` ve geçişleri ASLA değiştirme; sadece yazı alanlarını üret.',
-    '3. ALTYAZIYI PAPAĞAN GİBİ KOPYALAMA! Konuşma metnini birebir tekrarlamak yerine izleyicinin gözüne çarpacak tamamlayıcı vurgu başlıkları, anahtar fikirler ve merak kancaları yaz.',
-    '4. CÜMLELERİ ASLA YARIDA KESME! "kelime1 • kelime2" gibi kopuk etiket dizileri veya sonu "..." ile biten yarım cümleler yazma; her başlık, alt başlık, kart ve madde anlamlı, tam ve akıcı Türkçe olsun.',
-    '5. Her çoklu alanlı şablonda (`requiredExtraFields`) verilen TÜM anahtarları eksiksiz doldur. Hiçbir alan boş, klişe dolgu söz veya "Yeni Bölüm / Kendi Medyanız / Kanal Adınız / Örnek" gibi kalıp metin olmasın.',
-    '6. İlk sahnede güçlü bir merak kancası kur. Başlık (`title`), alt başlık (`subtitle`) ve rozet (`kicker`) birbirini tekrar etmesin.',
+    '2. Sahne sırasını, sayısını, `type`, `templateId`, `duration`, `mediaSlots` ve geçişleri ASLA değiştirme; `startSec`, `endSec`, `duration`, `timelineStartSec` gibi zaman alanları ASLA üretme.',
+    '3. KİMİ/ID KİLİDİ: Bir sahnede `speechSegmentId` verilmişse yanıtında BİREBİR aynı `speechSegmentId` değerini döndür; yeni ID uydurma ve eşleşmeyen sahneye ID yazma.',
+    '4. ALTYAZIYI PAPAĞAN GİBİ KOPYALAMA! Verilen `alignedSpeechSnippet` içeriğini birebir tekrarlamak yerine tamamlayıcı vurgu başlıkları ve merak kancaları yaz.',
+    '5. CÜMLELERİ ASLA YARIDA KESME! "kelime1 • kelime2" gibi kopuk etiket dizileri veya sonu "..." ile biten yarım cümleler yazma.',
+    '6. Her çoklu alanlı şablonda (`requiredExtraFields`) verilen TÜM anahtarları eksiksiz doldur; boş, yer tutucu veya "Yeni Bölüm / Kendi Medyanız / Kanal Adınız" gibi kalıp metin üretme.',
+    '7. İlk sahnede güçlü bir merak kancası kur. Başlık (`title`), alt başlık (`subtitle`) ve rozet (`kicker`) birbirini tekrar etmesin.',
     params.format === '9:16'
-      ? '7. 9:16 dikey Shorts formatı için başlıkları tam anlamlı, kısa ve vurucu Türkçe cümleler halinde tut (yarım kesme).'
-      : '7. 16:9 yatay video formatı için net, güçlü ve dengeli Türkçe başlıklar ve açıklamalar yaz.',
-    '8. Promptta verilen ton, kanal kimliği, ZORUNLU ve YASAKLI kelime kurallarına harfiyen uy!',
+      ? '8. 9:16 dikey Shorts formatı için başlıkları tam anlamlı, kısa ve vurucu Türkçe cümleler halinde tut.'
+      : '8. 16:9 yatay video formatı için net, güçlü ve dengeli Türkçe başlıklar ve açıklamalar yaz.',
+    '9. Promptta verilen ton, kanal kimliği, ZORUNLU ve YASAKLI kelime kurallarına harfiyen uy!',
     'JSON ŞEMASI:',
-    '{ "summary": "Kısa Türkçe özet", "scenes": [ { "sceneIndex": 0, "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "değer" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "..." } ] }',
+    '{ "summary": "Kısa Türkçe özet", "scenes": [ { "sceneIndex": 0, "speechSegmentId": "varsa birebir aynı ID", "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "değer" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "..." } ] }',
   ].join('\n');
 
   const compactCopyPrompt = [
     params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
     `FORMAT: ${params.format} | TARZ: ${styleOption.label}`,
-    `PROMPT: ${compactDisplayText(params.userPrompt || 'Akıcı Türkçe video metinleri yaz.', 360)}`,
-    speechContext ? `KONUŞMA İPUCU: ${speechContext}` : '',
+    `PROMPT: ${compactDisplayText(params.userPrompt || 'Akıcı Türkçe video metinleri yaz.', 320)}`,
+    fallbackTopicHint ? `KONU ETİKETLERİ: ${fallbackTopicHint}` : '',
     `DOLDURULACAK SAHNE YAZILARI (${sceneBriefs.length}):\n${JSON.stringify(sceneBriefs)}`,
   ]
     .filter(Boolean)
     .join('\n');
-
-  const userPrompt = compactCopyPrompt;
 
   const llmRes = await invokeAgentLLM({
     agentId: 'copywriter',
@@ -2217,7 +2463,7 @@ export async function runCopywriterAgent(params: {
     apiPool: params.apiPool,
     rotationKey: 'copywriter',
     systemInstruction,
-    userPrompt,
+    userPrompt: compactCopyPrompt,
     compactUserPrompt: compactCopyPrompt,
     modelTier: AGENT_CONTRACTS.copywriter.modelTier,
     temperature: 0.65,
@@ -2232,72 +2478,234 @@ export async function runCopywriterAgent(params: {
       draft: params.draft,
       summaryText: 'Mevcut metinler korundu.',
       borrowedNote: llmRes.borrowedNote,
+      stats: { updatedCount: 0, rejectedIdCount: 0, cleanedFieldCount: 0, droppedTimeFieldsCount: 0 },
     };
   }
 
+  const titleCap = params.format === '9:16' ? 110 : 150;
+  const subCap = params.format === '9:16' ? 200 : 260;
   let updatedCount = 0;
-  const mergedScenes: DirectorPlanSceneRaw[] = scenes.map((orig, idx) => {
-    const patch = patches.find((p) => p?.sceneIndex === idx);
-    if (!patch || typeof patch !== 'object') return orig;
+  let rejectedIdCount = 0;
+  let cleanedFieldCount = 0;
+  let droppedTimeFieldsCount = 0;
 
-    updatedCount += 1;
-    const next: DirectorPlanSceneRaw = { ...orig };
-    if (typeof patch.kicker === 'string' && patch.kicker.trim()) {
-      next.kicker = patch.kicker.trim();
+  const mergedScenes: DirectorPlanSceneRaw[] = scenes.map((orig, idx) => {
+    const binding = bindings[idx];
+    const patch = patches.find((p) => p?.sceneIndex === idx);
+    if (!patch || typeof patch !== 'object') {
+      return binding.speechSegmentId ? { ...orig, speechSegmentId: binding.speechSegmentId } : orig;
     }
-    if (typeof patch.title === 'string' && patch.title.trim()) {
-      next.title = patch.title.trim();
+
+    // Track & ignore any AI-invented timestamp fields
+    const forbiddenTimeKeys: Array<keyof RawCopywriterScenePatch> = [
+      'startSec',
+      'endSec',
+      'duration',
+      'timelineStartSec',
+      'alignedStartSec',
+      'alignedEndSec',
+    ];
+    for (const tk of forbiddenTimeKeys) {
+      if (patch[tk] !== undefined) droppedTimeFieldsCount += 1;
     }
-    if (typeof patch.subtitle === 'string' && patch.subtitle.trim()) {
-      next.subtitle = patch.subtitle.trim();
+
+    // Enforce strict speechSegmentId lock
+    const returnedId = typeof patch.speechSegmentId === 'string' ? patch.speechSegmentId.trim() : '';
+    if (binding.speechSegmentId) {
+      const allowedSet = new Set(binding.allowedSegmentIds);
+      if (!returnedId || !allowedSet.has(returnedId)) {
+        rejectedIdCount += 1;
+        return { ...orig, speechSegmentId: binding.speechSegmentId };
+      }
+    } else if (returnedId) {
+      // Unbound scene must NOT accept a fabricated speech segment ID
+      rejectedIdCount += 1;
+      return orig;
+    }
+
+    const next: DirectorPlanSceneRaw = {
+      ...orig,
+      ...(binding.speechSegmentId ? { speechSegmentId: binding.speechSegmentId } : {}),
+    };
+
+    if (patch.kicker !== undefined) {
+      const res = sanitizeCopywriterTextField(patch.kicker, {
+        maxChars: 56,
+        rulebook: params.rulebook,
+        fallback: orig.kicker,
+      });
+      if (res.changed) cleanedFieldCount += 1;
+      next.kicker = res.value;
+    }
+    if (patch.title !== undefined) {
+      const res = sanitizeCopywriterTextField(patch.title, {
+        maxChars: titleCap,
+        rulebook: params.rulebook,
+        fallback: orig.title,
+      });
+      if (res.changed) cleanedFieldCount += 1;
+      next.title = res.value;
+    }
+    if (patch.subtitle !== undefined) {
+      const res = sanitizeCopywriterTextField(patch.subtitle, {
+        maxChars: subCap,
+        rulebook: params.rulebook,
+        fallback: orig.subtitle,
+      });
+      if (res.changed) cleanedFieldCount += 1;
+      next.subtitle = res.value;
     }
 
     if (patch.extraFields && typeof patch.extraFields === 'object') {
-      const mergedExtra: Record<string, unknown> = {
-        ...(orig.extraFields && typeof orig.extraFields === 'object' ? orig.extraFields : {}),
-      };
+      const origExtra = orig.extraFields && typeof orig.extraFields === 'object' ? orig.extraFields : {};
+      const mergedExtra: Record<string, unknown> = { ...origExtra };
       for (const [k, v] of Object.entries(patch.extraFields)) {
-        if (typeof v === 'string' && v.trim()) {
-          mergedExtra[k] = v.trim();
-        }
+        const res = sanitizeCopywriterTextField(v, {
+          maxChars: 120,
+          rulebook: params.rulebook,
+          fallback: typeof origExtra[k] === 'string' ? (origExtra[k] as string) : undefined,
+        });
+        if (res.changed) cleanedFieldCount += 1;
+        if (res.value) mergedExtra[k] = res.value;
       }
       next.extraFields = mergedExtra;
     }
 
     if (orig.type === 'cards' && Array.isArray(patch.cards) && patch.cards.length > 0) {
-      next.cards = patch.cards;
-    }
-    if (orig.type === 'list' && Array.isArray(patch.items) && patch.items.length > 0) {
-      next.items = patch.items;
-    }
-    if (orig.type === 'stat' && typeof patch.unitLabel === 'string' && patch.unitLabel.trim()) {
-      next.unitLabel = patch.unitLabel.trim();
-    }
-    if (orig.type === 'cta') {
-      if (typeof patch.channelName === 'string' && patch.channelName.trim()) {
-        next.channelName = patch.channelName.trim();
-      }
-      if (typeof patch.handle === 'string') {
-        next.handle = patch.handle.trim();
-      }
-      if (typeof patch.buttonText === 'string' && patch.buttonText.trim()) {
-        next.buttonText = patch.buttonText.trim();
+      const safeCards = patch.cards
+        .map((c, ci) => {
+          const origCard = orig.cards?.[ci];
+          const tRes = sanitizeCopywriterTextField(c?.title, {
+            maxChars: 72,
+            rulebook: params.rulebook,
+            fallback: origCard?.title,
+          });
+          const dRes = sanitizeCopywriterTextField(c?.description, {
+            maxChars: 120,
+            rulebook: params.rulebook,
+            fallback: origCard?.description,
+          });
+          const lRes = sanitizeCopywriterTextField(c?.label, {
+            maxChars: 24,
+            rulebook: params.rulebook,
+            fallback: origCard?.label,
+          });
+          if (tRes.changed) cleanedFieldCount += 1;
+          if (dRes.changed) cleanedFieldCount += 1;
+          if (lRes.changed) cleanedFieldCount += 1;
+          if (!tRes.value) return null;
+          return {
+            ...(lRes.value ? { label: lRes.value } : {}),
+            title: tRes.value,
+            ...(dRes.value ? { description: dRes.value } : {}),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+      if (safeCards.length > 0) {
+        next.cards = safeCards;
       }
     }
 
+    if (orig.type === 'list' && Array.isArray(patch.items) && patch.items.length > 0) {
+      const safeItems = patch.items
+        .map((it, li) => {
+          const origItem = orig.items?.[li];
+          const tRes = sanitizeCopywriterTextField(it?.title, {
+            maxChars: 80,
+            rulebook: params.rulebook,
+            fallback: origItem?.title,
+          });
+          const vRes = sanitizeCopywriterTextField(it?.value, {
+            maxChars: 40,
+            rulebook: params.rulebook,
+            fallback: origItem?.value,
+          });
+          if (tRes.changed) cleanedFieldCount += 1;
+          if (vRes.changed) cleanedFieldCount += 1;
+          if (!tRes.value) return null;
+          return {
+            title: tRes.value,
+            ...(vRes.value ? { value: vRes.value } : {}),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+      if (safeItems.length > 0) {
+        next.items = safeItems;
+      }
+    }
+
+    if (orig.type === 'stat' && patch.unitLabel !== undefined) {
+      const uRes = sanitizeCopywriterTextField(patch.unitLabel, {
+        maxChars: 48,
+        rulebook: params.rulebook,
+        fallback: orig.unitLabel,
+      });
+      if (uRes.changed) cleanedFieldCount += 1;
+      next.unitLabel = uRes.value;
+    }
+
+    if (orig.type === 'cta') {
+      if (patch.channelName !== undefined) {
+        const chRes = sanitizeCopywriterTextField(patch.channelName, {
+          maxChars: 48,
+          rulebook: params.rulebook,
+          fallback: orig.channelName,
+        });
+        if (chRes.changed) cleanedFieldCount += 1;
+        next.channelName = chRes.value;
+      }
+      if (patch.handle !== undefined) {
+        const hRes = sanitizeCopywriterTextField(patch.handle, {
+          maxChars: 40,
+          rulebook: params.rulebook,
+          fallback: orig.handle,
+          allowRawHandle: true,
+        });
+        if (hRes.changed) cleanedFieldCount += 1;
+        next.handle = hRes.value;
+      }
+      if (patch.buttonText !== undefined) {
+        const bRes = sanitizeCopywriterTextField(patch.buttonText, {
+          maxChars: 36,
+          rulebook: params.rulebook,
+          fallback: orig.buttonText,
+        });
+        if (bRes.changed) cleanedFieldCount += 1;
+        next.buttonText = bRes.value;
+      }
+    }
+
+    updatedCount += 1;
     return next;
   });
+
+  const cleanSummaryRes = sanitizeCopywriterTextField(parsed?.summary, {
+    maxChars: 180,
+    rulebook: params.rulebook,
+    fallback: params.draft.summary,
+  });
+
+  const statNotes: string[] = [];
+  if (rejectedIdCount > 0) statNotes.push(`${rejectedIdCount} uyumsuz ID reddedildi`);
+  if (cleanedFieldCount > 0) statNotes.push(`${cleanedFieldCount} alan temizlendi`);
+  if (droppedTimeFieldsCount > 0) statNotes.push(`${droppedTimeFieldsCount} uydurma zaman alanı yok sayıldı`);
 
   return {
     draft: {
       ...params.draft,
-      ...(typeof parsed?.summary === 'string' && parsed.summary.trim()
-        ? { summary: parsed.summary.trim() }
-        : {}),
+      ...(cleanSummaryRes.value ? { summary: cleanSummaryRes.value } : {}),
       scenes: mergedScenes,
     },
-    summaryText: `${updatedCount} sahnenin başlık ve yazı alanları güçlendirildi`,
+    summaryText: `${updatedCount} sahnenin başlık ve yazı alanları ID kilidiyle güçlendirildi${
+      statNotes.length > 0 ? ` (${statNotes.join(', ')})` : ''
+    }`,
     borrowedNote: llmRes.borrowedNote,
+    stats: {
+      updatedCount,
+      rejectedIdCount,
+      cleanedFieldCount,
+      droppedTimeFieldsCount,
+    },
   };
 }
 

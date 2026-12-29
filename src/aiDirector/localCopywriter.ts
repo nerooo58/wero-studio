@@ -1,5 +1,9 @@
 import { SubtitleSegment } from '../subtitles/types';
 import {
+  alignPromptToTranscript,
+  isPromptDirectiveClause,
+} from './scriptAlignment';
+import {
   DirectorPlanSceneRaw,
   DirectorVideoStyle,
   MediaContentCard,
@@ -152,20 +156,61 @@ export function buildLocalCopyInsights(params: {
 
   const subtitleLines = subtitles.map((s) => s.words.map((w) => w.text).join(' ').trim()).filter(Boolean);
   const tagTexts = contentCards.map((c) => `${c.contentTag} ${c.summary}`).filter(Boolean);
-  const keywords = extractTopKeywords([userPrompt, ...subtitleLines.slice(0, 24), ...tagTexts], 10);
-  const stats = extractNumericStats([userPrompt, ...subtitleLines.slice(0, 24)], rulebook);
+  const scriptAlignment =
+    subtitles.length > 0
+      ? alignPromptToTranscript({ userPrompt, subtitles })
+      : null;
+
+  // When a spoken transcript exists, align prompt clauses first and NEVER treat unmatched
+  // prompt fragments or meta directives as spoken screen text.
+  const alignedPromptTexts = scriptAlignment
+    ? scriptAlignment.matchedClauses
+        .map((m) => sanitizeForbiddenWords((m.matchedText || m.clause).trim(), rulebook))
+        .filter((t) => t.length >= 4)
+    : [];
+
+  const keywordSources =
+    subtitles.length > 0
+      ? [...subtitleLines.slice(0, 24), ...tagTexts, ...alignedPromptTexts]
+      : [userPrompt, ...tagTexts];
+  const statSources =
+    subtitles.length > 0
+      ? [...subtitleLines.slice(0, 24), ...alignedPromptTexts]
+      : [userPrompt];
+
+  const keywords = extractTopKeywords(keywordSources, 10);
+  const stats = extractNumericStats(statSources, rulebook);
 
   const actionPoints: string[] = [];
-  const promptSentences = userPrompt
-    .split(/[.!?\n;]+/)
-    .map((s) => sanitizeForbiddenWords(s.trim(), rulebook))
-    .filter((s) => s.length >= 8);
+  if (scriptAlignment && scriptAlignment.hasTranscript) {
+    for (const alignedText of alignedPromptTexts) {
+      actionPoints.push(compactDisplayText(alignedText, isShort ? 58 : 74));
+      if (actionPoints.length >= 4) break;
+    }
+    if (actionPoints.length < 3) {
+      for (const seg of subtitles) {
+        if (actionPoints.length >= 4) break;
+        const snippet = summarizeSubtitleWindowForScene([seg], seg.startSec, seg.endSec, rulebook, isShort ? 54 : 70);
+        if (
+          snippet &&
+          !actionPoints.some((a) => a.toLocaleLowerCase('tr-TR') === snippet.toLocaleLowerCase('tr-TR'))
+        ) {
+          actionPoints.push(snippet);
+        }
+      }
+    }
+  } else {
+    const promptSentences = userPrompt
+      .split(/[.!?\n;]+/)
+      .map((s) => sanitizeForbiddenWords(s.trim(), rulebook))
+      .filter((s) => s.length >= 8);
 
-  for (const ps of promptSentences) {
-    // Strip meta-instructions like "16:9 olsun" or "9:16 yap"
-    if (/^\d+:\d+|süre|kelime\s*yasak|yasak\s*kelime/i.test(ps)) continue;
-    actionPoints.push(compactDisplayText(ps, isShort ? 58 : 74));
-    if (actionPoints.length >= 4) break;
+    for (const ps of promptSentences) {
+      // Strip meta-instructions like "16:9 olsun", "9:16 yap", or banned word rules
+      if (/^\d+:\d+|süre|kelime\s*yasak|yasak\s*kelime/i.test(ps) || isPromptDirectiveClause(ps)) continue;
+      actionPoints.push(compactDisplayText(ps, isShort ? 58 : 74));
+      if (actionPoints.length >= 4) break;
+    }
   }
 
   for (const vc of virtualClips) {

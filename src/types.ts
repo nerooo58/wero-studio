@@ -122,6 +122,7 @@ export interface SceneBase {
   motionStyle: MotionStyle;
   textAnimation: TextAnimation;
   mediaId?: string;
+  speechClipId?: string;
 }
 
 export interface TitleScene extends SceneBase {

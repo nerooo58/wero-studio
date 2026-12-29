@@ -931,7 +931,7 @@ export default function App() {
     if (mediaItems.length === 0 || neededIds.size === 0) return;
     let cancelled = false;
 
-    if (settings.bgMusicMediaId) {
+    if (settings.bgMusicMediaId && settings.bgMusicBeatSnap !== false) {
       const bgItem = mediaItems.find((m) => m.id === settings.bgMusicMediaId && m.kind === 'audio');
       if (bgItem) {
         ensureBgMusicBeatMap(bgItem)
@@ -960,7 +960,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [speechClips, settings.bgMusicMediaId, mediaItems]);
+  }, [speechClips, settings.bgMusicMediaId, settings.bgMusicBeatSnap, mediaItems]);
 
   // Live playback rAF loop (supports multi-clip speech scheduling, background music + legacy master audio)
   useEffect(() => {
