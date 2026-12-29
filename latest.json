@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.30",
-  "versionCode": 31,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.30+31/wero-studio-1.0.30-31.apk",
-  "sha256": "068929b194a8a44a6651c3e86ecf191678d0d34577d475166d1761630c3060c0",
-  "releaseNotes": "refactor(updater): enhance security and validation for APK updates"
+  "version": "1.0.31",
+  "versionCode": 32,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.31+32/wero-studio-1.0.31-32.apk",
+  "sha256": "f0c827ebc09780d05e201fb276835c01cad4fc203a17174e2f545d6c07ed06be",
+  "releaseNotes": "chore: configure ESLint and add codebase quality checks"
 }
