@@ -138,6 +138,11 @@ export function ExportModal({
                 <p className="mt-3.5 text-xs text-[#8A92A2] leading-relaxed">
                   Video kare kare yüksek hassasiyetle işleniyor. İşlem tamamlanana kadar bu ekranı açık tutun.
                 </p>
+                {state.downgradeNotice && (
+                  <div className="mt-3 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 p-3 text-xs text-[#FDE68A] leading-relaxed">
+                    {state.downgradeNotice}
+                  </div>
+                )}
                 <div className="mt-6 flex justify-end">
                   <button
                     type="button"

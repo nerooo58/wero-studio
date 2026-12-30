@@ -2321,6 +2321,7 @@ export default function App() {
                 currentTime: info.currentTime,
                 mimeType: info.mimeType,
                 fileExtension: info.extension,
+                downgradeNotice: info.notice ?? prev.downgradeNotice,
               }));
             },
           }),
@@ -2886,7 +2887,7 @@ export default function App() {
                 dispatchYouTubeSession({
                   type: 'EXPORT_PROGRESS',
                   percent: info.progress,
-                  message: 'MP4 video dışa aktarılıyor…',
+                  message: info.notice ? info.notice : 'MP4 video dışa aktarılıyor…',
                 });
               },
             }),

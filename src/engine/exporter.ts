@@ -75,6 +75,7 @@ export interface ExportJobOptions {
     currentTime: number;
     mimeType: string;
     extension: string;
+    notice?: string;
   }) => void;
   signal: AbortSignal;
   subtitles?: SubtitleSegment[];
@@ -297,8 +298,35 @@ export function classifyH264Profile(codec: string): 'high' | 'main' | 'baseline'
   return 'baseline';
 }
 
-interface ProbedVideoEncoder {
+export const SOFTWARE_FALLBACK_ENCODER_NOTICE =
+  'Donanım kodlayıcı kullanılamadı, yazılım kodlama kullanılıyor.' as const;
+
+export const ALL_ENCODERS_FAILED_ERROR =
+  'Video kodlayıcı (donanım ve yazılım modları) başlatılamadı. Lütfen cihazınızı yeniden başlatıp tekrar deneyin.' as const;
+
+export interface ProbedVideoEncoder {
   config: VideoEncoderConfig;
+  hardwareAcceleration: HardwareAcceleration;
+  fellBackToSoftware: boolean;
+  notice: string | null;
+}
+
+export interface VideoEncoderProbeHooks {
+  isConfigSupported?: (config: VideoEncoderConfig) => Promise<VideoEncoderSupport>;
+  createVideoEncoder?: (init: VideoEncoderInit) => VideoEncoder;
+  createSyntheticFrame?: (
+    width: number,
+    height: number,
+    timestampUs: number,
+    durationUs: number
+  ) => VideoFrame;
+  smokeTestFrameCount?: number;
+}
+
+export interface SyntheticSmokeTestResult {
+  ok: boolean;
+  chunksEmitted: number;
+  errorMessage: string | null;
 }
 
 export function getOrderedH264CodecCandidates(
@@ -339,18 +367,142 @@ export function getOrderedH264CodecCandidates(
 }
 
 /**
- * Probes H.264 High -> Main -> Baseline profiles, preferring `latencyMode: 'realtime'`
- * first so CABAC / High quality stays crisp without B-frame DTS reordering issues on mobile.
+ * Runs a real synthetic-frame encode smoke test on an isolated VideoEncoder instance
+ * before main export starts, catching tablets/SoCs whose native hardware encoder
+ * reports isConfigSupported=true yet aborts or emits zero chunks on actual frames.
  */
-async function probeVideoEncoderConfig(
+export async function runSyntheticEncoderSmokeTest(
+  config: VideoEncoderConfig,
+  hooks?: VideoEncoderProbeHooks
+): Promise<SyntheticSmokeTestResult> {
+  if (!hooks?.createVideoEncoder && typeof VideoEncoder === 'undefined') {
+    return { ok: false, chunksEmitted: 0, errorMessage: 'VideoEncoder API kullanılamıyor.' };
+  }
+  if (!hooks?.createSyntheticFrame && typeof VideoFrame === 'undefined') {
+    return { ok: false, chunksEmitted: 0, errorMessage: 'VideoFrame API kullanılamıyor.' };
+  }
+
+  let blankCanvas: HTMLCanvasElement | null = null;
+  if (!hooks?.createSyntheticFrame) {
+    if (typeof document === 'undefined') {
+      return {
+        ok: false,
+        chunksEmitted: 0,
+        errorMessage: 'Sentetik test karesi için canvas oluşturulamadı.',
+      };
+    }
+    blankCanvas = document.createElement('canvas');
+    blankCanvas.width = config.width;
+    blankCanvas.height = config.height;
+    const ctx = blankCanvas.getContext('2d', { alpha: false });
+    if (ctx) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, config.width, config.height);
+    }
+  }
+
+  let chunkCount = 0;
+  let smokeErrorMessage: string | null = null;
+  const encoderInit: VideoEncoderInit = {
+    output: (chunk) => {
+      if (chunk && chunk.byteLength > 0) {
+        chunkCount += 1;
+      }
+    },
+    error: (err) => {
+      const detail = err instanceof Error ? err.message : String(err ?? 'Bilinmeyen hata');
+      smokeErrorMessage = `Kodlayıcı test hatası: ${detail}`;
+    },
+  };
+
+  let testEncoder: VideoEncoder | null = null;
+  try {
+    testEncoder = hooks?.createVideoEncoder
+      ? hooks.createVideoEncoder(encoderInit)
+      : new VideoEncoder(encoderInit);
+
+    testEncoder.configure(config);
+    if (smokeErrorMessage) {
+      return { ok: false, chunksEmitted: chunkCount, errorMessage: smokeErrorMessage };
+    }
+
+    const frameCount = Math.max(3, Math.min(5, hooks?.smokeTestFrameCount ?? 4));
+    const frameDurUs = Math.max(1, Math.round(1_000_000 / (config.framerate || 30)));
+
+    for (let i = 0; i < frameCount; i++) {
+      if (smokeErrorMessage) break;
+      const timestampUs = i * frameDurUs;
+      const frame = hooks?.createSyntheticFrame
+        ? hooks.createSyntheticFrame(config.width, config.height, timestampUs, frameDurUs)
+        : new VideoFrame(blankCanvas!, { timestamp: timestampUs, duration: frameDurUs });
+      try {
+        testEncoder.encode(frame, { keyFrame: i === 0 });
+      } finally {
+        frame.close();
+      }
+    }
+
+    if (smokeErrorMessage) {
+      return { ok: false, chunksEmitted: chunkCount, errorMessage: smokeErrorMessage };
+    }
+
+    await testEncoder.flush();
+    if (smokeErrorMessage) {
+      return { ok: false, chunksEmitted: chunkCount, errorMessage: smokeErrorMessage };
+    }
+
+    if (chunkCount < 1) {
+      return {
+        ok: false,
+        chunksEmitted: 0,
+        errorMessage: 'Kodlayıcı test kareleri sonrası çıktı paketi üretmedi.',
+      };
+    }
+
+    return { ok: true, chunksEmitted: chunkCount, errorMessage: null };
+  } catch (err) {
+    return {
+      ok: false,
+      chunksEmitted: chunkCount,
+      errorMessage:
+        smokeErrorMessage ||
+        (err instanceof Error ? err.message : 'Sentetik kodlama testi başarısız oldu.'),
+    };
+  } finally {
+    if (testEncoder) {
+      try {
+        if (testEncoder.state !== 'closed') {
+          testEncoder.close();
+        }
+      } catch {
+        // ignore close error on failed probe encoder
+      }
+    }
+    if (blankCanvas) {
+      blankCanvas.width = 0;
+      blankCanvas.height = 0;
+    }
+  }
+}
+
+/**
+ * Probes H.264 High -> Main -> Baseline profiles, verifying every supported config
+ * with a real synthetic frame encode + flush before accepting it for export.
+ */
+export async function probeVideoEncoderConfig(
   width: number,
   height: number,
   fps: number,
   bitrate: number,
   preferSoftwareOnly: boolean,
-  forceBaselineOnly = false
+  forceBaselineOnly = false,
+  hooks?: VideoEncoderProbeHooks
 ): Promise<ProbedVideoEncoder | null> {
-  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+  const hasNativeWebCodecs = typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+  const hasInjectedWebCodecs = Boolean(
+    hooks?.isConfigSupported && hooks?.createVideoEncoder && hooks?.createSyntheticFrame
+  );
+  if (!hasNativeWebCodecs && !hasInjectedWebCodecs) {
     return null;
   }
 
@@ -366,6 +518,10 @@ async function probeVideoEncoderConfig(
   const bitrateModes: Array<'variable' | undefined> = forceBaselineOnly
     ? [undefined]
     : ['variable', undefined];
+
+  let hardwareTestRejected = false;
+  const checkSupport =
+    hooks?.isConfigSupported ?? ((c: VideoEncoderConfig) => VideoEncoder.isConfigSupported(c));
 
   for (const hardwareAcceleration of accelModes) {
     for (const codec of codecs) {
@@ -383,18 +539,87 @@ async function probeVideoEncoderConfig(
             avc: { format: 'avc' },
           };
           try {
-            const res = await VideoEncoder.isConfigSupported(cfg);
-            if (res.supported && res.config) {
-              return { config: res.config };
+            const res = await checkSupport(cfg);
+            if (!res.supported || !res.config) continue;
+
+            const candidateConfig: VideoEncoderConfig = {
+              ...res.config,
+              hardwareAcceleration: res.config.hardwareAcceleration ?? hardwareAcceleration,
+            };
+            const smoke = await runSyntheticEncoderSmokeTest(candidateConfig, hooks);
+            if (smoke.ok) {
+              const fellBackToSoftware =
+                !preferSoftwareOnly && hardwareAcceleration === 'prefer-software';
+              const notice =
+                fellBackToSoftware || (hardwareTestRejected && hardwareAcceleration === 'prefer-software')
+                  ? SOFTWARE_FALLBACK_ENCODER_NOTICE
+                  : null;
+              console.info('[WeroEncode] Kodlayıcı ön testi geçti', {
+                codec: candidateConfig.codec,
+                hardwareAcceleration,
+                width: candidateConfig.width,
+                height: candidateConfig.height,
+                fps,
+                bitrate,
+                chunksEmitted: smoke.chunksEmitted,
+                fellBackToSoftware,
+              });
+              return {
+                config: candidateConfig,
+                hardwareAcceleration,
+                fellBackToSoftware,
+                notice,
+              };
             }
-          } catch {
-            // Try next bitrateMode / latencyMode / profile / level
+
+            if (hardwareAcceleration !== 'prefer-software') {
+              hardwareTestRejected = true;
+            }
+            console.warn('[WeroEncode] Kodlayıcı ön testi reddedildi', {
+              codec: candidateConfig.codec,
+              hardwareAcceleration,
+              chunksEmitted: smoke.chunksEmitted,
+              reason: smoke.errorMessage,
+            });
+          } catch (err) {
+            if (hardwareAcceleration !== 'prefer-software') {
+              hardwareTestRejected = true;
+            }
+            console.warn('[WeroEncode] Kodlayıcı aday kontrolü başarısız', {
+              codec,
+              hardwareAcceleration,
+              reason: err instanceof Error ? err.message : String(err),
+            });
           }
         }
       }
     }
   }
   return null;
+}
+
+export async function requireVerifiedVideoEncoderConfig(
+  width: number,
+  height: number,
+  fps: number,
+  bitrate: number,
+  preferSoftwareOnly: boolean,
+  forceBaselineOnly = false,
+  hooks?: VideoEncoderProbeHooks
+): Promise<ProbedVideoEncoder> {
+  const probed = await probeVideoEncoderConfig(
+    width,
+    height,
+    fps,
+    bitrate,
+    preferSoftwareOnly,
+    forceBaselineOnly,
+    hooks
+  );
+  if (!probed) {
+    throw new Error(ALL_ENCODERS_FAILED_ERROR);
+  }
+  return probed;
 }
 
 interface ProbedAudioEncoder {
@@ -649,6 +874,7 @@ interface WebCodecsPassConfig {
   forceBaselineOnly?: boolean;
   resolutionOverride?: ExportResolution;
   fpsOverride?: ExportFps;
+  encoderFallbackNotice?: string;
 }
 
 /**
@@ -701,6 +927,17 @@ async function tryWebCodecsExport(
   );
   if (!videoProbe) return null;
 
+  const activeEncoderNotice = videoProbe.notice ?? pass.encoderFallbackNotice ?? null;
+  if (activeEncoderNotice) {
+    onProgress({
+      progress: 1,
+      currentTime: 0,
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+      notice: activeEncoderNotice,
+    });
+  }
+
   let audioProbe: ProbedAudioEncoder | null = null;
   if (hasAnyAudio) {
     audioProbe = await probeAudioEncoderConfig();
@@ -726,6 +963,7 @@ async function tryWebCodecsExport(
       currentTime: 0,
       mimeType: 'video/mp4',
       extension: 'mp4',
+      ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
     });
     await sleepMs(0);
 
@@ -755,6 +993,7 @@ async function tryWebCodecsExport(
       currentTime: 0,
       mimeType: 'video/mp4',
       extension: 'mp4',
+      ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
     });
     await sleepMs(0);
   }
@@ -850,7 +1089,13 @@ async function tryWebCodecsExport(
       }
     },
     error: (err) => {
-      videoErr = err instanceof Error ? err : new Error('Video kodlama hatası.');
+      const detail = err instanceof Error ? err.message : String(err ?? 'Bilinmeyen hata');
+      console.error('[WeroEncode] Video kodlayıcı hatası', {
+        detail,
+        codec: videoProbe.config.codec,
+        hardwareAcceleration: videoProbe.hardwareAcceleration,
+      });
+      videoErr = new Error(`Video kodlama sırasında kodlayıcı hatası oluştu: ${detail}`);
     },
   });
 
@@ -1004,10 +1249,23 @@ async function tryWebCodecsExport(
         timestamp: tick.timestampUs,
         duration: tick.durationUs,
       });
+      const isKeyFrame = i % keyFrameInterval === 0;
       try {
-        videoEncoder.encode(vFrame, { keyFrame: i % keyFrameInterval === 0 });
+        videoEncoder.encode(vFrame, { keyFrame: isKeyFrame });
       } finally {
         vFrame.close();
+      }
+
+      if (i % 30 === 0 || i === schedule.totalFrames - 1) {
+        console.info('[WeroEncode] Kare kodlandı', {
+          frameIndex: i,
+          totalFrames: schedule.totalFrames,
+          timestampUs: tick.timestampUs,
+          timeSec: Number(tick.timeSec.toFixed(3)),
+          keyFrame: isKeyFrame,
+          encodeQueueSize: videoEncoder.encodeQueueSize,
+          hardwareAcceleration: videoProbe.hardwareAcceleration,
+        });
       }
 
       const isProgressStep =
@@ -1022,6 +1280,7 @@ async function tryWebCodecsExport(
           currentTime: tick.timeSec,
           mimeType: 'video/mp4',
           extension: 'mp4',
+          ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
         });
       }
 
@@ -1118,6 +1377,7 @@ async function tryWebCodecsExport(
       currentTime: totalDuration,
       mimeType: 'video/mp4',
       extension: 'mp4',
+      ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
     });
 
     const url = URL.createObjectURL(blob);
@@ -1133,6 +1393,9 @@ async function tryWebCodecsExport(
       reason: 'Donanım/bellek sınırı nedeniyle',
     });
     const baseFileName = `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.mp4`;
+    const combinedNotice = [activeEncoderNotice, downgrade.notice]
+      .filter((n): n is string => Boolean(n && n.trim()))
+      .join(' ');
     return {
       blob,
       url,
@@ -1144,7 +1407,7 @@ async function tryWebCodecsExport(
       actualResolution: exportResolution,
       actualFps: exportFps,
       wasDowngraded: downgrade.downgraded,
-      downgradeNotice: downgrade.notice,
+      downgradeNotice: combinedNotice || null,
       exportRoute: 'js_fallback',
     };
   } finally {
@@ -1838,6 +2101,7 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
   }
 
   let outcomeStatus = 'ok';
+  let lastWebCodecsError: string | null = null;
   try {
     const requestedRes = safeOptions.settings.exportResolution ?? '1080p';
     const requestedFps = safeOptions.settings.exportFps ?? 30;
@@ -1848,6 +2112,8 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
       if (primary) return primary;
     } catch (err) {
       if (safeOptions.signal.aborted) throw err;
+      lastWebCodecsError = err instanceof Error ? err.message : String(err);
+      console.warn('[WeroEncode] Pass 1 başarısız oldu', { error: lastWebCodecsError });
     }
 
     // Pass 1.5: Hardware Baseline H.264 fallback (zero B-frames) in case hardware High threw on older SoCs
@@ -1859,14 +2125,21 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
       if (baselineHw) return baselineHw;
     } catch (hwBaseErr) {
       if (safeOptions.signal.aborted) throw hwBaseErr;
+      lastWebCodecsError = hwBaseErr instanceof Error ? hwBaseErr.message : String(hwBaseErr);
+      console.warn('[WeroEncode] Pass 1.5 başarısız oldu', { error: lastWebCodecsError });
     }
 
     // Pass 2: Software H.264 WebCodecs fallback whenever hardware passes threw OR returned null
     try {
-      const softwareResult = await tryWebCodecsExport(safeOptions, { preferSoftwareOnly: true });
+      const softwareResult = await tryWebCodecsExport(safeOptions, {
+        preferSoftwareOnly: true,
+        encoderFallbackNotice: SOFTWARE_FALLBACK_ENCODER_NOTICE,
+      });
       if (softwareResult) return softwareResult;
     } catch (swErr) {
       if (safeOptions.signal.aborted) throw swErr;
+      lastWebCodecsError = swErr instanceof Error ? swErr.message : String(swErr);
+      console.warn('[WeroEncode] Pass 2 (yazılım kodlama) başarısız oldu', { error: lastWebCodecsError });
     }
 
     // Pass 3: Safe tablet downgrade (720p / 30fps) via WebCodecs before falling back to MediaRecorder
@@ -1876,15 +2149,28 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
           preferSoftwareOnly: true,
           resolutionOverride: '720p',
           fpsOverride: 30,
+          encoderFallbackNotice: SOFTWARE_FALLBACK_ENCODER_NOTICE,
         });
         if (safeResult) return safeResult;
       } catch (safeErr) {
         if (safeOptions.signal.aborted) throw safeErr;
+        lastWebCodecsError = safeErr instanceof Error ? safeErr.message : String(safeErr);
+        console.warn('[WeroEncode] Pass 3 (720p/30fps yazılım) başarısız oldu', { error: lastWebCodecsError });
       }
     }
 
     // Pass 4: Hardened MediaRecorder continuous stream fallback
-    return await exportWithMediaRecorderFallback(safeOptions);
+    try {
+      return await exportWithMediaRecorderFallback(safeOptions);
+    } catch (mrErr) {
+      if (safeOptions.signal.aborted) throw mrErr;
+      const mrDetail = mrErr instanceof Error ? mrErr.message : String(mrErr);
+      throw new Error(
+        lastWebCodecsError
+          ? `${ALL_ENCODERS_FAILED_ERROR} (${lastWebCodecsError})`
+          : `${ALL_ENCODERS_FAILED_ERROR} (${mrDetail})`
+      );
+    }
   } catch (err) {
     outcomeStatus = 'error';
     throw err;
