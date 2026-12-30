@@ -209,6 +209,7 @@ export interface PromptRulebook {
   targetAudience?: string;
   toneHints: string[];
   forbiddenWords: string[];
+  forbiddenReplacements?: Record<string, string>;
   requiredWords: string[];
   sectionOrderHints: string[];
   sectionWeights?: Array<{ label: string; weightPct: number }>;

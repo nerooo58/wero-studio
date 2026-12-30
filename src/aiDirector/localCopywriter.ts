@@ -10,6 +10,7 @@ import {
   PromptRulebook,
   VirtualVideoClip,
 } from './types';
+import { sanitizeWithRulebookDeep } from './editorialGuards';
 
 export interface LocalCopyInsights {
   keywords: string[];
@@ -43,15 +44,7 @@ function capitalizeTr(text: string): string {
  * Strips any forbidden prompt words from text cleanly without leaving awkward spacing.
  */
 export function sanitizeForbiddenWords(text: string, rulebook?: PromptRulebook): string {
-  if (!text || !rulebook?.forbiddenWords || rulebook.forbiddenWords.length === 0) return text;
-  let out = text;
-  for (const fw of rulebook.forbiddenWords) {
-    const cleanFw = fw.trim();
-    if (!cleanFw) continue;
-    const escaped = cleanFw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(`\\b${escaped}\\b`, 'giu'), '');
-  }
-  return out.replace(/\s{2,}/g, ' ').replace(/\s+([,.!?:;])/g, '$1').trim();
+  return sanitizeWithRulebookDeep(text, rulebook);
 }
 
 /**

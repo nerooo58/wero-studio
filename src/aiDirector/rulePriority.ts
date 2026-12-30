@@ -1,5 +1,6 @@
 import { SpeechClip } from '../subtitles/types';
 import { MediaItem, SceneType, VideoFormat } from '../types';
+import { sanitizeObjectForbiddenWordsRecursive } from './editorialGuards';
 import {
   AgentId,
   DirectorMediaNote,
@@ -148,21 +149,7 @@ export function formatRulePriorityForPrompt(compact = false): string {
   ].join('\n');
 }
 
-function stripForbiddenFromValue(val: string, forbiddenWords: string[]): { text: string; changed: boolean } {
-  let out = val;
-  let changed = false;
-  for (const fw of forbiddenWords) {
-    const clean = fw.trim();
-    if (!clean) continue;
-    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(escaped, 'gi');
-    if (re.test(out)) {
-      out = out.replace(re, '').replace(/\s{2,}/g, ' ').trim();
-      changed = true;
-    }
-  }
-  return { text: out, changed };
-}
+// Legacy helper retained as unused-free delegate via sanitizeObjectForbiddenWordsRecursive
 
 function collectCompactSceneText(sc: DirectorPlanSceneRaw): string {
   const parts: string[] = [];
@@ -243,67 +230,15 @@ export function enforceCentralRulePriorities(params: {
       conflictsResolved += 1;
     }
 
-    // Priority 1: Explicit prompt forbidden words always win over AI copy
+    // Priority 1: Explicit prompt forbidden words always win over AI copy (deep recursive scan)
     if (forbidden.length > 0) {
-      let strippedHere = false;
-      if (typeof sc.kicker === 'string') {
-        const r = stripForbiddenFromValue(sc.kicker, forbidden);
-        sc.kicker = r.text;
-        strippedHere = strippedHere || r.changed;
-      }
-      if (typeof sc.title === 'string') {
-        const r = stripForbiddenFromValue(sc.title, forbidden);
-        sc.title = r.text;
-        strippedHere = strippedHere || r.changed;
-      }
-      if (typeof sc.subtitle === 'string') {
-        const r = stripForbiddenFromValue(sc.subtitle, forbidden);
-        sc.subtitle = r.text;
-        strippedHere = strippedHere || r.changed;
-      }
-      if (typeof sc.buttonText === 'string') {
-        const r = stripForbiddenFromValue(sc.buttonText, forbidden);
-        sc.buttonText = r.text;
-        strippedHere = strippedHere || r.changed;
-      }
-      if (sc.extraFields) {
-        for (const [k, v] of Object.entries(sc.extraFields)) {
-          if (typeof v === 'string') {
-            const r = stripForbiddenFromValue(v, forbidden);
-            sc.extraFields[k] = r.text;
-            strippedHere = strippedHere || r.changed;
-          }
-        }
-      }
-      if (Array.isArray(sc.cards)) {
-        for (const c of sc.cards) {
-          if (typeof c.title === 'string') {
-            const r = stripForbiddenFromValue(c.title, forbidden);
-            c.title = r.text;
-            strippedHere = strippedHere || r.changed;
-          }
-          if (typeof c.description === 'string') {
-            const r = stripForbiddenFromValue(c.description, forbidden);
-            c.description = r.text;
-            strippedHere = strippedHere || r.changed;
-          }
-        }
-      }
-      if (Array.isArray(sc.items)) {
-        for (const it of sc.items) {
-          if (typeof it.title === 'string') {
-            const r = stripForbiddenFromValue(it.title, forbidden);
-            it.title = r.text;
-            strippedHere = strippedHere || r.changed;
-          }
-          if (typeof it.value === 'string') {
-            const r = stripForbiddenFromValue(it.value, forbidden);
-            it.value = r.text;
-            strippedHere = strippedHere || r.changed;
-          }
-        }
-      }
-      if (strippedHere) {
+      const cleaned = sanitizeObjectForbiddenWordsRecursive(
+        sc,
+        forbidden,
+        params.rulebook?.forbiddenReplacements
+      );
+      if (cleaned.strippedCount > 0) {
+        Object.assign(sc, cleaned.value);
         conflictsResolved += 1;
         resolutionNotes.push(`Öncelik 1: Sahne ${i + 1} içindeki yasaklı ifade temizlendi.`);
       }

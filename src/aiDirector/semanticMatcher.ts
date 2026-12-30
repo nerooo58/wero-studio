@@ -480,15 +480,19 @@ export function getRoleTemplatePool(params: {
     } else if (params.visualKindHint === 'static_screen') {
       rolePool = [5, 2, 3, 8, 19, 10];
     } else if (params.visualKindHint === 'action') {
-      rolePool = params.isShort ? [12, 1, 11, 7] : [1, 11, 7, 10, 13];
+      rolePool = params.isShort ? [12, 1, 11, 7] : [1, 11, 7, 10, 2];
     } else {
-      rolePool = params.isShort ? [12, 2, 1, 4, 11] : [2, 5, 3, 1, 6, 8, 10];
+      rolePool = params.isShort
+        ? params.isPortraitMedia
+          ? [12, 2, 1, 4, 11]
+          : [12, 2, 1, 11, 10]
+        : [2, 5, 3, 1, 6, 8, 10];
     }
   } else if (params.sceneType === 'cards') {
     if (params.role === 'comparison') {
-      rolePool = [7, 12, 11, 19];
+      rolePool = [7, 11, 19];
     } else if (params.role === 'step_list') {
-      rolePool = [9, 5, 15, 1];
+      rolePool = [9, 5, 1, 6];
     } else {
       rolePool = [6, 13, 20, 4, 2, 17];
     }
@@ -496,7 +500,7 @@ export function getRoleTemplatePool(params: {
     if (params.role === 'comparison') {
       rolePool = [10, 16, 14];
     } else if (params.role === 'step_list') {
-      rolePool = [13, 1, 2, 8, 3];
+      rolePool = [1, 2, 8, 3];
     } else {
       rolePool = [1, 4, 7, 9, 5];
     }
@@ -504,7 +508,7 @@ export function getRoleTemplatePool(params: {
     if (params.role === 'comparison') {
       rolePool = [5, 4, 15, 19];
     } else {
-      rolePool = [2, 1, 11, 14, 17, 6, 8];
+      rolePool = [2, 1, 11, 17, 6, 8];
     }
   } else if (params.sceneType === 'cta') {
     if (params.isShort || params.videoStyle === 'shorts_fast') {
@@ -516,6 +520,15 @@ export function getRoleTemplatePool(params: {
     } else {
       rolePool = [21, 22, 23, 25, 26, 28, 33, 34, 37, 39, 13, 2, 10, 1, 19];
     }
+  }
+
+  if (params.sceneType === 'media' && params.isPortraitMedia === false) {
+    const filteredRole = rolePool.filter((id) => id !== 4 && id !== 31);
+    const filteredCat = categoryPool.filter((id) => id !== 4 && id !== 31);
+    return {
+      rolePool: filteredRole.length > 0 ? filteredRole : filteredCat,
+      categoryPool: filteredCat,
+    };
   }
 
   return { rolePool, categoryPool };

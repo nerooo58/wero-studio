@@ -37,6 +37,16 @@ import {
   VideoFormat,
 } from '../types';
 import { getTemplateMultiFieldSchema } from './catalogSummary';
+import {
+  PHONE_MOCKUP_MEDIA_TEMPLATES,
+  buildSpokenMediaReservationMap,
+  isLandscapeMediaItem,
+  isMediaReservedForLaterScene,
+  isTemplateSemanticallyAllowed,
+  resolveOrientationSafeMediaTemplate,
+  resolveSemanticSafeTemplate,
+  sanitizeObjectForbiddenWordsRecursive,
+} from './editorialGuards';
 import { summarizeSubtitleWindowForScene } from './localCopywriter';
 import { enforceCentralRulePriorities } from './rulePriority';
 import {
@@ -555,7 +565,7 @@ const CLASSIC_FALLBACK_TEMPLATE: Record<SceneType, number> = {
 
 function getClassicMediaTemplateForSlots(slotCount: number): number {
   if (slotCount >= 4) return 20;
-  if (slotCount === 3) return 14;
+  if (slotCount === 3) return 17;
   if (slotCount === 2) return 9;
   return 2;
 }
@@ -1566,6 +1576,41 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
           speechClips: params.speechClips,
         })
       : null;
+
+  // Precompute scene context texts (overlay text + estimated aligned speech window)
+  // so explicitly mentioned visuals are reserved for the scene that names them.
+  let preCursorSec = 0;
+  const preSceneTexts: string[] = rawScenes.map((rs: DirectorPlanSceneRaw) => {
+    const parts: string[] = [];
+    if (rs && typeof rs === 'object') {
+      const ownText = collectSceneAllText(rs);
+      if (ownText) parts.push(ownText);
+      const estDur = clampDuration(rs.duration, 4);
+      const winStart = preCursorSec;
+      const winEnd = preCursorSec + estDur;
+      preCursorSec = winEnd;
+      if (scriptAlignment) {
+        const clause = findAlignedClauseForWindow(scriptAlignment, winStart, winEnd);
+        if (clause?.matchedText) parts.push(clause.matchedText);
+      }
+      if (params.subtitles.length > 0) {
+        const subText = params.subtitles
+          .filter((seg) => seg.endSec > winStart && seg.startSec < winEnd)
+          .map((seg) => seg.words.map((w) => w.text).join(' '))
+          .join(' ')
+          .trim();
+        if (subText) parts.push(subText);
+      }
+    }
+    return parts.join(' ').trim();
+  });
+
+  const spokenMediaReservations = buildSpokenMediaReservationMap({
+    sceneTexts: preSceneTexts,
+    visualItems: params.visualItems,
+    mediaNotes: params.mediaNotes,
+  });
+
   let timelineCursorSec = 0;
 
   rawScenes.forEach((rawScene: DirectorPlanSceneRaw, idx: number) => {
@@ -1640,6 +1685,31 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       fixes,
     });
     let templateId = multiResolved.templateId;
+    let sceneExtraFields = multiResolved.extraFields;
+
+    // Rule 1: Semantic Template Guard (block review/score, pros/cons, setup guide unless speech warrants it)
+    const sceneContextText = preSceneTexts[idx] || collectSceneAllText(rawScene);
+    const semanticCheck = resolveSemanticSafeTemplate(
+      type,
+      templateId,
+      sceneContextText,
+      type === 'media' ? getMediaSlotCount(templateId) : undefined
+    );
+    if (semanticCheck.replaced) {
+      const reasonLabel =
+        semanticCheck.reason === 'review_score_mismatch'
+          ? 'puan/inceleme'
+          : semanticCheck.reason === 'pros_cons_mismatch'
+            ? 'artı/eksi kıyaslama'
+            : 'kurulum/rehber';
+      fixes.push(
+        `Sahne ${idx + 1}: Konuşmada gerçek ${reasonLabel} bağlamı olmadığı için ${type} #${templateId} → #${semanticCheck.templateId} güvenli şablonuna çekildi.`
+      );
+      if (templateId > 20 && semanticCheck.templateId <= 20) {
+        sceneExtraFields = undefined;
+      }
+      templateId = semanticCheck.templateId;
+    }
 
     if (type === 'media' && params.visualItems.length > 0 && getMediaSlotCount(templateId) > params.visualItems.length) {
       const adjustedTpl = getClassicMediaTemplateForSlots(params.visualItems.length);
@@ -1703,7 +1773,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
         kicker: multiResolved.kickerOverride ?? cleanKicker ?? '',
         title: fallbackTitle,
         subtitle: resolvedSubtitle,
-        extraFields: multiResolved.extraFields,
+        extraFields: sceneExtraFields,
       };
     } else if (type === 'media' && scene.type === 'media') {
       const requiredSlots = getMediaSlotCount(templateId);
@@ -1719,10 +1789,19 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
             `Sahne ${idx + 1} Medya ${sIdx + 1}: "${rs.fileName || rs.mediaId}" bulunamadı, uygun yüklenen medya ile eşleştirildi.`
           );
         }
-        // Guarantee ZERO empty slots inside any media scene
+        // Guarantee ZERO empty slots inside any media scene while respecting later spoken-mention reservations
         if (!matched && params.visualItems.length > 0) {
           matched =
+            params.visualItems.find(
+              (v) =>
+                !usedMediaIds.has(v.id) &&
+                !usedInThisScene.has(v.id) &&
+                !isMediaReservedForLaterScene(v.id, idx, spokenMediaReservations)
+            ) ??
             params.visualItems.find((v) => !usedMediaIds.has(v.id) && !usedInThisScene.has(v.id)) ??
+            params.visualItems.find(
+              (v) => !usedInThisScene.has(v.id) && !isMediaReservedForLaterScene(v.id, idx, spokenMediaReservations)
+            ) ??
             params.visualItems.find((v) => !usedInThisScene.has(v.id)) ??
             params.visualItems[(idx + sIdx) % params.visualItems.length];
         }
@@ -1740,6 +1819,22 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
           muteVideo: rs?.muteVideo !== undefined ? Boolean(rs.muteVideo) : true,
           startOffset,
         });
+      }
+
+      // Rule 2: Never place landscape (width > height) video/image inside vertical phone mockup (#4, #31)
+      const assignedVisuals = resolvedSlots.map((slot) =>
+        params.visualItems.find((v) => v.id === slot.mediaId)
+      );
+      const orientCheck = resolveOrientationSafeMediaTemplate(templateId, assignedVisuals);
+      if (orientCheck.replaced) {
+        fixes.push(
+          `Sahne ${idx + 1}: Yatay medya dikey telefon çerçevesine sığmayacağı için media #${templateId} → #${orientCheck.templateId} şablonuna çevrildi.`
+        );
+        if (templateId > 20 && orientCheck.templateId <= 20) {
+          sceneExtraFields = undefined;
+        }
+        templateId = orientCheck.templateId;
+        scene.templateId = templateId;
       }
 
       const primaryVisual = firstMatchedMedia ?? params.visualItems.find((v) => v.id === resolvedSlots[0]?.mediaId);
@@ -1763,6 +1858,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
 
       scene = {
         ...scene,
+        templateId,
         title: finalMediaTitle,
         subtitle: finalMediaSubtitle,
         layout,
@@ -1772,7 +1868,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
         muteVideo: resolvedSlots[0]?.muteVideo ?? true,
         mediaStartOffset: resolvedSlots[0]?.startOffset ?? 0,
         mediaSlots: resolvedSlots,
-        extraFields: multiResolved.extraFields,
+        extraFields: sceneExtraFields,
       };
     } else if (type === 'cards' && scene.type === 'cards') {
       const safeCardsTitle =
@@ -2198,52 +2294,15 @@ export function enforceRulebookOnDraft(
   if (!rulebook || rulebook.forbiddenWords.length === 0 || !Array.isArray(raw.scenes)) {
     return { draft: raw, strippedCount: 0 };
   }
-  let strippedCount = 0;
-  const cleanText = (val: string): string => {
-    let out = val;
-    for (const fw of rulebook.forbiddenWords) {
-      const escaped = fw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(escaped, 'gi');
-      if (re.test(out)) {
-        strippedCount += 1;
-        out = out.replace(re, '').replace(/\s{2,}/g, ' ').trim();
-      }
-    }
-    return out;
-  };
-
-  const nextScenes = raw.scenes.map((sc) => {
-    const next: DirectorPlanSceneRaw = { ...sc };
-    if (typeof next.kicker === 'string') next.kicker = cleanText(next.kicker);
-    if (typeof next.title === 'string') next.title = cleanText(next.title);
-    if (typeof next.subtitle === 'string') next.subtitle = cleanText(next.subtitle);
-    if (typeof next.unitLabel === 'string') next.unitLabel = cleanText(next.unitLabel);
-    if (typeof next.buttonText === 'string') next.buttonText = cleanText(next.buttonText);
-    if (next.extraFields && typeof next.extraFields === 'object') {
-      const nextExtra: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(next.extraFields)) {
-        nextExtra[k] = typeof v === 'string' ? cleanText(v) : v;
-      }
-      next.extraFields = nextExtra;
-    }
-    if (Array.isArray(next.cards)) {
-      next.cards = next.cards.map((c) => ({
-        ...c,
-        title: typeof c.title === 'string' ? cleanText(c.title) : c.title,
-        description: typeof c.description === 'string' ? cleanText(c.description) : c.description,
-      }));
-    }
-    if (Array.isArray(next.items)) {
-      next.items = next.items.map((it) => ({
-        ...it,
-        title: typeof it.title === 'string' ? cleanText(it.title) : it.title,
-        value: typeof it.value === 'string' ? cleanText(it.value) : it.value,
-      }));
-    }
-    return next;
-  });
-
-  return { draft: { ...raw, scenes: nextScenes }, strippedCount };
+  const cleaned = sanitizeObjectForbiddenWordsRecursive(
+    raw.scenes,
+    rulebook.forbiddenWords,
+    rulebook.forbiddenReplacements
+  );
+  if (cleaned.strippedCount === 0) {
+    return { draft: raw, strippedCount: 0 };
+  }
+  return { draft: { ...raw, scenes: cleaned.value }, strippedCount: cleaned.strippedCount };
 }
 
 /**
@@ -2826,6 +2885,7 @@ export function enforceVideoWideTemplateDiversity(params: {
   format?: VideoFormat;
   videoStyle?: DirectorVideoStyle;
   seed?: number;
+  visualItems?: MediaItem[];
 }): { scenes: DirectorPlanSceneRaw[]; replacedCount: number; maxAllowedPerTemplate: number } {
   const totalScenes = params.scenes.length;
   const maxAllowedPerTemplate = getMaxTemplateUsageForSceneCount(totalScenes);
@@ -2841,6 +2901,7 @@ export function enforceVideoWideTemplateDiversity(params: {
   const tracker = createTemplateVarietyTracker(params.seed ?? totalScenes * 97 + 17);
   const isShort = params.format === '9:16' || params.videoStyle === 'shorts_fast';
   const style: DirectorVideoStyle = params.videoStyle ?? (isShort ? 'shorts_fast' : 'energetic_youtube');
+  const visualById = new Map<string, MediaItem>((params.visualItems ?? []).map((v) => [v.id, v]));
 
   // Pre-seed tracker with user-locked templates so we NEVER alter manual user choices
   for (const sc of nextScenes) {
@@ -2861,6 +2922,23 @@ export function enforceVideoWideTemplateDiversity(params: {
     const catalogIds = TEMPLATE_CATALOG[sType].map((m) => m.id);
     const currValid = catalogIds.includes(rawTid);
     const currTid = currValid ? rawTid : CLASSIC_FALLBACK_TEMPLATE[sType];
+    const sceneText = collectSceneAllText(sc);
+
+    const hasLandscapeAssigned =
+      sType === 'media' &&
+      Array.isArray(sc.mediaSlots) &&
+      sc.mediaSlots.some((slot) => {
+        const item = slot?.mediaId ? visualById.get(slot.mediaId) : undefined;
+        return isLandscapeMediaItem(item);
+      });
+
+    const isEligibleId = (id: number): boolean => {
+      if (!isTemplateSemanticallyAllowed(sType, id, sceneText).allowed) return false;
+      if (sType === 'media' && hasLandscapeAssigned && PHONE_MOCKUP_MEDIA_TEMPLATES.has(id)) {
+        return false;
+      }
+      return true;
+    };
 
     const prev = i > 0 ? nextScenes[i - 1] : undefined;
     const nextLocked = i + 1 < nextScenes.length && nextScenes[i + 1]?.manualTemplateLocked ? nextScenes[i + 1] : undefined;
@@ -2870,8 +2948,9 @@ export function enforceVideoWideTemplateDiversity(params: {
     const currentUsage = tracker.getUsageCount(sType, currTid);
     const exceedsCap = currentUsage >= maxAllowedPerTemplate;
     const hitsAdjacent = currTid === avoidPrevId || currTid === avoidNextId;
+    const currentEligible = isEligibleId(currTid);
 
-    if (currValid && !exceedsCap && !hitsAdjacent) {
+    if (currValid && currentEligible && !exceedsCap && !hitsAdjacent) {
       tracker.recordUsage(sType, currTid, 1);
       continue;
     }
@@ -2901,6 +2980,7 @@ export function enforceVideoWideTemplateDiversity(params: {
       videoStyle: style,
       isShort,
       requiredMediaSlots: reqSlots,
+      isPortraitMedia: sType === 'media' ? !hasLandscapeAssigned : undefined,
     });
     // Include all slot-matched catalog templates as ultimate spillover if classic ones all reach cap
     const fullSlotPool =
@@ -2908,12 +2988,20 @@ export function enforceVideoWideTemplateDiversity(params: {
         ? TEMPLATE_CATALOG.media.filter((m) => getMediaSlotCount(m.id) === reqSlots).map((m) => m.id)
         : catalogIds.filter((id) => id <= 20);
 
-    const safeRolePool = rolePool.filter((id) => id <= 20);
+    const eligibleRolePool = rolePool.filter((id) => id <= 20 && isEligibleId(id));
+    const eligibleCategoryPool = Array.from(new Set([...categoryPool, ...fullSlotPool])).filter(isEligibleId);
     const avoidIds = [avoidPrevId, avoidNextId].filter((x): x is number => x !== undefined && x > 0);
+    const safeFallback =
+      sType === 'media' && hasLandscapeAssigned && reqSlots === 2
+        ? [9]
+        : sType === 'media' && hasLandscapeAssigned
+          ? [1]
+          : [CLASSIC_FALLBACK_TEMPLATE[sType]];
+
     const picked = tracker.pickNext({
       sceneType: sType,
-      rolePool: safeRolePool.length > 0 ? safeRolePool : categoryPool,
-      categoryPool: Array.from(new Set([...categoryPool, ...fullSlotPool])),
+      rolePool: eligibleRolePool.length > 0 ? eligibleRolePool : eligibleCategoryPool.length > 0 ? eligibleCategoryPool : safeFallback,
+      categoryPool: eligibleCategoryPool.length > 0 ? eligibleCategoryPool : safeFallback,
       avoidIds,
       maxUsagePerTemplate: maxAllowedPerTemplate,
       bagKey: `div:${sType}:${reqSlots ?? 1}`,
@@ -3413,6 +3501,7 @@ export function applyDeterministicCriticalRepairs(params: {
       scenes: nextDraft.scenes,
       format: effectiveFormat,
       videoStyle: params.videoStyle,
+      visualItems: params.visualItems,
     });
     if (divAfterRepair.replacedCount > 0) {
       nextDraft.scenes = divAfterRepair.scenes;

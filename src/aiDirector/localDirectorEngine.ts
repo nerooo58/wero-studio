@@ -4,6 +4,10 @@ import { CTA_MULTI_FIELD_SCHEMAS } from '../scenes/ctaTemplateFields';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, TransitionType, VideoFormat } from '../types';
 import { resolveAudioDurationSafe, round3, throwIfAborted } from './agentProviders';
+import {
+  buildSpokenMediaReservationMap,
+  isMediaReservedForLaterScene,
+} from './editorialGuards';
 import { enforceCentralRulePriorities } from './rulePriority';
 import {
   AudioEnergyMap,
@@ -1234,6 +1238,39 @@ export function buildLocalDirectorPlan(params: {
     Math.floor(Math.max(0, sceneBudget.maxScenes - params.speechClips.length - 2) / 2)
   );
 
+  // Precompute spoken-window texts so explicitly mentioned visuals (e.g. "ana menü",
+  // "bekleme odası", "lobi", "takas masası") stay reserved for the scene that names them.
+  const preWindowTexts: string[] = [];
+  const clipWindowOffset = new Map<string, number>();
+  for (let psi = 0; psi < params.speechClips.length; psi++) {
+    const pClip = params.speechClips[psi];
+    clipWindowOffset.set(pClip.id, preWindowTexts.length);
+    const pWindows = buildSpeechBoundSceneWindows({
+      clip: pClip,
+      clipPlayStartSec: pClip.timelineStartSec,
+      subtitles,
+      targetBeatSec,
+      maxBeatSec: pacing.maxSceneBeatSec,
+      minSceneDur: pacing.isShort ? 2.05 : pacing.minSceneSec,
+      alignment: scriptAlignment,
+    });
+    for (const pw of pWindows) {
+      const pEnd = Math.min(pClip.durationSec, pw.relEndSec);
+      const pText =
+        pw.matchedClause?.matchedText ||
+        pw.speechText ||
+        getClipSpeechText(pClip, pw.relStartSec, pEnd) ||
+        pClip.name;
+      preWindowTexts.push(pText);
+    }
+  }
+  const spokenReservations = buildSpokenMediaReservationMap({
+    sceneTexts: preWindowTexts,
+    visualItems: params.visualItems,
+    mediaNotes: params.mediaNotes,
+    contentCards: params.contentCards,
+  });
+
   // --- ACT 2: LIVELY SPEECH-BOUND DEVELOPMENT + CHRONOLOGICAL 4-SIGNAL VISUALS ---
   if (params.speechClips.length > 0) {
     for (let si = 0; si < params.speechClips.length; si++) {
@@ -1285,11 +1322,13 @@ export function buildLocalDirectorPlan(params: {
           | { kind: 'image'; item: MediaItem; card?: MediaContentCard; score: number; reason: string };
 
         const candidates: VisualCandidate[] = [];
+        const currentWindowIdx = (clipWindowOffset.get(clip.id) ?? 0) + sub;
         if (!params.rulebook.skipAllVisuals && params.visualItems.length > 0) {
           for (const vc of params.virtualClips) {
             if (usedClipIds.has(vc.id)) continue;
             if (reservedClimaxClip && vc.id === reservedClimaxClip.id) continue;
             if (usedPickSignaturesThisClip.has(`vc:${vc.id}`)) continue;
+            if (isMediaReservedForLaterScene(vc.mediaId, currentWindowIdx, spokenReservations)) continue;
             const res = scoreVisualFourSignals({
               topicText: subTopicText,
               subtopics: params.rulebook.subtopics,
@@ -1318,6 +1357,7 @@ export function buildLocalDirectorPlan(params: {
           for (const img of remainingImages) {
             if (usedImageIds.has(img.id)) continue;
             if (usedPickSignaturesThisClip.has(`img:${img.id}`)) continue;
+            if (isMediaReservedForLaterScene(img.id, currentWindowIdx, spokenReservations)) continue;
             const card = params.contentCards.find((c) => c.mediaId === img.id);
             const res = scoreVisualFourSignals({
               topicText: subTopicText,
@@ -2159,6 +2199,7 @@ export function buildLocalDirectorPlan(params: {
     format: effectiveFormat,
     videoStyle: params.videoStyle,
     seed: planSeed,
+    visualItems: params.visualItems,
   });
   const cohesiveScenes = enforceTransitionFamilyOnDraftScenes(
     diversityEnforced.scenes,
@@ -2360,6 +2401,7 @@ export function runLocalQAAuditAndRepair(params: {
     scenes: nextDraft.scenes,
     format: params.format,
     videoStyle: params.videoStyle,
+    visualItems: params.visualItems,
   });
   nextDraft.scenes = tplDiversity.scenes;
   varietyFixes += tplDiversity.replacedCount;

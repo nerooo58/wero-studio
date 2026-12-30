@@ -1,6 +1,10 @@
 import { VideoFormat } from '../types';
 import { parsePromptTargetTotalSec } from './planValidator';
 import { DirectorVideoStyle, PromptRulebook } from './types';
+import {
+  extractForbiddenReplacementsFromPrompt,
+  sanitizeForbiddenTextDeep,
+} from './editorialGuards';
 
 function uniqueCleanList(items: string[], maxCount = 12): string[] {
   const seen = new Set<string>();
@@ -499,6 +503,7 @@ export function buildPromptRulebook(params: {
     targetAudience,
     toneHints,
     forbiddenWords,
+    forbiddenReplacements: extractForbiddenReplacementsFromPrompt(raw, forbiddenWords),
     requiredWords,
     sectionOrderHints,
     sectionWeights,
@@ -608,10 +613,9 @@ export function findForbiddenWordsInText(rulebook: PromptRulebook, text: string)
  */
 export function stripForbiddenWordsFromText(rulebook: PromptRulebook, text: string): string {
   if (!rulebook.forbiddenWords.length || !text) return text;
-  let out = text;
-  for (const fw of rulebook.forbiddenWords) {
-    const escaped = fw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(escaped, 'gi'), '').replace(/\s{2,}/g, ' ').trim();
-  }
-  return out;
+  return sanitizeForbiddenTextDeep(
+    text,
+    rulebook.forbiddenWords,
+    rulebook.forbiddenReplacements
+  ).text;
 }
