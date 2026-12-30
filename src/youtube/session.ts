@@ -296,6 +296,13 @@ export function transitionYouTubeSession(
           uploadError: null,
           safetyBrakeReason: null,
           abortRequested: false,
+          uploadProgress: {
+            phase: 'idle',
+            percent: 0,
+            bytesSent: 0,
+            totalBytes: event.exportedInfo.sizeBytes,
+            message: '',
+          },
         },
         changed: true,
       };
@@ -328,7 +335,7 @@ export function transitionYouTubeSession(
             percent: 2,
             bytesSent: 0,
             totalBytes: event.totalBytes ?? state.exportedInfo.sizeBytes,
-            message: event.message || 'YouTube yüklemesi başlatılıyor…',
+            message: event.message || 'Oturum ve kanal yetkisi kontrol ediliyor...',
           },
         },
         changed: true,

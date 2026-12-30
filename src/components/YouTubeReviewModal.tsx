@@ -443,7 +443,13 @@ export function YouTubeReviewModal({
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs font-bold text-[#E0F2FE]">
                   <Loader2 className="w-4 h-4 animate-spin text-[#22D3EE]" />
-                  <span>{uploadProgress.message || 'İşleniyor…'}</span>
+                  <span>
+                    {isUploading &&
+                    uploadProgress.message.toLocaleLowerCase('tr-TR').includes('bütünlük doğrulaması')
+                      ? 'Oturum ve kanal yetkisi kontrol ediliyor...'
+                      : uploadProgress.message ||
+                        (isUploading ? 'Oturum ve kanal yetkisi kontrol ediliyor...' : 'İşleniyor…')}
+                  </span>
                 </div>
                 <span className="font-mono text-xs font-bold text-[#22D3EE] tabular-nums">
                   %{uploadProgress.percent}

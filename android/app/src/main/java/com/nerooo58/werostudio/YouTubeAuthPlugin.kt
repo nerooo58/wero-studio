@@ -33,11 +33,13 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -96,6 +98,10 @@ class YouTubeAuthPlugin : Plugin() {
         private const val UPLOAD_CHUNK_BYTES = 256 * 1024 // 256 KB fixed stream buffer (2 GB RAM safe)
         private const val TOKEN_SKEW_MS = 60_000L
         private const val AUTH_TIMEOUT_MS = 180_000L
+        private const val INTEGRITY_TIMEOUT_SECONDS = 5L
+        private const val TOKEN_TIMEOUT_MS = 15_000
+        private const val SESSION_INIT_TIMEOUT_MS = 15_000
+        private const val UPLOAD_CONNECT_TIMEOUT_MS = 15_000
     }
 
     private data class PendingAuthSession(
@@ -108,6 +114,9 @@ class YouTubeAuthPlugin : Plugin() {
 
     private val authExecutor = Executors.newSingleThreadExecutor()
     private val uploadExecutor = Executors.newSingleThreadExecutor()
+    private val integrityExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "wero-yt-integrity").apply { isDaemon = true }
+    }
     private val pendingAuthRef = AtomicReference<PendingAuthSession?>(null)
     private val pendingPlayServicesCallRef = AtomicReference<PluginCall?>(null)
     private val loopbackSocketRef = AtomicReference<ServerSocket?>(null)
@@ -753,19 +762,21 @@ class YouTubeAuthPlugin : Plugin() {
     }
 
     /**
-     * Ultra-fast MP4 integrity verification with a HARD 10-second timeout:
+     * Ultra-fast MP4 integrity verification with a HARD 5-second timeout:
+     * - Runs on dedicated daemon `integrityExecutor` (never blocks bridge or `uploadExecutor`)
      * - Checks existence & size (> 1024 bytes)
      * - Reads header metadata (duration/dimensions) via MediaMetadataRetriever
      * - Checks video track & AT MOST the first sample timestamp via MediaExtractor (NO full-file scan)
-     * - On timeout or ambiguous read while the file exists and size > 0, keeps the file and resolves valid=true with skippedTimeout=true.
+     * - On timeout or ambiguous read while the file exists and size > 1024 bytes, keeps the file and resolves valid=true with skippedTimeout=true.
      */
     @PluginMethod
     fun verifyVideoIntegrity(call: PluginCall) {
         val rawUri = (call.getString("nativeUri") ?: "").trim()
         val expectedDurationMs = call.getLong("expectedDurationMs") ?: 0L
         val skippedMsg = "Video kaydedildi; hızlı bütünlük kontrolü zaman aşımına uğradığı için atlandı."
+        val startedAtMs = System.currentTimeMillis()
 
-        uploadExecutor.execute {
+        integrityExecutor.execute {
             if (rawUri.isEmpty()) {
                 call.resolve(JSObject().apply {
                     put("valid", false)
@@ -805,7 +816,9 @@ class YouTubeAuthPlugin : Plugin() {
                 }
             }
 
-            val probeExec = Executors.newSingleThreadExecutor()
+            val probeExec = Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "wero-yt-integrity-probe").apply { isDaemon = true }
+            }
             val resultObj = try {
                 val future = probeExec.submit<JSObject> {
                     var durationMs = 0L
@@ -920,9 +933,13 @@ class YouTubeAuthPlugin : Plugin() {
                         put("timestampsMonotonic", true)
                     }
                 }
-                future.get(10L, TimeUnit.SECONDS)
+                val checked = future.get(INTEGRITY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                val elapsedMs = System.currentTimeMillis() - startedAtMs
+                CrashLogManager.addBreadcrumb("INTEGRITY", "YouTube verifyVideoIntegrity tamamlandı (${elapsedMs} ms, reason=${checked.optString("reasonCode")})")
+                checked
             } catch (_: TimeoutException) {
-                CrashLogManager.addBreadcrumb("INTEGRITY", "YouTube verifyVideoIntegrity 10 sn zaman aşımı — dosya korundu")
+                val elapsedMs = System.currentTimeMillis() - startedAtMs
+                CrashLogManager.addBreadcrumb("INTEGRITY", "YouTube verifyVideoIntegrity ${INTEGRITY_TIMEOUT_SECONDS} sn zaman aşımı (${elapsedMs} ms) — dosya korundu")
                 JSObject().apply {
                     put("valid", true)
                     put("skippedTimeout", true)
@@ -932,7 +949,8 @@ class YouTubeAuthPlugin : Plugin() {
                     put("fileSizeBytes", fileSizeBytes)
                 }
             } catch (e: Exception) {
-                CrashLogManager.addBreadcrumb("INTEGRITY", "YouTube verifyVideoIntegrity belirsiz hata — dosya korundu: ${e.message}")
+                val elapsedMs = System.currentTimeMillis() - startedAtMs
+                CrashLogManager.addBreadcrumb("INTEGRITY", "YouTube verifyVideoIntegrity belirsiz hata (${elapsedMs} ms) — dosya korundu: ${e.message}")
                 JSObject().apply {
                     put("valid", true)
                     put("skippedTimeout", true)
@@ -985,9 +1003,13 @@ class YouTubeAuthPlugin : Plugin() {
         cancelUploadFlag.set(false)
 
         uploadExecutor.execute {
+            val uploadStartedMs = System.currentTimeMillis()
+            fun elapsedMs(): Long = System.currentTimeMillis() - uploadStartedMs
             try {
-                emitProgress("initializing", 2, 0L, 0L, "YouTube oturumu doğrulanıyor…")
+                emitProgress("initializing", 2, 0L, 0L, "Oturum ve kanal yetkisi kontrol ediliyor...")
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Oturum ve kanal yetkisi kontrolü başladı (0 ms)")
                 val token = obtainValidAccessToken()
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Oturum doğrulandı (${elapsedMs()} ms)")
                 if (cancelUploadFlag.get()) {
                     call.reject("cancelled")
                     return@execute
@@ -1001,10 +1023,20 @@ class YouTubeAuthPlugin : Plugin() {
                 } else null
 
                 val totalBytes = resolveContentLength(parsedUri, localFile)
-                if (totalBytes <= 0L) {
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Dosya boyutu kontrolü: ${totalBytes} bayt (${elapsedMs()} ms)")
+                if (totalBytes <= 1024L) {
                     call.reject("Video dosya boyutu okunamadı veya dosya boş.")
                     return@execute
                 }
+
+                val totalMbLabel = formatMb(totalBytes)
+                emitProgress(
+                    "initializing",
+                    4,
+                    0L,
+                    totalBytes,
+                    "Dosya hazır ($totalMbLabel MB), yükleme oturumu açılıyor..."
+                )
 
                 val tagsJson = JSONArray()
                 if (tagsInput != null) {
@@ -1032,12 +1064,13 @@ class YouTubeAuthPlugin : Plugin() {
                     put("status", statusObj)
                 }.toString().toByteArray(StandardCharsets.UTF_8)
 
-                // Step 1: Initiate resumable upload session
+                // Step 1: Initiate resumable upload session (strict 15s connect/read timeout)
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Resumable yükleme oturumu başlatılıyor (${elapsedMs()} ms)")
                 val initConn = (URL(RESUMABLE_UPLOAD_INIT_ENDPOINT).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
-                    connectTimeout = 20_000
-                    readTimeout = 30_000
+                    connectTimeout = SESSION_INIT_TIMEOUT_MS
+                    readTimeout = SESSION_INIT_TIMEOUT_MS
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Upload-Content-Length", totalBytes.toString())
@@ -1050,6 +1083,7 @@ class YouTubeAuthPlugin : Plugin() {
                 val uploadUrl = initConn.getHeaderField("Location").orEmpty()
                 activeConnectionRef.set(null)
                 initConn.disconnect()
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Resumable oturum yanıtı HTTP $initCode (${elapsedMs()} ms)")
 
                 if (initCode !in 200..299 || uploadUrl.isBlank()) {
                     call.reject(extractYouTubeApiError(initCode, initBody))
@@ -1064,7 +1098,7 @@ class YouTubeAuthPlugin : Plugin() {
                 val videoConn = (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "PUT"
                     doOutput = true
-                    connectTimeout = 30_000
+                    connectTimeout = UPLOAD_CONNECT_TIMEOUT_MS
                     readTimeout = 120_000
                     setFixedLengthStreamingMode(totalBytes)
                     setRequestProperty("Authorization", "Bearer $token")
@@ -1074,6 +1108,8 @@ class YouTubeAuthPlugin : Plugin() {
 
                 var bytesSent = 0L
                 var lastEmitMs = 0L
+                var firstChunkLogged = false
+                var lastLoggedBucket = -1
                 val buffer = ByteArray(UPLOAD_CHUNK_BYTES)
                 val inputStream: InputStream = if (isContentUri) {
                     context.contentResolver.openInputStream(parsedUri)
@@ -1082,7 +1118,13 @@ class YouTubeAuthPlugin : Plugin() {
                     FileInputStream(localFile!!)
                 }
 
-                emitProgress("uploading_video", 4, 0L, totalBytes, "Video YouTube’a yükleniyor…")
+                emitProgress(
+                    "uploading_video",
+                    5,
+                    0L,
+                    totalBytes,
+                    "YouTube'a yükleniyor: 0.0 MB / $totalMbLabel MB (%0)"
+                )
                 inputStream.use { src ->
                     videoConn.outputStream.use { dst ->
                         while (true) {
@@ -1093,11 +1135,27 @@ class YouTubeAuthPlugin : Plugin() {
                             if (read <= 0) break
                             dst.write(buffer, 0, read)
                             bytesSent += read.toLong()
+                            if (!firstChunkLogged) {
+                                firstChunkLogged = true
+                                CrashLogManager.addBreadcrumb("YouTubeUpload", "İlk parça gönderildi: $bytesSent bayt (${elapsedMs()} ms)")
+                            }
+                            val rawPct = ((bytesSent.toDouble() / totalBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                            val bucket = rawPct / 25
+                            if (bucket > lastLoggedBucket && rawPct > 0) {
+                                lastLoggedBucket = bucket
+                                CrashLogManager.addBreadcrumb("YouTubeUpload", "İlerleme: %$rawPct (${formatMb(bytesSent)}/$totalMbLabel MB, ${elapsedMs()} ms)")
+                            }
                             val now = System.currentTimeMillis()
                             if (now - lastEmitMs >= 200L || bytesSent >= totalBytes) {
                                 lastEmitMs = now
-                                val pct = ((bytesSent.toDouble() / totalBytes.toDouble()) * 88.0).toInt().coerceIn(4, 92)
-                                emitProgress("uploading_video", pct, bytesSent, totalBytes, "Video YouTube’a yükleniyor…")
+                                val barPct = ((bytesSent.toDouble() / totalBytes.toDouble()) * 88.0).toInt().coerceIn(5, 93)
+                                emitProgress(
+                                    "uploading_video",
+                                    barPct,
+                                    bytesSent,
+                                    totalBytes,
+                                    "YouTube'a yükleniyor: ${formatMb(bytesSent)} MB / $totalMbLabel MB (%$rawPct)"
+                                )
                             }
                         }
                         dst.flush()
@@ -1108,6 +1166,7 @@ class YouTubeAuthPlugin : Plugin() {
                 val uploadBody = readStream(if (uploadCode in 200..299) videoConn.inputStream else videoConn.errorStream)
                 activeConnectionRef.set(null)
                 videoConn.disconnect()
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Video yükleme HTTP $uploadCode (${elapsedMs()} ms)")
 
                 if (uploadCode !in 200..299) {
                     call.reject(extractYouTubeApiError(uploadCode, uploadBody))
@@ -1125,14 +1184,15 @@ class YouTubeAuthPlugin : Plugin() {
                 var thumbnailUploaded = false
                 var thumbnailError = ""
                 if (thumbBase64.isNotBlank()) {
-                    emitProgress("uploading_thumbnail", 95, totalBytes, totalBytes, "Kapak fotoğrafı ayarlanıyor…")
+                    emitProgress("uploading_thumbnail", 95, totalBytes, totalBytes, "Kapak fotoğrafı yükleniyor...")
+                    CrashLogManager.addBreadcrumb("YouTubeUpload", "Kapak fotoğrafı yüklemesi başladı (${elapsedMs()} ms)")
                     try {
                         val thumbBytes = Base64.decode(thumbBase64, Base64.DEFAULT)
                         val thumbUrl = "$THUMBNAIL_UPLOAD_ENDPOINT?videoId=${URLEncoder.encode(videoId, "UTF-8")}&uploadType=media"
                         val thumbConn = (URL(thumbUrl).openConnection() as HttpURLConnection).apply {
                             requestMethod = "POST"
                             doOutput = true
-                            connectTimeout = 20_000
+                            connectTimeout = 15_000
                             readTimeout = 45_000
                             setFixedLengthStreamingMode(thumbBytes.size)
                             setRequestProperty("Authorization", "Bearer $token")
@@ -1146,15 +1206,19 @@ class YouTubeAuthPlugin : Plugin() {
                         thumbConn.disconnect()
                         if (tCode in 200..299) {
                             thumbnailUploaded = true
+                            CrashLogManager.addBreadcrumb("YouTubeUpload", "Kapak fotoğrafı yüklendi (${elapsedMs()} ms)")
                         } else {
                             thumbnailError = extractYouTubeApiError(tCode, tBody)
+                            CrashLogManager.addBreadcrumb("YouTubeUpload", "Kapak yükleme hatası HTTP $tCode (${elapsedMs()} ms)")
                         }
                     } catch (e: Exception) {
                         thumbnailError = e.message ?: "Kapak yüklenemedi."
+                        CrashLogManager.addBreadcrumb("YouTubeUpload", "Kapak yükleme istisnası (${elapsedMs()} ms): ${e.javaClass.simpleName}")
                     }
                 }
 
-                emitProgress("done", 100, totalBytes, totalBytes, "YouTube yüklemesi tamamlandı!")
+                emitProgress("done", 100, totalBytes, totalBytes, "Tamamlandı")
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Yükleme tamamlandı (${elapsedMs()} ms)")
                 call.resolve(JSObject().apply {
                     put("videoId", videoId)
                     put("videoUrl", "https://www.youtube.com/watch?v=$videoId")
@@ -1166,10 +1230,30 @@ class YouTubeAuthPlugin : Plugin() {
                 })
             } catch (_: InterruptedException) {
                 activeConnectionRef.getAndSet(null)?.disconnect()
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Yükleme iptal edildi (${elapsedMs()} ms)")
                 emitProgress("cancelled", 0, 0L, 0L, "YouTube yüklemesi iptal edildi.")
                 call.reject("cancelled")
+            } catch (e: SocketTimeoutException) {
+                activeConnectionRef.getAndSet(null)?.disconnect()
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Zaman aşımı (${elapsedMs()} ms): ${e.message}")
+                if (cancelUploadFlag.get()) {
+                    emitProgress("cancelled", 0, 0L, 0L, "YouTube yüklemesi iptal edildi.")
+                    call.reject("cancelled")
+                } else {
+                    call.reject("YouTube yükleme oturumu 15 saniye içinde yanıt vermedi (zaman aşımı). İnternet bağlantınızı kontrol edip yeniden deneyin.")
+                }
+            } catch (e: TimeoutException) {
+                activeConnectionRef.getAndSet(null)?.disconnect()
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Oturum/token zaman aşımı (${elapsedMs()} ms)")
+                if (cancelUploadFlag.get()) {
+                    emitProgress("cancelled", 0, 0L, 0L, "YouTube yüklemesi iptal edildi.")
+                    call.reject("cancelled")
+                } else {
+                    call.reject("YouTube oturum kontrolü 15 saniye içinde tamamlanamadı (zaman aşımı). Lütfen yeniden deneyin.")
+                }
             } catch (e: Exception) {
                 activeConnectionRef.getAndSet(null)?.disconnect()
+                CrashLogManager.addBreadcrumb("YouTubeUpload", "Hata (${elapsedMs()} ms): ${e.javaClass.simpleName} - ${e.message}")
                 if (cancelUploadFlag.get()) {
                     emitProgress("cancelled", 0, 0L, 0L, "YouTube yüklemesi iptal edildi.")
                     call.reject("cancelled")
@@ -1178,6 +1262,11 @@ class YouTubeAuthPlugin : Plugin() {
                 }
             }
         }
+    }
+
+    private fun formatMb(bytes: Long): String {
+        val mb = max(0.0, bytes.toDouble() / (1024.0 * 1024.0))
+        return String.format(Locale.US, "%.1f", mb)
     }
 
     private fun resolveContentLength(uri: Uri, localFile: File?): Long {
@@ -1224,8 +1313,8 @@ class YouTubeAuthPlugin : Plugin() {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = 15_000
-            readTimeout = 20_000
+            connectTimeout = TOKEN_TIMEOUT_MS
+            readTimeout = TOKEN_TIMEOUT_MS
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
             setFixedLengthStreamingMode(bodyBytes.size)
         }
@@ -1283,6 +1372,7 @@ class YouTubeAuthPlugin : Plugin() {
         runCatching { activeConnectionRef.get()?.disconnect() }
         authExecutor.shutdownNow()
         uploadExecutor.shutdownNow()
+        integrityExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 }

@@ -2108,7 +2108,10 @@ class NativeExportPlugin : Plugin() {
             )
         }
 
-        val checkExec = Executors.newSingleThreadExecutor()
+        val startedAtMs = System.currentTimeMillis()
+        val checkExec = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "wero-integrity-probe").apply { isDaemon = true }
+        }
         return try {
             val future = checkExec.submit<OutputIntegrityResult> {
                 var durationMs = 0L
@@ -2242,9 +2245,13 @@ class NativeExportPlugin : Plugin() {
                     skippedTimeout = false
                 )
             }
-            future.get(INTEGRITY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            val result = future.get(INTEGRITY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            val elapsedMs = System.currentTimeMillis() - startedAtMs
+            CrashLogManager.addBreadcrumb("INTEGRITY", "verifyMp4Integrity tamamlandı (${elapsedMs} ms, reason=${result.reasonCode})")
+            result
         } catch (_: TimeoutException) {
-            CrashLogManager.addBreadcrumb("INTEGRITY", "verifyMp4Integrity 10 sn zaman aşımı — video korundu")
+            val elapsedMs = System.currentTimeMillis() - startedAtMs
+            CrashLogManager.addBreadcrumb("INTEGRITY", "verifyMp4Integrity ${INTEGRITY_TIMEOUT_SECONDS} sn zaman aşımı (${elapsedMs} ms) — video korundu")
             OutputIntegrityResult(
                 valid = true,
                 reasonCode = "timeout_skipped",
@@ -2258,7 +2265,8 @@ class NativeExportPlugin : Plugin() {
                 skippedTimeout = true
             )
         } catch (e: Exception) {
-            CrashLogManager.addBreadcrumb("INTEGRITY", "verifyMp4Integrity belirsiz hata — video korundu: ${e.message}")
+            val elapsedMs = System.currentTimeMillis() - startedAtMs
+            CrashLogManager.addBreadcrumb("INTEGRITY", "verifyMp4Integrity belirsiz hata (${elapsedMs} ms) — video korundu: ${e.message}")
             OutputIntegrityResult(
                 valid = true,
                 reasonCode = "timeout_skipped",
@@ -3120,13 +3128,13 @@ class NativeExportPlugin : Plugin() {
                                 CrashLogManager.setExportContext(
                                     "Media3 Native",
                                     "${evenW}x${evenH} @${targetFpsInt}fps",
-                                    "Hızlı bütünlük doğrulaması (en fazla 10 sn)"
+                                    "Hızlı bütünlük doğrulaması (en fazla 5 sn)"
                                 )
                                 emitProgressEvent(
                                     98,
                                     "available",
                                     SystemClock.elapsedRealtime() - startedElapsedMs,
-                                    "Hızlı bütünlük doğrulaması (en fazla 10 sn)"
+                                    "Hızlı bütünlük doğrulaması (en fazla 5 sn)"
                                 )
                                 val integrity = verifyMp4Integrity(outputFile, totalDurationMs)
                                 if (!integrity.valid && !integrity.skippedTimeout) {
@@ -3795,7 +3803,7 @@ class NativeExportPlugin : Plugin() {
     companion object {
         private const val TAG = "WeroNativeExport"
         private const val OVERLAY_DIR_NAME = "native_export_overlays"
-        private const val INTEGRITY_TIMEOUT_SECONDS = 10L
+        private const val INTEGRITY_TIMEOUT_SECONDS = 5L
         private const val INTEGRITY_MIN_BYTES = 1024L
         private const val INTEGRITY_TIMEOUT_SKIPPED_MESSAGE =
             "Video kaydedildi; hızlı bütünlük kontrolü zaman aşımına uğradığı için atlandı."

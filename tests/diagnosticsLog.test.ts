@@ -110,16 +110,25 @@ describe('Yerel Çökme/Hata Logu ve Gizlilik Koruması (v1.0.59)', () => {
     assert.match(java, /CrashLogManager\.installUncaughtHandler/);
     assert.match(java, /registerPlugin\(CrashLogPlugin\.class\)/);
 
-    // Single companion object & hard 10s integrity timeout without full-sample scan
+    // Single companion object & hard 5s integrity timeout without full-sample scan
     assert.equal((exportKt.match(/companion object/g) || []).length, 1);
     assert.match(exportKt, /TimeUnit\.SECONDS/);
-    assert.match(exportKt, /INTEGRITY_TIMEOUT_SECONDS\s*=\s*10L/);
+    assert.match(exportKt, /INTEGRITY_TIMEOUT_SECONDS\s*=\s*5L/);
     const verifyFnStart = exportKt.indexOf('private fun verifyMp4Integrity(');
     assert.ok(verifyFnStart >= 0, 'verifyMp4Integrity fonksiyonu bulunmalı');
     const verifyFnSlice = exportKt.slice(verifyFnStart, verifyFnStart + 7000);
     assert.equal(verifyFnSlice.includes('while (true)'), false);
     assert.match(verifyFnSlice, /future\.get\(INTEGRITY_TIMEOUT_SECONDS,\s*TimeUnit\.SECONDS\)/);
-    assert.match(ytKt, /future\.get\(10L,\s*TimeUnit\.SECONDS\)/);
+
+    // YouTubeAuthPlugin: 5s integrity timeout on dedicated daemon executor (never uploadExecutor)
+    assert.match(ytKt, /private val integrityExecutor = Executors\.newSingleThreadExecutor/);
+    assert.match(ytKt, /INTEGRITY_TIMEOUT_SECONDS\s*=\s*5L/);
+    assert.match(ytKt, /future\.get\(INTEGRITY_TIMEOUT_SECONDS,\s*TimeUnit\.SECONDS\)/);
+    assert.match(ytKt, /SESSION_INIT_TIMEOUT_MS\s*=\s*15_000/);
+    assert.match(ytKt, /TOKEN_TIMEOUT_MS\s*=\s*15_000/);
+    assert.match(ytKt, /CrashLogManager\.addBreadcrumb\("YouTubeUpload"/);
+    assert.match(ytKt, /Oturum ve kanal yetkisi kontrol ediliyor\.\.\./);
+    assert.match(ytKt, /Kapak fotoğrafı yükleniyor\.\.\./);
     assert.equal(ytKt.includes('10_000L'), false);
   });
 
@@ -147,12 +156,12 @@ describe('Yerel Çökme/Hata Logu ve Gizlilik Koruması (v1.0.59)', () => {
     assert.match(nativeSrc, /Donanım ile kodlanıyor \(Media3/);
     assert.match(nativeSrc, /MP4 kapatılıyor \(muxing \/ faststart\)/);
     assert.match(nativeSrc, /Movies\/Wero Studio klasörüne kaydediliyor/);
-    assert.match(nativeSrc, /Hızlı bütünlük doğrulaması \(en fazla 10 sn\)/);
+    assert.match(nativeSrc, /Hızlı bütünlük doğrulaması \(en fazla 5 sn\)/);
     assert.match(nativeSrc, /Tamamlandı/);
 
     assert.match(nativeKtSrc, /MP4 kapatılıyor \(muxing \/ faststart\)/);
     assert.match(nativeKtSrc, /Movies\/Wero Studio klasörüne kaydediliyor/);
-    assert.match(nativeKtSrc, /Hızlı bütünlük doğrulaması \(en fazla 10 sn\)/);
+    assert.match(nativeKtSrc, /Hızlı bütünlük doğrulaması \(en fazla 5 sn\)/);
 
     assert.match(modalSrc, /state\.stageLabel/);
     assert.match(modalSrc, /Son Logu Kaydet/);

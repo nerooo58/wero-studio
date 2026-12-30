@@ -8,7 +8,7 @@ export const EXPORT_ROUTE_LABELS: Record<ExportRouteId, string> = {
   js_fallback: 'JS Yedek',
 };
 
-export const INTEGRITY_TIMEOUT_MS = 10_000;
+export const INTEGRITY_TIMEOUT_MS = 5_000;
 export const INTEGRITY_MIN_VALID_BYTES = 1024;
 export const INTEGRITY_TIMEOUT_SKIPPED_MESSAGE =
   'Video kaydedildi; hızlı bütünlük kontrolü zaman aşımına uğradığı için atlandı.';

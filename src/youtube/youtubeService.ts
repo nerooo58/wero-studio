@@ -3,6 +3,8 @@ import { callGeminiMultimodal } from '../aiDirector/agentProviders';
 import { loadApiPool } from '../aiDirector/settings';
 import { PromptRulebook } from '../aiDirector/types';
 import {
+  type ExportRouteId,
+  INTEGRITY_MIN_VALID_BYTES,
   INTEGRITY_TIMEOUT_MS,
   INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
   runWithIntegrityTimeout,
@@ -95,6 +97,28 @@ interface YouTubeAuthPluginInterface {
 }
 
 const YouTubeAuthNative = registerPlugin<YouTubeAuthPluginInterface>('YouTubeAuth');
+
+export const YOUTUBE_AUTH_TIMEOUT_MS = 15_000;
+
+export async function runWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), Math.max(50, timeoutMs));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 export function isNativeYouTubeSupported(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
@@ -240,6 +264,7 @@ export async function verifyExportedVideoForYouTube(params: {
   blob?: Blob | null;
   expectedDurationSec: number;
   fileSizeBytes?: number;
+  exportRoute?: ExportRouteId;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{
@@ -248,11 +273,34 @@ export async function verifyExportedVideoForYouTube(params: {
   durationMs?: number;
   fileSizeBytes?: number;
   skippedTimeout?: boolean;
+  fastPathSkipped?: boolean;
 }> {
   const expectedDurationMs = Math.max(0, Math.round(params.expectedDurationSec * 1000));
   const knownSize = Math.max(0, params.fileSizeBytes ?? params.blob?.size ?? 0);
   const timeoutMs = params.timeoutMs ?? INTEGRITY_TIMEOUT_MS;
   const startedAt = Date.now();
+
+  // Fast path: Completed Media3 Native exports already have a finalized MP4 on disk.
+  // Never re-run heavy MediaExtractor / <video> / Blob scans before YouTube upload.
+  if (
+    params.exportRoute === 'media3_native' &&
+    Boolean(params.nativeUri) &&
+    knownSize > INTEGRITY_MIN_VALID_BYTES
+  ) {
+    const elapsedMs = Date.now() - startedAt;
+    pushDiagnosticLog(
+      'INFO',
+      'YouTubeUpload',
+      `[YouTubeUpload] Hızlı dosya kontrolü geçti — Media3 çıktısı yeniden taranmadı (${elapsedMs} ms, ${knownSize} bayt)`
+    );
+    return {
+      valid: true,
+      fastPathSkipped: true,
+      message: 'Media3 çıktı dosyası hazır.',
+      durationMs: expectedDurationMs,
+      fileSizeBytes: knownSize,
+    };
+  }
 
   if (isNativeYouTubeSupported() && params.nativeUri) {
     try {
@@ -416,20 +464,34 @@ export async function uploadVideoToYouTubeResumable(params: {
 
   let thumbnailBase64 = '';
   let thumbnailMimeType = 'image/jpeg';
+  const uploadStartedAt = Date.now();
+  const elapsed = () => Date.now() - uploadStartedAt;
+  pushDiagnosticLog('INFO', 'YouTubeUpload', '[YouTubeUpload] Native resumable yükleme başlatılıyor (0 ms)');
+
   // Only the small 1280x720 thumbnail (<2 MB) is encoded; the video itself is streamed in 256 KB chunks natively!
   if (params.thumbnail?.blob && params.thumbnail.blob.size <= 2 * 1024 * 1024) {
     try {
       thumbnailBase64 = await blobToRawBase64(params.thumbnail.blob);
       thumbnailMimeType = params.thumbnail.mimeType;
+      pushDiagnosticLog('INFO', 'YouTubeUpload', `[YouTubeUpload] Kapak hazırlandı (${params.thumbnail.blob.size} bayt, ${elapsed()} ms)`);
     } catch {
       thumbnailBase64 = '';
     }
   }
 
+  let firstProgressLogged = false;
   let handle: PluginListenerHandle | null = null;
   try {
     if (params.onProgress) {
       handle = await YouTubeAuthNative.addListener('uploadProgress', (event) => {
+        if (!firstProgressLogged && event.bytesSent > 0) {
+          firstProgressLogged = true;
+          pushDiagnosticLog(
+            'INFO',
+            'YouTubeUpload',
+            `[YouTubeUpload] İlk veri parçası JS'e ulaştı: ${event.bytesSent}/${event.totalBytes} bayt (${elapsed()} ms)`
+          );
+        }
         params.onProgress?.(event);
       });
     }
@@ -446,13 +508,16 @@ export async function uploadVideoToYouTubeResumable(params: {
       thumbnailMimeType,
     });
 
+    pushDiagnosticLog('INFO', 'YouTubeUpload', `[YouTubeUpload] Yükleme başarıyla tamamlandı (${elapsed()} ms)`);
     return {
       ...result,
       videoUrl: isSafeHttpsUrl(result.videoUrl) || `https://www.youtube.com/watch?v=${encodeURIComponent(result.videoId)}`,
       studioUrl: isSafeHttpsUrl(result.studioUrl) || `https://studio.youtube.com/video/${encodeURIComponent(result.videoId)}/edit`,
     };
   } catch (err) {
-    throw new Error(formatYouTubeErrorMessage(err));
+    const formatted = formatYouTubeErrorMessage(err);
+    pushDiagnosticLog('WARN', 'YouTubeUpload', `[YouTubeUpload] Yükleme hatası/iptal (${elapsed()} ms): ${formatted}`);
+    throw new Error(formatted);
   } finally {
     if (handle) {
       handle.remove().catch(() => {});

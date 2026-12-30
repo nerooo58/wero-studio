@@ -910,11 +910,11 @@ export async function exportProjectWithNativeMedia3(
           targetProfile.downgrade.notice ?? undefined
         );
       } else if (ev.progress >= 98 && ev.progress < 100) {
-        stageTracker.enterStage('integrity_check', 'Hızlı bütünlük doğrulaması (en fazla 10 sn)');
+        stageTracker.enterStage('integrity_check', 'Hızlı bütünlük doğrulaması (en fazla 5 sn)');
         emitProgress(
           98,
           totalDuration,
-          ev.stageLabel || 'Hızlı bütünlük doğrulaması (en fazla 10 sn)',
+          ev.stageLabel || 'Hızlı bütünlük doğrulaması (en fazla 5 sn)',
           targetProfile.downgrade.notice ?? undefined
         );
       } else if (ev.progress >= 100 || ev.state === 'completed') {

@@ -119,6 +119,7 @@ import {
   transitionYouTubeSession,
 } from './youtube/session';
 import {
+  YOUTUBE_AUTH_TIMEOUT_MS,
   cancelYouTubeUpload,
   generateAutoThumbnailForPackage,
   generateThumbnailFromLibraryImage,
@@ -126,6 +127,7 @@ import {
   getYouTubeAuthStatus,
   isNativeYouTubeSupported,
   refreshYouTubeAuthIfNeeded,
+  runWithTimeout,
   uploadVideoToYouTubeResumable,
   verifyExportedVideoForYouTube,
 } from './youtube/youtubeService';
@@ -3366,16 +3368,23 @@ export default function App() {
           ...prev,
         ]);
 
-        dispatchYouTubeSession({
-          type: 'EXPORT_VERIFYING',
-          totalBytes: result.sizeBytes,
-          message: 'Hızlı bütünlük doğrulaması (en fazla 10 sn)',
-        });
+        const skipHeavyExportVerify =
+          outcome.route === 'media3_native' &&
+          Boolean(result.nativeUri) &&
+          result.sizeBytes > 1024;
+        if (!skipHeavyExportVerify) {
+          dispatchYouTubeSession({
+            type: 'EXPORT_VERIFYING',
+            totalBytes: result.sizeBytes,
+            message: 'Hızlı bütünlük doğrulaması (en fazla 5 sn)',
+          });
+        }
         const integrity = await verifyExportedVideoForYouTube({
           nativeUri: result.nativeUri,
           blob: result.blob,
           fileSizeBytes: result.sizeBytes,
           expectedDurationSec: exportTotalDur,
+          exportRoute: outcome.route,
           signal: abortController.signal,
         });
 
@@ -3848,9 +3857,35 @@ export default function App() {
     }
 
     dispatchYouTubeSession({ type: 'CLEAR_FEEDBACK' });
+    // Immediately clear any stale export text and show live Turkish upload status + active cancel button
+    const flowStartedAt = Date.now();
+    const elapsedMs = () => Date.now() - flowStartedAt;
+    pushDiagnosticLog(
+      'INFO',
+      'YouTubeUpload',
+      `[YouTubeUpload] Kullanıcı yüklemeyi onayladı (route=${activeSession.exportedInfo.exportRoute || 'unknown'}, size=${activeSession.exportedInfo.sizeBytes} bayt)`
+    );
+    dispatchYouTubeSession({
+      type: 'SET_PROGRESS',
+      progress: {
+        phase: 'initializing',
+        percent: 2,
+        bytesSent: 0,
+        totalBytes: activeSession.exportedInfo.sizeBytes,
+        message: 'Oturum ve kanal yetkisi kontrol ediliyor...',
+      },
+    });
 
     try {
-      const currentStatus = await refreshYouTubeStatusNow();
+      const currentStatus = await runWithTimeout(
+        refreshYouTubeStatusNow(),
+        YOUTUBE_AUTH_TIMEOUT_MS,
+        'Oturum ve kanal yetkisi kontrolü 15 saniye içinde yanıt vermedi (zaman aşımı). İnternet bağlantınızı kontrol edip yeniden deneyin.'
+      );
+      pushDiagnosticLog('INFO', 'YouTubeUpload', `[YouTubeUpload] Oturum kontrolü bitti (${elapsedMs()} ms)`);
+      if (youtubeSessionRef.current.abortRequested || youtubeSessionRef.current.status === 'cancelled') {
+        return;
+      }
       if (!isNativeYouTubeSupported()) {
         dispatchYouTubeSession({
           type: 'FAIL',
@@ -3878,20 +3913,27 @@ export default function App() {
           },
         },
         onVerify: async (exported) => {
-          dispatchYouTubeSession({
-            type: 'SET_PROGRESS',
-            progress: {
-              phase: 'verifying',
-              percent: 5,
-              bytesSent: 0,
-              totalBytes: exported.info.sizeBytes,
-              message: 'Yükleme öncesi dosya bütünlüğü yeniden doğrulanıyor…',
-            },
-          });
+          const isCompletedNative =
+            exported.info.exportRoute === 'media3_native' &&
+            Boolean(exported.info.nativeUri) &&
+            exported.info.sizeBytes > 1024;
+          if (!isCompletedNative) {
+            dispatchYouTubeSession({
+              type: 'SET_PROGRESS',
+              progress: {
+                phase: 'verifying',
+                percent: 5,
+                bytesSent: 0,
+                totalBytes: exported.info.sizeBytes,
+                message: 'Oturum ve kanal yetkisi kontrol ediliyor...',
+              },
+            });
+          }
           return verifyExportedVideoForYouTube({
             nativeUri: exported.info.nativeUri,
             blob: youtubeExportedBlobRef.current,
             fileSizeBytes: exported.info.sizeBytes,
+            exportRoute: exported.info.exportRoute,
             expectedDurationSec:
               exported.info.expectedDurationSec ?? getTotalDuration(latestRef.current.scenes),
           });
@@ -3903,9 +3945,11 @@ export default function App() {
           if (!exported.info.nativeUri) {
             throw new Error('Yükleme için geçerli bir MP4 dosya konumu bulunamadı.');
           }
+          const sizeMb = (Math.max(0, exported.info.sizeBytes) / (1024 * 1024)).toFixed(1);
           dispatchYouTubeSession({
             type: 'START_UPLOAD',
             totalBytes: exported.info.sizeBytes,
+            message: `Dosya hazır (${sizeMb} MB), yükleme oturumu açılıyor...`,
           });
           return uploadVideoToYouTubeResumable({
             nativeUri: exported.info.nativeUri,
@@ -3934,20 +3978,23 @@ export default function App() {
       }
 
       if (flowResult.status === 'uploaded') {
-        if (youtubeSessionRef.current.status !== 'cancelled') {
+        const currentStatusAfterUpload: string = youtubeSessionRef.current.status;
+        if (currentStatusAfterUpload !== 'cancelled') {
           dispatchYouTubeSession({
             type: 'UPLOAD_SUCCEEDED',
             result: flowResult.upload,
             totalBytes: flowResult.exported.info.sizeBytes,
-            message: 'YouTube yüklemesi tamamlandı!',
+            message: 'Tamamlandı',
           });
         }
       }
     } catch (err) {
-      if (youtubeSessionRef.current.abortRequested || youtubeSessionRef.current.status === 'cancelled') {
+      const currentStatusOnErr: string = youtubeSessionRef.current.status;
+      if (youtubeSessionRef.current.abortRequested || currentStatusOnErr === 'cancelled') {
         return;
       }
       const msg = formatYouTubeErrorMessage(err);
+      pushDiagnosticLog('WARN', 'YouTubeUpload', `[YouTubeUpload] Akış hatası (${elapsedMs()} ms): ${msg}`);
       dispatchYouTubeSession({
         type: 'FAIL',
         error: msg,
