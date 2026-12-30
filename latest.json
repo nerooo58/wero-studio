@@ -3,6 +3,6 @@
   "version": "1.0.48",
   "versionCode": 49,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.48+49/wero-studio-1.0.48-49.apk",
-  "sha256": "d013233f7d6f728bce95fa787233e950643d0bcb3766c37e246a0c0809157b9e",
-  "releaseNotes": "feat(youtube): add native YouTube OAuth PKCE auth and resumable uploader"
+  "sha256": "4e9533d37c91c64c9198282965d17246a977e18edfe16dd0924e74a45f3ea260",
+  "releaseNotes": "feat(youtube): add Google Play Services auth and set as default redirect mode"
 }
