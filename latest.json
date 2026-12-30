@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.61",
-  "versionCode": 62,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.61+62/wero-studio-1.0.61-62.apk",
-  "sha256": "0e571af990a8ad986ded78a8c9deead54d517b1757884431f10fbccc353b0b92",
-  "releaseNotes": "feat(native): add native overlay and segment transition animations"
+  "version": "1.0.62",
+  "versionCode": 63,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.62+63/wero-studio-1.0.62-63.apk",
+  "sha256": "3c7b7e8ff5e91e5b6011d4053a959f912c00ecbac5dcd845620c7ba457873fda",
+  "releaseNotes": "feat(export): implement native GL shader and texture atlas pipeline"
 }
