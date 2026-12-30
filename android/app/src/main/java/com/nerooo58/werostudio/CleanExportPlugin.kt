@@ -21,7 +21,6 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
@@ -47,7 +46,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * Wero Studio CleanExportPlugin (v1.0.63)
@@ -78,6 +76,45 @@ class CleanExportPlugin : Plugin() {
         private const val INTEGRITY_TIMEOUT_SECONDS = 5L
         private const val DRAIN_TIMEOUT_US = 10_000L
         private const val RELATIVE_MOVIES_DIR = "Movies/Wero Studio"
+
+        private fun MediaFormat.getIntegerOrDefault(key: String, fallback: Int): Int {
+            return try {
+                if (containsKey(key)) getInteger(key) else fallback
+            } catch (_: Exception) {
+                fallback
+            }
+        }
+
+        private fun safeReleaseSurface(surface: Surface?) {
+            try {
+                surface?.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun safeReleaseCodec(codec: MediaCodec?) {
+            if (codec == null) return
+            try {
+                codec.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                codec.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun safeReleaseMuxer(muxer: MediaMuxer?) {
+            if (muxer == null) return
+            try {
+                muxer.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                muxer.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private data class EnvelopePoint(val timeSec: Double, val gain: Float)
@@ -822,7 +859,7 @@ class CleanExportPlugin : Plugin() {
     // Native Streaming Audio Mixing (Fixed 4096-sample PCM chunks -> AAC-LC)
     // =========================================================================
 
-    private class StreamingPcmReader(private val spec: AudioTrackSpec) {
+    private class StreamingPcmReader(val spec: AudioTrackSpec) {
         private var extractor: MediaExtractor? = null
         private var codec: MediaCodec? = null
         private var srcSampleRate = TARGET_SAMPLE_RATE
@@ -1110,12 +1147,12 @@ class CleanExportPlugin : Plugin() {
                 val chunkStartMs = (chunkStartSec * 1000.0).toLong()
                 val chunkEndMs = chunkStartMs + ((chunkFrames.toDouble() / TARGET_SAMPLE_RATE.toDouble()) * 1000.0).toLong()
 
-                for ((idx, spec) in tracks.withIndex()) {
-                    if (idx >= readers.size) break
+                for (reader in readers) {
+                    val spec = reader.spec
                     val trackEndMs = if (spec.loop) totalDurationMs else (spec.timelineStartMs + spec.durationMs)
                     if (chunkEndMs <= spec.timelineStartMs || chunkStartMs >= trackEndMs) continue
                     val envGain = evaluateEnvelopeGain(spec.envelope, chunkStartSec, spec.gain)
-                    readers[idx].readStereoResampled(mixFloat, chunkFrames, envGain)
+                    reader.readStereoResampled(mixFloat, chunkFrames, envGain)
                 }
 
                 // Soft limiter / clamp to Int16 LE
@@ -1425,14 +1462,6 @@ class CleanExportPlugin : Plugin() {
         }
     }
 
-    private fun MediaFormat.getIntegerOrDefault(key: String, fallback: Int): Int {
-        return try {
-            if (containsKey(key)) getInteger(key) else fallback
-        } catch (_: Exception) {
-            fallback
-        }
-    }
-
     private fun ensureEven(v: Int): Int = ((v / 2) * 2).coerceAtLeast(320)
 
     private fun sanitizeToken(raw: String): String {
@@ -1474,37 +1503,6 @@ class CleanExportPlugin : Plugin() {
     private fun deleteQuietly(file: File?) {
         try {
             if (file != null && file.exists()) file.delete()
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun safeReleaseSurface(surface: Surface?) {
-        try {
-            surface?.release()
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun safeReleaseCodec(codec: MediaCodec?) {
-        if (codec == null) return
-        try {
-            codec.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            codec.release()
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun safeReleaseMuxer(muxer: MediaMuxer?) {
-        if (muxer == null) return
-        try {
-            muxer.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            muxer.release()
         } catch (_: Exception) {
         }
     }
