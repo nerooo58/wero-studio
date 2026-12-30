@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UpdaterPlugin.class);
         registerPlugin(MediaGalleryPlugin.class);
         registerPlugin(NativeExportPlugin.class);
+        registerPlugin(YouTubeAuthPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

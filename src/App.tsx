@@ -80,6 +80,32 @@ import { TemplatePickerModal, TemplatePickerModalMode } from './components/Templ
 import { MyVideosModal } from './components/MyVideosModal';
 import { HomeScreen } from './components/HomeScreen';
 import { ThumbnailStudioModal } from './components/ThumbnailStudioModal';
+import { YouTubeReviewModal } from './components/YouTubeReviewModal';
+import { YouTubeSettingsModal } from './components/YouTubeSettingsModal';
+import { PromptRulebook } from './aiDirector/types';
+import {
+  buildLocalYouTubePackageDraft,
+  evaluateUltraAutomationGate,
+  formatYouTubeErrorMessage,
+} from './youtube/packager';
+import {
+  YouTubeAuthStatus,
+  YouTubePackageDraft,
+  YouTubePrepOptions,
+  YouTubeThumbnailBundle,
+  YouTubeUploadProgress,
+  YouTubeUploadResult,
+} from './youtube/types';
+import {
+  cancelYouTubeUpload,
+  generateAutoThumbnailForPackage,
+  generateYouTubePackageWithAI,
+  getYouTubeAuthStatus,
+  isNativeYouTubeSupported,
+  refreshYouTubeAuthIfNeeded,
+  uploadVideoToYouTubeResumable,
+  verifyExportedVideoForYouTube,
+} from './youtube/youtubeService';
 import { SubtitlePanel } from './subtitles/SubtitlePanel';
 import { LyricsSubtitleEditorModal } from './subtitles/LyricsSubtitleEditorModal';
 import {
@@ -380,6 +406,44 @@ export default function App() {
   const [exportedVideos, setExportedVideos] = useState<ExportedVideoMeta[]>([]);
   const [myVideosOpen, setMyVideosOpen] = useState(false);
   const [thumbnailOpen, setThumbnailOpen] = useState(false);
+  const [youtubeSettingsOpen, setYoutubeSettingsOpen] = useState(false);
+  const [youtubeReviewOpen, setYoutubeReviewOpen] = useState(false);
+  const [youtubeAuthStatus, setYoutubeAuthStatus] = useState<YouTubeAuthStatus | null>(null);
+  const [youtubePackage, setYoutubePackage] = useState<YouTubePackageDraft>(() =>
+    buildLocalYouTubePackageDraft({ scenes: [] })
+  );
+  const [youtubeThumbnail, setYoutubeThumbnail] = useState<YouTubeThumbnailBundle | null>(null);
+  const [youtubeRegenThumb, setYoutubeRegenThumb] = useState(false);
+  const [youtubeExportedInfo, setYoutubeExportedInfo] = useState<{
+    previewUrl: string | null;
+    fileName: string | null;
+    mimeType: string;
+    sizeBytes: number;
+    nativeUri: string | null;
+    integrityValid: boolean | null;
+    integrityMessage: string | null;
+  }>({
+    previewUrl: null,
+    fileName: null,
+    mimeType: 'video/mp4',
+    sizeBytes: 0,
+    nativeUri: null,
+    integrityValid: null,
+    integrityMessage: null,
+  });
+  const [youtubeSafetyBrakeReason, setYoutubeSafetyBrakeReason] = useState<string | null>(null);
+  const [youtubeUploadProgress, setYoutubeUploadProgress] = useState<YouTubeUploadProgress>({
+    phase: 'idle',
+    percent: 0,
+    bytesSent: 0,
+    totalBytes: 0,
+    message: '',
+  });
+  const [youtubeUploadResult, setYoutubeUploadResult] = useState<YouTubeUploadResult | null>(null);
+  const [youtubeUploadError, setYoutubeUploadError] = useState<string | null>(null);
+  const youtubeRulebookRef = useRef<PromptRulebook | undefined>(undefined);
+  const youtubePromptRef = useRef<string>('');
+  const youtubeExportAbortRef = useRef<AbortController | null>(null);
   const [myVideosInitialTab, setMyVideosInitialTab] = useState<'auto' | 'exports' | 'projects'>('projects');
 
   const [scenes, setScenes] = useState<Scene[]>([]);
@@ -2689,8 +2753,313 @@ export default function App() {
     }));
   }, []);
 
+  const refreshYouTubeStatusNow = useCallback(async () => {
+    try {
+      let status = await getYouTubeAuthStatus();
+      if (status.isNativeAndroid && status.connected) {
+        status = await refreshYouTubeAuthIfNeeded();
+      }
+      setYoutubeAuthStatus(status);
+      return status;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const exportProjectForYouTube = useCallback(
+    async (params: {
+      exportScenes: Scene[];
+      exportSettings: ProjectSettings;
+      exportSubtitles: SubtitleSegment[];
+      exportSubtitleStyle: SubtitleStyle;
+      exportSpeechClips: SpeechClip[];
+      exportProjectId: string;
+      exportProjectName: string;
+    }) => {
+      const exportTimings = buildSceneTimings(params.exportScenes);
+      const exportTotalDur = getTotalDuration(params.exportScenes);
+      if (exportTimings.length === 0 || exportTotalDur <= 0) {
+        throw new Error('Dışa aktarılacak sahne bulunamadı.');
+      }
+
+      // Free live preview video decoders for 2 GB RAM tablet safety
+      for (const [id, entry] of Array.from(mediaMapRef.current.entries())) {
+        if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
+          audioEngine.setVideoAudioGain(entry.element, 0);
+          unloadPreviewVideo(entry.element);
+          mediaMapRef.current.delete(id);
+          previewVideoSeekTargetRef.current.delete(id);
+        }
+      }
+
+      const abortController = new AbortController();
+      youtubeExportAbortRef.current = abortController;
+
+      const allMedia = latestRef.current.mediaItems;
+      const exportMasterAudioItem = params.exportSettings.masterAudioId
+        ? allMedia.find((m) => m.id === params.exportSettings.masterAudioId)
+        : null;
+      const exportHasAudio =
+        Boolean(exportMasterAudioItem) ||
+        params.exportSpeechClips.length > 0 ||
+        Boolean(params.exportSettings.bgMusicMediaId) ||
+        params.exportScenes.some((s) => s.type === 'media' && Boolean(s.mediaId));
+
+      setYoutubeUploadProgress({
+        phase: 'exporting',
+        percent: 5,
+        bytesSent: 0,
+        totalBytes: 0,
+        message: 'MP4 video dışa aktarılıyor…',
+      });
+
+      const outcome = await orchestrateReliableExport({
+        shouldTryNative: false,
+        signal: abortController.signal,
+        tryNative: async () => {
+          throw new Error('Tam proje native zaman çizelgesi henüz etkin değil.');
+        },
+        mapNativeResult: () => {
+          throw new Error('Kullanılmayan native eşleyici.');
+        },
+        runJsFallback: () =>
+          exportVideoRealTime({
+            timings: exportTimings,
+            settings: params.exportSettings,
+            totalDuration: exportTotalDur,
+            mediaMap: mediaMapRef.current,
+            masterAudioEl: exportMasterAudioItem ? masterAudioRef.current : null,
+            hasAnyAudio: exportHasAudio,
+            subtitles: params.exportSubtitles,
+            subtitleStyle: params.exportSubtitleStyle,
+            speechClips: params.exportSpeechClips,
+            mediaItems: allMedia,
+            signal: abortController.signal,
+            onProgress: (info) => {
+              setYoutubeUploadProgress({
+                phase: 'exporting',
+                percent: Math.max(5, Math.min(96, Math.round(info.progress))),
+                bytesSent: 0,
+                totalBytes: 0,
+                message: 'MP4 video dışa aktarılıyor…',
+              });
+            },
+          }),
+      });
+
+      youtubeExportAbortRef.current = null;
+      const result = outcome.result;
+      const nativeResult = await saveAndShareExportedVideo(result.blob, result.fileName);
+
+      const exportedRecord = {
+        id: createId('vid'),
+        projectId: params.exportProjectId,
+        title: params.exportProjectName,
+        fileName: result.fileName,
+        mimeType: result.mimeType,
+        extension: result.extension,
+        format: params.exportSettings.format,
+        duration: exportTotalDur,
+        size: result.blob.size,
+        nativeUri: nativeResult.nativeUri,
+        savedLocation: nativeResult.savedLocation,
+        createdAt: Date.now(),
+        blob: result.blob,
+      };
+      await saveExportedVideoRecord(exportedRecord);
+      setExportedVideos((prev) => [
+        {
+          id: exportedRecord.id,
+          projectId: exportedRecord.projectId,
+          title: exportedRecord.title,
+          fileName: exportedRecord.fileName,
+          mimeType: exportedRecord.mimeType,
+          extension: exportedRecord.extension,
+          format: exportedRecord.format,
+          duration: exportedRecord.duration,
+          size: exportedRecord.size,
+          nativeUri: exportedRecord.nativeUri,
+          savedLocation: exportedRecord.savedLocation,
+          createdAt: exportedRecord.createdAt,
+        },
+        ...prev,
+      ]);
+
+      setYoutubeUploadProgress({
+        phase: 'verifying',
+        percent: 98,
+        bytesSent: 0,
+        totalBytes: result.blob.size,
+        message: 'MP4 bütünlük doğrulaması yapılıyor…',
+      });
+      const integrity = await verifyExportedVideoForYouTube({
+        nativeUri: nativeResult.nativeUri,
+        blob: result.blob,
+        expectedDurationSec: exportTotalDur,
+      });
+
+      const info = {
+        previewUrl: result.url,
+        fileName: result.fileName,
+        mimeType: result.mimeType,
+        sizeBytes: result.blob.size,
+        nativeUri: nativeResult.nativeUri,
+        integrityValid: integrity.valid,
+        integrityMessage: integrity.message,
+      };
+      setYoutubeExportedInfo(info);
+      return { info, integrity };
+    },
+    []
+  );
+
+  const handleRegenerateYouTubeThumbnail = useCallback(async () => {
+    setYoutubeRegenThumb(true);
+    try {
+      const nextThumb = await generateAutoThumbnailForPackage({
+        scenes: latestRef.current.scenes,
+        mediaItems: latestRef.current.mediaItems,
+        prompt: youtubePromptRef.current,
+        projectName: latestRef.current.projectName,
+        titleHint: youtubePackage.title,
+        rulebook: youtubeRulebookRef.current,
+      });
+      setYoutubeThumbnail((prev) => {
+        if (prev?.objectUrl) {
+          try {
+            URL.revokeObjectURL(prev.objectUrl);
+          } catch {
+            // ignore
+          }
+        }
+        return nextThumb;
+      });
+    } catch {
+      // keep previous thumbnail if regeneration fails
+    } finally {
+      setYoutubeRegenThumb(false);
+    }
+  }, [youtubePackage.title]);
+
+  const handleConfirmYouTubeUpload = useCallback(async () => {
+    setYoutubeUploadError(null);
+    setYoutubeUploadResult(null);
+    setYoutubeSafetyBrakeReason(null);
+
+    try {
+      const currentStatus = await refreshYouTubeStatusNow();
+      let activeInfo = youtubeExportedInfo;
+
+      if (!activeInfo.nativeUri || activeInfo.integrityValid !== true) {
+        const currentProjName =
+          savedProjects.find((p) => p.id === activeProjectId)?.name || projectName || 'Wero Studio Video';
+        const exported = await exportProjectForYouTube({
+          exportScenes: latestRef.current.scenes,
+          exportSettings: latestRef.current.settings,
+          exportSubtitles: latestRef.current.subtitles,
+          exportSubtitleStyle: latestRef.current.subtitleStyle,
+          exportSpeechClips: latestRef.current.speechClips,
+          exportProjectId: activeProjectId,
+          exportProjectName: currentProjName,
+        });
+        activeInfo = exported.info;
+        if (!exported.integrity.valid) {
+          setYoutubeUploadProgress({
+            phase: 'error',
+            percent: 0,
+            bytesSent: 0,
+            totalBytes: 0,
+            message: exported.integrity.message,
+          });
+          setYoutubeSafetyBrakeReason(
+            `Video bütünlük kontrolünden geçemedi (${exported.integrity.message}). Yükleme güvenlik için durduruldu.`
+          );
+          return;
+        }
+      }
+
+      if (!isNativeYouTubeSupported() || !activeInfo.nativeUri) {
+        setYoutubeUploadProgress({
+          phase: 'idle',
+          percent: 0,
+          bytesSent: 0,
+          totalBytes: 0,
+          message: '',
+        });
+        setYoutubeUploadError(
+          'Doğrudan YouTube yüklemesi Android uygulamasında çalışır. Paket hazır; tek tıkla kopyalayabilirsiniz.'
+        );
+        return;
+      }
+
+      if (!currentStatus?.connected || currentStatus.reauthRequired) {
+        setYoutubeUploadProgress({
+          phase: 'idle',
+          percent: 0,
+          bytesSent: 0,
+          totalBytes: 0,
+          message: '',
+        });
+        setYoutubeUploadError('YouTube hesabı bağlı değil veya oturum süresi doldu.');
+        return;
+      }
+
+      const result = await uploadVideoToYouTubeResumable({
+        nativeUri: activeInfo.nativeUri,
+        mimeType: activeInfo.mimeType || 'video/mp4',
+        pkg: youtubePackage,
+        thumbnail: youtubeThumbnail,
+        onProgress: (upd) => setYoutubeUploadProgress(upd),
+      });
+
+      setYoutubeUploadResult(result);
+      setYoutubeUploadProgress({
+        phase: 'done',
+        percent: 100,
+        bytesSent: activeInfo.sizeBytes,
+        totalBytes: activeInfo.sizeBytes,
+        message: 'YouTube yüklemesi tamamlandı!',
+      });
+    } catch (err) {
+      const msg = formatYouTubeErrorMessage(err);
+      setYoutubeUploadError(msg);
+      setYoutubeUploadProgress({
+        phase: 'error',
+        percent: 0,
+        bytesSent: 0,
+        totalBytes: 0,
+        message: msg,
+      });
+    }
+  }, [
+    activeProjectId,
+    exportProjectForYouTube,
+    projectName,
+    refreshYouTubeStatusNow,
+    savedProjects,
+    youtubeExportedInfo,
+    youtubePackage,
+    youtubeThumbnail,
+  ]);
+
+  const handleCancelYouTubeUpload = useCallback(() => {
+    youtubeExportAbortRef.current?.abort();
+    youtubeExportAbortRef.current = null;
+    void cancelYouTubeUpload();
+    setYoutubeUploadProgress({
+      phase: 'cancelled',
+      percent: 0,
+      bytesSent: 0,
+      totalBytes: 0,
+      message: 'İşlem iptal edildi.',
+    });
+  }, []);
+
   const handleApplyAIDirectorPlan = useCallback(
-    async (plan: DirectorPlanResult, options: { applyPalette: boolean }) => {
+    async (
+      plan: DirectorPlanResult,
+      options: { applyPalette: boolean; youtubePrep?: YouTubePrepOptions; prompt?: string }
+    ) => {
       await flushCurrentProjectSave();
       setIsPlaying(false);
       isPlayingRef.current = false;
@@ -2806,8 +3175,195 @@ export default function App() {
       setActiveTab('scene');
       setMobileTab('timeline');
       setAppView('editor');
+
+      // === Optional "YouTube İçin Hazırla" & "Ultra Otomasyon" Flow ===
+      const ytPrep = options.youtubePrep;
+      if (ytPrep?.enabled) {
+        youtubeRulebookRef.current = plan.promptRulebook;
+        youtubePromptRef.current = options.prompt || '';
+        setYoutubeUploadResult(null);
+        setYoutubeUploadError(null);
+        setYoutubeSafetyBrakeReason(null);
+        setYoutubeExportedInfo({
+          previewUrl: null,
+          fileName: null,
+          mimeType: 'video/mp4',
+          sizeBytes: 0,
+          nativeUri: null,
+          integrityValid: null,
+          integrityMessage: null,
+        });
+        setYoutubeReviewOpen(true);
+
+        const initialPkg = buildLocalYouTubePackageDraft({
+          scenes: alignedScenes,
+          prompt: options.prompt,
+          projectName: projectTitle,
+          format: nextSettings.format,
+          visibility: ytPrep.visibility,
+          scheduledLocalIso: ytPrep.scheduledLocalIso,
+          rulebook: plan.promptRulebook,
+        });
+        setYoutubePackage(initialPkg);
+        setYoutubeUploadProgress({
+          phase: 'thumbnail',
+          percent: 15,
+          bytesSent: 0,
+          totalBytes: 0,
+          message: '1280×720 kapak fotoğrafı ve YouTube paketi hazırlanıyor…',
+        });
+
+        const currentStatus = await refreshYouTubeStatusNow();
+
+        let generatedThumb: YouTubeThumbnailBundle | null = null;
+        try {
+          generatedThumb = await generateAutoThumbnailForPackage({
+            scenes: alignedScenes,
+            mediaItems: latestRef.current.mediaItems,
+            prompt: options.prompt,
+            projectName: projectTitle,
+            titleHint: initialPkg.title,
+            rulebook: plan.promptRulebook,
+          });
+          setYoutubeThumbnail((prev) => {
+            if (prev?.objectUrl) {
+              try {
+                URL.revokeObjectURL(prev.objectUrl);
+              } catch {
+                // ignore
+              }
+            }
+            return generatedThumb;
+          });
+        } catch {
+          setYoutubeThumbnail(null);
+        }
+
+        setYoutubeUploadProgress({
+          phase: 'copywriting',
+          percent: 30,
+          bytesSent: 0,
+          totalBytes: 0,
+          message: 'Başlık, açıklama ve etiketler hazırlanıyor…',
+        });
+        const finalPkg = await generateYouTubePackageWithAI({
+          scenes: alignedScenes,
+          prompt: options.prompt,
+          projectName: projectTitle,
+          format: nextSettings.format,
+          visibility: ytPrep.visibility,
+          scheduledLocalIso: ytPrep.scheduledLocalIso,
+          rulebook: plan.promptRulebook,
+          runLocalOnly: plan.providerUsed === 'gemini' && plan.modelUsed === 'local-offline',
+        });
+        setYoutubePackage(finalPkg);
+
+        // Default flow: STOP at "İncele ve Onayla" (NO auto-upload!)
+        if (!ytPrep.ultraAutomation) {
+          setYoutubeUploadProgress({
+            phase: 'idle',
+            percent: 0,
+            bytesSent: 0,
+            totalBytes: 0,
+            message: '',
+          });
+          return;
+        }
+
+        // Ultra Automation Mode (explicitly toggled ON by user) with strict Safety Brake
+        let exportSucceeded = false;
+        let integrityValid = false;
+        let integrityReason: string | undefined;
+        let exportedNativeUri: string | null = null;
+        let exportedMimeType = 'video/mp4';
+        let exportedSizeBytes = 0;
+        let criticalError: string | undefined;
+
+        try {
+          const exported = await exportProjectForYouTube({
+            exportScenes: alignedScenes,
+            exportSettings: nextSettings,
+            exportSubtitles: plan.subtitles,
+            exportSubtitleStyle: nextSubStyle,
+            exportSpeechClips: plan.speechClips,
+            exportProjectId: newProj.id,
+            exportProjectName: projectTitle,
+          });
+          exportSucceeded = true;
+          integrityValid = exported.integrity.valid;
+          integrityReason = exported.integrity.message;
+          exportedNativeUri = exported.info.nativeUri;
+          exportedMimeType = exported.info.mimeType;
+          exportedSizeBytes = exported.info.sizeBytes;
+        } catch (err) {
+          criticalError = err instanceof Error ? err.message : 'MP4 dışa aktarma başarısız oldu.';
+        }
+
+        const gate = evaluateUltraAutomationGate({
+          ultraEnabled: true,
+          exportSucceeded,
+          integrityValid,
+          integrityReason,
+          isNativeAndroid: isNativeYouTubeSupported(),
+          isAuthenticated: Boolean(currentStatus?.connected),
+          tokenExpired: Boolean(currentStatus?.reauthRequired),
+          reauthRequired: Boolean(currentStatus?.reauthRequired),
+          visibility: finalPkg.visibility,
+          scheduledLocalIso: finalPkg.scheduledLocalIso,
+          criticalError,
+        });
+
+        if (!gate.allowUpload || !exportedNativeUri) {
+          setYoutubeSafetyBrakeReason(
+            gate.blockReason || 'Güvenlik freni nedeniyle otomatik yükleme durduruldu.'
+          );
+          setYoutubeUploadProgress({
+            phase: 'idle',
+            percent: 0,
+            bytesSent: 0,
+            totalBytes: 0,
+            message: '',
+          });
+          return;
+        }
+
+        try {
+          const result = await uploadVideoToYouTubeResumable({
+            nativeUri: exportedNativeUri,
+            mimeType: exportedMimeType,
+            pkg: finalPkg,
+            thumbnail: generatedThumb,
+            onProgress: (upd) => setYoutubeUploadProgress(upd),
+          });
+          setYoutubeUploadResult(result);
+          setYoutubeUploadProgress({
+            phase: 'done',
+            percent: 100,
+            bytesSent: exportedSizeBytes,
+            totalBytes: exportedSizeBytes,
+            message: 'Ultra Otomasyon tamamlandı: video ve kapak YouTube’a yüklendi!',
+          });
+        } catch (err) {
+          const msg = formatYouTubeErrorMessage(err);
+          setYoutubeUploadError(msg);
+          setYoutubeSafetyBrakeReason(`Yükleme hatası nedeniyle durduruldu: ${msg}`);
+          setYoutubeUploadProgress({
+            phase: 'error',
+            percent: 0,
+            bytesSent: 0,
+            totalBytes: 0,
+            message: msg,
+          });
+        }
+      }
     },
-    [flushCurrentProjectSave, savedProjects.length, applyProjectToWorkspace]
+    [
+      applyProjectToWorkspace,
+      exportProjectForYouTube,
+      flushCurrentProjectSave,
+      refreshYouTubeStatusNow,
+      savedProjects.length,
+    ]
   );
 
   const hasScenes = scenes.length > 0;
@@ -2821,6 +3377,7 @@ export default function App() {
           onCreateNewVideo={handleCreateNewProject}
           onOpenAIDirector={() => setAiDirectorOpen(true)}
           onOpenThumbnail={() => setThumbnailOpen(true)}
+          onOpenYouTubeSettings={() => setYoutubeSettingsOpen(true)}
           onOpenProject={handleSelectSavedProject}
           onRenameProject={handleRenameSavedProject}
           onDeleteProject={handleDeleteSavedProject}
@@ -3302,6 +3859,37 @@ export default function App() {
         onClose={() => setThumbnailOpen(false)}
         mediaItems={mediaItems}
         projectName={savedProjects.find((p) => p.id === activeProjectId)?.name || projectName}
+      />
+
+      <YouTubeReviewModal
+        open={youtubeReviewOpen}
+        onClose={() => setYoutubeReviewOpen(false)}
+        pkg={youtubePackage}
+        onPackageChange={setYoutubePackage}
+        thumbnail={youtubeThumbnail}
+        onRegenerateThumbnail={handleRegenerateYouTubeThumbnail}
+        onEditThumbnail={() => setThumbnailOpen(true)}
+        isRegeneratingThumbnail={youtubeRegenThumb}
+        videoPreviewUrl={youtubeExportedInfo.previewUrl}
+        videoFileName={youtubeExportedInfo.fileName}
+        videoSizeBytes={youtubeExportedInfo.sizeBytes}
+        videoNativeUri={youtubeExportedInfo.nativeUri}
+        integrityValid={youtubeExportedInfo.integrityValid}
+        integrityMessage={youtubeExportedInfo.integrityMessage}
+        safetyBrakeReason={youtubeSafetyBrakeReason}
+        authStatus={youtubeAuthStatus}
+        onOpenYouTubeSettings={() => setYoutubeSettingsOpen(true)}
+        uploadProgress={youtubeUploadProgress}
+        uploadResult={youtubeUploadResult}
+        uploadError={youtubeUploadError}
+        onConfirmUpload={handleConfirmYouTubeUpload}
+        onCancelUpload={handleCancelYouTubeUpload}
+      />
+
+      <YouTubeSettingsModal
+        open={youtubeSettingsOpen}
+        onClose={() => setYoutubeSettingsOpen(false)}
+        onStatusChange={setYoutubeAuthStatus}
       />
 
       {importProgress && (

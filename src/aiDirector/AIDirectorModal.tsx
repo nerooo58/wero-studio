@@ -24,11 +24,21 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Tv,
   Upload,
   Wand2,
   WifiOff,
   X,
 } from 'lucide-react';
+import { YouTubeSettingsSection } from '../components/YouTubeSettingsSection';
+import { YouTubeVisibilityPicker } from '../components/YouTubeVisibilityPicker';
+import { buildDefaultScheduledLocalIso } from '../youtube/packager';
+import { YouTubeAuthStatus, YouTubePrepOptions, YouTubeVisibility } from '../youtube/types';
+import { getYouTubeAuthStatus } from '../youtube/youtubeService';
+import {
+  loadDefaultYouTubeVisibility,
+  saveDefaultYouTubeVisibility,
+} from '../youtube/youtubeSettingsStorage';
 import { formatAspectRatio, formatTime } from '../engine/easing';
 import { useVideoPoster } from '../engine/videoPosterCache';
 import { MediaItem, ThemePalette, VideoFormat } from '../types';
@@ -125,7 +135,10 @@ interface AIDirectorModalProps {
   existingSubtitles?: SubtitleSegment[];
   onUploadFiles: (files: FileList | File[]) => Promise<MediaItem[]>;
   onDeleteMedia: (mediaId: string) => void;
-  onApplyPlan: (plan: DirectorPlanResult, options: { applyPalette: boolean }) => void;
+  onApplyPlan: (
+    plan: DirectorPlanResult,
+    options: { applyPalette: boolean; youtubePrep?: YouTubePrepOptions; prompt?: string }
+  ) => void;
   onNotifyBuffersReady?: () => void;
 }
 
@@ -162,7 +175,17 @@ export function AIDirectorModal({
   const transcriptCacheRef = useRef<Map<string, AudioTranscriptEntry>>(new Map());
 
   const [view, setView] = useState<'studio' | 'settings'>('studio');
+  const [settingsTab, setSettingsTab] = useState<'pool' | 'youtube'>('pool');
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [ytPrepEnabled, setYtPrepEnabled] = useState<boolean>(false);
+  const [ytUltraAutomation, setYtUltraAutomation] = useState<boolean>(false);
+  const [ytVisibility, setYtVisibility] = useState<YouTubeVisibility>(() =>
+    loadDefaultYouTubeVisibility()
+  );
+  const [ytScheduledLocalIso, setYtScheduledLocalIso] = useState<string>(() =>
+    buildDefaultScheduledLocalIso()
+  );
+  const [ytAuthStatus, setYtAuthStatus] = useState<YouTubeAuthStatus | null>(null);
   const [phase, setPhase] = useState<DirectorPhase>('idle');
   const [progress, setProgress] = useState<DirectorProgressUpdate | null>(null);
   const [displayPercent, setDisplayPercent] = useState<number>(0);
@@ -205,6 +228,7 @@ export function AIDirectorModal({
       setCacheStats(getAnalysisCacheStats());
       setDailyUsage(loadDailyUsage());
       setCacheClearedMsg('');
+      void getYouTubeAuthStatus().then(setYtAuthStatus).catch(() => {});
     }
   }, [open, defaultKeepTheme, view]);
 
@@ -778,6 +802,15 @@ export function AIDirectorModal({
         if (controller.signal.aborted) return;
         onApplyPlan(result, {
           applyPalette: !keepCurrentTheme && Boolean(result.recommendedPaletteId),
+          prompt: prompt.trim(),
+          youtubePrep: ytPrepEnabled
+            ? {
+                enabled: true,
+                ultraAutomation: ytUltraAutomation,
+                visibility: ytVisibility,
+                scheduledLocalIso: ytScheduledLocalIso,
+              }
+            : undefined,
         });
         setPhase('idle');
         setProgress(null);
@@ -1101,9 +1134,44 @@ export function AIDirectorModal({
               : 'flex-1 min-h-0 overflow-y-auto bg-[#08090B] p-4 sm:p-6 space-y-5'
           }
         >
-          {/* === CENTRALIZED API POOL + AGENT CONTROLS VIEW === */}
+          {/* === CENTRALIZED API POOL + YOUTUBE SETTINGS VIEW === */}
           {view === 'settings' && (
             <div className="space-y-5">
+              {/* Settings Sub-tabs: AI Pool vs YouTube */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D0F13] border border-[#1E222B]">
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab('pool')}
+                  className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    settingsTab === 'pool'
+                      ? 'bg-[#1D222C] text-[#F2F4F7]'
+                      : 'text-[#8A92A2] hover:text-[#E5E7EB]'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#22D3EE]" />
+                  <span>API Havuzu &amp; Ajanlar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab('youtube')}
+                  className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    settingsTab === 'youtube'
+                      ? 'bg-[#1D222C] text-[#F2F4F7]'
+                      : 'text-[#8A92A2] hover:text-[#E5E7EB]'
+                  }`}
+                >
+                  <Tv className="w-3.5 h-3.5 text-[#F87171]" />
+                  <span>YouTube</span>
+                  {ytAuthStatus?.connected && !ytAuthStatus.reauthRequired && (
+                    <span aria-hidden="true" className="w-2 h-2 rounded-full bg-[#22C55E]" />
+                  )}
+                </button>
+              </div>
+
+              {settingsTab === 'youtube' ? (
+                <YouTubeSettingsSection onStatusChange={setYtAuthStatus} />
+              ) : (
+                <>
               {/* Security & Quota Tip Banner */}
               <div className="rounded-2xl bg-[#13161C] border border-[#22C55E]/25 p-4 flex items-start gap-3">
                 <ShieldCheck className="w-5 h-5 text-[#4ADE80] shrink-0 mt-0.5" />
@@ -1656,6 +1724,8 @@ export function AIDirectorModal({
                   </span>
                 </button>
               </div>
+                </>
+              )}
             </div>
           )}
 
@@ -2180,6 +2250,112 @@ export function AIDirectorModal({
                       </span>
                     </button>
                   )}
+
+                  {/* === YouTube İçin Hazırla + Optional Ultra Automation === */}
+                  <div className="rounded-xl bg-[#08090B] border border-[#1E222B] overflow-hidden">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={ytPrepEnabled}
+                      onClick={() => setYtPrepEnabled((prev) => !prev)}
+                      className="w-full min-h-[56px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[#101319] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-9 h-9 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/30 text-[#F87171] inline-flex items-center justify-center shrink-0">
+                          <Tv className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#F2F4F7]">
+                            YouTube İçin Hazırla
+                          </div>
+                          <div className="text-[11px] text-[#8A92A2] leading-snug">
+                            Video + 1280×720 kapak + bölüm saatleri + başlık, açıklama ve etiketler
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                          ytPrepEnabled ? 'bg-[#EF4444]' : 'bg-[#252A34]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                            ytPrepEnabled ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    {ytPrepEnabled && (
+                      <div className="border-t border-[#1E222B] p-3.5 space-y-3.5 bg-[#0B0D11]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="text-[#98A0AF]">
+                            Varsayılan olarak yüklemeden önce <strong className="text-[#F2F4F7]">İncele ve Onayla</strong> ekranı açılır.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsTab('youtube');
+                              setView('settings');
+                            }}
+                            className="text-[#22D3EE] font-semibold hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            {ytAuthStatus?.connected && !ytAuthStatus.reauthRequired
+                              ? 'YouTube Bağlı ✓'
+                              : 'YouTube Ayarları'}
+                          </button>
+                        </div>
+
+                        <YouTubeVisibilityPicker
+                          compact
+                          visibility={ytVisibility}
+                          scheduledLocalIso={ytScheduledLocalIso}
+                          onVisibilityChange={(nextVis) => {
+                            setYtVisibility(nextVis);
+                            saveDefaultYouTubeVisibility(nextVis);
+                          }}
+                          onScheduledChange={setYtScheduledLocalIso}
+                        />
+
+                        {/* Optional Ultra Automation Mode (DEFAULT OFF) */}
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={ytUltraAutomation}
+                          onClick={() => setYtUltraAutomation((prev) => !prev)}
+                          className={`w-full rounded-lg border px-3 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                            ytUltraAutomation
+                              ? 'border-[#F59E0B]/55 bg-[#F59E0B]/10'
+                              : 'border-[#1E222B] bg-[#08090B] hover:border-[#343B4A]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#F2F4F7]">
+                              Ultra Otomasyon (Onay İstemeden Yükle)
+                            </div>
+                            <div className="text-[11px] text-[#98A0AF] leading-snug mt-0.5">
+                              {ytUltraAutomation
+                                ? 'Açık: Kurgu → MP4 → Bütünlük kontrolü → Kapak → Doğrudan YouTube yükleme. Hata veya risk olursa güvenlik freni devreye girer.'
+                                : 'Kapalı (önerilen): Önce İncele ve Onayla ekranında her şeyi kontrol edersin.'}
+                            </div>
+                          </div>
+                          <span
+                            aria-hidden="true"
+                            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                              ytUltraAutomation ? 'bg-[#F59E0B]' : 'bg-[#252A34]'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                                ytUltraAutomation ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
 
                   {/* Polite Preflight High-Load / Quota Notice */}
                   {preflightLoad.isHighLoad && (

@@ -1,0 +1,560 @@
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { callGeminiMultimodal } from '../aiDirector/agentProviders';
+import { loadApiPool } from '../aiDirector/settings';
+import { PromptRulebook } from '../aiDirector/types';
+import { validateExportOutputIntegrity } from '../engine/exportReliability';
+import {
+  LoadedThumbnailMediaMap,
+  captureVideoFrameBlobUrl,
+  exportThumbnailBlob,
+  loadImageElement,
+} from '../thumbnail/renderer';
+import { MediaItem, Scene, VideoFormat } from '../types';
+import {
+  buildLocalYouTubePackageDraft,
+  buildYouTubeVisibilityPayload,
+  computeTimelineChapters,
+  formatChaptersBlock,
+  formatYouTubeErrorMessage,
+  pickBestThumbnailTemplateForVideo,
+  sanitizeYouTubePackage,
+} from './packager';
+import {
+  YouTubeAuthStatus,
+  YouTubeChannelSummary,
+  YouTubePackageDraft,
+  YouTubeRedirectMode,
+  YouTubeThumbnailBundle,
+  YouTubeUploadProgress,
+  YouTubeUploadResult,
+  YouTubeVisibility,
+} from './types';
+import {
+  loadLocalYouTubeClientId,
+  loadYouTubeRedirectMode,
+  saveLocalYouTubeClientId,
+  saveYouTubeRedirectMode,
+} from './youtubeSettingsStorage';
+
+interface NativeYouTubeIntegrityResult {
+  valid: boolean;
+  reasonCode?: string;
+  message?: string;
+  durationMs?: number;
+  fileSizeBytes?: number;
+  width?: number;
+  height?: number;
+  videoSamplesChecked?: number;
+  timestampsMonotonic?: boolean;
+}
+
+interface YouTubeAuthPluginInterface {
+  getAuthStatus(): Promise<YouTubeAuthStatus>;
+  saveClientId(options: { clientId: string; redirectMode: YouTubeRedirectMode }): Promise<YouTubeAuthStatus>;
+  startAuth(options: { clientId?: string; redirectMode?: YouTubeRedirectMode }): Promise<YouTubeAuthStatus>;
+  disconnect(): Promise<YouTubeAuthStatus>;
+  refreshToken(): Promise<YouTubeAuthStatus>;
+  fetchChannelSummary(): Promise<YouTubeChannelSummary>;
+  verifyVideoIntegrity(options: {
+    nativeUri: string;
+    expectedDurationMs: number;
+  }): Promise<NativeYouTubeIntegrityResult>;
+  uploadVideoResumable(options: {
+    nativeUri: string;
+    mimeType: string;
+    title: string;
+    description: string;
+    tags: string[];
+    privacyStatus: 'private' | 'unlisted' | 'public';
+    publishAt?: string;
+    thumbnailBase64?: string;
+    thumbnailMimeType?: string;
+  }): Promise<YouTubeUploadResult>;
+  cancelUpload(): Promise<{ cancelled: boolean }>;
+  addListener(
+    eventName: 'uploadProgress',
+    listenerFunc: (event: YouTubeUploadProgress) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+const YouTubeAuthNative = registerPlugin<YouTubeAuthPluginInterface>('YouTubeAuth');
+
+export function isNativeYouTubeSupported(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
+
+function isSafeHttpsUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return parsed.toString();
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function getYouTubeAuthStatus(): Promise<YouTubeAuthStatus> {
+  if (!isNativeYouTubeSupported()) {
+    const webClientId = loadLocalYouTubeClientId();
+    return {
+      isNativeAndroid: false,
+      hasClientId: webClientId.endsWith('.apps.googleusercontent.com') && webClientId.length >= 20,
+      clientId: webClientId,
+      redirectMode: loadYouTubeRedirectMode(),
+      connected: false,
+      reauthRequired: false,
+    };
+  }
+  try {
+    const status = await YouTubeAuthNative.getAuthStatus();
+    if (status.redirectMode) {
+      saveYouTubeRedirectMode(status.redirectMode);
+    }
+    return status;
+  } catch (err) {
+    return {
+      isNativeAndroid: true,
+      hasClientId: false,
+      redirectMode: loadYouTubeRedirectMode(),
+      connected: false,
+      reauthRequired: false,
+      errorMessage: formatYouTubeErrorMessage(err),
+    };
+  }
+}
+
+export async function saveYouTubeClientIdConfig(
+  clientId: string,
+  redirectMode: YouTubeRedirectMode
+): Promise<YouTubeAuthStatus> {
+  const clean = clientId.trim();
+  saveYouTubeRedirectMode(redirectMode);
+
+  if (!isNativeYouTubeSupported()) {
+    if (clean && (!clean.endsWith('.apps.googleusercontent.com') || clean.length < 20)) {
+      throw new Error('Geçerli bir Google OAuth Client ID girin (.apps.googleusercontent.com ile bitmeli).');
+    }
+    saveLocalYouTubeClientId(clean);
+    return {
+      isNativeAndroid: false,
+      hasClientId: Boolean(clean),
+      clientId: clean,
+      redirectMode,
+      connected: false,
+      reauthRequired: false,
+    };
+  }
+
+  return YouTubeAuthNative.saveClientId({ clientId: clean, redirectMode });
+}
+
+export async function connectYouTubeAccount(
+  clientId?: string,
+  redirectMode?: YouTubeRedirectMode
+): Promise<YouTubeAuthStatus> {
+  if (!isNativeYouTubeSupported()) {
+    throw new Error(
+      'YouTube hesap bağlantısı yalnızca Android uygulamasında (APK) çalışır. Web ortamında paket hazırlama ve tek tıkla kopyalama tam çalışır.'
+    );
+  }
+  try {
+    return await YouTubeAuthNative.startAuth({
+      clientId: clientId?.trim() || undefined,
+      redirectMode,
+    });
+  } catch (err) {
+    throw new Error(formatYouTubeErrorMessage(err));
+  }
+}
+
+export async function disconnectYouTubeAccount(): Promise<YouTubeAuthStatus> {
+  if (!isNativeYouTubeSupported()) {
+    return getYouTubeAuthStatus();
+  }
+  try {
+    return await YouTubeAuthNative.disconnect();
+  } catch (err) {
+    throw new Error(formatYouTubeErrorMessage(err));
+  }
+}
+
+export async function refreshYouTubeAuthIfNeeded(): Promise<YouTubeAuthStatus> {
+  if (!isNativeYouTubeSupported()) {
+    return getYouTubeAuthStatus();
+  }
+  try {
+    return await YouTubeAuthNative.refreshToken();
+  } catch (err) {
+    const status = await getYouTubeAuthStatus();
+    return {
+      ...status,
+      connected: false,
+      reauthRequired: true,
+      errorMessage: formatYouTubeErrorMessage(err),
+    };
+  }
+}
+
+export async function fetchYouTubeChannelSummary(): Promise<YouTubeChannelSummary> {
+  if (!isNativeYouTubeSupported()) {
+    throw new Error('Kanal özeti yalnızca Android uygulamasında bağlı hesapla alınır.');
+  }
+  try {
+    const raw = await YouTubeAuthNative.fetchChannelSummary();
+    return {
+      ...raw,
+      avatarUrl: isSafeHttpsUrl(raw.avatarUrl),
+      recentVideos: Array.isArray(raw.recentVideos)
+        ? raw.recentVideos.slice(0, 4).map((v) => ({
+            ...v,
+            thumbnailUrl: isSafeHttpsUrl(v.thumbnailUrl),
+            url: isSafeHttpsUrl(v.url) || `https://www.youtube.com/watch?v=${encodeURIComponent(v.videoId)}`,
+          }))
+        : [],
+    };
+  } catch (err) {
+    throw new Error(formatYouTubeErrorMessage(err));
+  }
+}
+
+export async function verifyExportedVideoForYouTube(params: {
+  nativeUri?: string | null;
+  blob?: Blob | null;
+  expectedDurationSec: number;
+}): Promise<{ valid: boolean; message: string; durationMs?: number; fileSizeBytes?: number }> {
+  const expectedDurationMs = Math.max(0, Math.round(params.expectedDurationSec * 1000));
+
+  if (isNativeYouTubeSupported() && params.nativeUri) {
+    try {
+      const nativeRes = await YouTubeAuthNative.verifyVideoIntegrity({
+        nativeUri: params.nativeUri,
+        expectedDurationMs,
+      });
+      if (!nativeRes.valid) {
+        return {
+          valid: false,
+          message: nativeRes.message || 'Native MP4 bütünlük doğrulaması başarısız oldu.',
+          durationMs: nativeRes.durationMs,
+          fileSizeBytes: nativeRes.fileSizeBytes,
+        };
+      }
+      const report = validateExportOutputIntegrity({
+        fileExists: true,
+        fileSizeBytes: nativeRes.fileSizeBytes ?? params.blob?.size ?? 1,
+        expectedDurationMs,
+        actualDurationMs: nativeRes.durationMs ?? expectedDurationMs,
+        timestampsMonotonic: nativeRes.timestampsMonotonic !== false,
+        playable: true,
+      });
+      return {
+        valid: report.valid,
+        message: report.message,
+        durationMs: nativeRes.durationMs,
+        fileSizeBytes: nativeRes.fileSizeBytes ?? params.blob?.size,
+      };
+    } catch (err) {
+      return {
+        valid: false,
+        message: formatYouTubeErrorMessage(err),
+      };
+    }
+  }
+
+  // Web / non-native fallback check
+  const size = params.blob?.size ?? 0;
+  const report = validateExportOutputIntegrity({
+    fileExists: Boolean(params.blob),
+    fileSizeBytes: size,
+    expectedDurationMs: 0,
+    actualDurationMs: expectedDurationMs,
+    playable: size > 0,
+    timestampsMonotonic: true,
+  });
+  return {
+    valid: report.valid,
+    message: report.message,
+    durationMs: expectedDurationMs,
+    fileSizeBytes: size,
+  };
+}
+
+async function blobToRawBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const comma = dataUrl.indexOf(',');
+      resolve(comma >= 0 ? dataUrl.slice(comma + 1) : '');
+    };
+    reader.onerror = () => reject(new Error('Kapak görseli okunamadı.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function uploadVideoToYouTubeResumable(params: {
+  nativeUri: string;
+  mimeType: string;
+  pkg: YouTubePackageDraft;
+  thumbnail?: YouTubeThumbnailBundle | null;
+  onProgress?: (progress: YouTubeUploadProgress) => void;
+}): Promise<YouTubeUploadResult> {
+  if (!isNativeYouTubeSupported()) {
+    throw new Error(
+      'Doğrudan YouTube yüklemesi Android uygulamasında çalışır. Paket bilgilerini tek tıkla kopyalayabilirsiniz.'
+    );
+  }
+
+  const visCheck = buildYouTubeVisibilityPayload(params.pkg.visibility, params.pkg.scheduledLocalIso);
+  if (visCheck.ok === false) {
+    throw new Error(visCheck.error);
+  }
+
+  let thumbnailBase64 = '';
+  let thumbnailMimeType = 'image/jpeg';
+  // Only the small 1280x720 thumbnail (<2 MB) is encoded; the video itself is streamed in 256 KB chunks natively!
+  if (params.thumbnail?.blob && params.thumbnail.blob.size <= 2 * 1024 * 1024) {
+    try {
+      thumbnailBase64 = await blobToRawBase64(params.thumbnail.blob);
+      thumbnailMimeType = params.thumbnail.mimeType;
+    } catch {
+      thumbnailBase64 = '';
+    }
+  }
+
+  let handle: PluginListenerHandle | null = null;
+  try {
+    if (params.onProgress) {
+      handle = await YouTubeAuthNative.addListener('uploadProgress', (event) => {
+        params.onProgress?.(event);
+      });
+    }
+
+    const result = await YouTubeAuthNative.uploadVideoResumable({
+      nativeUri: params.nativeUri,
+      mimeType: params.mimeType || 'video/mp4',
+      title: params.pkg.title,
+      description: params.pkg.description,
+      tags: params.pkg.tags,
+      privacyStatus: visCheck.payload.privacyStatus,
+      publishAt: visCheck.payload.publishAt,
+      thumbnailBase64: thumbnailBase64 || undefined,
+      thumbnailMimeType,
+    });
+
+    return {
+      ...result,
+      videoUrl: isSafeHttpsUrl(result.videoUrl) || `https://www.youtube.com/watch?v=${encodeURIComponent(result.videoId)}`,
+      studioUrl: isSafeHttpsUrl(result.studioUrl) || `https://studio.youtube.com/video/${encodeURIComponent(result.videoId)}/edit`,
+    };
+  } catch (err) {
+    throw new Error(formatYouTubeErrorMessage(err));
+  } finally {
+    if (handle) {
+      handle.remove().catch(() => {});
+    }
+  }
+}
+
+export async function cancelYouTubeUpload(): Promise<void> {
+  if (!isNativeYouTubeSupported()) return;
+  try {
+    await YouTubeAuthNative.cancelUpload();
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Generates 3 catchy Turkish titles, a clean description (preserving timeline chapters),
+ * and tags using ONLY `gemini-3.5-flash-lite` via the centralized API Pool.
+ * Falls back cleanly to local deterministic Turkish draft whenever no API key exists or fails.
+ */
+export async function generateYouTubePackageWithAI(params: {
+  scenes: Scene[];
+  prompt?: string;
+  projectName?: string;
+  format: VideoFormat;
+  visibility: YouTubeVisibility;
+  scheduledLocalIso: string;
+  rulebook?: PromptRulebook;
+  runLocalOnly?: boolean;
+}): Promise<YouTubePackageDraft> {
+  const localDraft = buildLocalYouTubePackageDraft(params);
+  if (params.runLocalOnly) {
+    return localDraft;
+  }
+
+  const pool = loadApiPool();
+  const geminiEntry = pool.find(
+    (entry) => entry.enabled && entry.provider === 'gemini' && entry.apiKey.trim().length > 0
+  );
+
+  if (!geminiEntry) {
+    return {
+      ...localDraft,
+      aiNote: 'API Havuzunda etkin Gemini anahtarı yok — temiz yerel taslak oluşturuldu.',
+    };
+  }
+
+  const chapters = computeTimelineChapters(params.scenes, params.rulebook);
+  const chaptersBlock = formatChaptersBlock(chapters);
+  const sceneLines = params.scenes
+    .slice(0, 12)
+    .map((s, idx) => `${idx + 1}. ${s.title || s.type}`)
+    .join('\n');
+  const forbiddenNote =
+    params.rulebook?.forbiddenWords && params.rulebook.forbiddenWords.length > 0
+      ? `\nASLA kullanılmayacak yasaklı kelimeler: ${params.rulebook.forbiddenWords.join(', ')}`
+      : '';
+
+  const userPrompt = `Video Formatı: ${params.format === '9:16' ? 'Dikey Shorts (9:16)' : 'Yatay YouTube (16:9)'}
+Konu / Kullanıcı İsteği: ${params.prompt?.trim() || params.projectName || 'Genel video'}
+Sahneler:
+${sceneLines || 'Genel akış'}
+Bölüm Saatleri:
+${chaptersBlock}${forbiddenNote}
+
+Lütfen yalnızca aşağıdaki JSON biçiminde Türkçe YouTube yayın paketi üret:
+{
+  "titles": ["Başlık 1", "Başlık 2", "Başlık 3"],
+  "description": "Kısa ve net 2-3 cümlelik Türkçe açıklama",
+  "tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5"]
+}
+Kurallar:
+- Tüm başlıklar 70 karakterin altında, dikkat çekici ama dürüst/temiz olsun.
+- Sahte kanal adı, "@kanal", "TBD", "Lorem" yazma.
+- Türkçe karakterleri doğru kullan.`;
+
+  try {
+    const res = await callGeminiMultimodal({
+      apiKey: geminiEntry.apiKey,
+      systemInstruction:
+        'Sen Wero Studio için YouTube başlık, açıklama ve etiket hazırlayan Türkçe içerik editörüsün. Yalnızca geçerli JSON döndür.',
+      userPrompt,
+      timeoutMs: 18_000,
+    });
+
+    const cleaned = (res.text || '')
+      .replace(/```json/gi, '')
+      .replace(/```/g, '')
+      .trim();
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start === -1 || end <= start) {
+      throw new Error('JSON bulunamadı');
+    }
+
+    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as {
+      titles?: unknown;
+      description?: unknown;
+      tags?: unknown;
+    };
+
+    const titles = Array.isArray(parsed.titles)
+      ? parsed.titles.filter((v): v is string => typeof v === 'string' && v.trim().length >= 3)
+      : [];
+    const descIntro = typeof parsed.description === 'string' ? parsed.description.trim() : '';
+    const tags = Array.isArray(parsed.tags)
+      ? parsed.tags.filter((v): v is string => typeof v === 'string' && v.trim().length >= 2)
+      : [];
+
+    const fullDescription = [
+      descIntro || localDraft.description.split('\n\n')[0],
+      chaptersBlock ? `Bölümler:\n${chaptersBlock}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    return sanitizeYouTubePackage(
+      {
+        title: titles[0] || localDraft.title,
+        titleSuggestions: titles.length > 0 ? titles : localDraft.titleSuggestions,
+        description: fullDescription,
+        tags: tags.length > 0 ? tags : localDraft.tags,
+        chapters,
+        visibility: params.visibility,
+        scheduledLocalIso: params.scheduledLocalIso,
+        source: 'ai',
+      },
+      params.rulebook
+    );
+  } catch {
+    return {
+      ...localDraft,
+      aiNote: 'AI metin önerisi şu an alınamadı — temiz yerel taslak kullanıldı.',
+    };
+  }
+}
+
+/**
+ * Generates an edge-to-edge 1280×720 thumbnail using the best matching viral template
+ * from the 20 existing templates. Strictly 2 GB RAM safe (single temp canvas reset to 0×0).
+ */
+export async function generateAutoThumbnailForPackage(params: {
+  scenes: Scene[];
+  mediaItems: MediaItem[];
+  prompt?: string;
+  projectName?: string;
+  titleHint?: string;
+  rulebook?: PromptRulebook;
+}): Promise<YouTubeThumbnailBundle> {
+  const { template, draft, videoFramesNeeded } = pickBestThumbnailTemplateForVideo(params);
+  const mediaMap: LoadedThumbnailMediaMap = {};
+  const tempObjectUrls: string[] = [];
+
+  try {
+    // Load existing image slots directly
+    for (const slot of template.slots) {
+      const val = draft.slots[slot.id];
+      if (!val?.sourceUrl) continue;
+      try {
+        mediaMap[slot.id] = await loadImageElement(val.sourceUrl);
+      } catch {
+        // leave slot empty cleanly if image fails to load
+      }
+    }
+
+    // Single-seek capture for video slots (never modifies original video)
+    for (const req of videoFramesNeeded) {
+      if (!req.media.url) continue;
+      try {
+        const frame = await captureVideoFrameBlobUrl(req.media.url, req.seekTimeSec, 6500);
+        tempObjectUrls.push(frame.objectUrl);
+        draft.slots[req.slotId] = {
+          mediaId: req.media.id,
+          sourceUrl: frame.objectUrl,
+          sourceName: req.media.name,
+          isTempObjectUrl: true,
+        };
+        mediaMap[req.slotId] = await loadImageElement(frame.objectUrl);
+      } catch {
+        // skip failed video seek cleanly
+      }
+    }
+
+    const exported = await exportThumbnailBlob(draft, mediaMap, 'jpeg');
+    const objectUrl = URL.createObjectURL(exported.blob);
+    const mimeType: 'image/jpeg' | 'image/png' =
+      exported.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+
+    return {
+      blob: exported.blob,
+      objectUrl,
+      mimeType,
+      extension: exported.extension,
+      byteSize: exported.byteSize,
+      templateId: template.id,
+      templateName: template.name,
+      draft,
+    };
+  } finally {
+    for (const url of tempObjectUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}

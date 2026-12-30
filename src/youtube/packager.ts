@@ -1,0 +1,668 @@
+import {
+  sanitizeObjectForbiddenWordsRecursive,
+  sanitizeWithRulebookDeep,
+} from '../aiDirector/editorialGuards';
+import { PromptRulebook } from '../aiDirector/types';
+import { buildSceneTimings } from '../engine/timeline';
+import {
+  THUMBNAIL_TEMPLATES,
+  ThumbnailDraftState,
+  ThumbnailLayoutId,
+  ThumbnailTemplateSpec,
+  createInitialThumbnailDraft,
+  getThumbnailTemplateById,
+  sanitizeThumbnailText,
+  splitHeadlineForDualColor,
+} from '../thumbnail/templates';
+import { MediaItem, Scene, VideoFormat } from '../types';
+import {
+  UltraAutomationGateInput,
+  UltraAutomationGateResult,
+  YOUTUBE_MAX_DESCRIPTION_LENGTH,
+  YOUTUBE_MAX_TAGS_COUNT,
+  YOUTUBE_MAX_TAGS_TOTAL_LENGTH,
+  YOUTUBE_MAX_TAG_LENGTH,
+  YOUTUBE_MAX_TITLE_LENGTH,
+  YouTubeChapterEntry,
+  YouTubePackageDraft,
+  YouTubeVisibility,
+  YouTubeVisibilityApiPayload,
+} from './types';
+
+export function formatChapterTimestamp(totalSeconds: number): string {
+  const safeSec = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hrs = Math.floor(safeSec / 3600);
+  const mins = Math.floor((safeSec % 3600) / 60);
+  const secs = safeSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function cleanChapterLabel(raw: string, fallback: string): string {
+  const cleaned = (raw || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[·•\-–—:;,.\s]+|[·•\-–—:;,.\s]+$/g, '')
+    .trim();
+  if (!cleaned || cleaned.length < 2) return fallback;
+  return cleaned.length > 48 ? `${cleaned.slice(0, 46).trim()}…` : cleaned;
+}
+
+/**
+ * Computes YouTube-compliant chapter timestamps directly from the real project timeline.
+ * Always begins with `0:00`, deduplicates repeated titles, and respects the minimum gap.
+ */
+export function computeTimelineChapters(
+  scenes: Scene[],
+  rulebook?: PromptRulebook
+): YouTubeChapterEntry[] {
+  if (!Array.isArray(scenes) || scenes.length === 0) {
+    return [{ startSec: 0, timestamp: '0:00', label: 'Giriş' }];
+  }
+
+  const timings = buildSceneTimings(scenes);
+  const entries: YouTubeChapterEntry[] = [];
+  const minGapSec = timings.length > 3 ? 6 : 2;
+
+  for (let i = 0; i < timings.length; i += 1) {
+    const t = timings[i];
+    const startSec = i === 0 ? 0 : Math.floor(t.start);
+    const rawTitle = sanitizeWithRulebookDeep(
+      t.scene.title || (t.scene.type === 'cta' ? 'Kapanış' : ''),
+      rulebook
+    );
+    const defaultLabel =
+      i === 0
+        ? 'Giriş'
+        : t.scene.type === 'cta'
+          ? 'Kapanış'
+          : `Bölüm ${entries.length + 1}`;
+    const label = cleanChapterLabel(rawTitle, defaultLabel);
+
+    if (entries.length === 0) {
+      entries.push({ startSec: 0, timestamp: '0:00', label });
+      continue;
+    }
+
+    const prev = entries[entries.length - 1];
+    if (startSec - prev.startSec < minGapSec) continue;
+    if (prev.label.toLocaleLowerCase('tr-TR') === label.toLocaleLowerCase('tr-TR')) continue;
+
+    entries.push({
+      startSec,
+      timestamp: formatChapterTimestamp(startSec),
+      label,
+    });
+  }
+
+  return entries.length > 0
+    ? entries
+    : [{ startSec: 0, timestamp: '0:00', label: 'Giriş' }];
+}
+
+export function formatChaptersBlock(chapters: YouTubeChapterEntry[]): string {
+  if (!chapters.length) return '';
+  return chapters.map((c) => `${c.timestamp} ${c.label}`).join('\n');
+}
+
+/**
+ * Returns a sensible future local `datetime-local` default string (2 hours ahead, rounded to 15 min).
+ */
+export function buildDefaultScheduledLocalIso(nowMs = Date.now()): string {
+  const twoHoursAhead = nowMs + 2 * 60 * 60 * 1000;
+  const rounded = new Date(Math.ceil(twoHoursAhead / (15 * 60 * 1000)) * (15 * 60 * 1000));
+  const y = rounded.getFullYear();
+  const m = String(rounded.getMonth() + 1).padStart(2, '0');
+  const d = String(rounded.getDate()).padStart(2, '0');
+  const hh = String(rounded.getHours()).padStart(2, '0');
+  const mm = String(rounded.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${d}T${hh}:${mm}`;
+}
+
+/**
+ * Converts a local datetime string (`YYYY-MM-DDTHH:mm` or ISO) to UTC ISO 8601
+ * and rejects past or invalid timestamps.
+ */
+export function parseAndValidateScheduleUtc(
+  scheduledLocalIso: string,
+  nowMs = Date.now()
+): { valid: boolean; utcIso?: string; scheduledMs?: number; error?: string } {
+  const clean = (scheduledLocalIso || '').trim();
+  if (!clean) {
+    return { valid: false, error: 'Planlanmış yayın için tarih ve saat seçin.' };
+  }
+
+  const parsedDate = new Date(clean);
+  const ms = parsedDate.getTime();
+  if (!Number.isFinite(ms)) {
+    return { valid: false, error: 'Geçersiz tarih veya saat biçimi.' };
+  }
+
+  // Enforce at least 1 minute in the future to match YouTube API requirements
+  if (ms <= nowMs + 60_000) {
+    return {
+      valid: false,
+      error: 'Geçmiş veya çok yakın bir tarih seçilemez. En az 2 dakika sonrası için planlayın.',
+    };
+  }
+
+  return {
+    valid: true,
+    utcIso: parsedDate.toISOString(),
+    scheduledMs: ms,
+  };
+}
+
+/**
+ * Builds the YouTube Data API v3 `status` payload.
+ * Per YouTube API rules, scheduled uploads MUST send `privacyStatus: "private"` plus UTC `publishAt`.
+ */
+export function buildYouTubeVisibilityPayload(
+  visibility: YouTubeVisibility,
+  scheduledLocalIso: string,
+  nowMs = Date.now()
+): { ok: true; payload: YouTubeVisibilityApiPayload } | { ok: false; error: string } {
+  if (visibility === 'scheduled') {
+    const check = parseAndValidateScheduleUtc(scheduledLocalIso, nowMs);
+    if (!check.valid || !check.utcIso) {
+      return {
+        ok: false,
+        error: check.error || 'Geçerli bir gelecek tarih ve saat seçilmelidir.',
+      };
+    }
+    return {
+      ok: true,
+      payload: {
+        privacyStatus: 'private',
+        publishAt: check.utcIso,
+      },
+    };
+  }
+
+  if (visibility === 'public' || visibility === 'unlisted' || visibility === 'private') {
+    return {
+      ok: true,
+      payload: { privacyStatus: visibility },
+    };
+  }
+
+  return {
+    ok: true,
+    payload: { privacyStatus: 'private' },
+  };
+}
+
+/**
+ * Sanitizes tags to remove duplicates, forbidden chars, and stay strictly inside
+ * YouTube's 500-character combined budget.
+ */
+export function sanitizeYouTubeTags(rawTags: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let totalLen = 0;
+
+  for (const raw of rawTags) {
+    const clean = (raw || '')
+      .replace(/[#<>]/g, '')
+      .replace(/[\r\n\t,]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, YOUTUBE_MAX_TAG_LENGTH);
+    if (!clean || clean.length < 2) continue;
+    const key = clean.toLocaleLowerCase('tr-TR');
+    if (seen.has(key)) continue;
+    const addedLen = out.length === 0 ? clean.length : clean.length + 1;
+    if (out.length >= YOUTUBE_MAX_TAGS_COUNT || totalLen + addedLen > YOUTUBE_MAX_TAGS_TOTAL_LENGTH) {
+      break;
+    }
+    seen.add(key);
+    out.push(clean);
+    totalLen += addedLen;
+  }
+
+  return out;
+}
+
+export function sanitizeYouTubeTitle(raw: string, fallback = 'Yeni Video'): string {
+  const clean = (raw || '')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return fallback.slice(0, YOUTUBE_MAX_TITLE_LENGTH);
+  return clean.slice(0, YOUTUBE_MAX_TITLE_LENGTH).trim();
+}
+
+export function sanitizeYouTubeDescription(raw: string): string {
+  const clean = (raw || '')
+    .replace(/[<>]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{4,}/g, '\n\n\n')
+    .trim();
+  return clean.slice(0, YOUTUBE_MAX_DESCRIPTION_LENGTH).trim();
+}
+
+/**
+ * Recursively strips forbidden words (Turkish inflected forms included via editorialGuards)
+ * across title, suggestions, description, chapters, and tags, then applies YouTube API limits.
+ */
+export function sanitizeYouTubePackage(
+  pkg: YouTubePackageDraft,
+  rulebook?: PromptRulebook
+): YouTubePackageDraft {
+  const sanitized =
+    rulebook?.forbiddenWords && rulebook.forbiddenWords.length > 0
+      ? sanitizeObjectForbiddenWordsRecursive(
+          {
+            title: pkg.title,
+            titleSuggestions: pkg.titleSuggestions,
+            description: pkg.description,
+            tags: pkg.tags,
+            chapters: pkg.chapters,
+          },
+          rulebook.forbiddenWords,
+          rulebook.forbiddenReplacements
+        ).value
+      : {
+          title: pkg.title,
+          titleSuggestions: pkg.titleSuggestions,
+          description: pkg.description,
+          tags: pkg.tags,
+          chapters: pkg.chapters,
+        };
+
+  const cleanSuggestions = Array.from(
+    new Set(
+      (sanitized.titleSuggestions || [])
+        .map((t) => sanitizeYouTubeTitle(t, ''))
+        .filter((t) => t.length >= 2)
+    )
+  ).slice(0, 3);
+
+  const primaryTitle = sanitizeYouTubeTitle(
+    sanitized.title || cleanSuggestions[0] || 'Yeni Video'
+  );
+
+  if (!cleanSuggestions.some((t) => t.toLocaleLowerCase('tr-TR') === primaryTitle.toLocaleLowerCase('tr-TR'))) {
+    cleanSuggestions.unshift(primaryTitle);
+  }
+
+  return {
+    ...pkg,
+    title: primaryTitle,
+    titleSuggestions: cleanSuggestions.slice(0, 3),
+    description: sanitizeYouTubeDescription(sanitized.description),
+    tags: sanitizeYouTubeTags(sanitized.tags || []),
+    chapters: sanitized.chapters,
+  };
+}
+
+const TURKISH_STOPWORDS = new Set([
+  've', 'ile', 'bir', 'bu', 'şu', 'o', 'da', 'de', 'ki', 'mi', 'mı', 'mu', 'mü',
+  'için', 'gibi', 'çok', 'daha', 'en', 'olan', 'olarak', 'ama', 'fakat', 'ya',
+  'veya', 'her', 'tüm', 'ben', 'sen', 'biz', 'siz', 'onlar', 'kadar', 'sonra',
+  'önce', 'bunu', 'şunu', 'böyle', 'nasıl', 'neden', 'ne', 'var', 'yok', 'video',
+  'yap', 'hazırla', 'oluştur', 'kurgu', 'olsun', 'ekle', 'koy',
+]);
+
+function extractTopicKeywords(text: string): string[] {
+  const words = (text || '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 3);
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const w of words) {
+    const lower = w.toLocaleLowerCase('tr-TR');
+    if (TURKISH_STOPWORDS.has(lower) || seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(w);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+/**
+ * Pure offline/local clean YouTube package generator (zero network calls).
+ */
+export function buildLocalYouTubePackageDraft(params: {
+  scenes: Scene[];
+  prompt?: string;
+  projectName?: string;
+  format?: VideoFormat;
+  visibility?: YouTubeVisibility;
+  scheduledLocalIso?: string;
+  rulebook?: PromptRulebook;
+}): YouTubePackageDraft {
+  const chapters = computeTimelineChapters(params.scenes, params.rulebook);
+  const firstSceneTitle = params.scenes.find((s) => s.title.trim())?.title.trim() || '';
+  const baseTopic =
+    sanitizeWithRulebookDeep(
+      params.rulebook?.mainTopic || firstSceneTitle || params.projectName || '',
+      params.rulebook
+    ) || 'Yeni Video';
+
+  const shortTopic = baseTopic.replace(/\s+/g, ' ').trim().slice(0, 62);
+  const isShorts = params.format === '9:16';
+
+  const suggestions = [
+    sanitizeYouTubeTitle(shortTopic),
+    sanitizeYouTubeTitle(
+      isShorts ? `${shortTopic} #Shorts` : `${shortTopic} | Tüm Detaylar`
+    ),
+    sanitizeYouTubeTitle(`${shortTopic} — Bilmen Gerekenler`),
+  ];
+
+  const introLine = (params.prompt || '').trim()
+    ? sanitizeWithRulebookDeep(params.prompt!.trim(), params.rulebook).slice(0, 260)
+    : `${shortTopic} hakkında hazırlanan video.`;
+
+  const chapterBlock = formatChaptersBlock(chapters);
+  const descParts = [introLine];
+  if (chapterBlock && chapters.length >= 2) {
+    descParts.push(`Bölümler:\n${chapterBlock}`);
+  } else if (chapterBlock) {
+    descParts.push(`Bölümler:\n${chapterBlock}`);
+  }
+
+  const rawKeywords = [
+    ...extractTopicKeywords(`${shortTopic} ${params.prompt || ''}`),
+    ...(params.rulebook?.domainTerms || []),
+    ...(isShorts ? ['shorts', 'kısa video'] : ['türkçe', 'yeni video']),
+  ];
+
+  return sanitizeYouTubePackage(
+    {
+      title: suggestions[0],
+      titleSuggestions: suggestions,
+      description: descParts.join('\n\n'),
+      tags: rawKeywords,
+      chapters,
+      visibility: params.visibility ?? 'private',
+      scheduledLocalIso: params.scheduledLocalIso || buildDefaultScheduledLocalIso(),
+      source: 'local',
+    },
+    params.rulebook
+  );
+}
+
+/**
+ * Selects the best template from the 20 clean viral full-screen thumbnail templates
+ * based on available visual count and narrative context. Never applies filters to media.
+ */
+export function pickBestThumbnailTemplateForVideo(params: {
+  scenes: Scene[];
+  mediaItems: MediaItem[];
+  prompt?: string;
+  projectName?: string;
+  titleHint?: string;
+  rulebook?: PromptRulebook;
+}): {
+  template: ThumbnailTemplateSpec;
+  draft: ThumbnailDraftState;
+  videoFramesNeeded: Array<{ slotId: string; media: MediaItem; seekTimeSec: number }>;
+} {
+  const usableVisuals = params.mediaItems.filter(
+    (m) => (m.kind === 'image' || m.kind === 'video') && Boolean(m.url)
+  );
+  const imageItems = usableVisuals.filter((m) => m.kind === 'image');
+  const videoItems = usableVisuals.filter((m) => m.kind === 'video');
+  const combinedText = `${params.titleHint || ''} ${params.prompt || ''} ${params.scenes
+    .map((s) => s.title)
+    .join(' ')}`.toLocaleLowerCase('tr-TR');
+
+  let chosenId: ThumbnailLayoutId = 'tl_two_line_yellow';
+
+  const hasVsIntent = /\bvs\b|karşı|kıyas|fark|hangisi|mı\s+yoksa/i.test(combinedText);
+  const hasQuestionIntent = /\?|nasıl|neden|mi\b|mı\b|mu\b|mü\b/i.test(combinedText);
+  const hasNumberIntent = /\b\d+\b|top\s+\d+|en\s+iyi/i.test(combinedText);
+  const hasPartIntent = /part\s*\d+|bölüm\s*\d+|seri|yeni|güncelleme/i.test(combinedText);
+  const hasMysteryIntent = /gizem|sır|şok|inanılmaz|beklemediğim|asla/i.test(combinedText);
+
+  if (usableVisuals.length >= 3 && !hasVsIntent) {
+    chosenId = 'collage_triple_clean';
+  } else if (usableVisuals.length >= 2 && hasVsIntent) {
+    chosenId = 'top_yellow_banner_vs';
+  } else if (usableVisuals.length >= 2) {
+    chosenId = 'split_diagonal_glow';
+  } else if (hasQuestionIntent) {
+    chosenId = 'tl_question_hero';
+  } else if (hasNumberIntent) {
+    chosenId = 'tr_logo_tilt_number';
+  } else if (hasPartIntent) {
+    chosenId = 'bl_title_tilted_tag';
+  } else if (hasMysteryIntent) {
+    chosenId = 'bl_single_word_mystery';
+  } else {
+    chosenId = 'tl_two_line_yellow';
+  }
+
+  const template = getThumbnailTemplateById(chosenId) || THUMBNAIL_TEMPLATES[0];
+  const draft = createInitialThumbnailDraft({ templateId: template.id });
+
+  // Build crisp 2–3 word viral headline sanitized through editorialGuards
+  const rawHeadline = sanitizeWithRulebookDeep(
+    params.titleHint ||
+      params.scenes.find((s) => s.title.trim())?.title.trim() ||
+      params.projectName ||
+      'YENİ VİDEO',
+    params.rulebook
+  );
+  const compactWords = rawHeadline
+    .replace(/[^\p{L}\p{N}\s?!#]+/gu, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2)
+    .slice(0, 3)
+    .join(' ');
+  const split = splitHeadlineForDualColor(
+    sanitizeThumbnailText(compactWords || 'YENİ VİDEO', 26)
+  );
+  draft.title = split.primary || 'YENİ';
+  draft.accentText = split.accent || 'VİDEO';
+
+  if (template.supportsTag) {
+    const partMatch = combinedText.match(/part\s*\d+|bölüm\s*\d+/i);
+    draft.tag = partMatch ? partMatch[0].toLocaleUpperCase('tr-TR').slice(0, 12) : 'YENİ';
+  }
+  if (template.supportsNumber) {
+    const numMatch = combinedText.match(/\b(\d{1,2})\b/);
+    draft.bigNumber = numMatch ? numMatch[1] : '#1';
+  }
+
+  // Assign real user media: prefer crisp images directly, record video slots for single-seek extraction
+  const orderedPool: MediaItem[] = [...imageItems, ...videoItems];
+  const videoFramesNeeded: Array<{ slotId: string; media: MediaItem; seekTimeSec: number }> = [];
+
+  template.slots.forEach((slot, idx) => {
+    const chosenMedia = orderedPool[idx % Math.max(1, orderedPool.length)];
+    if (!chosenMedia) return;
+    if (chosenMedia.kind === 'image') {
+      draft.slots[slot.id] = {
+        mediaId: chosenMedia.id,
+        sourceUrl: chosenMedia.url,
+        sourceName: chosenMedia.name,
+      };
+    } else {
+      const dur = Number.isFinite(chosenMedia.duration) && (chosenMedia.duration ?? 0) > 1
+        ? (chosenMedia.duration as number)
+        : 2;
+      const seekTimeSec = Math.min(Math.max(0.5, dur * 0.25), Math.max(0.5, dur - 0.3));
+      videoFramesNeeded.push({ slotId: slot.id, media: chosenMedia, seekTimeSec });
+    }
+  });
+
+  return { template, draft, videoFramesNeeded };
+}
+
+/**
+ * Strict safety brake for optional Ultra Automation mode.
+ * If ANY check fails, upload MUST stop and redirect to the Review & Confirm screen.
+ */
+export function evaluateUltraAutomationGate(
+  input: UltraAutomationGateInput
+): UltraAutomationGateResult {
+  if (!input.ultraEnabled) {
+    return {
+      allowUpload: false,
+      blockCode: 'ultra_disabled',
+      blockReason: 'Ultra Otomasyon kapalı olduğu için inceleme ekranı açıldı.',
+    };
+  }
+
+  if (input.criticalError && input.criticalError.trim()) {
+    return {
+      allowUpload: false,
+      blockCode: 'critical_error',
+      blockReason: `Güvenlik freni: ${input.criticalError.trim()}`,
+    };
+  }
+
+  if (!input.exportSucceeded) {
+    return {
+      allowUpload: false,
+      blockCode: 'export_failed',
+      blockReason: 'Video dışa aktarma tamamlanamadığı için otomatik yükleme durduruldu.',
+    };
+  }
+
+  if (!input.integrityValid) {
+    const detail = input.integrityReason ? ` (${input.integrityReason})` : '';
+    return {
+      allowUpload: false,
+      blockCode: 'integrity_failed',
+      blockReason: `Güvenlik freni: Video bütünlük kontrolünden geçemedi${detail}. Bozuk veya yarım video yüklenmedi.`,
+    };
+  }
+
+  if (!input.isNativeAndroid) {
+    return {
+      allowUpload: false,
+      blockCode: 'web_not_supported',
+      blockReason:
+        'Doğrudan YouTube yüklemesi Android uygulamasında çalışır. Paketiniz hazır; tek tıkla kopyalayıp inceleyebilirsiniz.',
+    };
+  }
+
+  if (!input.isAuthenticated) {
+    return {
+      allowUpload: false,
+      blockCode: 'not_connected',
+      blockReason: 'YouTube hesabı bağlı olmadığı için otomatik yükleme durduruldu.',
+    };
+  }
+
+  if (input.tokenExpired || input.reauthRequired) {
+    return {
+      allowUpload: false,
+      blockCode: 'auth_expired',
+      blockReason: 'YouTube oturum süresi doldu. Yüklemek için lütfen tekrar giriş yapın.',
+    };
+  }
+
+  const visCheck = buildYouTubeVisibilityPayload(
+    input.visibility,
+    input.scheduledLocalIso,
+    input.nowMs
+  );
+  if (visCheck.ok === false) {
+    return {
+      allowUpload: false,
+      blockCode: 'invalid_schedule',
+      blockReason: `Yayın zamanlaması geçersiz: ${visCheck.error}`,
+    };
+  }
+
+  return { allowUpload: true };
+}
+
+/**
+ * Formats YouTube API / network / OAuth errors into clear, user-friendly Turkish messages.
+ */
+export function formatYouTubeErrorMessage(raw: unknown): string {
+  const msg = (raw instanceof Error ? raw.message : String(raw || '')).trim();
+  const lower = msg.toLocaleLowerCase('tr-TR');
+
+  if (lower.includes('cancel') || lower.includes('iptal') || lower.includes('aborted')) {
+    return 'YouTube yüklemesi iptal edildi.';
+  }
+  if (
+    lower.includes('quotaexceeded') ||
+    lower.includes('daily limit') ||
+    lower.includes('exceeded your quota') ||
+    lower.includes('kota')
+  ) {
+    return 'YouTube API günlük kotası doldu. Daha sonra tekrar deneyin veya paketi kopyalayıp manuel yükleyin.';
+  }
+  if (
+    lower.includes('401') ||
+    lower.includes('invalid_grant') ||
+    lower.includes('auth_expired') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('reauth') ||
+    lower.includes('oturum')
+  ) {
+    return 'YouTube oturum süresi doldu. Ayarlar > YouTube bölümünden “Tekrar Giriş Yap” deyin.';
+  }
+  if (
+    lower.includes('network') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('unknownhost') ||
+    lower.includes('timeout') ||
+    lower.includes('socket') ||
+    lower.includes('offline')
+  ) {
+    return 'Bağlantı koptu veya sunucuya ulaşılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.';
+  }
+  if (lower.includes('uploadlimitexceeded')) {
+    return 'Kanalınızın günlük YouTube video yükleme sınırına ulaşıldı.';
+  }
+  if (lower.includes('forbidden') || lower.includes('insufficient')) {
+    return 'YouTube hesabı gerekli yükleme veya kanal okuma iznine sahip değil. Lütfen tekrar bağlayın.';
+  }
+  if (lower.includes('invalidpublishat') || lower.includes('publishat')) {
+    return 'Planlanmış yayın tarihi YouTube tarafından kabul edilmedi. Gelecek bir tarih seçin.';
+  }
+
+  return msg || 'YouTube işlemi sırasında beklenmeyen bir hata oluştu.';
+}
+
+export function formatVisibilityLabelTr(
+  visibility: YouTubeVisibility,
+  scheduledLocalIso?: string
+): string {
+  if (visibility === 'public') return 'Herkese Açık';
+  if (visibility === 'unlisted') return 'Liste Dışı';
+  if (visibility === 'scheduled') {
+    if (scheduledLocalIso) {
+      try {
+        const d = new Date(scheduledLocalIso);
+        if (Number.isFinite(d.getTime())) {
+          return `Planlanmış (${new Intl.DateTimeFormat('tr-TR', {
+            day: '2-digit',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          }).format(d)})`;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return 'Planlanmış';
+  }
+  return 'Gizli';
+}
+
+export function formatFullPackageCopyText(pkg: YouTubePackageDraft): string {
+  const tagsLine = pkg.tags.join(', ');
+  return [
+    `Başlık:\n${pkg.title}`,
+    `Açıklama:\n${pkg.description}`,
+    tagsLine ? `Etiketler:\n${tagsLine}` : '',
+    `Görünürlük: ${formatVisibilityLabelTr(pkg.visibility, pkg.scheduledLocalIso)}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}

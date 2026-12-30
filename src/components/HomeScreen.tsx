@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  Tv,
   X,
 } from 'lucide-react';
 import weroLogo from '../assets/images/wero_studio_logo_1798405642834.jpg';
@@ -23,6 +24,7 @@ interface HomeScreenProps {
   onCreateNewVideo: () => void;
   onOpenAIDirector: () => void;
   onOpenThumbnail?: () => void;
+  onOpenYouTubeSettings?: () => void;
   onOpenProject: (projectId: string) => void;
   onRenameProject: (projectId: string, newName: string) => void;
   onDeleteProject: (projectId: string) => void;
@@ -49,6 +51,7 @@ export function HomeScreen({
   onCreateNewVideo,
   onOpenAIDirector,
   onOpenThumbnail,
+  onOpenYouTubeSettings,
   onOpenProject,
   onRenameProject,
   onDeleteProject,
@@ -90,20 +93,35 @@ export function HomeScreen({
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={onCheckUpdates}
-          title="Güncellemeleri Denetle"
-          aria-label="Güncellemeleri Denetle"
-          className={`relative inline-flex items-center justify-center gap-2 min-h-[38px] px-3.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-            hasUpdateBadge
-              ? 'border-[#06B6D4]/70 bg-[#06B6D4]/12 text-[#22D3EE]'
-              : 'border-[#252A34] bg-[#13161C] hover:bg-[#1B1F27] text-[#C8CDD6] hover:text-white'
-          }`}
-        >
-          <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-          <span>{hasUpdateBadge ? 'Yeni Sürüm' : 'Güncelleme'}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenYouTubeSettings && (
+            <button
+              type="button"
+              onClick={onOpenYouTubeSettings}
+              title="YouTube Hesabı ve Ayarları"
+              aria-label="YouTube Ayarları"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-lg border border-[#252A34] bg-[#13161C] hover:border-[#EF4444]/60 hover:bg-[#1B1F27] text-[#C8CDD6] hover:text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Tv className="w-3.5 h-3.5 shrink-0 text-[#F87171]" />
+              <span className="hidden sm:inline">YouTube</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onCheckUpdates}
+            title="Güncellemeleri Denetle"
+            aria-label="Güncellemeleri Denetle"
+            className={`relative inline-flex items-center justify-center gap-2 min-h-[38px] px-3.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+              hasUpdateBadge
+                ? 'border-[#06B6D4]/70 bg-[#06B6D4]/12 text-[#22D3EE]'
+                : 'border-[#252A34] bg-[#13161C] hover:bg-[#1B1F27] text-[#C8CDD6] hover:text-white'
+            }`}
+          >
+            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+            <span>{hasUpdateBadge ? 'Yeni Sürüm' : 'Güncelleme'}</span>
+          </button>
+        </div>
       </header>
 
       {/* Full-Width Widescreen Studio Project Hub */}
