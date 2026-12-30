@@ -2,7 +2,7 @@ import { ThumbnailDraftState, ThumbnailLayoutId } from '../thumbnail/templates';
 
 export type YouTubeVisibility = 'private' | 'unlisted' | 'public' | 'scheduled';
 
-export type YouTubeRedirectMode = 'loopback' | 'app_scheme';
+export type YouTubeRedirectMode = 'play_services' | 'loopback' | 'app_scheme';
 
 export interface YouTubeVisibilitySelection {
   visibility: YouTubeVisibility;

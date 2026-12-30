@@ -583,45 +583,49 @@ export function evaluateUltraAutomationGate(
 export function formatYouTubeErrorMessage(raw: unknown): string {
   const msg = (raw instanceof Error ? raw.message : String(raw || '')).trim();
   const lower = msg.toLocaleLowerCase('tr-TR');
+  const asciiLower = msg.toLowerCase();
 
-  if (lower.includes('cancel') || lower.includes('iptal') || lower.includes('aborted')) {
+  if (asciiLower.includes('cancel') || lower.includes('iptal') || asciiLower.includes('aborted')) {
     return 'YouTube yüklemesi iptal edildi.';
   }
   if (
-    lower.includes('quotaexceeded') ||
-    lower.includes('daily limit') ||
-    lower.includes('exceeded your quota') ||
+    asciiLower.includes('quotaexceeded') ||
+    asciiLower.includes('daily limit') ||
+    asciiLower.includes('exceeded your quota') ||
     lower.includes('kota')
   ) {
     return 'YouTube API günlük kotası doldu. Daha sonra tekrar deneyin veya paketi kopyalayıp manuel yükleyin.';
   }
   if (
-    lower.includes('401') ||
-    lower.includes('invalid_grant') ||
-    lower.includes('auth_expired') ||
-    lower.includes('unauthenticated') ||
-    lower.includes('reauth') ||
+    asciiLower.includes('401') ||
+    asciiLower.includes('invalid_grant') ||
+    asciiLower.includes('auth_expired') ||
+    asciiLower.includes('unauthenticated') ||
+    asciiLower.includes('reauth') ||
     lower.includes('oturum')
   ) {
     return 'YouTube oturum süresi doldu. Ayarlar > YouTube bölümünden “Tekrar Giriş Yap” deyin.';
   }
   if (
-    lower.includes('network') ||
-    lower.includes('failed to fetch') ||
-    lower.includes('unknownhost') ||
-    lower.includes('timeout') ||
-    lower.includes('socket') ||
-    lower.includes('offline')
+    asciiLower.includes('network') ||
+    asciiLower.includes('failed to fetch') ||
+    asciiLower.includes('unknownhost') ||
+    asciiLower.includes('timeout') ||
+    asciiLower.includes('socket') ||
+    asciiLower.includes('offline')
   ) {
     return 'Bağlantı koptu veya sunucuya ulaşılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.';
   }
-  if (lower.includes('uploadlimitexceeded')) {
+  if (asciiLower.includes('uploadlimitexceeded')) {
     return 'Kanalınızın günlük YouTube video yükleme sınırına ulaşıldı.';
   }
-  if (lower.includes('forbidden') || lower.includes('insufficient')) {
+  if (asciiLower.includes('forbidden') || asciiLower.includes('insufficient')) {
     return 'YouTube hesabı gerekli yükleme veya kanal okuma iznine sahip değil. Lütfen tekrar bağlayın.';
   }
-  if (lower.includes('invalidpublishat') || lower.includes('publishat')) {
+  if (asciiLower.includes('custom uri scheme')) {
+    return 'Bu Android Client ID için Google Cloud Console’da “Custom URI scheme” kapalı. Giriş modunu “Android Native (Önerilen)” seçip tekrar bağlanın (özel URI ayarı gerekmez).';
+  }
+  if (asciiLower.includes('invalidpublishat') || asciiLower.includes('publishat')) {
     return 'Planlanmış yayın tarihi YouTube tarafından kabul edilmedi. Gelecek bir tarih seçin.';
   }
 

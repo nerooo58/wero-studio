@@ -33,13 +33,15 @@ export function saveLocalYouTubeClientId(clientId: string): void {
 }
 
 export function loadYouTubeRedirectMode(): YouTubeRedirectMode {
-  if (typeof window === 'undefined') return 'app_scheme';
+  if (typeof window === 'undefined') return 'play_services';
   try {
-    return window.localStorage.getItem(REDIRECT_MODE_KEY) === 'loopback'
-      ? 'loopback'
-      : 'app_scheme';
+    const val = window.localStorage.getItem(REDIRECT_MODE_KEY);
+    if (val === 'loopback' || val === 'app_scheme' || val === 'play_services') {
+      return val;
+    }
+    return 'play_services';
   } catch {
-    return 'app_scheme';
+    return 'play_services';
   }
 }
 

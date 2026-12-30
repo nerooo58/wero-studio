@@ -1,5 +1,6 @@
 package com.nerooo58.werostudio
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.media.MediaExtractor
@@ -7,12 +8,21 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Base64
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -29,6 +39,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -51,11 +62,17 @@ class YouTubeAuthPlugin : Plugin() {
         private const val PREFS_NAME = "wero_youtube_auth_v1"
         private const val KEY_CLIENT_ID = "client_id"
         private const val KEY_REDIRECT_MODE = "redirect_mode"
+        private const val KEY_AUTH_MODE = "auth_mode"
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_EXPIRES_AT = "expires_at_ms"
         private const val KEY_SCOPES = "scopes"
         private const val KEY_REAUTH_REQUIRED = "reauth_required"
+
+        private const val MODE_PLAY_SERVICES = "play_services"
+        private const val MODE_LOOPBACK = "loopback"
+        private const val MODE_APP_SCHEME = "app_scheme"
+        private const val PLAY_SERVICES_TOKEN_TTL_MS = 50 * 60 * 1000L
 
         private const val APP_REDIRECT_SCHEME = "com.nerooo58.werostudio"
         private const val APP_REDIRECT_URI = "com.nerooo58.werostudio:/oauth2redirect"
@@ -91,9 +108,84 @@ class YouTubeAuthPlugin : Plugin() {
     private val authExecutor = Executors.newSingleThreadExecutor()
     private val uploadExecutor = Executors.newSingleThreadExecutor()
     private val pendingAuthRef = AtomicReference<PendingAuthSession?>(null)
+    private val pendingPlayServicesCallRef = AtomicReference<PluginCall?>(null)
     private val loopbackSocketRef = AtomicReference<ServerSocket?>(null)
     private val cancelUploadFlag = AtomicBoolean(false)
     private val activeConnectionRef = AtomicReference<HttpURLConnection?>(null)
+    private var authorizationLauncher: ActivityResultLauncher<IntentSenderRequest>? = null
+
+    override fun load() {
+        super.load()
+        authorizationLauncher = bridge.registerForActivityResult(
+            ActivityResultContracts.StartIntentSenderForResult()
+        ) { result ->
+            val pendingCall = pendingPlayServicesCallRef.getAndSet(null) ?: return@registerForActivityResult
+            val act = activity
+            val data = result.data
+            if (result.resultCode == Activity.RESULT_OK && act != null && data != null) {
+                try {
+                    val authResult = Identity.getAuthorizationClient(act)
+                        .getAuthorizationResultFromIntent(data)
+                    persistPlayServicesAuthorization(authResult, pendingCall)
+                } catch (e: ApiException) {
+                    pendingCall.reject(formatPlayServicesAuthError(e))
+                } catch (_: Exception) {
+                    pendingCall.reject("Google yetkilendirme yanıtı okunamadı.")
+                }
+            } else {
+                pendingCall.reject("Google hesap izni iptal edildi.")
+            }
+        }
+    }
+
+    private fun normalizeRedirectMode(raw: String?): String = when (raw) {
+        MODE_LOOPBACK -> MODE_LOOPBACK
+        MODE_APP_SCHEME -> MODE_APP_SCHEME
+        else -> MODE_PLAY_SERVICES
+    }
+
+    private fun buildPlayServicesAuthRequest(): AuthorizationRequest =
+        AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(SCOPE_UPLOAD), Scope(SCOPE_READONLY)))
+            .build()
+
+    private fun persistPlayServicesAuthorization(
+        authResult: AuthorizationResult,
+        call: PluginCall
+    ) {
+        val token = authResult.accessToken.orEmpty()
+        if (token.isBlank()) {
+            call.reject("Google Play Services geçerli erişim anahtarı döndürmedi.")
+            return
+        }
+        val granted = authResult.grantedScopes
+            ?.joinToString(" ") { it }
+            ?.takeIf { it.isNotBlank() }
+            ?: FULL_SCOPES
+
+        prefs().edit()
+            .putString(KEY_AUTH_MODE, MODE_PLAY_SERVICES)
+            .putString(KEY_ACCESS_TOKEN, token)
+            .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + PLAY_SERVICES_TOKEN_TTL_MS)
+            .putString(KEY_SCOPES, granted)
+            .putBoolean(KEY_REAUTH_REQUIRED, false)
+            .remove(KEY_REFRESH_TOKEN)
+            .apply()
+
+        call.resolve(buildStatusObject())
+    }
+
+    private fun formatPlayServicesAuthError(err: Exception): String {
+        if (err is ApiException) {
+            return when (err.statusCode) {
+                10 -> "Google Play Services yapılandırma hatası (10): Google Cloud Console’daki Android OAuth Client ID paket adının (com.nerooo58.werostudio) ve APK imza SHA-1 parmak izinin eşleştiğini kontrol edin."
+                12501 -> "Google hesap izni iptal edildi."
+                7 -> "Bağlantı koptu veya sunucuya ulaşılamadı."
+                else -> "Google yetkilendirme hatası (${err.statusCode})."
+            }
+        }
+        return err.message ?: "Google Play Services yetkilendirmesi başlatılamadı."
+    }
 
     private fun prefs() = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -137,11 +229,8 @@ class YouTubeAuthPlugin : Plugin() {
     private fun buildStatusObject(): JSObject {
         val sp = prefs()
         val clientId = sp.getString(KEY_CLIENT_ID, "")?.trim() ?: ""
-        val redirectMode = if (sp.getString(KEY_REDIRECT_MODE, "app_scheme") == "loopback") {
-            "loopback"
-        } else {
-            "app_scheme"
-        }
+        val redirectMode = normalizeRedirectMode(sp.getString(KEY_REDIRECT_MODE, MODE_PLAY_SERVICES))
+        val authMode = normalizeRedirectMode(sp.getString(KEY_AUTH_MODE, redirectMode))
         val accessToken = sp.getString(KEY_ACCESS_TOKEN, "") ?: ""
         val refreshToken = sp.getString(KEY_REFRESH_TOKEN, "") ?: ""
         val expiresAt = sp.getLong(KEY_EXPIRES_AT, 0L)
@@ -157,6 +246,7 @@ class YouTubeAuthPlugin : Plugin() {
             put("hasClientId", isValidClientId(clientId))
             put("clientId", clientId)
             put("redirectMode", redirectMode)
+            put("authMode", authMode)
             put("connected", hasUsableToken)
             put("reauthRequired", reauthRequired)
             put("tokenExpiresAt", expiresAt)
@@ -172,7 +262,7 @@ class YouTubeAuthPlugin : Plugin() {
     @PluginMethod
     fun saveClientId(call: PluginCall) {
         val clientId = (call.getString("clientId") ?: "").trim()
-        val redirectMode = if (call.getString("redirectMode") == "loopback") "loopback" else "app_scheme"
+        val redirectMode = normalizeRedirectMode(call.getString("redirectMode"))
         val sp = prefs()
         if (clientId.isEmpty()) {
             sp.edit()
@@ -190,8 +280,8 @@ class YouTubeAuthPlugin : Plugin() {
         val editor = sp.edit()
             .putString(KEY_CLIENT_ID, clientId)
             .putString(KEY_REDIRECT_MODE, redirectMode)
-        if (prevClientId.isNotEmpty() && prevClientId != clientId) {
-            // Clear tokens bound to a different Client ID
+        if (prevClientId.isNotEmpty() && prevClientId != clientId && sp.getString(KEY_AUTH_MODE, "") != MODE_PLAY_SERVICES) {
+            // Clear tokens bound to a different browser OAuth Client ID
             editor.remove(KEY_ACCESS_TOKEN)
                 .remove(KEY_REFRESH_TOKEN)
                 .remove(KEY_EXPIRES_AT)
@@ -206,28 +296,69 @@ class YouTubeAuthPlugin : Plugin() {
     fun startAuth(call: PluginCall) {
         val sp = prefs()
         val passedClientId = (call.getString("clientId") ?: "").trim()
-        val clientId = if (passedClientId.isNotEmpty()) passedClientId else (sp.getString(KEY_CLIENT_ID, "") ?: "").trim()
-        if (!isValidClientId(clientId)) {
-            call.reject("Önce Ayarlar > YouTube bölümünden kendi Google OAuth Client ID’nizi kaydedin.")
-            return
-        }
         val redirectMode = when (call.getString("redirectMode")) {
-            "loopback" -> "loopback"
-            "app_scheme" -> "app_scheme"
-            else -> sp.getString(KEY_REDIRECT_MODE, "app_scheme") ?: "app_scheme"
+            MODE_PLAY_SERVICES -> MODE_PLAY_SERVICES
+            MODE_LOOPBACK -> MODE_LOOPBACK
+            MODE_APP_SCHEME -> MODE_APP_SCHEME
+            else -> normalizeRedirectMode(sp.getString(KEY_REDIRECT_MODE, MODE_PLAY_SERVICES))
         }
-        sp.edit()
-            .putString(KEY_CLIENT_ID, clientId)
-            .putString(KEY_REDIRECT_MODE, redirectMode)
-            .apply()
+        val savedClientId = (sp.getString(KEY_CLIENT_ID, "") ?: "").trim()
+        val clientId = if (passedClientId.isNotEmpty()) passedClientId else savedClientId
+
+        if (clientId.isNotEmpty() && isValidClientId(clientId)) {
+            sp.edit().putString(KEY_CLIENT_ID, clientId).apply()
+        }
+        sp.edit().putString(KEY_REDIRECT_MODE, redirectMode).apply()
 
         cancelPendingAuth("Yeni giriş başlatıldı.")
+
+        // Primary Android flow: Google Play Services AuthorizationClient (NO custom URI scheme needed!)
+        if (redirectMode == MODE_PLAY_SERVICES) {
+            val act = activity
+            val launcher = authorizationLauncher
+            if (act == null || launcher == null) {
+                call.reject("Android etkinlik bağlamı hazır değil. Uygulamayı tekrar açıp deneyin.")
+                return
+            }
+            act.runOnUiThread {
+                Identity.getAuthorizationClient(act)
+                    .authorize(buildPlayServicesAuthRequest())
+                    .addOnSuccessListener { authResult ->
+                        if (authResult.hasResolution()) {
+                            val pendingIntent = authResult.pendingIntent
+                            if (pendingIntent == null) {
+                                call.reject("Google izin penceresi açılamadı.")
+                                return@addOnSuccessListener
+                            }
+                            try {
+                                pendingPlayServicesCallRef.set(call)
+                                val req = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                                launcher.launch(req)
+                            } catch (_: Exception) {
+                                pendingPlayServicesCallRef.set(null)
+                                call.reject("Google izin penceresi başlatılamadı.")
+                            }
+                        } else {
+                            persistPlayServicesAuthorization(authResult, call)
+                        }
+                    }
+                    .addOnFailureListener { err ->
+                        call.reject(formatPlayServicesAuthError(err))
+                    }
+            }
+            return
+        }
+
+        if (!isValidClientId(clientId)) {
+            call.reject("Bu giriş modu için önce Ayarlar > YouTube bölümünden kendi Google OAuth Client ID’nizi kaydedin.")
+            return
+        }
 
         val state = generateRandomToken(24)
         val codeVerifier = generateRandomToken(48)
         val codeChallenge = computeS256Challenge(codeVerifier)
 
-        if (redirectMode == "loopback") {
+        if (redirectMode == MODE_LOOPBACK) {
             authExecutor.execute {
                 var socket: ServerSocket? = null
                 try {
@@ -386,6 +517,7 @@ class YouTubeAuthPlugin : Plugin() {
 
             val sp = prefs()
             val editor = sp.edit()
+                .putString(KEY_AUTH_MODE, if (session.redirectUri.startsWith("http://127.0.0.1")) MODE_LOOPBACK else MODE_APP_SCHEME)
                 .putString(KEY_ACCESS_TOKEN, accessToken)
                 .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + expiresInSec * 1000L)
                 .putString(KEY_SCOPES, scopes)
@@ -402,11 +534,13 @@ class YouTubeAuthPlugin : Plugin() {
 
     private fun cancelPendingAuth(reason: String) {
         val old = pendingAuthRef.getAndSet(null)
+        val oldPlay = pendingPlayServicesCallRef.getAndSet(null)
         try {
             loopbackSocketRef.getAndSet(null)?.close()
         } catch (_: Exception) {
         }
         old?.call?.reject(reason)
+        oldPlay?.reject(reason)
     }
 
     @PluginMethod
@@ -423,6 +557,7 @@ class YouTubeAuthPlugin : Plugin() {
                 }
             }
             sp.edit()
+                .remove(KEY_AUTH_MODE)
                 .remove(KEY_ACCESS_TOKEN)
                 .remove(KEY_REFRESH_TOKEN)
                 .remove(KEY_EXPIRES_AT)
@@ -440,6 +575,32 @@ class YouTubeAuthPlugin : Plugin() {
         val expiresAt = sp.getLong(KEY_EXPIRES_AT, 0L)
         if (currentToken.isNotBlank() && expiresAt > now + TOKEN_SKEW_MS) {
             return currentToken
+        }
+
+        val authMode = sp.getString(KEY_AUTH_MODE, "").orEmpty()
+        if (authMode == MODE_PLAY_SERVICES) {
+            val act = activity
+            if (act == null) {
+                sp.edit().putBoolean(KEY_REAUTH_REQUIRED, true).apply()
+                throw IllegalStateException("auth_expired: YouTube oturumu yenilenemedi. Lütfen tekrar giriş yapın.")
+            }
+            try {
+                val task = Identity.getAuthorizationClient(act).authorize(buildPlayServicesAuthRequest())
+                val authResult = Tasks.await(task, 15L, TimeUnit.SECONDS)
+                val newToken = authResult.accessToken.orEmpty()
+                if (!authResult.hasResolution() && newToken.isNotBlank()) {
+                    sp.edit()
+                        .putString(KEY_ACCESS_TOKEN, newToken)
+                        .putLong(KEY_EXPIRES_AT, System.currentTimeMillis() + PLAY_SERVICES_TOKEN_TTL_MS)
+                        .putBoolean(KEY_REAUTH_REQUIRED, false)
+                        .apply()
+                    return newToken
+                }
+            } catch (_: Exception) {
+                // Fall through to reauth_required below
+            }
+            sp.edit().putBoolean(KEY_REAUTH_REQUIRED, true).apply()
+            throw IllegalStateException("auth_expired: YouTube oturum süresi doldu. Lütfen tekrar giriş yapın.")
         }
 
         val refreshToken = sp.getString(KEY_REFRESH_TOKEN, "").orEmpty()

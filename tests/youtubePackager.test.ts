@@ -179,5 +179,10 @@ describe('YouTube Data API v3 — Paketleyici, Zamanlama ve Güvenlik Freni', ()
     assert.ok(formatYouTubeErrorMessage('auth_expired').includes('oturum'));
     assert.ok(formatYouTubeErrorMessage('Failed to fetch').includes('Bağlantı'));
     assert.ok(formatYouTubeErrorMessage('cancelled').includes('iptal'));
+    assert.ok(
+      formatYouTubeErrorMessage('Custom URI scheme is not enabled for your Android client.').includes(
+        'Android Native'
+      )
+    );
   });
 });

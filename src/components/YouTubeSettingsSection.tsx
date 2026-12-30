@@ -50,7 +50,7 @@ function formatCompactCount(raw: string): string {
 export function YouTubeSettingsSection({ onStatusChange }: YouTubeSettingsSectionProps) {
   const [status, setStatus] = useState<YouTubeAuthStatus | null>(null);
   const [clientIdDraft, setClientIdDraft] = useState('');
-  const [redirectMode, setRedirectMode] = useState<YouTubeRedirectMode>('app_scheme');
+  const [redirectMode, setRedirectMode] = useState<YouTubeRedirectMode>('play_services');
   const [channel, setChannel] = useState<YouTubeChannelSummary | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [loadingChannel, setLoadingChannel] = useState(false);
@@ -86,7 +86,7 @@ export function YouTubeSettingsSection({ onStatusChange }: YouTubeSettingsSectio
       }
       setStatus(s);
       setClientIdDraft(s.clientId || '');
-      setRedirectMode(s.redirectMode || 'app_scheme');
+      setRedirectMode(s.redirectMode || 'play_services');
       onStatusChange?.(s);
       if (s.isNativeAndroid && s.connected && !s.reauthRequired) {
         await loadChannel();
@@ -182,7 +182,7 @@ export function YouTubeSettingsSection({ onStatusChange }: YouTubeSettingsSectio
                 YouTube Hesabı (Data API v3)
               </h3>
               <p className="text-[11px] text-[#8A92A2]">
-                Client Secret gerektirmez · OAuth PKCE · Token yalnızca bu cihazda saklanır
+                Client Secret gerektirmez · Play Services / PKCE · Token yalnızca bu cihazda saklanır
               </p>
             </div>
           </div>
@@ -222,17 +222,30 @@ export function YouTubeSettingsSection({ onStatusChange }: YouTubeSettingsSectio
           </div>
         )}
 
-        {/* User-provided Android OAuth Client ID (zero embedded credentials!) */}
+        {/* User-provided Google OAuth Client ID (zero embedded credentials!) */}
         <div className="space-y-2">
-          <label className="block text-[11px] font-semibold text-[#C8CDD6]">
-            Kendi Google OAuth Client ID’niz (Yalnızca cihazda tutulur)
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <label className="block text-[11px] font-semibold text-[#C8CDD6]">
+              {redirectMode === 'play_services'
+                ? 'Google OAuth Client ID (İsteğe bağlı — Play Services paket + SHA-1 doğrular)'
+                : 'Kendi Google OAuth Client ID’niz (Yalnızca cihazda tutulur)'}
+            </label>
+          </div>
+          {redirectMode === 'play_services' && (
+            <p className="text-[11px] text-[#8A92A2] leading-snug">
+              <strong>Android Native (Önerilen)</strong> modunda Google Cloud Console’da <em>Custom URI scheme</em> açmanız gerekmez; <span className="font-mono text-[#CBD5E1]">{YOUTUBE_APP_PACKAGE}</span> paket adı ve APK imza <strong>SHA-1</strong> parmak izi doğrudan doğrulanır.
+            </p>
+          )}
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
               value={clientIdDraft}
               onChange={(e) => setClientIdDraft(e.target.value)}
-              placeholder="123456789-xxxx.apps.googleusercontent.com"
+              placeholder={
+                redirectMode === 'play_services'
+                  ? 'İsteğe bağlı: 123456789-xxxx.apps.googleusercontent.com'
+                  : '123456789-xxxx.apps.googleusercontent.com'
+              }
               className="flex-1 min-w-0 min-h-[42px] rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#06B6D4] px-3 text-xs font-mono text-[#F2F4F7] placeholder:text-[#4E5768] focus:outline-none"
             />
             <button
@@ -246,35 +259,53 @@ export function YouTubeSettingsSection({ onStatusChange }: YouTubeSettingsSectio
           </div>
         </div>
 
-        {/* Redirect Mode Selector */}
+        {/* Auth / Redirect Mode Selector */}
         <div className="space-y-1.5">
           <span className="block text-[11px] font-semibold text-[#98A0AF]">
-            Yönlendirme Modu (PKCE)
+            Giriş Modu
           </span>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <button
               type="button"
-              onClick={() => setRedirectMode('app_scheme')}
-              className={`min-h-[38px] px-3 py-2 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
-                redirectMode === 'app_scheme'
+              onClick={() => setRedirectMode('play_services')}
+              className={`min-h-[42px] px-3 py-2 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
+                redirectMode === 'play_services'
                   ? 'border-[#06B6D4] bg-[#06B6D4]/12 text-[#E0F2FE]'
                   : 'border-[#1E222B] bg-[#08090B] text-[#98A0AF] hover:border-[#343B4A]'
               }`}
             >
-              <div className="font-semibold">Uygulama Şeması (Android)</div>
-              <div className="font-mono text-[10px] opacity-80 truncate">{YOUTUBE_APP_REDIRECT_URI}</div>
+              <div className="font-semibold">Android Native (Önerilen)</div>
+              <div className="text-[10px] opacity-80 leading-snug">
+                Google Play Services · Custom URI gerekmez
+              </div>
             </button>
             <button
               type="button"
               onClick={() => setRedirectMode('loopback')}
-              className={`min-h-[38px] px-3 py-2 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
+              className={`min-h-[42px] px-3 py-2 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
                 redirectMode === 'loopback'
                   ? 'border-[#06B6D4] bg-[#06B6D4]/12 text-[#E0F2FE]'
                   : 'border-[#1E222B] bg-[#08090B] text-[#98A0AF] hover:border-[#343B4A]'
               }`}
             >
-              <div className="font-semibold">Loopback PKCE (127.0.0.1)</div>
-              <div className="font-mono text-[10px] opacity-80">Masaüstü tipi Client ID (secretsiz)</div>
+              <div className="font-semibold">Loopback PKCE</div>
+              <div className="font-mono text-[10px] opacity-80 leading-snug">
+                127.0.0.1 · Masaüstü Client ID (secretsiz)
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRedirectMode('app_scheme')}
+              className={`min-h-[42px] px-3 py-2 rounded-lg border text-left text-[11px] cursor-pointer transition-colors ${
+                redirectMode === 'app_scheme'
+                  ? 'border-[#06B6D4] bg-[#06B6D4]/12 text-[#E0F2FE]'
+                  : 'border-[#1E222B] bg-[#08090B] text-[#98A0AF] hover:border-[#343B4A]'
+              }`}
+            >
+              <div className="font-semibold">Uygulama Şeması</div>
+              <div className="font-mono text-[10px] opacity-80 truncate" title={YOUTUBE_APP_REDIRECT_URI}>
+                Console’da Custom URI açık olmalı
+              </div>
             </button>
           </div>
         </div>
