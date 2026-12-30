@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.64",
-  "versionCode": 65,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.64+65/wero-studio-1.0.64-65.apk",
-  "sha256": "3dbec997fb6ee16528deb7278f5958e2d1548d0b5cb01fbf454091fd67848d13",
-  "releaseNotes": "feat(export): upgrade to v1.0.64 and improve deterministic video PTS calculation"
+  "version": "1.0.65",
+  "versionCode": 66,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.65+66/wero-studio-1.0.65-66.apk",
+  "sha256": "c198ef2d2cbf5b6b8dfe29f006593ea60be94cec101e0f64197d125b43d878d2",
+  "releaseNotes": "feat: bump app version to 1.0.65 and enhance AI wizard configuration"
 }
