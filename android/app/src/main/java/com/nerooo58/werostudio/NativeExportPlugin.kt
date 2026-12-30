@@ -27,14 +27,13 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.OverlaySettings
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -840,7 +839,7 @@ class NativeExportPlugin : Plugin() {
         override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
             val idx = resolveActiveIndex(presentationTimeUs)
             if (idx < 0) {
-                return StaticOverlaySettings.Builder()
+                return OverlaySettings.Builder()
                     .setAlphaScale(0f)
                     .build()
             }
@@ -871,7 +870,7 @@ class NativeExportPlugin : Plugin() {
                 scaleY = uniform
             }
 
-            return StaticOverlaySettings.Builder()
+            return OverlaySettings.Builder()
                 .setAlphaScale(1f)
                 .setOverlayFrameAnchor(0f, 0f)
                 .setBackgroundFrameAnchor(ndcX, ndcY)
