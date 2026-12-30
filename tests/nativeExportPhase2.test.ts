@@ -129,16 +129,35 @@ describe('nativeOverlayPrep — Aşama 2 Türkçe Karakterler, Güvenli Alan & K
       clipEndMs: 5000,
     });
 
-    assert.equal(collected.length, 2);
-    const sub = collected.find((o) => o.kind === 'subtitle');
+    // Varsayılan shorts_bold stili v1.0.61 itibarıyla aktif kelime vurgusu için 2 hafif dilim + 1 başlık üretir
+    assert.equal(collected.length, 3);
+    const subSlices = collected.filter((o) => o.kind === 'subtitle');
     const txt = collected.find((o) => o.kind === 'text');
-    assert.ok(sub);
-    assert.equal(sub.startMs, 1500);
-    assert.equal(sub.endMs, 4000);
+    assert.equal(subSlices.length, 2);
+    assert.equal(subSlices[0].startMs, 1500);
+    assert.equal(subSlices[0].endMs, 2500);
+    assert.equal(subSlices[0].highlightWordIndex, 0);
+    assert.equal(subSlices[1].startMs, 2500);
+    assert.equal(subSlices[1].endMs, 4000);
+    assert.equal(subSlices[1].highlightWordIndex, 1);
     assert.ok(txt);
     assert.equal(txt.text, 'Giriş Başlığı');
     assert.equal(txt.startMs, 0);
     assert.equal(txt.endMs, 5000);
+
+    // Temiz Şerit (clean_bar) stilinde tek sabit altyazı katmanı + 1 başlık üretilir
+    const cleanCollected = collectSimpleTimelineOverlays({
+      scenes,
+      subtitles,
+      subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE, preset: 'clean_bar', enabled: true, offsetSec: 0.5 },
+      clipStartMs: 0,
+      clipEndMs: 5000,
+    });
+    assert.equal(cleanCollected.length, 2);
+    const cleanSub = cleanCollected.find((o) => o.kind === 'subtitle');
+    assert.ok(cleanSub);
+    assert.equal(cleanSub.startMs, 1500);
+    assert.equal(cleanSub.endMs, 4000);
   });
 
   it('Uzun satırları güvenli genişliğe göre en fazla 3 satıra sarar', () => {

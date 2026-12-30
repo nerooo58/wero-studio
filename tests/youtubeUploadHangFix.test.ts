@@ -114,19 +114,19 @@ describe('Wero Studio v1.0.60 YouTube yükleme öncesi kilit düzeltmesi', () =>
     assert.equal(ok, 'bagli');
   });
 
-  it('sürüm 1.0.60 / versionCode 61 güncellenmiştir ve latest.json sha256 korunmuştur', () => {
+  it('sürüm 1.0.61 / versionCode 62 güncellenmiştir ve latest.json sha256 korunmuştur', () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'));
     const latest = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'latest.json'), 'utf-8'));
     const gradle = fs.readFileSync(path.resolve(process.cwd(), 'android/app/build.gradle'), 'utf-8');
 
-    assert.equal(pkg.version, '1.0.60');
-    assert.equal(pkg.versionCode, 61);
-    assert.equal(latest.version, '1.0.60');
-    assert.equal(latest.versionCode, 61);
+    assert.equal(pkg.version, '1.0.61');
+    assert.equal(pkg.versionCode, 62);
+    assert.equal(latest.version, '1.0.61');
+    assert.equal(latest.versionCode, 62);
     assert.equal(
       latest.sha256,
-      'e74725692df4c1ee384d9b48a4ede94ad952dc878bf9d437afacde9d02ed0e94'
+      '086a602c73e115d37f788408078767070860bc00ddc2f52ae0ead66bf9c1fa85'
     );
-    assert.match(gradle, /version:\s*'1\.0\.60',\s*versionCode:\s*61/);
+    assert.match(gradle, /version:\s*'1\.0\.61',\s*versionCode:\s*62/);
   });
 });

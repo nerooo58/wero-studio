@@ -5,6 +5,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -33,6 +35,7 @@ import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
@@ -86,6 +89,13 @@ class NativeExportPlugin : Plugin() {
         var bytesWritten: Long = 0L
     )
 
+    private data class OverlayAnimState(
+        val alpha: Float,
+        val scaleMul: Float,
+        val offsetX: Float,
+        val offsetY: Float
+    )
+
     private data class TimedOverlaySpec(
         val id: String,
         val file: File,
@@ -94,7 +104,16 @@ class NativeExportPlugin : Plugin() {
         val centerX: Float,
         val centerY: Float,
         val widthRatio: Float,
-        val heightRatio: Float
+        val heightRatio: Float,
+        val entranceType: String = "none",
+        val entranceMs: Long = 0L,
+        val exitType: String = "none",
+        val exitMs: Long = 0L,
+        val subtleMotion: String = "none",
+        val easing: String = "easeOutCubic",
+        val targetAlpha: Float = 1f,
+        val targetScale: Float = 1f,
+        val slideDistanceNdc: Float = 0f
     )
 
     private data class GainEnvelopePoint(
@@ -111,7 +130,12 @@ class NativeExportPlugin : Plugin() {
         val sourceEndMs: Long,
         val muteAudio: Boolean,
         val videoVolume: Float,
-        val overlays: List<TimedOverlaySpec>
+        val overlays: List<TimedOverlaySpec>,
+        val transitionIn: String = "none",
+        val transitionInMs: Long = 0L,
+        val transitionOut: String = "none",
+        val transitionOutMs: Long = 0L,
+        val subtleMotion: String = "none"
     )
 
     private data class FullProjectSpeechClipSpec(
@@ -799,13 +823,15 @@ class NativeExportPlugin : Plugin() {
      * Captures firstPresentationTimeUs so clipped videos starting at startMs > 0 align cleanly.
      */
     private class TimedBitmapOverlay(
-        private val laneItems: List<TimedOverlaySpec>
+        private val laneItems: List<TimedOverlaySpec>,
+        private val dynamicAnimationsEnabled: Boolean = true
     ) : BitmapOverlay() {
 
         private val emptyBitmap: Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         private var firstPresentationTimeUs: Long = C.TIME_UNSET
         private var frameWidth: Int = 0
         private var frameHeight: Int = 0
+        private var animWarningLogged: Boolean = false
 
         private var activeIndex: Int = -1
         private var activeBitmap: Bitmap = emptyBitmap
@@ -890,8 +916,8 @@ class NativeExportPlugin : Plugin() {
             val ndcX = (spec.centerX * 2f) - 1f
             val ndcY = 1f - (spec.centerY * 2f)
 
-            var scaleX = 1f
-            var scaleY = 1f
+            var baseScaleX = 1f
+            var baseScaleY = 1f
             if (
                 activeIndex == idx &&
                 activeBitmap !== emptyBitmap &&
@@ -907,16 +933,44 @@ class NativeExportPlugin : Plugin() {
                 val ratioY = targetPxH / activeBitmap.height.toFloat()
                 // Preserve exact aspect ratio of Turkish typography when output frame differs from reference
                 val uniform = kotlin.math.min(ratioX, ratioY).coerceIn(0.25f, 3.0f)
-                scaleX = uniform
-                scaleY = uniform
+                baseScaleX = uniform
+                baseScaleY = uniform
             }
 
-            return OverlaySettings.Builder()
-                .setAlphaScale(1f)
-                .setOverlayFrameAnchor(0f, 0f)
-                .setBackgroundFrameAnchor(ndcX, ndcY)
-                .setScale(scaleX, scaleY)
-                .build()
+            if (!dynamicAnimationsEnabled) {
+                return OverlaySettings.Builder()
+                    .setAlphaScale(spec.targetAlpha.coerceIn(0f, 1f))
+                    .setOverlayFrameAnchor(0f, 0f)
+                    .setBackgroundFrameAnchor(ndcX, ndcY)
+                    .setScale(baseScaleX, baseScaleY)
+                    .build()
+            }
+
+            return try {
+                val relUs = if (firstPresentationTimeUs == C.TIME_UNSET) 0L else (presentationTimeUs - firstPresentationTimeUs).coerceAtLeast(0L)
+                val anim = evaluateOverlayAnimation(spec, relUs)
+                val finalScaleX = (baseScaleX * anim.scaleMul).coerceIn(0.05f, 3.5f)
+                val finalScaleY = (baseScaleY * anim.scaleMul).coerceIn(0.05f, 3.5f)
+                val finalX = (ndcX + anim.offsetX).coerceIn(-1.45f, 1.45f)
+                val finalY = (ndcY + anim.offsetY).coerceIn(-1.45f, 1.45f)
+                OverlaySettings.Builder()
+                    .setAlphaScale(anim.alpha.coerceIn(0f, 1f))
+                    .setOverlayFrameAnchor(0f, 0f)
+                    .setBackgroundFrameAnchor(finalX, finalY)
+                    .setScale(finalScaleX, finalScaleY)
+                    .build()
+            } catch (e: Exception) {
+                if (!animWarningLogged) {
+                    animWarningLogged = true
+                    CrashLogManager.addBreadcrumb("ANIMATION", "OverlaySettings dinamik hesaplama hatası — sabit konuma dönüldü: ${e.message}")
+                }
+                OverlaySettings.Builder()
+                    .setAlphaScale(1f)
+                    .setOverlayFrameAnchor(0f, 0f)
+                    .setBackgroundFrameAnchor(ndcX, ndcY)
+                    .setScale(baseScaleX, baseScaleY)
+                    .build()
+            }
         }
 
         override fun release() {
@@ -2391,6 +2445,7 @@ class NativeExportPlugin : Plugin() {
         val totalDurationMs = (call.getDouble("totalDurationMs") ?: 0.0).toLong().coerceAtLeast(0L)
         val saveToGallery = call.getBoolean("saveToGallery") ?: false
         val keepPreviewCopy = call.getBoolean("keepPreviewCopy") ?: true
+        val disableDynamicAnimations = call.getBoolean("disableDynamicAnimations") ?: false
         val rawOverlaySessionId = call.getString("overlaySessionId")?.trim().orEmpty()
         val overlaySessionId = if (rawOverlaySessionId.isNotEmpty()) {
             sanitizeToken(rawOverlaySessionId, "")
@@ -2474,6 +2529,11 @@ class NativeExportPlugin : Plugin() {
                             call.reject("Sahne PNG karesi okunamadı (segment ${i + 1}).")
                             return@execute
                         }
+                        val segTransitionIn = segObj.optString("transitionIn", "none").trim().ifEmpty { "none" }
+                        val segTransitionInMs = segObj.optDouble("transitionInMs", 0.0).toLong().coerceIn(0L, 1200L)
+                        val segTransitionOut = segObj.optString("transitionOut", "none").trim().ifEmpty { "none" }
+                        val segTransitionOutMs = segObj.optDouble("transitionOutMs", 0.0).toLong().coerceIn(0L, 800L)
+                        val segSubtleMotion = segObj.optString("subtleMotion", "none").trim().ifEmpty { "none" }
                         trackedOverlayFiles.add(imgFile)
                         parsedSegments.add(
                             FullProjectSegmentSpec(
@@ -2485,7 +2545,12 @@ class NativeExportPlugin : Plugin() {
                                 sourceEndMs = durMs,
                                 muteAudio = true,
                                 videoVolume = 0f,
-                                overlays = emptyList()
+                                overlays = emptyList(),
+                                transitionIn = segTransitionIn,
+                                transitionInMs = segTransitionInMs,
+                                transitionOut = segTransitionOut,
+                                transitionOutMs = segTransitionOutMs,
+                                subtleMotion = segSubtleMotion
                             )
                         )
                     } else {
@@ -2499,6 +2564,11 @@ class NativeExportPlugin : Plugin() {
                             .coerceAtLeast(srcStart + 100L)
                         val muteAudio = segObj.optBoolean("muteAudio", false)
                         val videoVolume = segObj.optDouble("videoVolume", 1.0).toFloat().coerceIn(0f, 1.5f)
+                        val segTransitionIn = segObj.optString("transitionIn", "none").trim().ifEmpty { "none" }
+                        val segTransitionInMs = segObj.optDouble("transitionInMs", 0.0).toLong().coerceIn(0L, 1200L)
+                        val segTransitionOut = segObj.optString("transitionOut", "none").trim().ifEmpty { "none" }
+                        val segTransitionOutMs = segObj.optDouble("transitionOutMs", 0.0).toLong().coerceIn(0L, 800L)
+                        val segSubtleMotion = segObj.optString("subtleMotion", "none").trim().ifEmpty { "none" }
                         val segOverlays = mutableListOf<TimedOverlaySpec>()
                         val ovArr = segObj.optJSONArray("overlays")
                         if (ovArr != null) {
@@ -2514,6 +2584,7 @@ class NativeExportPlugin : Plugin() {
                                 val ovStart = ovObj.optDouble("startMs", 0.0).toLong().coerceIn(0L, durMs)
                                 val ovEnd = ovObj.optDouble("endMs", durMs.toDouble()).toLong().coerceIn(0L, durMs)
                                 if (ovEnd <= ovStart) continue
+                                val animObj = ovObj.optJSONObject("animation")
                                 segOverlays.add(
                                     TimedOverlaySpec(
                                         id = sanitizeToken(ovObj.optString("overlayId", "seg_${i}_ov_$j"), "seg_${i}_ov_$j"),
@@ -2523,7 +2594,16 @@ class NativeExportPlugin : Plugin() {
                                         centerX = ovObj.optDouble("centerX", 0.5).toFloat().coerceIn(0.02f, 0.98f),
                                         centerY = ovObj.optDouble("centerY", 0.5).toFloat().coerceIn(0.02f, 0.98f),
                                         widthRatio = ovObj.optDouble("widthRatio", 1.0).toFloat().coerceIn(0.02f, 1.0f),
-                                        heightRatio = ovObj.optDouble("heightRatio", 1.0).toFloat().coerceIn(0.02f, 1.0f)
+                                        heightRatio = ovObj.optDouble("heightRatio", 1.0).toFloat().coerceIn(0.02f, 1.0f),
+                                        entranceType = animObj?.optString("entranceType", "none")?.trim().orEmpty().ifEmpty { "none" },
+                                        entranceMs = animObj?.optDouble("entranceMs", 0.0)?.toLong()?.coerceIn(0L, 1500L) ?: 0L,
+                                        exitType = animObj?.optString("exitType", "none")?.trim().orEmpty().ifEmpty { "none" },
+                                        exitMs = animObj?.optDouble("exitMs", 0.0)?.toLong()?.coerceIn(0L, 1200L) ?: 0L,
+                                        subtleMotion = animObj?.optString("subtleMotion", "none")?.trim().orEmpty().ifEmpty { "none" },
+                                        easing = animObj?.optString("easing", "easeOutCubic")?.trim().orEmpty().ifEmpty { "easeOutCubic" },
+                                        targetAlpha = animObj?.optDouble("targetAlpha", 1.0)?.toFloat()?.coerceIn(0f, 1f) ?: 1f,
+                                        targetScale = animObj?.optDouble("targetScale", 1.0)?.toFloat()?.coerceIn(0.2f, 2.0f) ?: 1f,
+                                        slideDistanceNdc = animObj?.optDouble("slideDistanceNdc", 0.0)?.toFloat()?.coerceIn(0f, 0.45f) ?: 0f
                                     )
                                 )
                             }
@@ -2538,7 +2618,12 @@ class NativeExportPlugin : Plugin() {
                                 sourceEndMs = srcEnd,
                                 muteAudio = muteAudio,
                                 videoVolume = videoVolume,
-                                overlays = segOverlays
+                                overlays = segOverlays,
+                                transitionIn = segTransitionIn,
+                                transitionInMs = segTransitionInMs,
+                                transitionOut = segTransitionOut,
+                                transitionOutMs = segTransitionOutMs,
+                                subtleMotion = segSubtleMotion
                             )
                         )
                     }
@@ -2636,7 +2721,10 @@ class NativeExportPlugin : Plugin() {
                         keepPreviewCopy = keepPreviewCopy,
                         stagedFiles = trackedStagedFiles.toList(),
                         overlaySessionId = overlaySessionId,
-                        overlayFiles = trackedOverlayFiles.toList()
+                        overlayFiles = trackedOverlayFiles.toList(),
+                        dynamicAnimationsEnabled = !disableDynamicAnimations,
+                        usedStaticOverlayFallback = false,
+                        overlayFallbackReason = null
                     )
                 }
             } catch (oom: OutOfMemoryError) {
@@ -2676,7 +2764,10 @@ class NativeExportPlugin : Plugin() {
         keepPreviewCopy: Boolean,
         stagedFiles: List<File>,
         overlaySessionId: String?,
-        overlayFiles: List<File>
+        overlayFiles: List<File>,
+        dynamicAnimationsEnabled: Boolean = true,
+        usedStaticOverlayFallback: Boolean = false,
+        overlayFallbackReason: String? = null
     ) {
         val startedElapsedMs = SystemClock.elapsedRealtime()
         val jobId = UUID.randomUUID().toString()
@@ -2729,13 +2820,44 @@ class NativeExportPlugin : Plugin() {
                         .setMimeType(MimeTypes.IMAGE_PNG)
                         .setImageDurationMs(seg.durationMs)
                         .build()
-                    val imgEffects = listOf<Effect>(
+                    val imgEffects = mutableListOf<Effect>(
                         Presentation.createForWidthAndHeight(
                             evenW,
                             evenH,
                             Presentation.LAYOUT_SCALE_TO_FIT
                         )
                     )
+                    if (dynamicAnimationsEnabled) {
+                        val hasMotion =
+                            (seg.transitionIn != "none" && seg.transitionIn != "fade" && seg.transitionInMs > 0L) ||
+                                (seg.subtleMotion != "none")
+                        if (hasMotion) {
+                            imgEffects.add(
+                                SceneMotionMatrixTransformation(
+                                    durationUs = seg.durationMs * 1000L,
+                                    transitionIn = seg.transitionIn,
+                                    transitionInUs = seg.transitionInMs * 1000L,
+                                    subtleMotion = seg.subtleMotion
+                                )
+                            )
+                        }
+                        val hasFade =
+                            (seg.transitionIn == "fade" && seg.transitionInMs > 0L) ||
+                                (seg.transitionOut == "fade" && seg.transitionOutMs > 0L)
+                        if (hasFade) {
+                            imgEffects.add(
+                                OverlayEffect(
+                                    ImmutableList.of<TextureOverlay>(
+                                        FadeOverlayBitmapOverlay(
+                                            durationUs = seg.durationMs * 1000L,
+                                            transitionInUs = if (seg.transitionIn == "fade") seg.transitionInMs * 1000L else 0L,
+                                            transitionOutUs = if (seg.transitionOut == "fade") seg.transitionOutMs * 1000L else 0L
+                                        )
+                                    )
+                                )
+                            )
+                        }
+                    }
                     val editedImg = EditedMediaItem.Builder(imgMediaItem)
                         .setDurationUs(seg.durationMs * 1000L)
                         .setFrameRate(targetFpsInt)
@@ -2780,17 +2902,41 @@ class NativeExportPlugin : Plugin() {
                             FrameDropEffect.createSimpleFrameDropEffect(probe.fps, attemptFps)
                         )
                     }
+                    if (dynamicAnimationsEnabled && seg.transitionIn != "none" && seg.transitionIn != "fade" && seg.transitionInMs > 0L) {
+                        vidEffects.add(
+                            SceneMotionMatrixTransformation(
+                                durationUs = (clampedEndMs - clampedStartMs).coerceAtLeast(100L) * 1000L,
+                                transitionIn = seg.transitionIn,
+                                transitionInUs = seg.transitionInMs * 1000L,
+                                subtleMotion = "none"
+                            )
+                        )
+                    }
+                    val textureOverlays = ArrayList<TextureOverlay>()
+                    if (dynamicAnimationsEnabled) {
+                        val hasFade =
+                            (seg.transitionIn == "fade" && seg.transitionInMs > 0L) ||
+                                (seg.transitionOut == "fade" && seg.transitionOutMs > 0L)
+                        if (hasFade) {
+                            textureOverlays.add(
+                                FadeOverlayBitmapOverlay(
+                                    durationUs = (clampedEndMs - clampedStartMs).coerceAtLeast(100L) * 1000L,
+                                    transitionInUs = if (seg.transitionIn == "fade") seg.transitionInMs * 1000L else 0L,
+                                    transitionOutUs = if (seg.transitionOut == "fade") seg.transitionOutMs * 1000L else 0L
+                                )
+                            )
+                        }
+                    }
                     if (seg.overlays.isNotEmpty()) {
                         val lanes = partitionOverlaysIntoLanes(seg.overlays)
-                        val textureOverlays = ArrayList<TextureOverlay>(lanes.size)
                         for (lane in lanes) {
                             if (lane.isNotEmpty()) {
-                                textureOverlays.add(TimedBitmapOverlay(lane))
+                                textureOverlays.add(TimedBitmapOverlay(lane, dynamicAnimationsEnabled))
                             }
                         }
-                        if (textureOverlays.isNotEmpty()) {
-                            vidEffects.add(OverlayEffect(ImmutableList.copyOf(textureOverlays)))
-                        }
+                    }
+                    if (textureOverlays.isNotEmpty()) {
+                        vidEffects.add(OverlayEffect(ImmutableList.copyOf(textureOverlays)))
                     }
 
                     val editedVid = EditedMediaItem.Builder(vidMediaItem)
@@ -3204,6 +3350,9 @@ class NativeExportPlugin : Plugin() {
                                     put("overlayCount", overlayFiles.size)
                                     put("overlayLanes", 1)
                                     put("overlayPathsCleaned", true)
+                                    put("animationsEnabled", dynamicAnimationsEnabled)
+                                    put("usedStaticOverlayFallback", usedStaticOverlayFallback)
+                                    put("overlayFallbackReason", overlayFallbackReason)
                                     put("integrityValid", integrity.valid)
                                     put("integritySkipped", integrity.skippedTimeout)
                                     put("integrityReasonCode", integrity.reasonCode)
@@ -3241,6 +3390,45 @@ class NativeExportPlugin : Plugin() {
                             null
                         }
 
+                        if (dynamicAnimationsEnabled && !activeCancelRequested.get() && isLikelyOverlayOrEffectError(exportException)) {
+                            val fallbackReason =
+                                "Dinamik GPU animasyon efekti bu cihazda çalıştırılamadı; güvenli sabit PNG bindirmesine dönüldü."
+                            CrashLogManager.addBreadcrumb("ANIMATION", "$fallbackReason (${exportException.errorCode})")
+                            executor.execute {
+                                deleteFileQuietly(outputFile)
+                                mainHandler.post {
+                                    startFullProjectTransformerJob(
+                                        call = call,
+                                        outDir = outDir,
+                                        requestedFileName = requestedFileName,
+                                        assetUris = assetUris,
+                                        segments = segments,
+                                        speechClips = speechClips,
+                                        bgAssetId = bgAssetId,
+                                        bgLoop = bgLoop,
+                                        bgEnvelope = bgEnvelope,
+                                        totalDurationMs = totalDurationMs,
+                                        initialRequestedWidth = initialRequestedWidth,
+                                        initialRequestedHeight = initialRequestedHeight,
+                                        initialRequestedFps = initialRequestedFps,
+                                        attemptWidth = evenW,
+                                        attemptHeight = evenH,
+                                        attemptFps = attemptFps,
+                                        isRetryAttempt = true,
+                                        saveToGallery = saveToGallery,
+                                        keepPreviewCopy = keepPreviewCopy,
+                                        stagedFiles = stagedFiles,
+                                        overlaySessionId = overlaySessionId,
+                                        overlayFiles = overlayFiles,
+                                        dynamicAnimationsEnabled = false,
+                                        usedStaticOverlayFallback = true,
+                                        overlayFallbackReason = fallbackReason
+                                    )
+                                }
+                            }
+                            return
+                        }
+
                         if (nextProfile != null) {
                             val (safeW, safeH, safeFps) = nextProfile
                             CrashLogManager.addBreadcrumb(
@@ -3272,7 +3460,10 @@ class NativeExportPlugin : Plugin() {
                                         keepPreviewCopy = keepPreviewCopy,
                                         stagedFiles = stagedFiles,
                                         overlaySessionId = overlaySessionId,
-                                        overlayFiles = overlayFiles
+                                        overlayFiles = overlayFiles,
+                                        dynamicAnimationsEnabled = dynamicAnimationsEnabled,
+                                        usedStaticOverlayFallback = usedStaticOverlayFallback,
+                                        overlayFallbackReason = overlayFallbackReason
                                     )
                                 }
                             }
@@ -3353,13 +3544,51 @@ class NativeExportPlugin : Plugin() {
                     keepPreviewCopy = keepPreviewCopy,
                     stagedFiles = stagedFiles,
                     overlaySessionId = overlaySessionId,
-                    overlayFiles = overlayFiles
+                    overlayFiles = overlayFiles,
+                    dynamicAnimationsEnabled = dynamicAnimationsEnabled,
+                    usedStaticOverlayFallback = usedStaticOverlayFallback,
+                    overlayFallbackReason = overlayFallbackReason
                 )
                 return
             }
             executor.execute { cleanupAllTempResources() }
             call.reject("Native tam proje dışa aktarma sırasında bellek doldu (OOM). 720p deneyin.")
         } catch (e: Exception) {
+            if (dynamicAnimationsEnabled && !activeCancelRequested.get()) {
+                val fallbackReason =
+                    "Dinamik GPU animasyon katmanı başlatılamadı; güvenli sabit PNG bindirmesine dönüldü."
+                CrashLogManager.addBreadcrumb("ANIMATION", "$fallbackReason (${e.message})")
+                activeExportJob = null
+                deleteFileQuietly(outputFile)
+                startFullProjectTransformerJob(
+                    call = call,
+                    outDir = outDir,
+                    requestedFileName = requestedFileName,
+                    assetUris = assetUris,
+                    segments = segments,
+                    speechClips = speechClips,
+                    bgAssetId = bgAssetId,
+                    bgLoop = bgLoop,
+                    bgEnvelope = bgEnvelope,
+                    totalDurationMs = totalDurationMs,
+                    initialRequestedWidth = initialRequestedWidth,
+                    initialRequestedHeight = initialRequestedHeight,
+                    initialRequestedFps = initialRequestedFps,
+                    attemptWidth = attemptWidth,
+                    attemptHeight = attemptHeight,
+                    attemptFps = attemptFps,
+                    isRetryAttempt = true,
+                    saveToGallery = saveToGallery,
+                    keepPreviewCopy = keepPreviewCopy,
+                    stagedFiles = stagedFiles,
+                    overlaySessionId = overlaySessionId,
+                    overlayFiles = overlayFiles,
+                    dynamicAnimationsEnabled = false,
+                    usedStaticOverlayFallback = true,
+                    overlayFallbackReason = fallbackReason
+                )
+                return
+            }
             CrashLogManager.setExportContext(
                 "Media3 Native",
                 "${attemptWidth}x${attemptHeight} @${targetFpsInt}fps",
@@ -3800,6 +4029,158 @@ class NativeExportPlugin : Plugin() {
         }
     }
 
+    /**
+     * Lightweight GPU MatrixTransformation for smooth scene transitions (slide/zoom)
+     * and gentle Ken Burns/breathe motion on graphic scenes — zero extra RAM, zero custom GLSL.
+     */
+    private class SceneMotionMatrixTransformation(
+        private val durationUs: Long,
+        private val transitionIn: String,
+        private val transitionInUs: Long,
+        private val subtleMotion: String
+    ) : MatrixTransformation {
+        private var firstPresentationTimeUs: Long = C.TIME_UNSET
+        private val matrix = Matrix()
+
+        override fun getMatrix(presentationTimeUs: Long): Matrix {
+            matrix.reset()
+            if (presentationTimeUs == C.TIME_UNSET || durationUs <= 0L) {
+                return matrix
+            }
+            if (firstPresentationTimeUs == C.TIME_UNSET) {
+                firstPresentationTimeUs = presentationTimeUs
+            }
+            val relUs = (presentationTimeUs - firstPresentationTimeUs).coerceAtLeast(0L)
+            var scale = 1f
+            var tx = 0f
+            var ty = 0f
+
+            val safeTransUs = transitionInUs.coerceIn(0L, (durationUs * 35L) / 100L)
+            if (safeTransUs > 0L && relUs < safeTransUs && transitionIn != "none" && transitionIn != "fade") {
+                val t = (relUs.toFloat() / safeTransUs.toFloat()).coerceIn(0f, 1f)
+                val eased = evaluateOverlayEasing(t, "easeOutCubic")
+                val inv = 1f - eased
+                when (transitionIn) {
+                    "slide_left" -> {
+                        tx = 0.28f * inv
+                        scale = 1.08f
+                    }
+                    "slide_right" -> {
+                        tx = -0.28f * inv
+                        scale = 1.08f
+                    }
+                    "slide_up" -> {
+                        ty = -0.24f * inv
+                        scale = 1.08f
+                    }
+                    "slide_down" -> {
+                        ty = 0.24f * inv
+                        scale = 1.08f
+                    }
+                    "zoom_in" -> {
+                        scale = 1.18f - 0.14f * eased
+                    }
+                }
+            }
+
+            if (subtleMotion == "zoom") {
+                val p = (relUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f)
+                scale *= 1f + p * 0.055f
+            } else if (subtleMotion == "breathe") {
+                val sec = relUs.toDouble() / 1_000_000.0
+                scale *= (1.02 + kotlin.math.sin(sec * kotlin.math.PI * 0.85) * 0.02).toFloat()
+            }
+
+            matrix.setScale(scale, scale)
+            if (tx != 0f || ty != 0f) {
+                matrix.postTranslate(tx, ty)
+            }
+            return matrix
+        }
+    }
+
+    /**
+     * 4-byte 1x1 black BitmapOverlay for hardware cross-fade dip at scene boundaries.
+     * Costs zero extra RAM and compiles cleanly on every Mali/Adreno/PowerVR GPU driver.
+     */
+    private class FadeOverlayBitmapOverlay(
+        private val durationUs: Long,
+        private val transitionInUs: Long,
+        private val transitionOutUs: Long
+    ) : BitmapOverlay() {
+        private val pixelBitmap: Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+            setPixel(0, 0, Color.BLACK)
+        }
+        private var firstPresentationTimeUs: Long = C.TIME_UNSET
+        private var frameWidth: Int = 1920
+        private var frameHeight: Int = 1920
+
+        override fun configure(videoSize: Size) {
+            super.configure(videoSize)
+            if (videoSize.width > 0) frameWidth = videoSize.width
+            if (videoSize.height > 0) frameHeight = videoSize.height
+        }
+
+        override fun getBitmap(presentationTimeUs: Long): Bitmap = pixelBitmap
+
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+            if (presentationTimeUs == C.TIME_UNSET || durationUs <= 0L) {
+                return OverlaySettings.Builder().setAlphaScale(0f).build()
+            }
+            if (firstPresentationTimeUs == C.TIME_UNSET) {
+                firstPresentationTimeUs = presentationTimeUs
+            }
+            val relUs = (presentationTimeUs - firstPresentationTimeUs).coerceAtLeast(0L)
+            var fadeOutAlpha = 0f
+
+            val safeInUs = transitionInUs.coerceIn(0L, (durationUs * 35L) / 100L)
+            if (safeInUs > 0L && relUs < safeInUs) {
+                val t = (relUs.toFloat() / safeInUs.toFloat()).coerceIn(0f, 1f)
+                val eased = evaluateOverlayEasing(t, "easeOutCubic")
+                fadeOutAlpha = kotlin.math.max(fadeOutAlpha, (1f - eased).coerceIn(0f, 0.88f))
+            }
+
+            val safeOutUs = transitionOutUs.coerceIn(0L, (durationUs * 30L) / 100L)
+            val remUs = (durationUs - relUs).coerceAtLeast(0L)
+            if (safeOutUs > 0L && remUs < safeOutUs) {
+                val t = (1f - (remUs.toFloat() / safeOutUs.toFloat())).coerceIn(0f, 1f)
+                val eased = evaluateOverlayEasing(t, "easeInOutCubic")
+                fadeOutAlpha = kotlin.math.max(fadeOutAlpha, (eased * 0.78f).coerceIn(0f, 0.78f))
+            }
+
+            if (fadeOutAlpha <= 0.005f) {
+                return OverlaySettings.Builder().setAlphaScale(0f).build()
+            }
+            return OverlaySettings.Builder()
+                .setAlphaScale(fadeOutAlpha)
+                .setOverlayFrameAnchor(0f, 0f)
+                .setBackgroundFrameAnchor(0f, 0f)
+                .setScale(frameWidth.toFloat() + 16f, frameHeight.toFloat() + 16f)
+                .build()
+        }
+
+        override fun release() {
+            super.release()
+            if (!pixelBitmap.isRecycled) {
+                try {
+                    pixelBitmap.recycle()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun isLikelyOverlayOrEffectError(exportException: ExportException): Boolean {
+        val code = exportException.errorCode
+        val msg = (exportException.localizedMessage ?: exportException.message ?: "").lowercase()
+        return code == ExportException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
+            msg.contains("overlay") ||
+            msg.contains("effect") ||
+            msg.contains("gl") ||
+            msg.contains("matrix") ||
+            msg.contains("shader")
+    }
+
     companion object {
         private const val TAG = "WeroNativeExport"
         private const val OVERLAY_DIR_NAME = "native_export_overlays"
@@ -3807,5 +4188,126 @@ class NativeExportPlugin : Plugin() {
         private const val INTEGRITY_MIN_BYTES = 1024L
         private const val INTEGRITY_TIMEOUT_SKIPPED_MESSAGE =
             "Video kaydedildi; hızlı bütünlük kontrolü zaman aşımına uğradığı için atlandı."
+
+        private fun evaluateOverlayEasing(t: Float, easing: String): Float {
+            val x = t.coerceIn(0f, 1f)
+            return when (easing) {
+                "easeInOutCubic" -> {
+                    if (x < 0.5f) {
+                        4f * x * x * x
+                    } else {
+                        val u = (-2f * x) + 2f
+                        1f - (u * u * u) / 2f
+                    }
+                }
+                "spring" -> {
+                    val c1 = 1.45f
+                    val c3 = c1 + 1f
+                    val p = x - 1f
+                    (1f + c3 * p * p * p + c1 * p * p).coerceIn(0f, 1.18f)
+                }
+                else -> {
+                    val inv = 1f - x
+                    1f - (inv * inv * inv)
+                }
+            }
+        }
+
+        private fun evaluateOverlayAnimation(spec: TimedOverlaySpec, relUs: Long): OverlayAnimState {
+            if (relUs < spec.startUs || relUs > spec.endUs) {
+                return OverlayAnimState(alpha = 0f, scaleMul = 0.01f, offsetX = 0f, offsetY = 0f)
+            }
+            val durationUs = kotlin.math.max(1L, spec.endUs - spec.startUs)
+            val localUs = (relUs - spec.startUs).coerceIn(0L, durationUs)
+            val dist = spec.slideDistanceNdc.coerceIn(0f, 0.45f)
+
+            var alpha = spec.targetAlpha.coerceIn(0f, 1f)
+            var scaleMul = spec.targetScale.coerceIn(0.2f, 2.0f)
+            var offsetX = 0f
+            var offsetY = 0f
+
+            val entranceUs = kotlin.math.min(
+                (spec.entranceMs * 1000L).coerceAtLeast(0L),
+                (durationUs * 45L) / 100L
+            )
+            if (spec.entranceType != "none" && entranceUs > 0L && localUs < entranceUs) {
+                val rawT = (localUs.toFloat() / entranceUs.toFloat()).coerceIn(0f, 1f)
+                val e = evaluateOverlayEasing(rawT, spec.easing)
+                val inv = 1f - e
+                when (spec.entranceType) {
+                    "fade" -> alpha *= (rawT * 1.15f).coerceIn(0f, 1f)
+                    "slide_up" -> {
+                        alpha *= (rawT * 1.35f).coerceIn(0f, 1f)
+                        offsetY -= dist * inv
+                    }
+                    "slide_down" -> {
+                        alpha *= (rawT * 1.35f).coerceIn(0f, 1f)
+                        offsetY += dist * inv
+                    }
+                    "slide_left" -> {
+                        alpha *= (rawT * 1.35f).coerceIn(0f, 1f)
+                        offsetX += dist * inv
+                    }
+                    "slide_right" -> {
+                        alpha *= (rawT * 1.35f).coerceIn(0f, 1f)
+                        offsetX -= dist * inv
+                    }
+                    "scale_pop" -> {
+                        alpha *= (rawT * 1.6f).coerceIn(0f, 1f)
+                        scaleMul *= 0.72f + 0.28f * e
+                    }
+                    "zoom_in" -> {
+                        alpha *= (rawT * 1.4f).coerceIn(0f, 1f)
+                        scaleMul *= 0.86f + 0.14f * e
+                    }
+                }
+            }
+
+            val exitUs = kotlin.math.min(
+                (spec.exitMs * 1000L).coerceAtLeast(0L),
+                (durationUs * 40L) / 100L
+            )
+            val remUs = durationUs - localUs
+            if (spec.exitType != "none" && exitUs > 0L && remUs < exitUs) {
+                val rawT = (1f - (remUs.toFloat() / exitUs.toFloat())).coerceIn(0f, 1f)
+                val e = evaluateOverlayEasing(rawT, "easeInOutCubic")
+                when (spec.exitType) {
+                    "fade" -> alpha *= (1f - e).coerceIn(0f, 1f)
+                    "slide_down" -> {
+                        alpha *= (1f - e).coerceIn(0f, 1f)
+                        offsetY -= dist * 0.75f * e
+                    }
+                    "slide_left" -> {
+                        alpha *= (1f - e).coerceIn(0f, 1f)
+                        offsetX -= dist * 0.75f * e
+                    }
+                    "slide_right" -> {
+                        alpha *= (1f - e).coerceIn(0f, 1f)
+                        offsetX += dist * 0.75f * e
+                    }
+                    "scale_out" -> {
+                        alpha *= (1f - e).coerceIn(0f, 1f)
+                        scaleMul *= 1f - 0.16f * e
+                    }
+                }
+            }
+
+            if (spec.subtleMotion != "none") {
+                val progress = (localUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f)
+                val localSec = localUs.toDouble() / 1_000_000.0
+                when (spec.subtleMotion) {
+                    "breathe" -> scaleMul *= (1.0 + kotlin.math.sin(localSec * kotlin.math.PI * 0.9) * 0.022).toFloat()
+                    "zoom" -> scaleMul *= 1f + progress * 0.055f
+                    "float" -> offsetY += (kotlin.math.sin(localSec * kotlin.math.PI * 1.1) * 0.014).toFloat()
+                }
+            }
+
+            return OverlayAnimState(
+                alpha = alpha.coerceIn(0f, 1f),
+                scaleMul = scaleMul.coerceIn(0.05f, 2.2f),
+                offsetX = offsetX,
+                offsetY = offsetY
+            )
+        }
     }
 }

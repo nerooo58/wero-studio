@@ -6,6 +6,11 @@ import {
   computeOverlayDurationComparison,
   prepareOverlayBitmapsSequential,
 } from './nativeOverlayPrep';
+import type {
+  NativeOverlayAnimationSpec,
+  NativeTransitionKind,
+  OverlaySubtleMotionType,
+} from './nativeOverlayAnimation';
 import {
   ProjectNativeRouteReport,
   evaluateProjectNativeExportRoute,
@@ -102,6 +107,7 @@ export interface NativeOverlayBridgePayload {
   centerY: number;
   widthRatio: number;
   heightRatio: number;
+  animation?: NativeOverlayAnimationSpec;
 }
 
 export interface NativeOverlayExportResult extends NativeTrimExportResult {
@@ -220,6 +226,11 @@ export interface NativeFullProjectSegmentInput {
   muteAudio?: boolean;
   videoVolume?: number;
   overlays?: NativeOverlayBridgePayload[];
+  transitionIn?: NativeTransitionKind;
+  transitionInMs?: number;
+  transitionOut?: NativeTransitionKind;
+  transitionOutMs?: number;
+  subtleMotion?: OverlaySubtleMotionType;
 }
 
 export interface NativeFullProjectSpeechClipInput {
@@ -239,6 +250,9 @@ export interface NativeFullProjectBgMusicInput {
 
 export interface NativeFullProjectExportResult extends NativeTrimExportResult {
   previewUri?: string | null;
+  animationsEnabled?: boolean;
+  usedStaticOverlayFallback?: boolean;
+  overlayFallbackReason?: string | null;
 }
 
 interface NativeExportPluginInterface {
@@ -328,6 +342,7 @@ interface NativeExportPluginInterface {
     segments: NativeFullProjectSegmentInput[];
     speechClips: NativeFullProjectSpeechClipInput[];
     bgMusic?: NativeFullProjectBgMusicInput | null;
+    disableDynamicAnimations?: boolean;
   }): Promise<NativeFullProjectExportResult>;
   addListener(
     eventName: 'nativeExportProgress',

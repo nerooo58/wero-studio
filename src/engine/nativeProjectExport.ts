@@ -28,6 +28,11 @@ import {
   prepareOverlayBitmapsSequential,
 } from './nativeOverlayPrep';
 import {
+  buildGraphicSceneAnimationStages,
+  mapSceneTransitionToNative,
+  resolveNativeOverlayAnimation,
+} from './nativeOverlayAnimation';
+import {
   DeviceCapabilitiesReport,
   NativeFullProjectAssetInput,
   NativeFullProjectBgMusicInput,
@@ -313,33 +318,54 @@ function sliceSceneIntervalBySubtitles(
   endMs: number,
   subtitles: SubtitleSegment[],
   subtitleStyle?: SubtitleStyle,
-  maxSlicesPerScene = 8
-): Array<{ sliceStartMs: number; sliceEndMs: number }> {
+  maxSlicesPerScene = 12
+): Array<{ sliceStartMs: number; sliceEndMs: number; hasSubtitleCue: boolean }> {
   const durationMs = endMs - startMs;
   if (durationMs <= 0) return [];
   if (!subtitleStyle?.enabled || subtitles.length === 0) {
-    return [{ sliceStartMs: startMs, sliceEndMs: endMs }];
+    return [{ sliceStartMs: startMs, sliceEndMs: endMs, hasSubtitleCue: false }];
   }
 
   const offsetMs = Math.round((subtitleStyle.offsetSec || 0) * 1000);
+  const preset = subtitleStyle.preset || 'shorts_bold';
+  const usesWordHighlight =
+    preset === 'shorts_bold' || preset === 'box_highlight' || preset === 'neon_pop';
   const cuts = new Set<number>([startMs, endMs]);
+  let foundAnyCue = false;
+
   for (const seg of subtitles) {
     const s = Math.round(seg.startSec * 1000) + offsetMs;
     const e = Math.round(seg.endSec * 1000) + offsetMs;
     if (e <= startMs || s >= endMs) continue;
+    foundAnyCue = true;
     if (s > startMs && s < endMs) cuts.add(s);
     if (e > startMs && e < endMs) cuts.add(e);
+
+    // Slice on word-change moments when karaoke/word-highlight style is active
+    if (usesWordHighlight && Array.isArray(seg.words) && seg.words.length > 1) {
+      for (const word of seg.words) {
+        const ws = Math.round(word.startSec * 1000) + offsetMs;
+        if (ws > startMs + 80 && ws < endMs - 80) {
+          cuts.add(ws);
+        }
+      }
+    }
+  }
+
+  if (!foundAnyCue) {
+    return [{ sliceStartMs: startMs, sliceEndMs: endMs, hasSubtitleCue: false }];
   }
 
   const sorted = Array.from(cuts).sort((a, b) => a - b);
-  const rawSlices: Array<{ sliceStartMs: number; sliceEndMs: number }> = [];
+  const minSliceMs = usesWordHighlight ? 160 : 220;
+  const rawSlices: Array<{ sliceStartMs: number; sliceEndMs: number; hasSubtitleCue: boolean }> = [];
   for (let i = 0; i < sorted.length - 1; i++) {
     const a = sorted[i];
     const b = sorted[i + 1];
-    if (b - a < 220 && rawSlices.length > 0) {
+    if (b - a < minSliceMs && rawSlices.length > 0) {
       rawSlices[rawSlices.length - 1].sliceEndMs = b;
     } else if (b > a) {
-      rawSlices.push({ sliceStartMs: a, sliceEndMs: b });
+      rawSlices.push({ sliceStartMs: a, sliceEndMs: b, hasSubtitleCue: true });
     }
   }
 
@@ -347,14 +373,15 @@ function sliceSceneIntervalBySubtitles(
     return rawSlices;
   }
 
-  // Uniformly merge neighbor slices if a scene has excessive word boundaries
+  // Uniformly merge neighbor slices if a scene has excessive word boundaries (2 GB RAM safety)
   const step = Math.ceil(rawSlices.length / maxSlicesPerScene);
-  const merged: Array<{ sliceStartMs: number; sliceEndMs: number }> = [];
+  const merged: Array<{ sliceStartMs: number; sliceEndMs: number; hasSubtitleCue: boolean }> = [];
   for (let i = 0; i < rawSlices.length; i += step) {
     const chunk = rawSlices.slice(i, i + step);
     merged.push({
       sliceStartMs: chunk[0].sliceStartMs,
       sliceEndMs: chunk[chunk.length - 1].sliceEndMs,
+      hasSubtitleCue: chunk.some((c) => c.hasSubtitleCue),
     });
   }
   return merged;
@@ -719,13 +746,20 @@ export async function exportProjectWithNativeMedia3(
       const segEndMs = Math.max(segStartMs + 100, Math.round(entry.timing.end * 1000));
       const segDurMs = segEndMs - segStartMs;
       const startPrepPct = 8 + Math.round((sIdx / Math.max(1, scenePlan.length)) * 7);
-      const framePrepLabel = `Sahne kareleri ve ses hazırlanıyor (kare ${sIdx + 1}/${scenePlan.length})`;
+      const framePrepLabel = `Animasyon katmanları ve kareler hazırlanıyor (${sIdx + 1}/${scenePlan.length})`;
       stageTracker.enterStage('prep_frames', framePrepLabel);
       emitProgress(
         startPrepPct,
         entry.timing.start * 0.25,
         framePrepLabel,
         targetProfile.downgrade.notice ?? undefined
+      );
+
+      const transitionSpec = mapSceneTransitionToNative(
+        entry.timing.scene.transition,
+        entry.timing.scene.transitionDuration,
+        segDurMs,
+        entry.kind === 'graphic'
       );
 
       if (entry.kind === 'video') {
@@ -749,7 +783,7 @@ export async function exportProjectWithNativeMedia3(
               clipStartMs: segStartMs,
               clipEndMs: segEndMs,
               hasBottomWaveform: settings.showWaveform,
-              maxOverlays: 32,
+              maxOverlays: 48,
             })
           );
         } else if (vScene.showCaption || vScene.title.trim()) {
@@ -769,6 +803,12 @@ export async function exportProjectWithNativeMedia3(
               strokeColor: '#05070A',
               positionPreset: vScene.templateId === 1 ? 'bottom' : 'top',
               kind: 'text',
+              animation: resolveNativeOverlayAnimation({
+                kind: 'text',
+                durationMs: segDurMs,
+                motionStyle: vScene.motionStyle,
+                textAnimation: vScene.textAnimation,
+              }),
             });
           }
         }
@@ -797,6 +837,7 @@ export async function exportProjectWithNativeMedia3(
                 centerY: meta.centerY,
                 widthRatio: meta.widthRatio,
                 heightRatio: meta.heightRatio,
+                animation: meta.animation,
               });
             },
           });
@@ -811,27 +852,60 @@ export async function exportProjectWithNativeMedia3(
           muteAudio: entry.muteAudio,
           videoVolume: entry.muteAudio ? 0 : 1,
           overlays: segOverlaysPayload,
+          transitionIn: transitionSpec.transitionIn,
+          transitionInMs: transitionSpec.transitionInMs,
+          transitionOut: transitionSpec.transitionOut,
+          transitionOutMs: transitionSpec.transitionOutMs,
+          subtleMotion: transitionSpec.subtleMotion,
         });
       } else {
-        // Graphic / still-image scene: slice across active subtitle cues using 1 recycled canvas
-        const slices = sliceSceneIntervalBySubtitles(
+        // Graphic / still-image scene: combine progressive 2–3 stage slices or word-highlight subtitle slices
+        // with GPU subtle zoom/breathe & scene transitions on ONE recycled canvas.
+        const rawSubtitleSlices = sliceSceneIntervalBySubtitles(
           segStartMs,
           segEndMs,
           subtitles,
           subtitleStyle
         );
+        const hasSubtitleCues = rawSubtitleSlices.some((sl) => sl.hasSubtitleCue);
+        const finalSlices: Array<{ sliceStartMs: number; sliceEndMs: number; sampleTimeSec: number }> = [];
 
-        for (let k = 0; k < slices.length; k++) {
+        if (!hasSubtitleCues && rawSubtitleSlices.length === 1) {
+          const stages = buildGraphicSceneAnimationStages(segDurMs, false);
+          let cursorMs = segStartMs;
+          for (let st = 0; st < stages.length; st++) {
+            const isLast = st === stages.length - 1;
+            const nextCutMs = isLast
+              ? segEndMs
+              : Math.min(segEndMs, Math.round(segStartMs + segDurMs * ((st + 1) / stages.length)));
+            const stageSampleSec =
+              entry.timing.start + Math.max(0.05, Math.min(entry.timing.scene.duration - 0.05, entry.timing.scene.duration * stages[st]));
+            finalSlices.push({
+              sliceStartMs: cursorMs,
+              sliceEndMs: Math.max(cursorMs + 100, nextCutMs),
+              sampleTimeSec: stageSampleSec,
+            });
+            cursorMs = nextCutMs;
+          }
+        } else {
+          for (const sl of rawSubtitleSlices) {
+            const sliceMidSec = (sl.sliceStartMs + sl.sliceEndMs) / 2000;
+            const sceneHoldSec = entry.timing.start + entry.timing.scene.duration * 0.55;
+            finalSlices.push({
+              sliceStartMs: sl.sliceStartMs,
+              sliceEndMs: sl.sliceEndMs,
+              sampleTimeSec:
+                rawSubtitleSlices.length === 1
+                  ? Math.max(entry.timing.start + 0.05, Math.min(entry.timing.end - 0.05, sceneHoldSec))
+                  : Math.max(entry.timing.start + 0.02, Math.min(entry.timing.end - 0.02, sliceMidSec)),
+            });
+          }
+        }
+
+        for (let k = 0; k < finalSlices.length; k++) {
           throwIfAborted();
-          const sl = slices[k];
+          const sl = finalSlices[k];
           const slDurMs = Math.max(100, sl.sliceEndMs - sl.sliceStartMs);
-          // Pick settled hold moment inside the scene while sampling inside [sliceStart, sliceEnd]
-          const sliceMidSec = (sl.sliceStartMs + sl.sliceEndMs) / 2000;
-          const sceneHoldSec = entry.timing.start + entry.timing.scene.duration * 0.55;
-          const sampleTimeSec =
-            slices.length === 1
-              ? Math.max(entry.timing.start + 0.05, Math.min(entry.timing.end - 0.05, sceneHoldSec))
-              : sliceMidSec;
 
           const base64Png = await renderSingleCanvasSliceToBase64({
             canvas: singleCanvas,
@@ -840,7 +914,7 @@ export async function exportProjectWithNativeMedia3(
             targetHeight: targetProfile.height,
             timings,
             settings,
-            sampleTimeSec,
+            sampleTimeSec: sl.sampleTimeSec,
             mediaMap: safeMediaMap,
             subtitles,
             subtitleStyle,
@@ -854,10 +928,17 @@ export async function exportProjectWithNativeMedia3(
           });
           uploadedOverlayPaths.push(saved.overlayPath);
 
+          const isFirst = k === 0;
+          const isLast = k === finalSlices.length - 1;
           segmentsPayload.push({
             kind: 'image',
             durationMs: slDurMs,
             imagePath: saved.overlayPath,
+            transitionIn: isFirst ? transitionSpec.transitionIn : 'fade',
+            transitionInMs: isFirst ? transitionSpec.transitionInMs : Math.min(120, Math.round(slDurMs * 0.2)),
+            transitionOut: isLast ? transitionSpec.transitionOut : 'none',
+            transitionOutMs: isLast ? transitionSpec.transitionOutMs : 0,
+            subtleMotion: transitionSpec.subtleMotion,
           });
         }
       }
@@ -866,7 +947,7 @@ export async function exportProjectWithNativeMedia3(
       emitProgress(
         prepPct,
         entry.timing.end * 0.25,
-        `Sahne kareleri ve ses hazırlanıyor (kare ${sIdx + 1}/${scenePlan.length})`,
+        `Animasyon katmanları ve kareler hazırlanıyor (${sIdx + 1}/${scenePlan.length})`,
         targetProfile.downgrade.notice ?? undefined
       );
     }
@@ -960,7 +1041,17 @@ export async function exportProjectWithNativeMedia3(
       segments: segmentsPayload,
       speechClips: audioPlan.speechClips,
       bgMusic: audioPlan.bgMusic,
+      disableDynamicAnimations: false,
     });
+
+    if (nativeResult.usedStaticOverlayFallback) {
+      pushDiagnosticLog(
+        'WARN',
+        'ANIMATION',
+        nativeResult.overlayFallbackReason ||
+          'Dinamik GPU animasyon efekti bu cihazda desteklenmedi; güvenli sabit PNG bindirmesine dönüldü.'
+      );
+    }
 
     stageTracker.finishCurrent();
 
@@ -996,6 +1087,17 @@ export async function exportProjectWithNativeMedia3(
       );
     }
 
+    const finalNotice =
+      [
+        finalDowngrade.notice,
+        nativeResult.usedStaticOverlayFallback
+          ? nativeResult.overlayFallbackReason ||
+            'Bu cihazda dinamik GPU animasyonu yerine güvenli sabit PNG bindirmesi kullanıldı.'
+          : null,
+      ]
+        .filter((s): s is string => Boolean(s && s.trim()))
+        .join(' ') || undefined;
+
     const finalFileName = formatActualExportFileName(targetProfile.fileName, finalDowngrade);
     updateExportDiagnosticContext({
       route: EXPORT_ROUTE_LABELS.media3_native,
@@ -1006,7 +1108,7 @@ export async function exportProjectWithNativeMedia3(
       100,
       totalDuration,
       'Tamamlandı',
-      finalDowngrade.notice ?? undefined
+      finalNotice
     );
 
     return {

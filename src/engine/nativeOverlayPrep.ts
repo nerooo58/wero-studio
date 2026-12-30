@@ -1,6 +1,11 @@
 import { Scene, VideoFormat } from '../types';
 import { buildSceneTimings } from './timeline';
-import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
+import { SubtitlePreset, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
+import {
+  NativeOverlayAnimationSpec,
+  buildAnimatedSubtitleOverlaySpecs,
+  resolveNativeOverlayAnimation,
+} from './nativeOverlayAnimation';
 
 export type OverlayPositionPreset = 'top' | 'center' | 'bottom';
 
@@ -23,6 +28,13 @@ export interface NativeOverlayItemSpec {
   positionPreset?: OverlayPositionPreset;
   maxWidthRatio?: number;
   kind?: 'text' | 'subtitle';
+  /** Optional GPU OverlaySettings animation metadata (v1.0.61) */
+  animation?: NativeOverlayAnimationSpec;
+  /** Optional word-level highlight metadata for karaoke/animated subtitles */
+  words?: string[];
+  highlightWordIndex?: number;
+  highlightColor?: string;
+  highlightPreset?: SubtitlePreset;
 }
 
 export interface NativeOverlayLayoutMetrics {
@@ -50,6 +62,7 @@ export interface PreparedOverlayMeta {
   pixelHeight: number;
   byteSize: number;
   kind: 'text' | 'subtitle';
+  animation?: NativeOverlayAnimationSpec;
 }
 
 export interface PrepareOverlaysSequentialOptions {
@@ -261,36 +274,37 @@ export function collectSimpleTimelineOverlays(params: {
 
   const collected: NativeOverlayItemSpec[] = [];
 
-  // 1) Subtitle segments (honoring global sync offset + enabled toggle)
+  // 1) Animated / word-highlighted subtitle slices (honoring global sync offset + enabled toggle)
   if (subtitleStyle.enabled && subtitles.length > 0) {
-    const offsetMs = Math.round((subtitleStyle.offsetSec || 0) * 1000);
-    for (let i = 0; i < subtitles.length; i++) {
-      const seg = subtitles[i];
-      const rawText = seg.words.map((w) => w.text).join(' ').trim();
-      if (!rawText) continue;
+    const subBudget = Math.max(8, Math.min(maxOverlays, Math.round(maxOverlays * 0.85)));
+    const animatedSubs = buildAnimatedSubtitleOverlaySpecs({
+      subtitles,
+      subtitleStyle,
+      clipStartMs,
+      clipEndMs,
+      maxSlices: subBudget,
+    });
+    const centerY =
+      subtitleStyle.positionY === 'top'
+        ? 0.14
+        : subtitleStyle.positionY === 'center'
+          ? 0.5
+          : hasBottomWaveform
+            ? 0.78
+            : 0.84;
 
-      const absStartMs = Math.round(seg.startSec * 1000) + offsetMs;
-      const absEndMs = Math.round(seg.endSec * 1000) + offsetMs;
-      if (absEndMs <= clipStartMs || absStartMs >= clipEndMs) continue;
-
-      const relStart = Math.max(0, absStartMs - clipStartMs);
-      const relEnd = Math.min(clipDurationMs, absEndMs - clipStartMs);
-      if (relEnd - relStart < 150) continue;
-
+    for (const sub of animatedSubs) {
       collected.push({
-        id: `sub_${i}_${seg.id || 'seg'}`,
-        text: rawText,
-        startMs: relStart,
-        endMs: relEnd,
+        id: sub.id,
+        text: sub.text,
+        words: sub.words,
+        highlightWordIndex: sub.highlightWordIndex,
+        highlightColor: sub.highlightColor,
+        highlightPreset: sub.highlightPreset,
+        startMs: sub.startMs,
+        endMs: sub.endMs,
         centerX: 0.5,
-        centerY:
-          subtitleStyle.positionY === 'top'
-            ? 0.14
-            : subtitleStyle.positionY === 'center'
-              ? 0.5
-              : hasBottomWaveform
-                ? 0.78
-                : 0.84,
+        centerY,
         fontSize: subtitleStyle.fontSize || 50,
         textColor: subtitleStyle.textColor || '#FFFFFF',
         boxColor: subtitleStyle.boxColor || '#0F172A',
@@ -299,11 +313,12 @@ export function collectSimpleTimelineOverlays(params: {
         uppercase: subtitleStyle.preset === 'shorts_bold',
         positionPreset: subtitleStyle.positionY,
         kind: 'subtitle',
+        animation: sub.animation,
       });
     }
   }
 
-  // 2) Simple scene title overlays placed near top safe area so they do not collide with bottom subtitles
+  // 2) Scene title overlays placed near top safe area with GPU entrance/exit animation
   if (scenes.length > 0) {
     const timings = buildSceneTimings(scenes);
     for (let i = 0; i < timings.length; i++) {
@@ -317,7 +332,8 @@ export function collectSimpleTimelineOverlays(params: {
 
       const relStart = Math.max(0, absStartMs - clipStartMs);
       const relEnd = Math.min(clipDurationMs, absEndMs - clipStartMs);
-      if (relEnd - relStart < 250) continue;
+      const ovDurMs = relEnd - relStart;
+      if (ovDurMs < 250) continue;
 
       collected.push({
         id: `txt_${i}_${timing.scene.id || 'scene'}`,
@@ -334,6 +350,12 @@ export function collectSimpleTimelineOverlays(params: {
         uppercase: false,
         positionPreset: 'top',
         kind: 'text',
+        animation: resolveNativeOverlayAnimation({
+          kind: 'text',
+          durationMs: ovDurMs,
+          motionStyle: timing.scene.motionStyle,
+          textAnimation: timing.scene.textAnimation,
+        }),
       });
     }
   }
@@ -637,18 +659,81 @@ export async function prepareOverlayBitmapsSequential(
       const startTextY = boxY + padY + lineHeight / 2;
       const strokeColor = spec.strokeColor || '#05070A';
       const fillColor = spec.textColor || '#FFFFFF';
+      const activeIdx =
+        typeof spec.highlightWordIndex === 'number' && spec.highlightWordIndex >= 0
+          ? spec.highlightWordIndex
+          : -1;
+      const highlightWords =
+        activeIdx >= 0 && Array.isArray(spec.words) && spec.words.length > 0 ? spec.words : null;
+      const activeColor = spec.highlightColor || '#FACC15';
+      const hlPreset = spec.highlightPreset || 'shorts_bold';
 
-      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-        const y = startTextY + lineIdx * lineHeight;
-        const line = lines[lineIdx];
+      if (highlightWords) {
+        // Draw word-by-word karaoke highlight onto the single recycled canvas
+        const spaceW = ctx.measureText(' ').width * 1.15;
+        let globalWordCursor = 0;
+        for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+          const y = startTextY + lineIdx * lineHeight;
+          const lineWords = lines[lineIdx].split(/\s+/).filter(Boolean);
+          const widths = lineWords.map((w) => ctx.measureText(w).width);
+          const padExtra = hlPreset === 'box_highlight' ? fontSize * 0.28 : 0;
+          const totalLineW = widths.reduce((sum, w, idx) => {
+            const isAct = globalWordCursor + idx === activeIdx;
+            return sum + w + (isAct ? padExtra : 0) + (idx > 0 ? spaceW : 0);
+          }, 0);
+          let cursorX = (canvasW - totalLineW) / 2;
 
-        ctx.save();
-        ctx.strokeStyle = strokeColor;
-        ctx.lineWidth = strokeW;
-        ctx.strokeText(line, canvasW / 2, y);
-        ctx.fillStyle = fillColor;
-        ctx.fillText(line, canvasW / 2, y);
-        ctx.restore();
+          for (let wi = 0; wi < lineWords.length; wi++) {
+            const word = lineWords[wi];
+            const wWidth = widths[wi];
+            const isActive = globalWordCursor === activeIdx;
+            const slotW = wWidth + (isActive ? padExtra : 0);
+            const wordCenterX = cursorX + slotW / 2;
+
+            ctx.save();
+            if (isActive && hlPreset === 'box_highlight') {
+              ctx.fillStyle = activeColor;
+              drawRoundedRectPath(
+                ctx,
+                cursorX - fontSize * 0.06,
+                y - fontSize * 0.62,
+                slotW + fontSize * 0.12,
+                fontSize * 1.24,
+                Math.min(18, Math.round(fontSize * 0.3))
+              );
+              ctx.fill();
+              ctx.fillStyle = '#0B0F17';
+              ctx.fillText(word, wordCenterX, y);
+            } else {
+              if (isActive && hlPreset === 'neon_pop') {
+                ctx.shadowColor = activeColor;
+                ctx.shadowBlur = Math.max(8, Math.round(fontSize * 0.35));
+              }
+              ctx.strokeStyle = strokeColor;
+              ctx.lineWidth = isActive ? Math.round(strokeW * 1.15) : strokeW;
+              ctx.strokeText(word, wordCenterX, y);
+              ctx.fillStyle = isActive ? activeColor : fillColor;
+              ctx.fillText(word, wordCenterX, y);
+            }
+            ctx.restore();
+
+            cursorX += slotW + spaceW;
+            globalWordCursor += 1;
+          }
+        }
+      } else {
+        for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+          const y = startTextY + lineIdx * lineHeight;
+          const line = lines[lineIdx];
+
+          ctx.save();
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = strokeW;
+          ctx.strokeText(line, canvasW / 2, y);
+          ctx.fillStyle = fillColor;
+          ctx.fillText(line, canvasW / 2, y);
+          ctx.restore();
+        }
       }
 
       const { base64, byteSize } = await canvasToPngBase64(canvas);
@@ -670,6 +755,7 @@ export async function prepareOverlayBitmapsSequential(
         pixelHeight: canvasH,
         byteSize,
         kind: spec.kind || 'text',
+        animation: spec.animation,
       };
 
       await onOverlayEncoded(meta, base64);
