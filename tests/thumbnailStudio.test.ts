@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  THUMBNAIL_ACCENT_SWATCHES,
   THUMBNAIL_HEIGHT,
   THUMBNAIL_JPEG_QUALITY_LADDER,
   THUMBNAIL_TEMPLATES,
@@ -10,18 +11,21 @@ import {
   fitThumbnailTextLines,
   formatBytesCompact,
   formatThumbnailFileName,
+  getContrastingTextColor,
   getThumbnailTemplateById,
   getThumbnailTemplatesByCategory,
   sanitizeThumbnailText,
+  splitHeadlineForDualColor,
   validateThumbnailDraft,
 } from '../src/thumbnail/templates';
 
-describe('Kapak Fotosu (Thumbnail) Stüdyosu', () => {
-  it('tam olarak 20 benzersiz ve tamamı medyalı 1280×720 şablon tanımlar', () => {
+describe('Kapak Fotosu (Thumbnail) — 20 Tam Ekran Viral Şablon', () => {
+  it('tam olarak 20 benzersiz, tam ekran medyalı ve ön plan PNG destekli şablon tanımlar', () => {
     assert.equal(THUMBNAIL_WIDTH, 1280);
     assert.equal(THUMBNAIL_HEIGHT, 720);
     assert.equal(YOUTUBE_THUMBNAIL_MAX_BYTES, 2 * 1024 * 1024);
     assert.equal(THUMBNAIL_TEMPLATES.length, 20);
+    assert.equal(THUMBNAIL_ACCENT_SWATCHES.length, 6);
 
     const ids = new Set<string>();
     const names = new Set<string>();
@@ -35,8 +39,9 @@ describe('Kapak Fotosu (Thumbnail) Stüdyosu', () => {
       names.add(tpl.name);
       indices.add(tpl.index);
 
-      // Her şablonda en az 1, en fazla 3 gerçek medya yuvası olmalı
+      // Her şablonda en az 1, en fazla 3 gerçek arka plan medya yuvası + isteğe bağlı ön plan PNG yuvası olmalı
       assert.equal(tpl.slots.length >= 1 && tpl.slots.length <= 3, true);
+      assert.ok(tpl.foreground && tpl.foreground.box.w > 0 && tpl.foreground.box.h > 0);
       for (const slot of tpl.slots) {
         assert.equal(slot.rect.x >= 0 && slot.rect.x < 1, true);
         assert.equal(slot.rect.y >= 0 && slot.rect.y < 1, true);
@@ -45,7 +50,7 @@ describe('Kapak Fotosu (Thumbnail) Stüdyosu', () => {
       }
 
       // Sahte yer tutucu içeremez
-      const blobText = `${tpl.name} ${tpl.description} ${tpl.titlePlaceholder} ${tpl.badgePlaceholder}`.toLocaleLowerCase('tr-TR');
+      const blobText = `${tpl.name} ${tpl.description} ${tpl.titlePlaceholder} ${tpl.accentPlaceholder}`.toLocaleLowerCase('tr-TR');
       assert.equal(blobText.includes('kanal adınız'), false);
       assert.equal(blobText.includes('@kanal'), false);
       assert.equal(blobText.includes('lorem'), false);
@@ -53,63 +58,62 @@ describe('Kapak Fotosu (Thumbnail) Stüdyosu', () => {
     }
 
     // Kategori dağılımı kontrolü
-    assert.equal(getThumbnailTemplatesByCategory('hero').length, 6);
-    assert.equal(getThumbnailTemplatesByCategory('compare').length, 5);
-    assert.equal(getThumbnailTemplatesByCategory('collage').length, 4);
-    assert.equal(getThumbnailTemplatesByCategory('gaming').length, 5);
+    assert.equal(getThumbnailTemplatesByCategory('minimal').length, 7);
+    assert.equal(getThumbnailTemplatesByCategory('viral').length, 6);
+    assert.equal(getThumbnailTemplatesByCategory('split').length, 4);
+    assert.equal(getThumbnailTemplatesByCategory('depth').length, 3);
     assert.equal(getThumbnailTemplatesByCategory('all').length, 20);
   });
 
-  it('20 şablon yalnızca renk değiştirerek kopyalanmamış, farklı düzen geometrilerine sahiptir', () => {
-    const geomFingerprints = new Set<string>();
-    for (const tpl of THUMBNAIL_TEMPLATES) {
-      const slotSig = tpl.slots
-        .map((s) => `${s.rect.x.toFixed(2)},${s.rect.y.toFixed(2)},${s.rect.w.toFixed(2)},${s.rect.h.toFixed(2)}`)
-        .join('|');
-      const featureSig = [
-        tpl.id,
-        slotSig,
-        tpl.supportsCompareLabels ? 'cmp' : '',
-        tpl.supportsArrow ? 'arr' : '',
-        tpl.supportsScore ? 'scr' : '',
-        tpl.supportsTag ? 'tag' : '',
-      ].join('#');
-      geomFingerprints.add(featureSig);
-    }
-    assert.equal(geomFingerprints.size, 20);
+  it('3D arka yazı katmanı, sarı bant VS, çapraz ışıklı bölünme ve seçim şablonları doğru tanımlıdır', () => {
+    assert.equal(getThumbnailTemplateById('behind_big_tilt_text').textBehindForeground, true);
+    assert.equal(getThumbnailTemplateById('top_yellow_banner_vs').slots.length, 2);
+    assert.equal(getThumbnailTemplateById('split_diagonal_glow').slots.length, 2);
+    assert.equal(getThumbnailTemplateById('split_vertical_vs').slots.length, 2);
+    assert.equal(getThumbnailTemplateById('collage_triple_clean').slots.length, 3);
+    assert.equal(getThumbnailTemplateById('bl_title_tilted_tag').supportsTag, true);
+    assert.equal(getThumbnailTemplateById('tr_logo_tilt_number').supportsNumber, true);
+    assert.equal(getThumbnailTemplateById('bl_two_choices').supportsChoices, true);
+
+    assert.equal(getContrastingTextColor('#FACC15'), '#08090B');
+    assert.equal(getContrastingTextColor('#EF4444'), '#FFFFFF');
+    assert.equal(getContrastingTextColor('#A855F7'), '#FFFFFF');
   });
 
-  it('Türkçe karakterli uzun başlıkları kelime ortasından kesmeden otomatik küçültür', () => {
-    const text = 'Şampiyonluk Maçında İnanılmaz Geri Dönüş Öyküsü';
+  it('Türkçe karakterli uzun başlıkları kelime ortasından kesmeden otomatik küçültür ve iki renge böler', () => {
+    const dual = splitHeadlineForDualColor('Şampiyonluk Maçı Başlıyor');
+    assert.equal(dual.primary, 'Şampiyonluk Maçı');
+    assert.equal(dual.accent, 'Başlıyor');
+
+    const text = 'KİMSE GÖRMÜYOR SANIYORSUN İŞTE GERÇEK';
     const fit = fitThumbnailTextLines({
       text,
-      maxWidth: 420,
-      maxHeight: 200,
-      maxFontSize: 80,
-      minFontSize: 28,
+      maxWidth: 460,
+      maxHeight: 220,
+      maxFontSize: 120,
+      minFontSize: 40,
       maxLines: 3,
       measureTextWidth: (s, size) => s.length * size * 0.56,
     });
 
-    assert.equal(fit.fontSize < 80, true, 'Uzun başlıkta yazı boyutu küçülmeli');
+    assert.equal(fit.fontSize < 120, true);
     assert.equal(fit.lines.length <= 3, true);
-    const joined = fit.lines.join(' ');
-    assert.equal(joined, text, 'Hiçbir Türkçe kelime ortasından kesilmemeli');
+    assert.equal(fit.lines.join(' '), text);
   });
 
   it('taslak doğrulama, sahte yer tutucu temizliği ve dosya adı üretimi güvenle çalışır', () => {
     assert.equal(sanitizeThumbnailText('Kanal Adınız @kanal Lorem TBD Harika Video'), 'Harika Video');
     assert.equal(sanitizeThumbnailText('Türkçe Başlık: ğüşiöç İĞÜŞÖÇ'), 'Türkçe Başlık: ğüşiöç İĞÜŞÖÇ');
 
-    const emptyDraft = createInitialThumbnailDraft({ templateId: 'col_main_two_side' });
+    const emptyDraft = createInitialThumbnailDraft({ templateId: 'collage_triple_clean' });
     const emptyCheck = validateThumbnailDraft(emptyDraft);
     assert.equal(emptyCheck.valid, false);
     assert.equal(emptyCheck.requiredSlotCount, 3);
     assert.equal(emptyCheck.filledSlotCount, 0);
 
     const partialDraft = createInitialThumbnailDraft({
-      templateId: 'cmp_vs_duel',
-      projectTitle: 'Özel İnceleme: 2026!',
+      templateId: 'split_vertical_vs',
+      projectTitle: 'Eski vs Yeni',
       firstImageMediaId: 'img-1',
       firstImageUrl: 'blob:img-1',
       firstImageName: 'kapak.png',
@@ -120,16 +124,14 @@ describe('Kapak Fotosu (Thumbnail) Stüdyosu', () => {
     assert.equal(partialCheck.requiredSlotCount, 2);
 
     assert.equal(
-      formatThumbnailFileName('Büyük Şampiyonluk Maçı!', 'jpeg'),
-      'buyuk-sampiyonluk-maci-kapak-1280x720.jpg'
+      formatThumbnailFileName('Büyük Şampiyonluk!', 'jpeg'),
+      'buyuk-sampiyonluk-kapak-1280x720.jpg'
     );
+    assert.equal(formatThumbnailFileName('Wero Devlog', 'png'), 'wero-devlog-kapak-1280x720.png');
     assert.equal(
-      formatThumbnailFileName('Wero Devlog', 'png'),
-      'wero-devlog-kapak-1280x720.png'
+      THUMBNAIL_JPEG_QUALITY_LADDER[0] > THUMBNAIL_JPEG_QUALITY_LADDER[THUMBNAIL_JPEG_QUALITY_LADDER.length - 1],
+      true
     );
-
-    assert.equal(getThumbnailTemplateById('game_promo_tag').supportsTag, true);
-    assert.equal(THUMBNAIL_JPEG_QUALITY_LADDER[0] > THUMBNAIL_JPEG_QUALITY_LADDER[THUMBNAIL_JPEG_QUALITY_LADDER.length - 1], true);
     assert.equal(formatBytesCompact(512 * 1024), '512 KB');
     assert.equal(formatBytesCompact(1.5 * 1024 * 1024), '1.50 MB');
   });

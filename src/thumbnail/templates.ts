@@ -2,31 +2,31 @@ export const THUMBNAIL_WIDTH = 1280;
 export const THUMBNAIL_HEIGHT = 720;
 export const YOUTUBE_THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
 
-export type ThumbnailCategory = 'hero' | 'compare' | 'collage' | 'gaming';
+export type ThumbnailCategory = 'minimal' | 'split' | 'viral' | 'depth';
 
 export type ThumbnailExportFormat = 'jpeg' | 'png';
 
 export type ThumbnailLayoutId =
-  | 'hero_left_text'
-  | 'hero_right_text'
-  | 'hero_bottom_bar'
-  | 'hero_corner_badge'
-  | 'hero_diagonal_banner'
-  | 'hero_cinema_frame'
-  | 'cmp_vs_duel'
-  | 'cmp_before_after'
-  | 'cmp_vertical_split'
-  | 'cmp_diagonal_split'
-  | 'cmp_main_pip'
-  | 'col_main_two_side'
-  | 'col_triple_strip'
-  | 'col_asymmetric_showcase'
-  | 'col_filmstrip_top'
-  | 'game_reaction_frame'
-  | 'game_arrow_focus'
-  | 'game_score_counter'
-  | 'game_promo_tag'
-  | 'game_dynamic_tilt';
+  | 'tl_two_line_yellow'
+  | 'tl_two_line_red_strip'
+  | 'tl_question_hero'
+  | 'tc_single_line'
+  | 'tc_two_color'
+  | 'top_yellow_banner_vs'
+  | 'tr_sharp_white'
+  | 'tr_two_color'
+  | 'bc_two_color'
+  | 'bl_title_tilted_tag'
+  | 'split_diagonal_glow'
+  | 'split_vertical_vs'
+  | 'collage_triple_clean'
+  | 'behind_big_tilt_text'
+  | 'bl_single_word_mystery'
+  | 'tr_logo_tilt_number'
+  | 'bl_two_choices'
+  | 'center_focus_vignette'
+  | 'left_char_right_screen'
+  | 'cinematic_top_bottom';
 
 export interface NormalizedRect {
   x: number; // 0..1
@@ -39,7 +39,13 @@ export interface ThumbnailSlotSpec {
   id: string;
   label: string;
   rect: NormalizedRect;
-  /** Optional small label shown directly in the UI slot picker */
+  hint: string;
+}
+
+export interface ThumbnailForegroundSpec {
+  anchor: 'right' | 'left' | 'center';
+  /** Approximate max box (normalized 0..1) where optional transparent PNG is contained cleanly */
+  box: NormalizedRect;
   hint: string;
 }
 
@@ -50,21 +56,21 @@ export interface ThumbnailTemplateSpec {
   category: ThumbnailCategory;
   categoryLabel: string;
   description: string;
+  /** Full-bleed edge-to-edge background media slots (1, 2, or 3) */
   slots: ThumbnailSlotSpec[];
-  supportsSubtitle: boolean;
-  supportsBadge: boolean;
+  /** Optional transparent PNG character / mascot / logo foreground slot */
+  foreground: ThumbnailForegroundSpec;
   supportsTag: boolean;
-  supportsScore: boolean;
-  supportsCompareLabels: boolean;
-  supportsArrow: boolean;
-  defaultAccent: string;
-  defaultSecondary: string;
-  defaultBg: string;
-  /** Default non-placeholder sample hints used only for input placeholders, never baked as fake channel names */
+  supportsNumber: boolean;
+  supportsChoices: boolean;
+  /** True when the giant headline sits deliberately behind the optional foreground PNG */
+  textBehindForeground?: boolean;
+  /** Default single accent color matching the template's viral mood */
+  defaultAccentColor: string;
   titlePlaceholder: string;
-  badgePlaceholder: string;
+  accentPlaceholder: string;
   tagPlaceholder: string;
-  scorePlaceholder: string;
+  numberPlaceholder: string;
 }
 
 export interface ThumbnailMediaSlotValue {
@@ -76,548 +82,466 @@ export interface ThumbnailMediaSlotValue {
 
 export interface ThumbnailDraftState {
   templateId: ThumbnailLayoutId;
+  /** Ana Yazı (Beyaz) */
   title: string;
-  subtitle: string;
-  badge: string;
+  /** Vurgu Yazısı (Renkli) */
+  accentText: string;
+  /** Optional tiny tilted tag (e.g. PART 2, YENİ) */
   tag: string;
-  score: string;
-  leftLabel: string;
-  rightLabel: string;
+  /** Optional big number/label (e.g. #1, 2, 99) */
+  bigNumber: string;
+  /** Optional two clean choice labels (for bl_two_choices) */
+  choiceLeft: string;
+  choiceRight: string;
   accentColor: string;
-  secondaryColor: string;
-  bgColor: string;
   showSafeArea: boolean;
   exportFormat: ThumbnailExportFormat;
+  /** Background media slots keyed by slot.id */
   slots: Record<string, ThumbnailMediaSlotValue>;
+  /** Optional transparent PNG foreground character/mascot/logo */
+  foregroundMedia?: ThumbnailMediaSlotValue;
 }
 
 export const THUMBNAIL_CATEGORY_LABELS: Record<'all' | ThumbnailCategory, string> = {
   all: 'Tümü (20)',
-  hero: 'Kahraman (6)',
-  compare: 'Kıyaslama (5)',
-  collage: 'Kolaj (4)',
-  gaming: 'Oyun & Devlog (5)',
+  minimal: 'Sade Dev (7)',
+  viral: 'Yüksek Etki (6)',
+  split: 'Bölünmüş & Kolaj (4)',
+  depth: 'Karakter & Derinlik (3)',
 };
 
-export const THUMBNAIL_ACCENT_PRESETS: Array<{ name: string; accent: string; secondary: string }> = [
-  { name: 'Wero Cyan', accent: '#06B6D4', secondary: '#F59E0B' },
-  { name: 'Ateş Amber', accent: '#F59E0B', secondary: '#EF4444' },
-  { name: 'Elektrik Lime', accent: '#84CC16', secondary: '#06B6D4' },
-  { name: 'Vurgu Kırmızı', accent: '#EF4444', secondary: '#FACC15' },
-  { name: 'Saf Altın', accent: '#FACC15', secondary: '#06B6D4' },
-  { name: 'Mor Neon', accent: '#A855F7', secondary: '#22D3EE' },
+/** 6 one-tap high-contrast accent colors requested for Ana/Vurgu text */
+export const THUMBNAIL_ACCENT_SWATCHES: ReadonlyArray<{
+  id: string;
+  name: string;
+  hex: string;
+  textOnSolid: string;
+}> = [
+  { id: 'yellow', name: 'Sarı', hex: '#FACC15', textOnSolid: '#08090B' },
+  { id: 'red', name: 'Kırmızı', hex: '#EF4444', textOnSolid: '#FFFFFF' },
+  { id: 'purple', name: 'Mor', hex: '#A855F7', textOnSolid: '#FFFFFF' },
+  { id: 'cyan', name: 'Camgöbeği', hex: '#06B6D4', textOnSolid: '#050B0E' },
+  { id: 'green', name: 'Yeşil', hex: '#22C55E', textOnSolid: '#051008' },
+  { id: 'white', name: 'Beyaz', hex: '#FFFFFF', textOnSolid: '#08090B' },
 ];
 
 export const THUMBNAIL_QUICK_TAGS: readonly string[] = [
   'YENİ',
+  'PART 2',
   '0 TL',
   'BOMBA',
-  'REKOR',
-  'GÜNCELLEME',
-  'ÜCRETSİZ',
+  'CANLI',
+  'FINAL',
 ];
 
+export function getContrastingTextColor(hex: string): string {
+  const match = THUMBNAIL_ACCENT_SWATCHES.find(
+    (s) => s.hex.toLowerCase() === (hex || '').toLowerCase()
+  );
+  if (match) return match.textOnSolid;
+  const clean = (hex || '').replace('#', '');
+  if (clean.length !== 6) return '#08090B';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.56 ? '#08090B' : '#FFFFFF';
+}
+
 export const THUMBNAIL_TEMPLATES: readonly ThumbnailTemplateSpec[] = [
-  // ===== 1. KAHRAMAN / 1 MEDYALI DÜZENLER (6) =====
+  // 1
   {
-    id: 'hero_left_text',
+    id: 'tl_two_line_yellow',
     index: 1,
-    name: 'Sol Yazı, Sağ Kahraman',
-    category: 'hero',
-    categoryLabel: 'Kahraman',
-    description: 'Sol keskin koyu blokta dev başlık, sağda geniş açılı medya.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0.36, y: 0, w: 0.64, h: 1 }, hint: 'Sağ kahraman kare' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: true,
+    name: 'Sol Üst Dev 2 Satır',
+    category: 'minimal',
+    categoryLabel: 'Sade Dev',
+    description: 'Tam ekran sahne üzerinde sol üstte dev beyaz + sarı vurgu kelime.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' }],
+    foreground: { anchor: 'right', box: { x: 0.56, y: 0.08, w: 0.42, h: 0.92 }, hint: 'Sağ alt/orta karakter PNG' },
     supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#F59E0B',
-    defaultBg: '#090B10',
-    titlePlaceholder: 'DEV YENİLİK GELDİ',
-    badgePlaceholder: 'DEVLOG',
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
+    titlePlaceholder: 'BUNA HAZIR',
+    accentPlaceholder: 'MISIN?',
     tagPlaceholder: 'YENİ',
-    scorePlaceholder: '9.4/10',
+    numberPlaceholder: '#1',
   },
+  // 2
   {
-    id: 'hero_right_text',
+    id: 'tl_two_line_red_strip',
     index: 2,
-    name: 'Sağ Yazı, Sol Kahraman',
-    category: 'hero',
-    categoryLabel: 'Kahraman',
-    description: 'Solda net medya alanı, sağda yüksek kontrastlı dikey başlık paneli.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0, y: 0, w: 0.62, h: 1 }, hint: 'Sol kahraman kare' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: true,
+    name: 'Sol Üst Kırmızı Şerit',
+    category: 'viral',
+    categoryLabel: 'Yüksek Etki',
+    description: 'Beyaz üst satır + tek satır parlak kırmızı/renkli vurgu bandı.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' }],
+    foreground: { anchor: 'right', box: { x: 0.58, y: 0.08, w: 0.40, h: 0.92 }, hint: 'Sağ ön plan PNG' },
     supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#F59E0B',
-    defaultSecondary: '#06B6D4',
-    defaultBg: '#0D0F14',
-    titlePlaceholder: 'SONUNDA BAŞARDIK',
-    badgePlaceholder: 'BÖLÜM',
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#EF4444',
+    titlePlaceholder: 'KİMSE GÖRMÜYOR',
+    accentPlaceholder: 'SANIYORSUN',
     tagPlaceholder: 'YENİ',
-    scorePlaceholder: '10/10',
+    numberPlaceholder: '2',
   },
+  // 3
   {
-    id: 'hero_bottom_bar',
+    id: 'tl_question_hero',
     index: 3,
-    name: 'Alt Şerit Dev Başlık',
-    category: 'hero',
-    categoryLabel: 'Kahraman',
-    description: 'Tam ekran medya, altta okunaklı kontrast şerit ve sol vurgu çizgisi.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: true,
+    name: 'Sol Üst Dev Soru',
+    category: 'minimal',
+    categoryLabel: 'Sade Dev',
+    description: 'Sol üstte saf beyaz dev soru başlığı, sağda tertemiz aksiyon alanı.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' }],
+    foreground: { anchor: 'right', box: { x: 0.54, y: 0.06, w: 0.44, h: 0.94 }, hint: 'Sağ tepki PNG' },
     supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#FACC15',
-    defaultBg: '#08090B',
-    titlePlaceholder: 'BU DETAYI KAÇIRMA',
-    badgePlaceholder: 'İPUCU',
-    tagPlaceholder: 'BOMBA',
-    scorePlaceholder: '9.0',
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FFFFFF',
+    titlePlaceholder: 'NEDEN',
+    accentPlaceholder: 'OLDU?',
+    tagPlaceholder: 'YENİ',
+    numberPlaceholder: '?',
   },
+  // 4
   {
-    id: 'hero_corner_badge',
+    id: 'tc_single_line',
     index: 4,
-    name: 'Köşe Rozetli Başlık',
-    category: 'hero',
-    categoryLabel: 'Kahraman',
-    description: 'Sol üstte net rozet, sol altta iki katmanlı yüksek kontrast başlık.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: true,
+    name: 'Üst Orta Dev Tek Satır',
+    category: 'minimal',
+    categoryLabel: 'Sade Dev',
+    description: 'Tam ekran aksiyon sahnesi üstünde ortalı dev beyaz tek satır başlık.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran karanlık/aksiyon' }],
+    foreground: { anchor: 'center', box: { x: 0.25, y: 0.24, w: 0.50, h: 0.76 }, hint: 'Orta alt karakter PNG' },
     supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#FACC15',
-    defaultSecondary: '#06B6D4',
-    defaultBg: '#090B0E',
-    titlePlaceholder: 'İLK BAKIŞ',
-    badgePlaceholder: 'CANLI',
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FFFFFF',
+    titlePlaceholder: 'SONUNDA BAŞARDIK',
+    accentPlaceholder: '',
     tagPlaceholder: 'YENİ',
-    scorePlaceholder: '#1',
+    numberPlaceholder: '#1',
   },
+  // 5
   {
-    id: 'hero_diagonal_banner',
+    id: 'tc_two_color',
     index: 5,
-    name: 'Çapraz Bantlı Vitrin',
-    category: 'hero',
-    categoryLabel: 'Kahraman',
-    description: 'Tam ekran medya üzerinde dinamik çapraz kontrast şeridi ve başlık.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: true,
-    supportsTag: true,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#EF4444',
-    defaultSecondary: '#FACC15',
-    defaultBg: '#0A0B0F',
-    titlePlaceholder: 'HER ŞEY DEĞİŞTİ',
-    badgePlaceholder: 'GÜNCELLEME',
-    tagPlaceholder: 'BOMBA',
-    scorePlaceholder: '99+',
+    name: 'Üst Orta İki Renk',
+    category: 'minimal',
+    categoryLabel: 'Sade Dev',
+    description: 'Tam ekran üzerinde üst ortada beyaz + renkli iki kelimelik dev vurgu.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' }],
+    foreground: { anchor: 'center', box: { x: 0.24, y: 0.26, w: 0.52, h: 0.74 }, hint: 'Alt orta karakter PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
+    titlePlaceholder: 'EN İYİ',
+    accentPlaceholder: 'TAKTİK',
+    tagPlaceholder: 'YENİ',
+    numberPlaceholder: '10',
   },
+  // 6
   {
-    id: 'hero_cinema_frame',
+    id: 'top_yellow_banner_vs',
     index: 6,
-    name: 'Çerçeveli Sinematik',
-    category: 'hero',
-    categoryLabel: 'Kahraman',
-    description: 'Koyu mat çerçeve içinde orijinal medya ve alt merkez sade başlık.',
+    name: 'Üst Sarı Bant + VS',
+    category: 'split',
+    categoryLabel: 'Bölünmüş & Kolaj',
+    description: 'Üstte tam genişlik sarı bantta siyah yazı, altta iki tam ekran sahne.',
     slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0.05, y: 0.06, w: 0.9, h: 0.72 }, hint: 'Çerçeve içi sahne' },
+      { id: 'left', label: 'Sol Sahne', rect: { x: 0, y: 0.19, w: 0.5, h: 0.81 }, hint: 'Sol taraf' },
+      { id: 'right', label: 'Sağ Sahne', rect: { x: 0.5, y: 0.19, w: 0.5, h: 0.81 }, hint: 'Sağ taraf' },
     ],
-    supportsSubtitle: true,
-    supportsBadge: true,
+    foreground: { anchor: 'center', box: { x: 0.34, y: 0.30, w: 0.32, h: 0.70 }, hint: 'Orta karakter PNG' },
     supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#E5E7EB',
-    defaultBg: '#0B0D11',
-    titlePlaceholder: 'BİR YILLIK EMEK',
-    badgePlaceholder: 'BELGESEL',
-    tagPlaceholder: 'YENİ',
-    scorePlaceholder: '2026',
-  },
-
-  // ===== 2. KIYASLAMA / 2 MEDYALI DÜZENLER (5) =====
-  {
-    id: 'cmp_vs_duel',
-    index: 7,
-    name: 'VS Düellosu',
-    category: 'compare',
-    categoryLabel: 'Kıyaslama',
-    description: 'İki eşit panel, ortada keskin VS rozeti ve üstte büyük başlık.',
-    slots: [
-      { id: 'left', label: 'Sol Görsel', rect: { x: 0, y: 0, w: 0.495, h: 1 }, hint: 'Birinci taraf' },
-      { id: 'right', label: 'Sağ Görsel', rect: { x: 0.505, y: 0, w: 0.495, h: 1 }, hint: 'İkinci taraf' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: false,
-    supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: true,
-    supportsArrow: false,
-    defaultAccent: '#EF4444',
-    defaultSecondary: '#06B6D4',
-    defaultBg: '#08090B',
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
     titlePlaceholder: 'HANGİSİ DAHA İYİ?',
-    badgePlaceholder: 'VS',
-    tagPlaceholder: 'BOMBA',
-    scorePlaceholder: 'VS',
+    accentPlaceholder: '',
+    tagPlaceholder: 'VS',
+    numberPlaceholder: 'VS',
   },
+  // 7
   {
-    id: 'cmp_before_after',
+    id: 'tr_sharp_white',
+    index: 7,
+    name: 'Sağ Üst Keskin Beyaz',
+    category: 'minimal',
+    categoryLabel: 'Sade Dev',
+    description: 'Solda ana olay, sağ üstte derin gölgeli saf beyaz keskin başlık.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Sol/orta odaklı sahne' }],
+    foreground: { anchor: 'left', box: { x: 0.02, y: 0.08, w: 0.42, h: 0.92 }, hint: 'Sol ön plan PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FFFFFF',
+    titlePlaceholder: 'GİZLİ',
+    accentPlaceholder: 'DETAY',
+    tagPlaceholder: 'YENİ',
+    numberPlaceholder: '1',
+  },
+  // 8
+  {
+    id: 'tr_two_color',
     index: 8,
-    name: 'Öncesi / Sonrası',
-    category: 'compare',
-    categoryLabel: 'Kıyaslama',
-    description: 'Sol ve sağ panelde ÖNCESİ/SONRASI etiketleri, altta ana başlık bandı.',
-    slots: [
-      { id: 'left', label: 'Öncesi', rect: { x: 0, y: 0, w: 0.495, h: 1 }, hint: 'Eski hal' },
-      { id: 'right', label: 'Sonrası', rect: { x: 0.505, y: 0, w: 0.495, h: 1 }, hint: 'Yeni hal' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: false,
+    name: 'Sağ Üst İki Renk',
+    category: 'viral',
+    categoryLabel: 'Yüksek Etki',
+    description: 'Altta ve solda geniş sahne, sağ üstte beyaz + renkli net başlık.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' }],
+    foreground: { anchor: 'left', box: { x: 0.02, y: 0.10, w: 0.42, h: 0.90 }, hint: 'Sol karakter PNG' },
     supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: true,
-    supportsArrow: false,
-    defaultAccent: '#84CC16',
-    defaultSecondary: '#94A3B8',
-    defaultBg: '#090B0E',
-    titlePlaceholder: 'İnanılmaz Dönüşüm',
-    badgePlaceholder: 'YENİ',
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
+    titlePlaceholder: 'BÜYÜK',
+    accentPlaceholder: 'DEĞİŞİM',
     tagPlaceholder: 'YENİ',
-    scorePlaceholder: '2X',
+    numberPlaceholder: '2',
   },
+  // 9
   {
-    id: 'cmp_vertical_split',
+    id: 'bc_two_color',
     index: 9,
-    name: 'Dikey Bölünmüş Sahne',
-    category: 'compare',
-    categoryLabel: 'Kıyaslama',
-    description: 'Ortada kontrast ayırıcı çizgi ve alt merkez yüzen başlık plakası.',
-    slots: [
-      { id: 'left', label: 'Sol Sahne', rect: { x: 0, y: 0, w: 0.49, h: 1 }, hint: 'Sol kare' },
-      { id: 'right', label: 'Sağ Sahne', rect: { x: 0.51, y: 0, w: 0.49, h: 1 }, hint: 'Sağ kare' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: true,
+    name: 'Alt Orta İki Renk',
+    category: 'viral',
+    categoryLabel: 'Yüksek Etki',
+    description: 'Üstte temiz sahne, altta merkezde dev beyaz + sarı/yeşil vurgu başlık.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran üst sahne' }],
+    foreground: { anchor: 'center', box: { x: 0.30, y: 0.04, w: 0.40, h: 0.68 }, hint: 'Üst orta karakter PNG' },
     supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#F59E0B',
-    defaultBg: '#0A0C10',
-    titlePlaceholder: 'İKİ FARKLI DÜNYA',
-    badgePlaceholder: 'KIYAS',
-    tagPlaceholder: 'YENİ',
-    scorePlaceholder: '2/2',
-  },
-  {
-    id: 'cmp_diagonal_split',
-    index: 10,
-    name: 'Çapraz Bölünmüş Ekran',
-    category: 'compare',
-    categoryLabel: 'Kıyaslama',
-    description: 'Dinamik çapraz kesimle ayrılan iki medya ve eğik vurgu şeridi.',
-    slots: [
-      { id: 'left', label: 'Sol Üst Sahne', rect: { x: 0, y: 0, w: 0.58, h: 1 }, hint: 'Sol çapraz' },
-      { id: 'right', label: 'Sağ Alt Sahne', rect: { x: 0.42, y: 0, w: 0.58, h: 1 }, hint: 'Sağ çapraz' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: true,
-    supportsTag: true,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#A855F7',
-    defaultSecondary: '#22D3EE',
-    defaultBg: '#09090D',
-    titlePlaceholder: 'BÜYÜK KAPIŞMA',
-    badgePlaceholder: 'DÜELLO',
-    tagPlaceholder: 'REKOR',
-    scorePlaceholder: '9.8',
-  },
-  {
-    id: 'cmp_main_pip',
-    index: 11,
-    name: 'Ana Ekran + Köşe Kare',
-    category: 'compare',
-    categoryLabel: 'Kıyaslama',
-    description: 'Tam ekran ana sahne, sağ üstte çerçeveli küçük karşılaştırma karesi.',
-    slots: [
-      { id: 'main', label: 'Ana Ekran', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Arka ana sahne' },
-      { id: 'inset', label: 'Köşe Kare', rect: { x: 0.67, y: 0.06, w: 0.28, h: 0.36 }, hint: 'Üst köşe detay' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: true,
-    supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: true,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#FACC15',
-    defaultBg: '#090B0E',
-    titlePlaceholder: 'GİZLİ AYRINTI',
-    badgePlaceholder: 'DETAY',
-    tagPlaceholder: 'YENİ',
-    scorePlaceholder: '+1',
-  },
-
-  // ===== 3. KOLAJ & VİTRİN / 3 MEDYALI DÜZENLER (4) =====
-  {
-    id: 'col_main_two_side',
-    index: 12,
-    name: 'Ana Görsel + 2 Yan Kare',
-    category: 'collage',
-    categoryLabel: 'Kolaj',
-    description: 'Solda büyük ana vitrin, sağda alt alta 2 kare, sol altta başlık bandı.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0, y: 0, w: 0.65, h: 1 }, hint: 'Sol büyük alan' },
-      { id: 'sideTop', label: 'Sağ Üst', rect: { x: 0.66, y: 0, w: 0.34, h: 0.49 }, hint: 'Üst yan kare' },
-      { id: 'sideBottom', label: 'Sağ Alt', rect: { x: 0.66, y: 0.51, w: 0.34, h: 0.49 }, hint: 'Alt yan kare' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: true,
-    supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#F59E0B',
-    defaultBg: '#08090B',
-    titlePlaceholder: '3 DEV ÖZELLİK',
-    badgePlaceholder: 'VİTRİN',
-    tagPlaceholder: 'YENİ',
-    scorePlaceholder: '3/3',
-  },
-  {
-    id: 'col_triple_strip',
-    index: 13,
-    name: 'Üçlü Yatay Şerit',
-    category: 'collage',
-    categoryLabel: 'Kolaj',
-    description: '3 eşit dikey medya sütunu ve ortadan geçen güçlü başlık şeridi.',
-    slots: [
-      { id: 'one', label: '1. Sütun', rect: { x: 0, y: 0, w: 0.326, h: 1 }, hint: 'Sol kare' },
-      { id: 'two', label: '2. Sütun', rect: { x: 0.337, y: 0, w: 0.326, h: 1 }, hint: 'Orta kare' },
-      { id: 'three', label: '3. Sütun', rect: { x: 0.674, y: 0, w: 0.326, h: 1 }, hint: 'Sağ kare' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: true,
-    supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#F59E0B',
-    defaultSecondary: '#06B6D4',
-    defaultBg: '#08090B',
-    titlePlaceholder: 'EN İYİ 3 AN',
-    badgePlaceholder: 'ÖZET',
-    tagPlaceholder: 'TOP 3',
-    scorePlaceholder: 'TOP 3',
-  },
-  {
-    id: 'col_asymmetric_showcase',
-    index: 14,
-    name: 'Asimetrik Vitrin',
-    category: 'collage',
-    categoryLabel: 'Kolaj',
-    description: 'Solda 2 yatay kare, sağda uzun dikey vitrin, sol üstte rozet ve alt başlık.',
-    slots: [
-      { id: 'leftTop', label: 'Sol Üst', rect: { x: 0.025, y: 0.04, w: 0.48, h: 0.44 }, hint: 'Sol üst kare' },
-      { id: 'leftBottom', label: 'Sol Alt', rect: { x: 0.025, y: 0.51, w: 0.48, h: 0.44 }, hint: 'Sol alt kare' },
-      { id: 'rightTall', label: 'Sağ Uzun', rect: { x: 0.525, y: 0.04, w: 0.45, h: 0.91 }, hint: 'Sağ vitrin' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: true,
-    supportsTag: true,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#A855F7',
-    defaultBg: '#0C0E13',
-    titlePlaceholder: 'HEPSİ TEK VİDEODA',
-    badgePlaceholder: 'KOLAJ',
-    tagPlaceholder: 'YENİ',
-    scorePlaceholder: '3X',
-  },
-  {
-    id: 'col_filmstrip_top',
-    index: 15,
-    name: 'Üst Kolaj + Alt Sahne',
-    category: 'collage',
-    categoryLabel: 'Kolaj',
-    description: 'Üstte 2 eşit kare, altta geniş ana sahne ve orta birleşim başlığı.',
-    slots: [
-      { id: 'topLeft', label: 'Üst Sol', rect: { x: 0, y: 0, w: 0.495, h: 0.41 }, hint: 'Üst sol kare' },
-      { id: 'topRight', label: 'Üst Sağ', rect: { x: 0.505, y: 0, w: 0.495, h: 0.41 }, hint: 'Üst sağ kare' },
-      { id: 'bottomWide', label: 'Alt Geniş', rect: { x: 0, y: 0.425, w: 1, h: 0.575 }, hint: 'Alt geniş sahne' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: false,
-    supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#22D3EE',
-    defaultSecondary: '#F59E0B',
-    defaultBg: '#08090B',
-    titlePlaceholder: 'SÜREÇ VE SONUÇ',
-    badgePlaceholder: 'SERİ',
-    tagPlaceholder: 'YENİ',
-    scorePlaceholder: '#1',
-  },
-
-  // ===== 4. OYUN & DEVLOG ODAKLI DÜZENLER (5) =====
-  {
-    id: 'game_reaction_frame',
-    index: 16,
-    name: 'Köşe Tepki Çerçeveli',
-    category: 'gaming',
-    categoryLabel: 'Oyun & Devlog',
-    description: 'Tam ekran oyun karesi, sol altta kalın çerçeveli tepki karesi ve üst başlık.',
-    slots: [
-      { id: 'main', label: 'Oyun Sahnesi', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Ana oyun karesi' },
-      { id: 'reaction', label: 'Tepki Karesi', rect: { x: 0.04, y: 0.49, w: 0.27, h: 0.44 }, hint: 'Yüz / tepki görseli' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: true,
-    supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#FACC15',
-    defaultSecondary: '#EF4444',
-    defaultBg: '#08090B',
-    titlePlaceholder: 'BUNA İNANAMADIM!',
-    badgePlaceholder: 'TEPKİ',
-    tagPlaceholder: 'BOMBA',
-    scorePlaceholder: 'OHA!',
-  },
-  {
-    id: 'game_arrow_focus',
-    index: 17,
-    name: 'Ok & Daire Vurgulu',
-    category: 'gaming',
-    categoryLabel: 'Oyun & Devlog',
-    description: 'Hedef daire ve dikkat çekici ok ile belirli bir detayı öne çıkarır.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran detay' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: true,
-    supportsTag: false,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: true,
-    defaultAccent: '#EF4444',
-    defaultSecondary: '#FACC15',
-    defaultBg: '#08090B',
-    titlePlaceholder: 'ŞURAYA BAK!',
-    badgePlaceholder: 'GİZLİ',
-    tagPlaceholder: 'YENİ',
-    scorePlaceholder: '!',
-  },
-  {
-    id: 'game_score_counter',
-    index: 18,
-    name: 'Sayaç / Skor Rozetli',
-    category: 'gaming',
-    categoryLabel: 'Oyun & Devlog',
-    description: 'Sağ üstte net skor veya gün sayacı kartı, sol altta güçlü başlık.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: true,
-    supportsTag: false,
-    supportsScore: true,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#FACC15',
-    defaultBg: '#080A0E',
-    titlePlaceholder: 'YENİ REKOR GELDİ',
-    badgePlaceholder: 'SKOR',
-    tagPlaceholder: 'REKOR',
-    scorePlaceholder: '9.4/10',
-  },
-  {
-    id: 'game_promo_tag',
-    index: 19,
-    name: 'Fiyat / Etiket Vurgulu',
-    category: 'gaming',
-    categoryLabel: 'Oyun & Devlog',
-    description: 'Sağ üstte eğik parlak etiket (0 TL, BOMBA, YENİ) ve altta dev başlık.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran vitrin' },
-    ],
-    supportsSubtitle: true,
-    supportsBadge: false,
-    supportsTag: true,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#84CC16',
-    defaultSecondary: '#FACC15',
-    defaultBg: '#090B0E',
-    titlePlaceholder: 'TAM SÜRÜM YAYINDA',
-    badgePlaceholder: 'YENİ',
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#22C55E',
+    titlePlaceholder: '0 TL İLE',
+    accentPlaceholder: 'BAŞLADIK',
     tagPlaceholder: '0 TL',
-    scorePlaceholder: '0 TL',
+    numberPlaceholder: '0',
   },
+  // 10
   {
-    id: 'game_dynamic_tilt',
-    index: 20,
-    name: 'Dinamik Eğik Başlık',
-    category: 'gaming',
-    categoryLabel: 'Oyun & Devlog',
-    description: 'Hafif açılı medya kartı üzerinde çarpıcı eğik başlık plakası.',
-    slots: [
-      { id: 'main', label: 'Ana Görsel', rect: { x: 0.31, y: 0.06, w: 0.65, h: 0.88 }, hint: 'Açılı vitrin karesi' },
-    ],
-    supportsSubtitle: false,
-    supportsBadge: true,
+    id: 'bl_title_tilted_tag',
+    index: 10,
+    name: 'Alt Sol + Eğik Etiket',
+    category: 'viral',
+    categoryLabel: 'Yüksek Etki',
+    description: 'Sol üstte tek eğik PART 2 / YENİ etiketi, sol altta dev başlık.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' }],
+    foreground: { anchor: 'right', box: { x: 0.56, y: 0.06, w: 0.42, h: 0.94 }, hint: 'Sağ karakter PNG' },
     supportsTag: true,
-    supportsScore: false,
-    supportsCompareLabels: false,
-    supportsArrow: false,
-    defaultAccent: '#06B6D4',
-    defaultSecondary: '#F59E0B',
-    defaultBg: '#0A0D13',
-    titlePlaceholder: 'SINIRLARI ZORLADIK',
-    badgePlaceholder: 'DEVLOG',
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
+    titlePlaceholder: 'GERİ',
+    accentPlaceholder: 'DÖNDÜK',
+    tagPlaceholder: 'PART 2',
+    numberPlaceholder: '2',
+  },
+  // 11
+  {
+    id: 'split_diagonal_glow',
+    index: 11,
+    name: 'Çapraz Işıklı Bölünmüş',
+    category: 'split',
+    categoryLabel: 'Bölünmüş & Kolaj',
+    description: 'Çapraz ışıklı ince çizgiyle ayrılmış 2 tam ekran sahne ve sol üst başlık.',
+    slots: [
+      { id: 'left', label: 'Sol Sahne', rect: { x: 0, y: 0, w: 0.58, h: 1 }, hint: 'Sol çapraz' },
+      { id: 'right', label: 'Sağ Sahne', rect: { x: 0.42, y: 0, w: 0.58, h: 1 }, hint: 'Sağ çapraz' },
+    ],
+    foreground: { anchor: 'center', box: { x: 0.36, y: 0.20, w: 0.28, h: 0.80 }, hint: 'Orta karakter PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#06B6D4',
+    titlePlaceholder: 'ESKİ VS',
+    accentPlaceholder: 'YENİ',
+    tagPlaceholder: 'VS',
+    numberPlaceholder: 'VS',
+  },
+  // 12
+  {
+    id: 'split_vertical_vs',
+    index: 12,
+    name: 'Dikey VS + Orta Karakter',
+    category: 'split',
+    categoryLabel: 'Bölünmüş & Kolaj',
+    description: 'Ortadan ikiye bölünmüş 2 sahne, üstte beyaz başlık, merkezde karakter PNG.',
+    slots: [
+      { id: 'left', label: 'Sol Sahne', rect: { x: 0, y: 0, w: 0.5, h: 1 }, hint: 'Sol taraf' },
+      { id: 'right', label: 'Sağ Sahne', rect: { x: 0.5, y: 0, w: 0.5, h: 1 }, hint: 'Sağ taraf' },
+    ],
+    foreground: { anchor: 'center', box: { x: 0.31, y: 0.22, w: 0.38, h: 0.78 }, hint: 'Ortada öne çıkan PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#EF4444',
+    titlePlaceholder: 'KİM KAZANIR?',
+    accentPlaceholder: '',
+    tagPlaceholder: 'VS',
+    numberPlaceholder: 'VS',
+  },
+  // 13
+  {
+    id: 'collage_triple_clean',
+    index: 13,
+    name: 'Üçlü Temiz Kolaj',
+    category: 'split',
+    categoryLabel: 'Bölünmüş & Kolaj',
+    description: 'Ana arka plan + altta/solda 2 keskin parça, üst sağda 2 renk dev başlık.',
+    slots: [
+      { id: 'bg', label: 'Ana Sahne', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran arka plan' },
+      { id: 'slice1', label: 'Sol Alt Kare', rect: { x: 0, y: 0.55, w: 0.33, h: 0.45 }, hint: 'Sol keskin parça' },
+      { id: 'slice2', label: 'Orta Alt Kare', rect: { x: 0.335, y: 0.55, w: 0.33, h: 0.45 }, hint: 'Orta keskin parça' },
+    ],
+    foreground: { anchor: 'right', box: { x: 0.64, y: 0.24, w: 0.34, h: 0.76 }, hint: 'Sağ karakter PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
+    titlePlaceholder: '3 BÜYÜK',
+    accentPlaceholder: 'YENİLİK',
+    tagPlaceholder: 'TOP 3',
+    numberPlaceholder: '3',
+  },
+  // 14
+  {
+    id: 'behind_big_tilt_text',
+    index: 14,
+    name: 'Arkada Dev Eğik Yazı',
+    category: 'depth',
+    categoryLabel: 'Karakter & Derinlik',
+    description: 'Ön plan karakter/nesne katmanının hemen arkasında kalan dev eğik başlık.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' }],
+    foreground: { anchor: 'center', box: { x: 0.22, y: 0.08, w: 0.56, h: 0.92 }, hint: 'Yazı önüne geçen PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    textBehindForeground: true,
+    defaultAccentColor: '#A855F7',
+    titlePlaceholder: 'EFSANE',
+    accentPlaceholder: 'GÜN',
     tagPlaceholder: 'YENİ',
-    scorePlaceholder: '#1',
+    numberPlaceholder: '#1',
+  },
+  // 15
+  {
+    id: 'bl_single_word_mystery',
+    index: 15,
+    name: 'Sol Alt Gizem Tek Kelime',
+    category: 'minimal',
+    categoryLabel: 'Sade Dev',
+    description: 'Karanlık gerilim/gizem hissi veren sol altta tek dev beyaz kelime.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran atmosfer' }],
+    foreground: { anchor: 'right', box: { x: 0.54, y: 0.06, w: 0.44, h: 0.94 }, hint: 'Sağ gizemli PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FFFFFF',
+    titlePlaceholder: 'KAÇIŞ',
+    accentPlaceholder: '',
+    tagPlaceholder: '',
+    numberPlaceholder: '',
+  },
+  // 16
+  {
+    id: 'tr_logo_tilt_number',
+    index: 16,
+    name: 'Eğik Başlık + Dev Rakam',
+    category: 'viral',
+    categoryLabel: 'Yüksek Etki',
+    description: 'Oyun logosu havasında eğik konturlu başlık ve sağında dev sarı rakam.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran oyun sahnesi' }],
+    foreground: { anchor: 'left', box: { x: 0.02, y: 0.14, w: 0.40, h: 0.86 }, hint: 'Sol karakter PNG' },
+    supportsTag: false,
+    supportsNumber: true,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
+    titlePlaceholder: 'OYUN',
+    accentPlaceholder: 'BÖLÜM',
+    tagPlaceholder: 'YENİ',
+    numberPlaceholder: '2',
+  },
+  // 17
+  {
+    id: 'bl_two_choices',
+    index: 17,
+    name: 'Alt Sol İki Seçim',
+    category: 'viral',
+    categoryLabel: 'Yüksek Etki',
+    description: 'Tam ekran sahne + sol altta başlık ve iki sade seçim etiketi.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sahne' }],
+    foreground: { anchor: 'right', box: { x: 0.56, y: 0.06, w: 0.42, h: 0.94 }, hint: 'Sağ karakter PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: true,
+    defaultAccentColor: '#06B6D4',
+    titlePlaceholder: 'SEÇİMİNİ',
+    accentPlaceholder: 'YAP',
+    tagPlaceholder: '',
+    numberPlaceholder: '',
+  },
+  // 18
+  {
+    id: 'center_focus_vignette',
+    index: 18,
+    name: 'Merkez Odak + Üst Başlık',
+    category: 'depth',
+    categoryLabel: 'Karakter & Derinlik',
+    description: 'Yumuşak dairesel kenar karartması ile merkezdeki olayı öne çıkarır.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Merkez odaklı sahne' }],
+    foreground: { anchor: 'center', box: { x: 0.28, y: 0.22, w: 0.44, h: 0.78 }, hint: 'Merkez odak PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
+    titlePlaceholder: 'TEK',
+    accentPlaceholder: 'ŞANS',
+    tagPlaceholder: 'YENİ',
+    numberPlaceholder: '1',
+  },
+  // 19
+  {
+    id: 'left_char_right_screen',
+    index: 19,
+    name: 'Sol Karakter + Sağ Ekran',
+    category: 'depth',
+    categoryLabel: 'Karakter & Derinlik',
+    description: 'Solda temiz ön plan karakter, sağda ana sahne, sol üstte 2 renk başlık.',
+    slots: [{ id: 'bg', label: 'Sağ Ana Sahne', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Tam ekran sağ odaklı sahne' }],
+    foreground: { anchor: 'left', box: { x: 0.02, y: 0.20, w: 0.40, h: 0.80 }, hint: 'Sol ön plan karakter PNG' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#FACC15',
+    titlePlaceholder: 'BUNA BAK',
+    accentPlaceholder: 'ŞİMDİ',
+    tagPlaceholder: 'YENİ',
+    numberPlaceholder: '#1',
+  },
+  // 20
+  {
+    id: 'cinematic_top_bottom',
+    index: 20,
+    name: 'Sinematik Boşluklu Sade',
+    category: 'minimal',
+    categoryLabel: 'Sade Dev',
+    description: 'En sade viral anlatım kapağı: üstte geniş nefes alanı, tek güçlü başlık.',
+    slots: [{ id: 'bg', label: 'Arka Plan', rect: { x: 0, y: 0, w: 1, h: 1 }, hint: 'Geniş sinematik kare' }],
+    foreground: { anchor: 'center', box: { x: 0.26, y: 0.26, w: 0.48, h: 0.74 }, hint: 'Alt orta PNG (isteğe bağlı)' },
+    supportsTag: false,
+    supportsNumber: false,
+    supportsChoices: false,
+    defaultAccentColor: '#06B6D4',
+    titlePlaceholder: 'HER ŞEY',
+    accentPlaceholder: 'DEĞİŞTİ',
+    tagPlaceholder: '',
+    numberPlaceholder: '',
   },
 ];
 
@@ -636,6 +560,16 @@ export function getThumbnailTemplatesByCategory(
   return THUMBNAIL_TEMPLATES.filter((t) => t.category === category);
 }
 
+/** Splits a short headline into clean (white primary, colored accent) halves when desired */
+export function splitHeadlineForDualColor(raw: string): { primary: string; accent: string } {
+  const words = sanitizeThumbnailText(raw, 48).split(' ').filter(Boolean);
+  if (words.length <= 1) {
+    return { primary: words[0] ?? '', accent: '' };
+  }
+  const accent = words.pop() ?? '';
+  return { primary: words.join(' '), accent };
+}
+
 export function createInitialThumbnailDraft(params?: {
   templateId?: ThumbnailLayoutId;
   projectTitle?: string;
@@ -643,7 +577,7 @@ export function createInitialThumbnailDraft(params?: {
   firstImageUrl?: string;
   firstImageName?: string;
 }): ThumbnailDraftState {
-  const tpl = getThumbnailTemplateById(params?.templateId ?? 'hero_left_text');
+  const tpl = getThumbnailTemplateById(params?.templateId ?? 'tl_two_line_yellow');
   const slots: Record<string, ThumbnailMediaSlotValue> = {};
   if (params?.firstImageMediaId && params?.firstImageUrl && tpl.slots[0]) {
     slots[tpl.slots[0].id] = {
@@ -653,27 +587,22 @@ export function createInitialThumbnailDraft(params?: {
       isTempObjectUrl: false,
     };
   }
+  const cleanProjectTitle = sanitizeThumbnailText(params?.projectTitle ?? '', 44);
   return {
     templateId: tpl.id,
-    title: sanitizeThumbnailText(params?.projectTitle ?? '', 56),
-    subtitle: '',
-    badge: '',
+    title: cleanProjectTitle,
+    accentText: '',
     tag: '',
-    score: '',
-    leftLabel: 'ÖNCESİ',
-    rightLabel: 'SONRASI',
-    accentColor: tpl.defaultAccent,
-    secondaryColor: tpl.defaultSecondary,
-    bgColor: tpl.defaultBg,
+    bigNumber: '',
+    choiceLeft: 'EVET',
+    choiceRight: 'HAYIR',
+    accentColor: tpl.defaultAccentColor,
     showSafeArea: true,
     exportFormat: 'jpeg',
     slots,
   };
 }
 
-/**
- * Strips known fake placeholder strings and keeps Turkish characters intact.
- */
 const FORBIDDEN_PLACEHOLDER_PATTERNS = [
   /\bkanal\s+ad[ıi]n[ıi]z\b/gi,
   /@\s*kanal\b/gi,
@@ -710,13 +639,12 @@ export function validateThumbnailDraft(draft: ThumbnailDraftState): {
   }
   const warnings: string[] = [];
   if (filledSlotCount === 0) {
-    warnings.push('En az bir medya yuvasına görsel veya video karesi seçin.');
+    warnings.push('En az bir arka plan görseli veya video karesi seçin.');
   } else if (filledSlotCount < requiredSlotCount) {
-    warnings.push(`${requiredSlotCount - filledSlotCount} boş medya yuvası kaldı.`);
+    warnings.push(`${requiredSlotCount - filledSlotCount} boş arka plan yuvası kaldı.`);
   }
-  const cleanTitle = sanitizeThumbnailText(draft.title, 64);
-  if (!cleanTitle) {
-    warnings.push('Dikkat çekici kısa bir kapak başlığı yazabilirsiniz.');
+  if (!sanitizeThumbnailText(draft.title, 64) && !sanitizeThumbnailText(draft.accentText, 48)) {
+    warnings.push('Kısa ve cesur 2–3 kelimelik başlık yazabilirsiniz.');
   }
   return {
     valid: filledSlotCount > 0,
@@ -754,8 +682,8 @@ export interface WrappedTextFitResult {
 }
 
 /**
- * Pure word-boundary line wrapper that shrinks font size until the text fits
- * cleanly without cutting any Turkish word in the middle.
+ * Word-boundary line wrapper that shrinks font size until the text fits cleanly
+ * without splitting any Turkish word mid-character.
  */
 export function fitThumbnailTextLines(params: {
   text: string;
@@ -768,7 +696,7 @@ export function fitThumbnailTextLines(params: {
   lineHeightFactor?: number;
 }): WrappedTextFitResult {
   const clean = (params.text || '').replace(/\s+/g, ' ').trim();
-  const lhFactor = params.lineHeightFactor ?? 1.08;
+  const lhFactor = params.lineHeightFactor ?? 0.96;
   if (!clean) {
     return {
       fontSize: params.maxFontSize,
@@ -792,7 +720,6 @@ export function fitThumbnailTextLines(params: {
           lines.push(current);
           current = word;
         } else {
-          // Single word exceeds width -> mark overflow so we keep shrinking instead of splitting mid-word
           lines.push(word);
           current = '';
           overflowedWidth = true;
@@ -802,9 +729,7 @@ export function fitThumbnailTextLines(params: {
         }
       }
     }
-    if (current) {
-      lines.push(current);
-    }
+    if (current) lines.push(current);
     return { lines, overflowedWidth };
   };
 
@@ -819,7 +744,6 @@ export function fitThumbnailTextLines(params: {
       chosenLines = lines;
       break;
     }
-    // Keep best candidate at current step in case even minFontSize slightly overflows
     chosenSize = size;
     chosenLines = lines;
   }
@@ -827,7 +751,6 @@ export function fitThumbnailTextLines(params: {
   if (chosenLines.length > params.maxLines) {
     const kept = chosenLines.slice(0, params.maxLines);
     kept[params.maxLines - 1] = chosenLines.slice(params.maxLines - 1).join(' ');
-    // Ensure last line fits width if possible
     while (
       kept[params.maxLines - 1].includes(' ') &&
       params.measureTextWidth(kept[params.maxLines - 1], chosenSize) > params.maxWidth

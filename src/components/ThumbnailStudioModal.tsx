@@ -7,6 +7,7 @@ import {
   EyeOff,
   Film,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Smartphone,
   Sparkles,
@@ -24,7 +25,7 @@ import {
   renderThumbnailToCanvas,
 } from '../thumbnail/renderer';
 import {
-  THUMBNAIL_ACCENT_PRESETS,
+  THUMBNAIL_ACCENT_SWATCHES,
   THUMBNAIL_CATEGORY_LABELS,
   THUMBNAIL_HEIGHT,
   THUMBNAIL_QUICK_TAGS,
@@ -36,8 +37,10 @@ import {
   createInitialThumbnailDraft,
   formatBytesCompact,
   formatThumbnailFileName,
+  getContrastingTextColor,
   getThumbnailTemplateById,
   getThumbnailTemplatesByCategory,
+  splitHeadlineForDualColor,
   validateThumbnailDraft,
 } from '../thumbnail/templates';
 import { MediaItem } from '../types';
@@ -49,88 +52,154 @@ interface ThumbnailStudioModalProps {
   projectName?: string;
 }
 
+const FG_SLOT_KEY = '__fg';
+
 function TemplateSchematic({ tpl, active }: { tpl: ThumbnailTemplateSpec; active: boolean }) {
-  const accent = active ? '#22D3EE' : tpl.defaultAccent;
+  const accent = tpl.defaultAccentColor;
+  const fgColor = active ? 'rgba(34,211,238,0.45)' : 'rgba(255,255,255,0.28)';
   return (
     <svg
       viewBox="0 0 160 90"
-      className="w-full aspect-video rounded-md overflow-hidden bg-[#0A0C10] border border-white/10"
+      className="w-full aspect-video rounded-md overflow-hidden bg-[#0F131A]"
       aria-hidden="true"
     >
-      <rect width="160" height="90" fill={tpl.defaultBg} />
+      {/* Edge-to-edge full-bleed background media blocks */}
       {tpl.slots.map((slot, idx) => (
-        <g key={slot.id}>
-          <rect
-            x={slot.rect.x * 160 + 1}
-            y={slot.rect.y * 90 + 1}
-            width={Math.max(4, slot.rect.w * 160 - 2)}
-            height={Math.max(4, slot.rect.h * 90 - 2)}
-            rx={slot.id === 'inset' || slot.id === 'reaction' ? 4 : 2}
-            fill={idx === 0 ? '#1F2937' : idx === 1 ? '#293548' : '#334155'}
-            stroke={slot.id === 'inset' || slot.id === 'reaction' ? accent : 'rgba(255,255,255,0.16)'}
-            strokeWidth={slot.id === 'inset' || slot.id === 'reaction' ? 2 : 1}
-          />
-          <circle
-            cx={(slot.rect.x + slot.rect.w * 0.35) * 160}
-            cy={(slot.rect.y + slot.rect.h * 0.38) * 90}
-            r={Math.min(5, Math.min(slot.rect.w * 20, slot.rect.h * 16))}
-            fill="rgba(255,255,255,0.22)"
-          />
-        </g>
+        <rect
+          key={slot.id}
+          x={slot.rect.x * 160}
+          y={slot.rect.y * 90}
+          width={Math.max(4, slot.rect.w * 160)}
+          height={Math.max(4, slot.rect.h * 90)}
+          fill={idx === 0 ? '#1F2633' : idx === 1 ? '#293345' : '#334155'}
+        />
       ))}
-      {/* Distinct geometric cues per layout family */}
-      {tpl.id === 'hero_left_text' && <polygon points="0,0 72,0 59,90 0,90" fill={tpl.defaultBg} />}
-      {tpl.id === 'hero_right_text' && <polygon points="92,0 160,0 160,90 83,90" fill={tpl.defaultBg} />}
-      {tpl.id === 'hero_bottom_bar' && <rect x="0" y="60" width="160" height="30" fill="rgba(8,9,11,0.88)" />}
-      {tpl.id === 'hero_corner_badge' && <rect x="6" y="58" width="102" height="24" rx="3" fill="rgba(8,9,11,0.88)" />}
-      {tpl.id === 'hero_diagonal_banner' && (
-        <rect x="-10" y="56" width="180" height="18" fill="#090B10" transform="rotate(-4 80 65)" stroke={accent} strokeWidth="2" />
-      )}
-      {tpl.id === 'cmp_vs_duel' && (
+
+      {/* Clean minimal divider cues for split/collage */}
+      {tpl.id === 'top_yellow_banner_vs' && (
         <g>
-          <line x1="80" y1="0" x2="80" y2="90" stroke={accent} strokeWidth="2.5" />
-          <circle cx="80" cy="46" r="11" fill="#0B0E14" stroke={accent} strokeWidth="2" />
+          <rect x="0" y="0" width="160" height="17" fill={accent} />
+          <rect x="28" y="6" width="104" height="5" rx="1.5" fill={getContrastingTextColor(accent)} />
+          <line x1="80" y1="17" x2="80" y2="90" stroke="#08090B" strokeWidth="2" />
         </g>
       )}
-      {tpl.id === 'cmp_before_after' && (
+      {tpl.id === 'split_diagonal_glow' && (
         <g>
-          <line x1="80" y1="0" x2="80" y2="90" stroke="#FFFFFF" strokeWidth="2" />
-          <rect x="6" y="6" width="28" height="9" rx="2" fill="#334155" />
-          <rect x="86" y="6" width="32" height="9" rx="2" fill={accent} />
-        </g>
-      )}
-      {tpl.id === 'cmp_vertical_split' && (
-        <rect x="18" y="66" width="124" height="18" rx="3" fill="#0A0C10" stroke={accent} strokeWidth="1.5" />
-      )}
-      {tpl.id === 'cmp_diagonal_split' && (
-        <g>
+          <polygon points="92,0 160,0 160,90 68,90" fill="#2A3446" />
           <line x1="92" y1="0" x2="68" y2="90" stroke={accent} strokeWidth="3" />
-          <rect x="26" y="34" width="108" height="20" rx="3" fill="#0A0C10" stroke={accent} strokeWidth="1.5" transform="rotate(-6 80 44)" />
         </g>
       )}
-      {tpl.id === 'col_triple_strip' && (
-        <rect x="0" y="35" width="160" height="20" fill="rgba(8,9,11,0.9)" stroke={accent} strokeWidth="1" />
+      {tpl.id === 'split_vertical_vs' && (
+        <line x1="80" y1="0" x2="80" y2="90" stroke="#08090B" strokeWidth="2.5" />
       )}
-      {tpl.id === 'col_filmstrip_top' && (
-        <rect x="0" y="31" width="160" height="16" fill="rgba(8,9,11,0.92)" stroke={accent} strokeWidth="1" />
-      )}
-      {tpl.id === 'game_arrow_focus' && (
+      {tpl.id === 'collage_triple_clean' && (
         <g>
-          <circle cx="116" cy="46" r="16" fill="none" stroke={accent} strokeWidth="2.5" />
-          <path d="M56 62 Q78 65 98 52" fill="none" stroke={tpl.defaultSecondary} strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="0" y1="50" x2="106" y2="50" stroke="#08090B" strokeWidth="2" />
+          <line x1="53" y1="50" x2="53" y2="90" stroke="#08090B" strokeWidth="2" />
+          <line x1="106" y1="50" x2="106" y2="90" stroke="#08090B" strokeWidth="2" />
         </g>
       )}
-      {tpl.id === 'game_score_counter' && (
-        <rect x="122" y="6" width="31" height="19" rx="3" fill="#0B0E14" stroke={accent} strokeWidth="2" />
+
+      {/* Optional foreground silhouette hint on depth/character templates */}
+      {tpl.id === 'behind_big_tilt_text' && (
+        <g>
+          <rect x="14" y="24" width="132" height="22" rx="3" fill={accent} transform="rotate(-6 80 35)" />
+          <ellipse cx="80" cy="60" rx="22" ry="30" fill={fgColor} />
+        </g>
       )}
-      {tpl.id === 'game_promo_tag' && (
-        <rect x="116" y="9" width="36" height="15" rx="3" fill={accent} transform="rotate(7 134 16)" />
+      {tpl.id === 'left_char_right_screen' && (
+        <ellipse cx="32" cy="68" rx="20" ry="26" fill={fgColor} />
       )}
-      {tpl.id === 'game_dynamic_tilt' && (
-        <rect x="8" y="25" width="66" height="38" rx="4" fill="#0B0E14" stroke={accent} strokeWidth="2" transform="rotate(-3 41 44)" />
+      {tpl.id === 'center_focus_vignette' && (
+        <rect
+          x="0"
+          y="0"
+          width="160"
+          height="90"
+          fill="none"
+          stroke="rgba(0,0,0,0.55)"
+          strokeWidth="22"
+        />
       )}
-      {/* Accent bar cue */}
-      <rect x="8" y="76" width="24" height="3" rx="1.5" fill={accent} opacity="0.9" />
+
+      {/* Ultra-clean bold headline bar cues */}
+      {tpl.id === 'tl_two_line_yellow' && (
+        <g>
+          <rect x="8" y="9" width="64" height="10" rx="2" fill="#FFFFFF" />
+          <rect x="8" y="22" width="48" height="10" rx="2" fill={accent} />
+        </g>
+      )}
+      {tpl.id === 'tl_two_line_red_strip' && (
+        <g>
+          <rect x="8" y="9" width="76" height="9" rx="2" fill="#FFFFFF" />
+          <rect x="8" y="21" width="66" height="13" rx="2.5" fill={accent} />
+        </g>
+      )}
+      {tpl.id === 'tl_question_hero' && (
+        <g>
+          <rect x="8" y="10" width="52" height="11" rx="2" fill="#FFFFFF" />
+          <rect x="8" y="24" width="42" height="11" rx="2" fill="#FFFFFF" />
+        </g>
+      )}
+      {tpl.id === 'tc_single_line' && <rect x="26" y="9" width="108" height="11" rx="2" fill="#FFFFFF" />}
+      {(tpl.id === 'tc_two_color' || tpl.id === 'split_vertical_vs' || tpl.id === 'center_focus_vignette' || tpl.id === 'cinematic_top_bottom') && (
+        <g>
+          <rect x="28" y="9" width="54" height="11" rx="2" fill="#FFFFFF" />
+          <rect x="85" y="9" width="47" height="11" rx="2" fill={accent} />
+        </g>
+      )}
+      {tpl.id === 'tr_sharp_white' && (
+        <g>
+          <rect x="92" y="9" width="60" height="10" rx="2" fill="#FFFFFF" />
+          <rect x="104" y="22" width="48" height="10" rx="2" fill="#FFFFFF" />
+        </g>
+      )}
+      {(tpl.id === 'tr_two_color' || tpl.id === 'collage_triple_clean') && (
+        <g>
+          <rect x="94" y="8" width="58" height="9" rx="2" fill="#FFFFFF" />
+          <rect x="102" y="20" width="50" height="9" rx="2" fill={accent} />
+        </g>
+      )}
+      {tpl.id === 'bc_two_color' && (
+        <g>
+          <rect x="26" y="70" width="56" height="11" rx="2" fill="#FFFFFF" />
+          <rect x="85" y="70" width="49" height="11" rx="2" fill={accent} />
+        </g>
+      )}
+      {tpl.id === 'bl_title_tilted_tag' && (
+        <g>
+          <rect x="8" y="9" width="32" height="10" rx="2" fill={accent} transform="rotate(-5 24 14)" />
+          <rect x="8" y="60" width="56" height="10" rx="2" fill="#FFFFFF" />
+          <rect x="8" y="72" width="44" height="10" rx="2" fill={accent} />
+        </g>
+      )}
+      {tpl.id === 'split_diagonal_glow' && (
+        <g>
+          <rect x="8" y="9" width="48" height="9" rx="2" fill="#FFFFFF" />
+          <rect x="8" y="21" width="36" height="9" rx="2" fill={accent} />
+        </g>
+      )}
+      {tpl.id === 'bl_single_word_mystery' && <rect x="8" y="66" width="68" height="14" rx="2" fill="#FFFFFF" />}
+      {tpl.id === 'tr_logo_tilt_number' && (
+        <g>
+          <rect x="76" y="10" width="50" height="9" rx="2" fill="#FFFFFF" transform="rotate(-3 101 14)" />
+          <rect x="84" y="22" width="42" height="9" rx="2" fill={accent} transform="rotate(-3 105 26)" />
+          <rect x="132" y="9" width="18" height="24" rx="3" fill={accent} />
+        </g>
+      )}
+      {tpl.id === 'bl_two_choices' && (
+        <g>
+          <rect x="8" y="54" width="58" height="10" rx="2" fill="#FFFFFF" />
+          <rect x="8" y="69" width="26" height="11" rx="2.5" fill={accent} />
+          <rect x="38" y="69" width="28" height="11" rx="2.5" fill="#11151D" stroke="rgba(255,255,255,0.4)" strokeWidth="1" />
+        </g>
+      )}
+      {tpl.id === 'left_char_right_screen' && (
+        <g>
+          <rect x="8" y="9" width="52" height="9" rx="2" fill="#FFFFFF" />
+          <rect x="8" y="21" width="42" height="9" rx="2" fill={accent} />
+        </g>
+      )}
     </svg>
   );
 }
@@ -153,7 +222,7 @@ export function ThumbnailStudioModal({
     })
   );
   const [category, setCategory] = useState<'all' | ThumbnailCategory>('all');
-  const [inspectorTab, setInspectorTab] = useState<'media' | 'text'>('media');
+  const [inspectorTab, setInspectorTab] = useState<'text' | 'media'>('text');
   const [loadedImages, setLoadedImages] = useState<LoadedThumbnailMediaMap>({});
   const [videoPickerSlot, setVideoPickerSlot] = useState<string | null>(null);
   const [selectedVideoId, setSelectedVideoId] = useState<string>('');
@@ -170,14 +239,13 @@ export function ThumbnailStudioModal({
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const miniPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingUploadSlotRef = useRef<string>('main');
+  const pendingUploadSlotRef = useRef<string>('bg');
   const tempObjectUrlsRef = useRef<Set<string>>(new Set());
 
   const activeTemplate = useMemo(() => getThumbnailTemplateById(draft.templateId), [draft.templateId]);
   const filteredTemplates = useMemo(() => getThumbnailTemplatesByCategory(category), [category]);
   const validation = useMemo(() => validateThumbnailDraft(draft), [draft]);
 
-  // Revoke any temporary object URLs created for uploads or video frame captures on unmount
   useEffect(() => {
     const urls = tempObjectUrlsRef.current;
     return () => {
@@ -192,7 +260,6 @@ export function ThumbnailStudioModal({
     };
   }, []);
 
-  // Seed default project image once when opening if no slots are filled yet
   useEffect(() => {
     if (!open) return;
     setStatusNotice(null);
@@ -201,12 +268,12 @@ export function ThumbnailStudioModal({
       setSelectedVideoId(videoItems[0].id);
     }
     setDraft((prev) => {
-      const hasAnySlot = Object.values(prev.slots).some((v) => Boolean(v?.sourceUrl));
-      if (hasAnySlot || imageItems.length === 0) return prev;
+      const hasAnyBg = Object.values(prev.slots).some((v) => Boolean(v?.sourceUrl));
+      if (hasAnyBg || imageItems.length === 0) return prev;
       const tpl = getThumbnailTemplateById(prev.templateId);
       return {
         ...prev,
-        title: prev.title || (projectName ? projectName.slice(0, 56) : ''),
+        title: prev.title || (projectName ? projectName.slice(0, 44) : ''),
         slots: {
           ...prev.slots,
           [tpl.slots[0].id]: {
@@ -220,7 +287,6 @@ export function ThumbnailStudioModal({
     });
   }, [open, imageItems, videoItems, projectName, selectedVideoId]);
 
-  // Load HTMLImageElement instances only for active template slots
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -238,6 +304,15 @@ export function ThumbnailStudioModal({
           nextMap[slot.id] = null;
         }
       }
+      if (draft.foregroundMedia?.sourceUrl) {
+        try {
+          nextMap[FG_SLOT_KEY] = await loadImageElement(draft.foregroundMedia.sourceUrl);
+        } catch {
+          nextMap[FG_SLOT_KEY] = null;
+        }
+      } else {
+        nextMap[FG_SLOT_KEY] = null;
+      }
       if (!cancelled) {
         setLoadedImages(nextMap);
       }
@@ -246,9 +321,8 @@ export function ThumbnailStudioModal({
     return () => {
       cancelled = true;
     };
-  }, [open, activeTemplate, draft.slots]);
+  }, [open, activeTemplate, draft.slots, draft.foregroundMedia]);
 
-  // Render main 1280x720 preview + compact mobile preview whenever draft/media updates
   useEffect(() => {
     if (!open) return;
     const canvas = previewCanvasRef.current;
@@ -256,26 +330,20 @@ export function ThumbnailStudioModal({
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
-    renderThumbnailToCanvas(ctx, draft, loadedImages, {
-      includeSafeArea: draft.showSafeArea,
-    });
-
     const mini = miniPreviewCanvasRef.current;
     if (mini) {
       const mctx = mini.getContext('2d', { alpha: false });
       if (mctx) {
-        mctx.clearRect(0, 0, mini.width, mini.height);
-        // Copy rendered canvas WITHOUT safe area guide for real mobile feed look
         renderThumbnailToCanvas(ctx, draft, loadedImages, { includeSafeArea: false });
         mctx.drawImage(canvas, 0, 0, mini.width, mini.height);
-        if (draft.showSafeArea) {
-          renderThumbnailToCanvas(ctx, draft, loadedImages, { includeSafeArea: true });
-        }
       }
     }
+
+    renderThumbnailToCanvas(ctx, draft, loadedImages, {
+      includeSafeArea: draft.showSafeArea,
+    });
   }, [open, draft, loadedImages]);
 
-  // Handle ESC close
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -289,7 +357,6 @@ export function ThumbnailStudioModal({
     setDraft((prev) => {
       const prevUrls = Object.values(prev.slots).filter((v) => Boolean(v?.sourceUrl));
       const nextSlots: ThumbnailDraftState['slots'] = {};
-      // Preserve assigned media across template switches by position!
       tpl.slots.forEach((slot, idx) => {
         if (prev.slots[slot.id]?.sourceUrl) {
           nextSlots[slot.id] = prev.slots[slot.id];
@@ -300,9 +367,7 @@ export function ThumbnailStudioModal({
       return {
         ...prev,
         templateId: tpl.id,
-        accentColor: tpl.defaultAccent,
-        secondaryColor: tpl.defaultSecondary,
-        bgColor: tpl.defaultBg,
+        accentColor: tpl.defaultAccentColor,
         slots: nextSlots,
       };
     });
@@ -312,6 +377,20 @@ export function ThumbnailStudioModal({
   const assignSlotMedia = useCallback(
     (slotId: string, media: { mediaId?: string; sourceUrl: string; sourceName: string; isTempObjectUrl: boolean }) => {
       setDraft((prev) => {
+        if (slotId === FG_SLOT_KEY) {
+          const old = prev.foregroundMedia;
+          if (old?.isTempObjectUrl && old.sourceUrl && old.sourceUrl !== media.sourceUrl) {
+            try {
+              URL.revokeObjectURL(old.sourceUrl);
+              tempObjectUrlsRef.current.delete(old.sourceUrl);
+            } catch {
+              // ignore
+            }
+          }
+          if (media.isTempObjectUrl) tempObjectUrlsRef.current.add(media.sourceUrl);
+          return { ...prev, foregroundMedia: media };
+        }
+
         const old = prev.slots[slotId];
         if (old?.isTempObjectUrl && old.sourceUrl && old.sourceUrl !== media.sourceUrl) {
           try {
@@ -321,15 +400,10 @@ export function ThumbnailStudioModal({
             // ignore
           }
         }
-        if (media.isTempObjectUrl) {
-          tempObjectUrlsRef.current.add(media.sourceUrl);
-        }
+        if (media.isTempObjectUrl) tempObjectUrlsRef.current.add(media.sourceUrl);
         return {
           ...prev,
-          slots: {
-            ...prev.slots,
-            [slotId]: media,
-          },
+          slots: { ...prev.slots, [slotId]: media },
         };
       });
       setStatusNotice(null);
@@ -339,6 +413,18 @@ export function ThumbnailStudioModal({
 
   const clearSlotMedia = useCallback((slotId: string) => {
     setDraft((prev) => {
+      if (slotId === FG_SLOT_KEY) {
+        const old = prev.foregroundMedia;
+        if (old?.isTempObjectUrl && old.sourceUrl) {
+          try {
+            URL.revokeObjectURL(old.sourceUrl);
+            tempObjectUrlsRef.current.delete(old.sourceUrl);
+          } catch {
+            // ignore
+          }
+        }
+        return { ...prev, foregroundMedia: undefined };
+      }
       const old = prev.slots[slotId];
       if (old?.isTempObjectUrl && old.sourceUrl) {
         try {
@@ -358,7 +444,7 @@ export function ThumbnailStudioModal({
     (file: File | null, slotId: string) => {
       if (!file) return;
       if (!file.type.startsWith('image/')) {
-        setStatusNotice({ tone: 'error', message: 'Lütfen geçerli bir görsel dosyası seçin (JPG, PNG, WebP).' });
+        setStatusNotice({ tone: 'error', message: 'Lütfen geçerli bir görsel seçin (PNG, JPG, WebP).' });
         return;
       }
       const objectUrl = URL.createObjectURL(file);
@@ -403,7 +489,7 @@ export function ThumbnailStudioModal({
     try {
       const res = await suggestThumbnailHeadlines({
         projectName,
-        userContext: draft.title || draft.subtitle,
+        userContext: [draft.title, draft.accentText].filter(Boolean).join(' '),
         templateName: activeTemplate.name,
       });
       setAiSuggestions(res.suggestions);
@@ -411,7 +497,16 @@ export function ThumbnailStudioModal({
     } finally {
       setAiLoading(false);
     }
-  }, [projectName, draft.title, draft.subtitle, activeTemplate.name]);
+  }, [projectName, draft.title, draft.accentText, activeTemplate.name]);
+
+  const handleApplySuggestion = useCallback((suggestion: string) => {
+    const split = splitHeadlineForDualColor(suggestion);
+    setDraft((prev) => ({
+      ...prev,
+      title: split.primary,
+      accentText: split.accent,
+    }));
+  }, []);
 
   const handleExport = useCallback(
     async (formatOverride?: ThumbnailExportFormat) => {
@@ -420,7 +515,11 @@ export function ThumbnailStudioModal({
       setStatusNotice(null);
       try {
         const result = await exportThumbnailBlob(draft, loadedImages, fmt);
-        const fileName = formatThumbnailFileName(draft.title, fmt, draft.templateId);
+        const fileName = formatThumbnailFileName(
+          [draft.title, draft.accentText].filter(Boolean).join(' '),
+          fmt,
+          draft.templateId
+        );
         const nativeRes = await saveExportedImageToGallery(result.blob, fileName);
 
         if (nativeRes.isNativeAndroid) {
@@ -428,10 +527,9 @@ export function ThumbnailStudioModal({
             tone: result.underYouTubeLimit ? 'ok' : 'warn',
             message: result.underYouTubeLimit
               ? `Kaydedildi: ${nativeRes.savedLocation} (${result.width}×${result.height}, ${formatBytesCompact(result.byteSize)})`
-              : `Kaydedildi: ${nativeRes.savedLocation} (${formatBytesCompact(result.byteSize)}). YouTube 2 MB sınırı için JPG önerilir.`,
+              : `Kaydedildi: ${nativeRes.savedLocation} (${formatBytesCompact(result.byteSize)}). 2 MB sınırı için JPG önerilir.`,
           });
         } else {
-          // Clean web download
           const dlUrl = URL.createObjectURL(result.blob);
           const a = document.createElement('a');
           a.href = dlUrl;
@@ -445,7 +543,7 @@ export function ThumbnailStudioModal({
             tone: result.underYouTubeLimit ? 'ok' : 'warn',
             message: result.underYouTubeLimit
               ? `İndirildi: ${fileName} (${result.width}×${result.height}, ${formatBytesCompact(result.byteSize)})`
-              : `İndirildi: ${fileName} (${formatBytesCompact(result.byteSize)}). YouTube 2 MB sınırı için JPG önerilir.`,
+              : `İndirildi: ${fileName} (${formatBytesCompact(result.byteSize)}). 2 MB sınırı için JPG önerilir.`,
           });
         }
       } catch (err) {
@@ -465,6 +563,7 @@ export function ThumbnailStudioModal({
   const selectedVideoObj = videoItems.find((v) => v.id === selectedVideoId);
   const selectedVideoDuration =
     selectedVideoObj?.duration && selectedVideoObj.duration > 0 ? selectedVideoObj.duration : 10;
+  const fullPreviewTitle = [draft.title, draft.accentText].filter(Boolean).join(' ').trim();
 
   return (
     <div
@@ -473,7 +572,6 @@ export function ThumbnailStudioModal({
       aria-label="Kapak Fotosu Stüdyosu"
       className="fixed inset-0 z-[85] bg-[#08090B] text-[#F2F4F7] flex flex-col overflow-hidden"
     >
-      {/* Hidden local image input */}
       <input
         ref={fileInputRef}
         type="file"
@@ -497,18 +595,15 @@ export function ThumbnailStudioModal({
           >
             <X className="w-4 h-4" />
           </button>
-          <div className="min-w-0">
-            <h2 className="font-display text-sm sm:text-base font-bold tracking-tight truncate">
-              Kapak Fotosu
-            </h2>
-          </div>
+          <h2 className="font-display text-sm sm:text-base font-bold tracking-tight truncate">
+            Kapak Fotosu
+          </h2>
           <span className="hidden sm:inline-flex px-2 py-0.5 rounded bg-[#13161C] border border-[#252A34] text-[10px] font-mono font-semibold text-[#98A0AF] shrink-0">
             1280×720
           </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {/* Format switch */}
           <div className="flex items-center p-0.5 rounded-lg bg-[#08090B] border border-[#1E222B]">
             {(['jpeg', 'png'] as const).map((fmt) => {
               const active = draft.exportFormat === fmt;
@@ -548,9 +643,8 @@ export function ThumbnailStudioModal({
 
       {/* Main Split Workspace */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {/* Left/Center Stage: 1280x720 Live Preview + Phone Feed Preview + 20 Templates */}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-5">
-          {/* Preview + Compact Phone Feed Comparison */}
+          {/* Preview + Compact Phone Feed Preview */}
           <div className="flex flex-col xl:flex-row gap-4 items-stretch xl:items-start">
             <div className="flex-1 min-w-0 space-y-2.5">
               <div className="rounded-xl overflow-hidden border border-[#252A34] bg-[#0D0F13] shadow-2xl">
@@ -562,7 +656,6 @@ export function ThumbnailStudioModal({
                 />
               </div>
 
-              {/* Compact Control Bar Below Canvas */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
                   <button
@@ -579,12 +672,13 @@ export function ThumbnailStudioModal({
                   </button>
 
                   <span className="px-2.5 py-1 rounded-lg bg-[#13161C] border border-[#1E222B] text-[11px] font-mono text-[#98A0AF]">
-                    {validation.filledSlotCount}/{validation.requiredSlotCount} medya
+                    {validation.filledSlotCount}/{validation.requiredSlotCount} arka plan
+                    {draft.foregroundMedia?.sourceUrl ? ' + PNG' : ''}
                   </span>
                 </div>
 
                 <span className="text-[11px] text-[#7E8799]">
-                  {activeTemplate.name} · YouTube &lt; 2 MB uyumlu
+                  {activeTemplate.name} · YouTube &lt; 2 MB
                 </span>
               </div>
 
@@ -623,7 +717,6 @@ export function ThumbnailStudioModal({
                     height={180}
                     className="w-full h-full block"
                   />
-                  {/* Simulated YouTube mobile duration chip */}
                   <span
                     aria-hidden="true"
                     className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/85 text-[9px] font-mono font-bold text-white leading-none"
@@ -632,20 +725,20 @@ export function ThumbnailStudioModal({
                   </span>
                 </div>
                 <p className="text-[11px] font-semibold text-[#E5E7EB] leading-tight line-clamp-2">
-                  {draft.title.trim() || projectName || 'Kapak başlığı'}
+                  {fullPreviewTitle || projectName || 'Kapak başlığı'}
                 </p>
               </div>
             </aside>
           </div>
 
-          {/* 20 Unique Media-Backed Template Selector */}
+          {/* 20 Clean Edge-to-Edge Viral Templates */}
           <section className="space-y-3" aria-label="Kapak Şablonları">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E222B] pb-2.5">
               <h3 className="font-display text-sm font-bold text-[#F2F4F7]">
-                20 Medyalı Kapak Şablonu
+                20 Tam Ekran Viral Kapak Şablonu
               </h3>
               <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                {(['all', 'hero', 'compare', 'collage', 'gaming'] as const).map((cat) => {
+                {(['all', 'minimal', 'viral', 'split', 'depth'] as const).map((cat) => {
                   const active = category === cat;
                   return (
                     <button
@@ -681,13 +774,11 @@ export function ThumbnailStudioModal({
                   >
                     <TemplateSchematic tpl={tpl} active={active} />
                     <div className="min-w-0">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-bold text-[#F2F4F7] truncate">
-                          {tpl.index}. {tpl.name}
-                        </span>
+                      <div className="text-[11px] font-bold text-[#F2F4F7] truncate">
+                        {tpl.index}. {tpl.name}
                       </div>
                       <div className="text-[10px] font-mono text-[#7E8799]">
-                        {tpl.slots.length} medya · {tpl.categoryLabel}
+                        {tpl.slots.length} medya{tpl.textBehindForeground ? ' · 3D yazı' : ''}
                       </div>
                     </div>
                   </button>
@@ -697,13 +788,13 @@ export function ThumbnailStudioModal({
           </section>
         </div>
 
-        {/* Right Inspector Panel: Media Slots & Text/Badges */}
-        <aside className="lg:w-[360px] xl:w-[388px] shrink-0 border-t lg:border-t-0 lg:border-l border-[#1E222B] bg-[#0D0F13] flex flex-col max-h-[42dvh] lg:max-h-none">
+        {/* Right Inspector: Yazı (2-part + 1-tap color) & Medya (+ Optional Foreground PNG) */}
+        <aside className="lg:w-[364px] xl:w-[392px] shrink-0 border-t lg:border-t-0 lg:border-l border-[#1E222B] bg-[#0D0F13] flex flex-col max-h-[44dvh] lg:max-h-none">
           <div className="shrink-0 grid grid-cols-2 border-b border-[#1E222B] bg-[#0A0B0E]">
             {(
               [
-                { id: 'media', label: `Medya (${activeTemplate.slots.length})` },
-                { id: 'text', label: 'Yazı & Rozet' },
+                { id: 'text', label: 'Yazı & Renk' },
+                { id: 'media', label: `Medya (${activeTemplate.slots.length}+PNG)` },
               ] as const
             ).map((tab) => {
               const active = inspectorTab === tab.id;
@@ -725,8 +816,182 @@ export function ThumbnailStudioModal({
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-4">
-            {inspectorTab === 'media' ? (
+            {inspectorTab === 'text' ? (
+              <div className="space-y-4">
+                {/* Part 1: Ana Yazı (Beyaz) + AI Suggestion */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="thumb-title" className="text-xs font-semibold text-[#E5E7EB]">
+                      Ana Yazı (Beyaz)
+                    </label>
+                    <button
+                      type="button"
+                      disabled={aiLoading}
+                      onClick={handleSuggestHeadlines}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#06B6D4]/40 bg-[#06B6D4]/10 hover:bg-[#06B6D4]/20 disabled:opacity-50 text-[10px] font-semibold text-[#22D3EE] cursor-pointer"
+                    >
+                      {aiLoading ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}
+                      <span>AI Öner</span>
+                    </button>
+                  </div>
+                  <input
+                    id="thumb-title"
+                    type="text"
+                    maxLength={48}
+                    value={draft.title}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
+                    placeholder={activeTemplate.titlePlaceholder}
+                    className="w-full min-h-[42px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-extrabold text-[#FFFFFF] placeholder:text-[#4E5666]"
+                  />
+
+                  {aiSuggestions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {aiSuggestions.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => handleApplySuggestion(s)}
+                          className="px-2.5 py-1 rounded-lg border border-[#06B6D4]/40 bg-[#0F1B22] hover:bg-[#06B6D4]/20 text-[11px] font-bold text-[#E2E8F0] cursor-pointer"
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {aiNotice && <p className="text-[11px] text-amber-300 leading-snug">{aiNotice}</p>}
+                </div>
+
+                {/* Part 2: Vurgu Yazısı (Renkli) */}
+                <div className="space-y-1.5">
+                  <label htmlFor="thumb-accent-text" className="text-xs font-semibold text-[#E5E7EB]">
+                    Vurgu Yazısı (Renkli)
+                  </label>
+                  <input
+                    id="thumb-accent-text"
+                    type="text"
+                    maxLength={36}
+                    value={draft.accentText}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, accentText: e.target.value }))}
+                    placeholder={activeTemplate.accentPlaceholder || 'Tek vurgu kelimesi'}
+                    className="w-full min-h-[42px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-extrabold placeholder:text-[#4E5666]"
+                    style={{ color: draft.accentColor }}
+                  />
+                </div>
+
+                {/* One-tap Accent Color Swatches */}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-[#C8CDD6]">Vurgu Rengi</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {THUMBNAIL_ACCENT_SWATCHES.map((swatch) => {
+                      const active = draft.accentColor.toLowerCase() === swatch.hex.toLowerCase();
+                      return (
+                        <button
+                          key={swatch.id}
+                          type="button"
+                          onClick={() => setDraft((prev) => ({ ...prev, accentColor: swatch.hex }))}
+                          className={`min-h-[36px] px-2 rounded-lg border flex items-center gap-2 text-[11px] font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? 'border-white bg-[#1B1F27] text-white'
+                              : 'border-[#252A34] bg-[#13161C] text-[#98A0AF] hover:text-white'
+                          }`}
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-full shrink-0 border border-black/30"
+                            style={{ backgroundColor: swatch.hex }}
+                          />
+                          <span className="truncate">{swatch.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Context-only optional controls (never clutter unrelated templates) */}
+                {activeTemplate.supportsTag && (
+                  <div className="space-y-1.5 pt-1 border-t border-[#1E222B]">
+                    <label htmlFor="thumb-tag" className="text-xs font-semibold text-[#C8CDD6]">
+                      Eğik Etiket
+                    </label>
+                    <input
+                      id="thumb-tag"
+                      type="text"
+                      maxLength={16}
+                      value={draft.tag}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, tag: e.target.value }))}
+                      placeholder={activeTemplate.tagPlaceholder || 'PART 2'}
+                      className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-xs font-bold text-[#F2F4F7] placeholder:text-[#4E5666]"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {THUMBNAIL_QUICK_TAGS.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => setDraft((prev) => ({ ...prev, tag: t }))}
+                          className="px-2 py-0.5 rounded bg-[#1B1F27] hover:bg-[#262C38] border border-[#2A303E] text-[10px] font-bold text-[#CBD5E1] cursor-pointer"
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeTemplate.supportsNumber && (
+                  <div className="space-y-1 pt-1 border-t border-[#1E222B]">
+                    <label htmlFor="thumb-number" className="text-xs font-semibold text-[#C8CDD6]">
+                      Büyük Rakam / Etiket
+                    </label>
+                    <input
+                      id="thumb-number"
+                      type="text"
+                      maxLength={6}
+                      value={draft.bigNumber}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, bigNumber: e.target.value }))}
+                      placeholder={activeTemplate.numberPlaceholder || '2'}
+                      className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-mono font-extrabold text-[#FACC15] placeholder:text-[#4E5666]"
+                    />
+                  </div>
+                )}
+
+                {activeTemplate.supportsChoices && (
+                  <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#1E222B]">
+                    <div className="space-y-1">
+                      <label htmlFor="thumb-choice-l" className="text-[11px] font-semibold text-[#C8CDD6]">
+                        Sol Seçim
+                      </label>
+                      <input
+                        id="thumb-choice-l"
+                        type="text"
+                        maxLength={14}
+                        value={draft.choiceLeft}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, choiceLeft: e.target.value }))}
+                        className="w-full min-h-[36px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-xs font-bold text-[#F2F4F7]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="thumb-choice-r" className="text-[11px] font-semibold text-[#C8CDD6]">
+                        Sağ Seçim
+                      </label>
+                      <input
+                        id="thumb-choice-r"
+                        type="text"
+                        maxLength={14}
+                        value={draft.choiceRight}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, choiceRight: e.target.value }))}
+                        className="w-full min-h-[36px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-xs font-bold text-[#F2F4F7]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
               <div className="space-y-3.5">
+                {/* Background full-bleed slots */}
                 {activeTemplate.slots.map((slot) => {
                   const val = draft.slots[slot.id];
                   return (
@@ -785,9 +1050,7 @@ export function ThumbnailStudioModal({
 
                       {imageItems.length > 0 && (
                         <div className="space-y-1.5">
-                          <div className="text-[10px] font-semibold text-[#7E8799]">
-                            Projeden Seç
-                          </div>
+                          <div className="text-[10px] font-semibold text-[#7E8799]">Projeden Seç</div>
                           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                             {imageItems.map((img) => {
                               const selected = val?.mediaId === img.id;
@@ -824,6 +1087,79 @@ export function ThumbnailStudioModal({
                     </div>
                   );
                 })}
+
+                {/* Optional transparent PNG Foreground Character / Logo slot */}
+                <div className="rounded-xl border border-dashed border-[#06B6D4]/40 bg-[#0D1419] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Layers className="w-4 h-4 text-[#22D3EE] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#F2F4F7]">
+                          Ön Plan Karakter / Logo
+                        </div>
+                        <div className="text-[10px] text-[#7E8799] truncate">
+                          {draft.foregroundMedia?.sourceName || `İsteğe bağlı şeffaf PNG · ${activeTemplate.foreground.hint}`}
+                        </div>
+                      </div>
+                    </div>
+                    {draft.foregroundMedia?.sourceUrl && (
+                      <button
+                        type="button"
+                        onClick={() => clearSlotMedia(FG_SLOT_KEY)}
+                        aria-label="Ön plan PNG temizle"
+                        className="p-1.5 rounded-lg text-[#8A92A2] hover:text-red-300 hover:bg-red-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pendingUploadSlotRef.current = FG_SLOT_KEY;
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-[#06B6D4]/40 bg-[#131C23] hover:bg-[#192630] text-[11px] font-semibold text-[#E2E8F0] cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#22D3EE]" />
+                    <span>Şeffaf PNG Seç</span>
+                  </button>
+
+                  {imageItems.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                      {imageItems.map((img) => {
+                        const selected = draft.foregroundMedia?.mediaId === img.id;
+                        return (
+                          <button
+                            key={img.id}
+                            type="button"
+                            onClick={() =>
+                              assignSlotMedia(FG_SLOT_KEY, {
+                                mediaId: img.id,
+                                sourceUrl: img.url,
+                                sourceName: img.name,
+                                isTempObjectUrl: false,
+                              })
+                            }
+                            title={img.name}
+                            className={`shrink-0 w-12 h-12 rounded-md overflow-hidden border transition-colors cursor-pointer bg-black/40 ${
+                              selected
+                                ? 'border-[#06B6D4] ring-1 ring-[#06B6D4]'
+                                : 'border-white/15 hover:border-white/40'
+                            }`}
+                          >
+                            <img
+                              src={img.url}
+                              alt={img.name}
+                              className="w-full h-full object-contain"
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 {/* Single-seek Video Frame Capture Inline Drawer */}
                 {videoPickerSlot && videoItems.length > 0 && (
@@ -887,204 +1223,6 @@ export function ThumbnailStudioModal({
                     </button>
                   </div>
                 )}
-
-                {imageItems.length === 0 && videoItems.length === 0 && (
-                  <p className="text-[11px] text-[#7E8799] leading-relaxed">
-                    Projede henüz görsel veya video yok. Yukarıdan cihazındaki bir görseli doğrudan seçebilirsin.
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3.5">
-                {/* Headline + Optional AI Suggestion */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="thumb-title" className="text-xs font-semibold text-[#C8CDD6]">
-                      Kapak Başlığı
-                    </label>
-                    <button
-                      type="button"
-                      disabled={aiLoading}
-                      onClick={handleSuggestHeadlines}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#06B6D4]/40 bg-[#06B6D4]/10 hover:bg-[#06B6D4]/20 disabled:opacity-50 text-[10px] font-semibold text-[#22D3EE] cursor-pointer"
-                    >
-                      {aiLoading ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3 h-3" />
-                      )}
-                      <span>AI Kapak Yazısı Öner</span>
-                    </button>
-                  </div>
-                  <input
-                    id="thumb-title"
-                    type="text"
-                    maxLength={60}
-                    value={draft.title}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
-                    placeholder={activeTemplate.titlePlaceholder}
-                    className="w-full min-h-[40px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-bold text-[#F2F4F7] placeholder:text-[#4E5666]"
-                  />
-
-                  {aiSuggestions.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {aiSuggestions.map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => setDraft((prev) => ({ ...prev, title: s }))}
-                          className="px-2.5 py-1 rounded-lg border border-[#06B6D4]/40 bg-[#0F1B22] hover:bg-[#06B6D4]/20 text-[11px] font-semibold text-[#E2E8F0] cursor-pointer"
-                        >
-                          {s}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {aiNotice && <p className="text-[11px] text-amber-300 leading-snug">{aiNotice}</p>}
-                </div>
-
-                {activeTemplate.supportsSubtitle && (
-                  <div className="space-y-1">
-                    <label htmlFor="thumb-subtitle" className="text-xs font-semibold text-[#C8CDD6]">
-                      Alt Başlık (isteğe bağlı)
-                    </label>
-                    <input
-                      id="thumb-subtitle"
-                      type="text"
-                      maxLength={72}
-                      value={draft.subtitle}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, subtitle: e.target.value }))}
-                      placeholder="Kısa destekleyici not"
-                      className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-xs text-[#F2F4F7] placeholder:text-[#4E5666]"
-                    />
-                  </div>
-                )}
-
-                {activeTemplate.supportsBadge && (
-                  <div className="space-y-1">
-                    <label htmlFor="thumb-badge" className="text-xs font-semibold text-[#C8CDD6]">
-                      Köşe Rozeti
-                    </label>
-                    <input
-                      id="thumb-badge"
-                      type="text"
-                      maxLength={20}
-                      value={draft.badge}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, badge: e.target.value }))}
-                      placeholder={activeTemplate.badgePlaceholder}
-                      className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-xs font-semibold text-[#F2F4F7] placeholder:text-[#4E5666]"
-                    />
-                  </div>
-                )}
-
-                {activeTemplate.supportsTag && (
-                  <div className="space-y-1.5">
-                    <label htmlFor="thumb-tag" className="text-xs font-semibold text-[#C8CDD6]">
-                      Vurgu Etiketi
-                    </label>
-                    <input
-                      id="thumb-tag"
-                      type="text"
-                      maxLength={16}
-                      value={draft.tag}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, tag: e.target.value }))}
-                      placeholder={activeTemplate.tagPlaceholder}
-                      className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-xs font-bold text-[#F2F4F7] placeholder:text-[#4E5666]"
-                    />
-                    <div className="flex flex-wrap gap-1">
-                      {THUMBNAIL_QUICK_TAGS.map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          onClick={() => setDraft((prev) => ({ ...prev, tag }))}
-                          className="px-2 py-0.5 rounded bg-[#1B1F27] hover:bg-[#262C38] border border-[#2A303E] text-[10px] font-bold text-[#CBD5E1] cursor-pointer"
-                        >
-                          {tag}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {activeTemplate.supportsScore && (
-                  <div className="space-y-1">
-                    <label htmlFor="thumb-score" className="text-xs font-semibold text-[#C8CDD6]">
-                      Sayaç / Skor
-                    </label>
-                    <input
-                      id="thumb-score"
-                      type="text"
-                      maxLength={12}
-                      value={draft.score}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, score: e.target.value }))}
-                      placeholder={activeTemplate.scorePlaceholder}
-                      className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-xs font-mono font-bold text-[#F2F4F7] placeholder:text-[#4E5666]"
-                    />
-                  </div>
-                )}
-
-                {activeTemplate.supportsCompareLabels && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-1">
-                      <label htmlFor="thumb-left-lbl" className="text-[11px] font-semibold text-[#C8CDD6]">
-                        Sol Etiket
-                      </label>
-                      <input
-                        id="thumb-left-lbl"
-                        type="text"
-                        maxLength={16}
-                        value={draft.leftLabel}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, leftLabel: e.target.value }))}
-                        className="w-full min-h-[36px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-xs text-[#F2F4F7]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="thumb-right-lbl" className="text-[11px] font-semibold text-[#C8CDD6]">
-                        Sağ Etiket
-                      </label>
-                      <input
-                        id="thumb-right-lbl"
-                        type="text"
-                        maxLength={16}
-                        value={draft.rightLabel}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, rightLabel: e.target.value }))}
-                        className="w-full min-h-[36px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-xs text-[#F2F4F7]"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Accent Palette Presets */}
-                <div className="space-y-1.5 pt-1">
-                  <div className="text-xs font-semibold text-[#C8CDD6]">Vurgu Rengi</div>
-                  <div className="grid grid-cols-6 gap-2">
-                    {THUMBNAIL_ACCENT_PRESETS.map((preset) => {
-                      const active = draft.accentColor.toLowerCase() === preset.accent.toLowerCase();
-                      return (
-                        <button
-                          key={preset.name}
-                          type="button"
-                          title={preset.name}
-                          aria-label={preset.name}
-                          onClick={() =>
-                            setDraft((prev) => ({
-                              ...prev,
-                              accentColor: preset.accent,
-                              secondaryColor: preset.secondary,
-                            }))
-                          }
-                          className={`h-8 rounded-lg border-2 transition-transform cursor-pointer ${
-                            active ? 'border-white scale-105' : 'border-white/15 hover:scale-105'
-                          }`}
-                          style={{
-                            background: `linear-gradient(135deg, ${preset.accent} 55%, ${preset.secondary} 100%)`,
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
               </div>
             )}
           </div>
