@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   Check,
   Film,
+  Image as ImageIcon,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -21,6 +22,7 @@ interface HomeScreenProps {
   hasUpdateBadge: boolean;
   onCreateNewVideo: () => void;
   onOpenAIDirector: () => void;
+  onOpenThumbnail?: () => void;
   onOpenProject: (projectId: string) => void;
   onRenameProject: (projectId: string, newName: string) => void;
   onDeleteProject: (projectId: string) => void;
@@ -46,6 +48,7 @@ export function HomeScreen({
   hasUpdateBadge,
   onCreateNewVideo,
   onOpenAIDirector,
+  onOpenThumbnail,
   onOpenProject,
   onRenameProject,
   onDeleteProject,
@@ -113,7 +116,7 @@ export function HomeScreen({
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
+          <div className={`grid grid-cols-1 ${onOpenThumbnail ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4 sm:gap-5`}>
             {/* Primary Card: Yeni Video Oluştur */}
             <button
               type="button"
@@ -159,6 +162,31 @@ export function HomeScreen({
                 </p>
               </div>
             </button>
+
+            {/* Third Card: Kapak Fotosu (Thumbnail) */}
+            {onOpenThumbnail && (
+              <button
+                type="button"
+                onClick={onOpenThumbnail}
+                className="group relative w-full min-h-[144px] sm:min-h-[168px] rounded-xl bg-[#13161C] hover:bg-[#191D25] active:scale-[0.995] border border-[#262B36] hover:border-[#F59E0B]/70 text-[#F2F4F7] p-6 sm:p-7 flex flex-col justify-between text-left transition-all duration-150 cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <span className="w-12 h-12 rounded-lg bg-[#F59E0B]/12 border border-[#F59E0B]/30 flex items-center justify-center shrink-0 text-[#FBBF24]">
+                    <ImageIcon className="w-6 h-6" />
+                  </span>
+                  <ArrowUpRight className="w-5 h-5 text-[#8A92A2] group-hover:text-[#FBBF24] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
+                </div>
+
+                <div className="mt-5">
+                  <div className="font-display text-xl sm:text-2xl font-extrabold tracking-tight leading-tight">
+                    Kapak Fotosu
+                  </div>
+                  <p className="mt-1.5 text-xs sm:text-sm text-[#98A0AF] leading-snug">
+                    1280×720 medyalı 20 şablonla YouTube kapağı tasarla
+                  </p>
+                </div>
+              </button>
+            )}
           </div>
         </section>
 

@@ -79,6 +79,7 @@ import { EXPORT_ROUTE_LABELS, orchestrateReliableExport } from './engine/exportR
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
 import { MyVideosModal } from './components/MyVideosModal';
 import { HomeScreen } from './components/HomeScreen';
+import { ThumbnailStudioModal } from './components/ThumbnailStudioModal';
 import { SubtitlePanel } from './subtitles/SubtitlePanel';
 import { LyricsSubtitleEditorModal } from './subtitles/LyricsSubtitleEditorModal';
 import {
@@ -378,6 +379,7 @@ export default function App() {
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
   const [exportedVideos, setExportedVideos] = useState<ExportedVideoMeta[]>([]);
   const [myVideosOpen, setMyVideosOpen] = useState(false);
+  const [thumbnailOpen, setThumbnailOpen] = useState(false);
   const [myVideosInitialTab, setMyVideosInitialTab] = useState<'auto' | 'exports' | 'projects'>('projects');
 
   const [scenes, setScenes] = useState<Scene[]>([]);
@@ -2818,6 +2820,7 @@ export default function App() {
           hasUpdateBadge={hasUpdateBadge}
           onCreateNewVideo={handleCreateNewProject}
           onOpenAIDirector={() => setAiDirectorOpen(true)}
+          onOpenThumbnail={() => setThumbnailOpen(true)}
           onOpenProject={handleSelectSavedProject}
           onRenameProject={handleRenameSavedProject}
           onDeleteProject={handleDeleteSavedProject}
@@ -2841,6 +2844,7 @@ export default function App() {
               setMyVideosOpen(true);
             }}
             onOpenAIDirector={() => setAiDirectorOpen(true)}
+            onOpenThumbnail={() => setThumbnailOpen(true)}
             savedVideoCount={exportedVideos.length}
             onBrandClick={() => handleHeaderTabChange('scene')}
             onGoHome={handleGoHome}
@@ -3291,6 +3295,13 @@ export default function App() {
         onDeleteMedia={handleDeleteMedia}
         onApplyPlan={handleApplyAIDirectorPlan}
         onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
+      />
+
+      <ThumbnailStudioModal
+        open={thumbnailOpen}
+        onClose={() => setThumbnailOpen(false)}
+        mediaItems={mediaItems}
+        projectName={savedProjects.find((p) => p.id === activeProjectId)?.name || projectName}
       />
 
       {importProgress && (

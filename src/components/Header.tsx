@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, Film, RefreshCw, Sparkles } from 'lucide-react';
+import { ArrowLeft, Download, Film, Image as ImageIcon, RefreshCw, Sparkles } from 'lucide-react';
 import { VideoFormat } from '../types';
 import weroLogo from '../assets/images/wero_studio_logo_1798405642834.jpg';
 
@@ -14,6 +14,7 @@ interface HeaderProps {
   hasUpdateBadge?: boolean;
   onOpenMyVideos: () => void;
   onOpenAIDirector?: () => void;
+  onOpenThumbnail?: () => void;
   savedVideoCount?: number;
   onBrandClick?: () => void;
   onGoHome?: () => void;
@@ -30,6 +31,7 @@ export function Header({
   hasUpdateBadge = false,
   onOpenMyVideos,
   onOpenAIDirector,
+  onOpenThumbnail,
   savedVideoCount = 0,
   onBrandClick,
   onGoHome,
@@ -113,6 +115,19 @@ export function Header({
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden md:inline">AI Yönetmen</span>
+          </button>
+        )}
+
+        {onOpenThumbnail && (
+          <button
+            type="button"
+            onClick={onOpenThumbnail}
+            title="Kapak Fotosu"
+            aria-label="Kapak Fotosu"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] w-9 md:w-auto md:px-3 rounded-lg border border-[#252A34] bg-[#13161C] hover:border-[#06B6D4]/60 hover:bg-[#1B1F27] text-[#C8CDD6] hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ImageIcon className="w-3.5 h-3.5 shrink-0 text-[#22D3EE]" />
+            <span className="hidden md:inline">Kapak</span>
           </button>
         )}
 

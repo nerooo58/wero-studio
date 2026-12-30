@@ -189,6 +189,14 @@ interface MediaGalleryPluginInterface {
     bytesWritten: number;
   }>;
   abortVideoStream(options: { sessionId: string }): Promise<{ aborted: boolean }>;
+  openImageStream(options: { fileName: string; mimeType: string }): Promise<{ sessionId: string }>;
+  writeImageChunk(options: { sessionId: string; data: string }): Promise<{ bytesWritten: number }>;
+  finishImageStream(options: { sessionId: string }): Promise<{
+    uri: string;
+    savedLocation: string;
+    bytesWritten: number;
+  }>;
+  abortImageStream(options: { sessionId: string }): Promise<{ aborted: boolean }>;
 }
 
 interface NativeExportPluginInterface {
@@ -923,4 +931,79 @@ export async function reopenNativeVideoShare(nativeUri: string, fileName: string
     url: nativeUri,
     dialogTitle: 'Videoyu Kaydet veya Paylaş',
   });
+}
+
+function inferImageMimeType(blob: Blob, fileName: string): string {
+  const clean = (blob.type || '').split(';')[0].trim().toLowerCase();
+  if (clean === 'image/jpeg' || clean === 'image/png' || clean === 'image/webp') {
+    return clean;
+  }
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
+}
+
+/**
+ * Memory-safe, streaming image saver for Android (Pictures/Wero Studio).
+ * Sends fixed 256 KB chunks so giant Base64 strings never bloat WebView or native heap.
+ */
+export async function saveExportedImageToGallery(
+  blob: Blob,
+  fileName: string
+): Promise<NativeSaveResult> {
+  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
+    return {
+      isNativeAndroid: false,
+      nativeUri: null,
+      savedLocation: null,
+    };
+  }
+
+  if (!blob || blob.size <= 0) {
+    throw new Error('Kaydedilecek kapak görseli boş.');
+  }
+
+  const mimeType = inferImageMimeType(blob, fileName);
+  let sessionId: string | null = null;
+  let completed = false;
+  let savedUri: string | null = null;
+  let savedLocation: string | null = null;
+
+  try {
+    const opened = await MediaGalleryPlugin.openImageStream({
+      fileName,
+      mimeType,
+    });
+    sessionId = opened.sessionId;
+
+    const totalSize = blob.size;
+    for (let offset = 0; offset < totalSize; offset += STREAM_CHUNK_BYTES) {
+      const end = Math.min(totalSize, offset + STREAM_CHUNK_BYTES);
+      const sliceBuffer = await blob.slice(offset, end).arrayBuffer();
+      const encodedChunk = uint8ChunkToBase64(new Uint8Array(sliceBuffer));
+      await MediaGalleryPlugin.writeImageChunk({
+        sessionId,
+        data: encodedChunk,
+      });
+    }
+
+    const finished = await MediaGalleryPlugin.finishImageStream({ sessionId });
+    completed = true;
+    savedUri = finished.uri;
+    savedLocation = finished.savedLocation;
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? err.message : 'Bilinmeyen depolama hatası';
+    throw new Error(`Kapak görseli cihaz galerisine kaydedilemedi: ${detail}`);
+  } finally {
+    if (sessionId && !completed) {
+      await MediaGalleryPlugin.abortImageStream({ sessionId }).catch(() => {});
+    }
+  }
+
+  return {
+    isNativeAndroid: true,
+    nativeUri: savedUri,
+    savedLocation,
+  };
 }
