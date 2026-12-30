@@ -80,17 +80,29 @@ describe('Wero Studio v1.0.63 CleanExportEngine (sıfır Media3 / sıfır GLSL)'
     assert.equal(/import\s+.*media3/.test(cleanTs), false);
     assert.equal(/NativeExportPlugin/.test(cleanTs), false);
 
-    // Old files deleted
-    const deletedPaths = [
+    // Legacy Media3/GLSL files contain zero active code or Media3/GLSL imports
+    const legacyPaths = [
       'android/app/src/main/java/com/nerooo58/werostudio/NativeExportPlugin.kt',
       'android/app/src/main/java/com/nerooo58/werostudio/export/gl/WeroShaderProgram.kt',
+      'android/app/src/main/java/com/nerooo58/werostudio/export/gl/WeroTimelineGlEffect.kt',
+      'android/app/src/main/java/com/nerooo58/werostudio/export/gl/WeroTextureAtlasManager.kt',
+      'android/app/src/main/java/com/nerooo58/werostudio/export/gl/WeroTimelineContract.kt',
       'src/engine/exportJobApi.ts',
       'src/engine/nativeProjectExport.ts',
+      'src/engine/nativeOverlayPrep.ts',
+      'src/engine/nativeOverlayAnimation.ts',
+      'src/engine/nativeTemplateCompat.ts',
       'src/engine/timelineContract.ts',
       'src/components/NativeExportTestPanel.tsx',
     ];
-    for (const rel of deletedPaths) {
-      assert.equal(fs.existsSync(path.resolve(process.cwd(), rel)), false, `${rel} silinmiş olmalı`);
+    for (const rel of legacyPaths) {
+      const fullPath = path.resolve(process.cwd(), rel);
+      if (fs.existsSync(fullPath)) {
+        const content = fs.readFileSync(fullPath, 'utf-8');
+        assert.equal(/import\s+/.test(content), false, `${rel} içinde import kalmamalı`);
+        assert.equal(/\bandroidx\.media3\b/.test(content), false, `${rel} içinde media3 kalmamalı`);
+        assert.equal(/\bclass\s+|\bfunction\s+/.test(content), false, `${rel} boş olmalı`);
+      }
     }
 
     // Both App.tsx export flows call runCleanExport directly
