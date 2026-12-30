@@ -1,4 +1,5 @@
-import { Gauge, Volume2 } from 'lucide-react';
+import { useState } from 'react';
+import { Gauge, RefreshCw, Volume2 } from 'lucide-react';
 import {
   BackgroundMotion,
   EXPORT_FPS_OPTIONS,
@@ -10,6 +11,7 @@ import {
   getExportOutputResolution,
 } from '../types';
 import { THEME_PALETTES } from '../presets';
+import { HARDWARE_BLOCKED_ENCODER_NOTICE } from '../storage/studioStorage';
 import { StudioSelect } from './StudioSelect';
 import {
   buildAudioOptions,
@@ -22,6 +24,8 @@ interface StylePanelProps {
   onChange: (updated: ProjectSettings) => void;
   onSelectTheme?: (palette: ThemePalette) => void;
   onOpenNativeExportTest?: () => void;
+  encoderHardwareBlocked?: boolean;
+  onRetryHardwareEncoder?: () => Promise<void> | void;
 }
 
 export function StylePanel({
@@ -30,7 +34,10 @@ export function StylePanel({
   onChange,
   onSelectTheme,
   onOpenNativeExportTest,
+  encoderHardwareBlocked = false,
+  onRetryHardwareEncoder,
 }: StylePanelProps) {
+  const [encoderResetDone, setEncoderResetDone] = useState(false);
   const currentResolution = settings.exportResolution ?? '1080p';
   const currentFps = settings.exportFps ?? 30;
   const outputRes = getExportOutputResolution(settings.format, currentResolution);
@@ -154,6 +161,37 @@ export function StylePanel({
               </span>
               <span className="text-[10px] font-mono text-[#64748B]">Media3</span>
             </button>
+          </div>
+        )}
+
+        {onRetryHardwareEncoder && (
+          <div className="pt-3 border-t border-[#1A1D24] space-y-2">
+            {encoderHardwareBlocked && (
+              <p className="text-[11px] text-[#FDE68A] leading-snug">
+                {HARDWARE_BLOCKED_ENCODER_NOTICE}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                await onRetryHardwareEncoder();
+                setEncoderResetDone(true);
+              }}
+              className="w-full min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] text-xs font-medium text-[#CBD5E1] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <RefreshCw className="w-3.5 h-3.5 text-[#22D3EE]" />
+                <span>Donanım kodlayıcıyı yeniden dene</span>
+              </span>
+              <span className="text-[10px] font-mono text-[#64748B]">
+                {encoderHardwareBlocked ? 'Yazılım Kilitli' : 'Otomatik'}
+              </span>
+            </button>
+            {encoderResetDone && (
+              <p className="text-[11px] text-[#6EE7B7] leading-snug">
+                Donanım kodlayıcı engeli sıfırlandı.
+              </p>
+            )}
           </div>
         )}
       </div>

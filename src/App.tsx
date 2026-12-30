@@ -137,20 +137,29 @@ import {
   SavedProjectRecord,
   checkStorageSpaceForBlob,
   deleteExportedVideoRecord,
+  AppEncoderSettings,
+  DEFAULT_APP_ENCODER_SETTINGS,
+  HARDWARE_BLOCKED_ENCODER_NOTICE,
   deleteMediaRecord,
   deleteProjectRecord,
   formatStorageErrorMessage,
   getActiveProjectId,
+  getCurrentAppVersion,
   getShortStorageFailureReason,
+  initAppEncoderSettingsOnStartup,
+  isHardwareEncoderBlockedForVersion,
   loadAllExportedVideoMetas,
   loadAllMediaRecords,
   loadAllProjects,
+  loadAppEncoderSettings,
   loadExportedVideoRecord,
   loadRememberedDefaults,
   normalizeEditorPrefs,
   normalizeProjectSettings,
   normalizeSubtitleStyle,
   requestPersistentDeviceStorage,
+  resetHardwareEncoderBlock,
+  resolveYouTubeEncoderMode,
   saveExportedVideoRecord,
   saveMediaRecord,
   saveProjectRecord,
@@ -418,6 +427,9 @@ export default function App() {
   const [youtubeSettingsOpen, setYoutubeSettingsOpen] = useState(false);
   const [youtubeReviewOpen, setYoutubeReviewOpen] = useState(false);
   const [youtubeAuthStatus, setYoutubeAuthStatus] = useState<YouTubeAuthStatus | null>(null);
+  const [appEncoderSettings, setAppEncoderSettings] = useState<AppEncoderSettings>(
+    DEFAULT_APP_ENCODER_SETTINGS
+  );
   const [youtubeSession, setYoutubeSession] = useState<YouTubeSessionState>(() =>
     createInitialYouTubeSession(buildLocalYouTubePackageDraft({ scenes: [] }))
   );
@@ -1762,13 +1774,22 @@ export default function App() {
     const hydrateAll = async () => {
       await requestPersistentDeviceStorage();
 
-      const [storedMedia, storedProjects, storedExports, savedActiveId] = await Promise.all([
-        loadAllMediaRecords(),
-        loadAllProjects(),
-        loadAllExportedVideoMetas(),
-        getActiveProjectId(),
-      ]);
+      const [storedMedia, storedProjects, storedExports, savedActiveId, encoderBoot] =
+        await Promise.all([
+          loadAllMediaRecords(),
+          loadAllProjects(),
+          loadAllExportedVideoMetas(),
+          getActiveProjectId(),
+          initAppEncoderSettingsOnStartup(getCurrentAppVersion()),
+        ]);
       if (!active) return;
+
+      setAppEncoderSettings(encoderBoot.state);
+      if (encoderBoot.crashedPreviously) {
+        console.warn(
+          '[WeroEncode] Önceki çalıştırmada donanım kodlayıcı ön testinde kapanma tespit edildi; bu cihaz ve sürüm için donanım modu devre dışı bırakıldı.'
+        );
+      }
 
       // 1. Restore uploaded media files (Blob -> fresh ObjectURL, zero alteration)
       if (storedMedia.length > 0) {
@@ -2859,7 +2880,17 @@ export default function App() {
           Boolean(params.exportSettings.bgMusicMediaId) ||
           params.exportScenes.some((s) => s.type === 'media' && Boolean(s.mediaId));
 
-        dispatchYouTubeSession({ type: 'START_EXPORT', message: 'MP4 video dışa aktarılıyor…' });
+        const currentEncoderSettings = await loadAppEncoderSettings();
+        setAppEncoderSettings(currentEncoderSettings);
+        const ytEncoderMode = resolveYouTubeEncoderMode(
+          currentEncoderSettings,
+          getCurrentAppVersion()
+        );
+
+        dispatchYouTubeSession({
+          type: 'START_EXPORT',
+          message: ytEncoderMode.encoderBlockedNotice || 'MP4 video dışa aktarılıyor…',
+        });
 
         const outcome = await orchestrateReliableExport({
           shouldTryNative: false,
@@ -2883,11 +2914,17 @@ export default function App() {
               speechClips: params.exportSpeechClips,
               mediaItems: allMedia,
               signal: abortController.signal,
+              preferSoftwareOnly: ytEncoderMode.preferSoftwareOnly,
+              encoderBlockedNotice: ytEncoderMode.encoderBlockedNotice,
+              onEncoderSettingsUpdated: setAppEncoderSettings,
               onProgress: (info) => {
                 dispatchYouTubeSession({
                   type: 'EXPORT_PROGRESS',
                   percent: info.progress,
-                  message: info.notice ? info.notice : 'MP4 video dışa aktarılıyor…',
+                  message:
+                    ytEncoderMode.encoderBlockedNotice ||
+                    info.notice ||
+                    'MP4 video dışa aktarılıyor…',
                 });
               },
             }),
@@ -3172,6 +3209,16 @@ export default function App() {
   const handleThumbnailStudioContentChange = useCallback((kind: YouTubeContentChangeKind) => {
     setYoutubeSession((prev) => invalidateYouTubeSessionExport(prev, kind));
   }, []);
+
+  const handleRetryHardwareEncoder = useCallback(async () => {
+    const updated = await resetHardwareEncoderBlock();
+    setAppEncoderSettings(updated);
+  }, []);
+
+  const encoderHardwareBlocked = useMemo(
+    () => isHardwareEncoderBlockedForVersion(appEncoderSettings, getCurrentAppVersion()),
+    [appEncoderSettings]
+  );
 
   const handlePrepareYouTubeExport = useCallback(() => {
     const status = youtubeSessionRef.current.status;
@@ -3715,6 +3762,8 @@ export default function App() {
                 onChange={setSettings}
                 onSelectTheme={handleSelectTheme}
                 onOpenNativeExportTest={() => setNativeExportTestOpen(true)}
+                encoderHardwareBlocked={encoderHardwareBlocked}
+                onRetryHardwareEncoder={handleRetryHardwareEncoder}
               />
             )}
           </div>
@@ -3812,6 +3861,8 @@ export default function App() {
                   onChange={setSettings}
                   onSelectTheme={handleSelectTheme}
                   onOpenNativeExportTest={() => setNativeExportTestOpen(true)}
+                  encoderHardwareBlocked={encoderHardwareBlocked}
+                  onRetryHardwareEncoder={handleRetryHardwareEncoder}
                 />
               )}
             </div>
@@ -4081,6 +4132,9 @@ export default function App() {
         integrityValid={youtubeExportedInfo.integrityValid}
         integrityMessage={youtubeExportedInfo.integrityMessage}
         safetyBrakeReason={youtubeSafetyBrakeReason}
+        encoderBlockedNotice={
+          encoderHardwareBlocked ? HARDWARE_BLOCKED_ENCODER_NOTICE : null
+        }
         authStatus={youtubeAuthStatus}
         onOpenYouTubeSettings={() => setYoutubeSettingsOpen(true)}
         uploadProgress={youtubeUploadProgress}
@@ -4098,6 +4152,8 @@ export default function App() {
         open={youtubeSettingsOpen}
         onClose={() => setYoutubeSettingsOpen(false)}
         onStatusChange={setYoutubeAuthStatus}
+        encoderHardwareBlocked={encoderHardwareBlocked}
+        onRetryHardwareEncoder={handleRetryHardwareEncoder}
       />
 
       {importProgress && (

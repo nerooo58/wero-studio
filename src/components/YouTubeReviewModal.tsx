@@ -62,6 +62,7 @@ interface YouTubeReviewModalProps {
   integrityValid?: boolean | null;
   integrityMessage?: string | null;
   safetyBrakeReason?: string | null;
+  encoderBlockedNotice?: string | null;
   authStatus: YouTubeAuthStatus | null;
   onOpenYouTubeSettings: () => void;
   uploadProgress: YouTubeUploadProgress;
@@ -104,6 +105,7 @@ export function YouTubeReviewModal({
   integrityValid,
   integrityMessage,
   safetyBrakeReason,
+  encoderBlockedNotice,
   authStatus,
   onOpenYouTubeSettings,
   uploadProgress,
@@ -315,6 +317,17 @@ export function YouTubeReviewModal({
                 </div>
                 <p className="text-xs text-[#FDE68A]/90 leading-snug">{safetyBrakeReason}</p>
               </div>
+            </div>
+          )}
+
+          {/* Hardware Encoder Blocked Notice (shown ONLY when hardware block is active) */}
+          {encoderBlockedNotice && (
+            <div
+              role="status"
+              className="rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3.5 py-2.5 flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
+              <p className="text-xs text-[#FDE68A] leading-snug">{encoderBlockedNotice}</p>
             </div>
           )}
 

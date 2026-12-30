@@ -33,6 +33,16 @@ import {
 } from '../subtitles/audioAnalysis';
 import { applyBgMusicEnvelopeToGain } from './bgMusicMix';
 import { computeNormalizedSpeechGain, createBroadcastSpeechLimiter } from './audioLoudness';
+import {
+  type AppEncoderSettings,
+  type EncoderSettingsStoreAdapter,
+  HARDWARE_BLOCKED_ENCODER_NOTICE,
+  getCurrentAppVersion,
+  isHardwareEncoderBlockedForVersion,
+  loadAppEncoderSettings,
+  markHardwareEncoderProbeFinished,
+  markHardwareEncoderProbeStarted,
+} from '../storage/studioStorage';
 
 export interface SupportedMimeInfo {
   mimeType: string;
@@ -82,6 +92,9 @@ export interface ExportJobOptions {
   subtitleStyle?: SubtitleStyle;
   speechClips?: SpeechClip[];
   mediaItems?: MediaItem[];
+  preferSoftwareOnly?: boolean;
+  encoderBlockedNotice?: string | null;
+  onEncoderSettingsUpdated?: (next: AppEncoderSettings) => void;
 }
 
 export interface ExportJobResult {
@@ -308,6 +321,7 @@ export interface ProbedVideoEncoder {
   config: VideoEncoderConfig;
   hardwareAcceleration: HardwareAcceleration;
   fellBackToSoftware: boolean;
+  hardwareBlocked?: boolean;
   notice: string | null;
 }
 
@@ -321,6 +335,10 @@ export interface VideoEncoderProbeHooks {
     durationUs: number
   ) => VideoFrame;
   smokeTestFrameCount?: number;
+  appVersion?: string;
+  encoderSettingsStore?: EncoderSettingsStoreAdapter;
+  onEncoderSettingsUpdated?: (next: AppEncoderSettings) => void;
+  respectHardwareBlock?: boolean;
 }
 
 export interface SyntheticSmokeTestResult {
@@ -510,9 +528,16 @@ export async function probeVideoEncoderConfig(
   const safeH = height % 2 === 0 ? height : Math.max(2, height - 1);
   const codecs = getOrderedH264CodecCandidates(safeW, safeH, forceBaselineOnly);
 
-  const accelModes: HardwareAcceleration[] = preferSoftwareOnly
-    ? ['prefer-software']
-    : ['prefer-hardware', 'no-preference', 'prefer-software'];
+  const appVersion = hooks?.appVersion ?? getCurrentAppVersion();
+  const storedEncoderSettings = await loadAppEncoderSettings(hooks?.encoderSettingsStore);
+  const hardwareBlocked =
+    hooks?.respectHardwareBlock !== false &&
+    isHardwareEncoderBlockedForVersion(storedEncoderSettings, appVersion);
+
+  const accelModes: HardwareAcceleration[] =
+    preferSoftwareOnly || hardwareBlocked
+      ? ['prefer-software']
+      : ['prefer-hardware', 'no-preference', 'prefer-software'];
 
   const latencyModes: Array<'realtime' | undefined> = ['realtime', undefined];
   const bitrateModes: Array<'variable' | undefined> = forceBaselineOnly
@@ -546,12 +571,41 @@ export async function probeVideoEncoderConfig(
               ...res.config,
               hardwareAcceleration: res.config.hardwareAcceleration ?? hardwareAcceleration,
             };
-            const smoke = await runSyntheticEncoderSmokeTest(candidateConfig, hooks);
+
+            const isHardwareCandidate = hardwareAcceleration !== 'prefer-software';
+            if (isHardwareCandidate) {
+              // Persist crash sentinel BEFORE entering native hardware encoder smoke test
+              const armed = await markHardwareEncoderProbeStarted(
+                appVersion,
+                hooks?.encoderSettingsStore
+              );
+              hooks?.onEncoderSettingsUpdated?.(armed);
+            }
+
+            let smoke: SyntheticSmokeTestResult;
+            try {
+              smoke = await runSyntheticEncoderSmokeTest(candidateConfig, hooks);
+            } finally {
+              // If native abort occurred above, execution dies before reaching here cleanly.
+            }
+
+            if (isHardwareCandidate) {
+              const cleared = await markHardwareEncoderProbeFinished(
+                smoke.ok,
+                appVersion,
+                hooks?.encoderSettingsStore
+              );
+              hooks?.onEncoderSettingsUpdated?.(cleared);
+            }
+
             if (smoke.ok) {
               const fellBackToSoftware =
-                !preferSoftwareOnly && hardwareAcceleration === 'prefer-software';
-              const notice =
-                fellBackToSoftware || (hardwareTestRejected && hardwareAcceleration === 'prefer-software')
+                hardwareBlocked ||
+                (!preferSoftwareOnly && hardwareAcceleration === 'prefer-software');
+              const notice = hardwareBlocked
+                ? HARDWARE_BLOCKED_ENCODER_NOTICE
+                : fellBackToSoftware ||
+                    (hardwareTestRejected && hardwareAcceleration === 'prefer-software')
                   ? SOFTWARE_FALLBACK_ENCODER_NOTICE
                   : null;
               console.info('[WeroEncode] Kodlayıcı ön testi geçti', {
@@ -563,16 +617,18 @@ export async function probeVideoEncoderConfig(
                 bitrate,
                 chunksEmitted: smoke.chunksEmitted,
                 fellBackToSoftware,
+                hardwareBlocked,
               });
               return {
                 config: candidateConfig,
                 hardwareAcceleration,
                 fellBackToSoftware,
+                hardwareBlocked,
                 notice,
               };
             }
 
-            if (hardwareAcceleration !== 'prefer-software') {
+            if (isHardwareCandidate) {
               hardwareTestRejected = true;
             }
             console.warn('[WeroEncode] Kodlayıcı ön testi reddedildi', {
@@ -923,7 +979,10 @@ async function tryWebCodecsExport(
     exportFps,
     bitrate,
     pass.preferSoftwareOnly,
-    Boolean(pass.forceBaselineOnly)
+    Boolean(pass.forceBaselineOnly),
+    {
+      onEncoderSettingsUpdated: options.onEncoderSettingsUpdated,
+    }
   );
   if (!videoProbe) return null;
 
@@ -2106,34 +2165,40 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
     const requestedRes = safeOptions.settings.exportResolution ?? '1080p';
     const requestedFps = safeOptions.settings.exportFps ?? 30;
 
-    // Pass 1: Hardware / auto WebCodecs MP4 prioritizing H.264 High profile + faststart moov
-    try {
-      const primary = await tryWebCodecsExport(safeOptions, { preferSoftwareOnly: false });
-      if (primary) return primary;
-    } catch (err) {
-      if (safeOptions.signal.aborted) throw err;
-      lastWebCodecsError = err instanceof Error ? err.message : String(err);
-      console.warn('[WeroEncode] Pass 1 başarısız oldu', { error: lastWebCodecsError });
+    if (!safeOptions.preferSoftwareOnly) {
+      // Pass 1: Hardware / auto WebCodecs MP4 prioritizing H.264 High profile + faststart moov
+      try {
+        const primary = await tryWebCodecsExport(safeOptions, { preferSoftwareOnly: false });
+        if (primary) return primary;
+      } catch (err) {
+        if (safeOptions.signal.aborted) throw err;
+        lastWebCodecsError = err instanceof Error ? err.message : String(err);
+        console.warn('[WeroEncode] Pass 1 başarısız oldu', { error: lastWebCodecsError });
+      }
+
+      // Pass 1.5: Hardware Baseline H.264 fallback (zero B-frames) in case hardware High threw on older SoCs
+      try {
+        const baselineHw = await tryWebCodecsExport(safeOptions, {
+          preferSoftwareOnly: false,
+          forceBaselineOnly: true,
+        });
+        if (baselineHw) return baselineHw;
+      } catch (hwBaseErr) {
+        if (safeOptions.signal.aborted) throw hwBaseErr;
+        lastWebCodecsError = hwBaseErr instanceof Error ? hwBaseErr.message : String(hwBaseErr);
+        console.warn('[WeroEncode] Pass 1.5 başarısız oldu', { error: lastWebCodecsError });
+      }
     }
 
-    // Pass 1.5: Hardware Baseline H.264 fallback (zero B-frames) in case hardware High threw on older SoCs
-    try {
-      const baselineHw = await tryWebCodecsExport(safeOptions, {
-        preferSoftwareOnly: false,
-        forceBaselineOnly: true,
-      });
-      if (baselineHw) return baselineHw;
-    } catch (hwBaseErr) {
-      if (safeOptions.signal.aborted) throw hwBaseErr;
-      lastWebCodecsError = hwBaseErr instanceof Error ? hwBaseErr.message : String(hwBaseErr);
-      console.warn('[WeroEncode] Pass 1.5 başarısız oldu', { error: lastWebCodecsError });
-    }
+    const softwareNotice = safeOptions.preferSoftwareOnly
+      ? safeOptions.encoderBlockedNotice ?? undefined
+      : SOFTWARE_FALLBACK_ENCODER_NOTICE;
 
-    // Pass 2: Software H.264 WebCodecs fallback whenever hardware passes threw OR returned null
+    // Pass 2: Software H.264 WebCodecs fallback / safe software-only path
     try {
       const softwareResult = await tryWebCodecsExport(safeOptions, {
         preferSoftwareOnly: true,
-        encoderFallbackNotice: SOFTWARE_FALLBACK_ENCODER_NOTICE,
+        encoderFallbackNotice: softwareNotice,
       });
       if (softwareResult) return softwareResult;
     } catch (swErr) {
@@ -2149,7 +2214,7 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
           preferSoftwareOnly: true,
           resolutionOverride: '720p',
           fpsOverride: 30,
-          encoderFallbackNotice: SOFTWARE_FALLBACK_ENCODER_NOTICE,
+          encoderFallbackNotice: softwareNotice,
         });
         if (safeResult) return safeResult;
       } catch (safeErr) {

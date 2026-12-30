@@ -8,6 +8,13 @@ import {
   runSyntheticEncoderSmokeTest,
   type VideoEncoderProbeHooks,
 } from '../src/engine/exporter';
+import {
+  HARDWARE_BLOCKED_ENCODER_NOTICE,
+  createInMemoryEncoderSettingsStore,
+  initAppEncoderSettingsOnStartup,
+  resetHardwareEncoderBlock,
+  resolveYouTubeEncoderMode,
+} from '../src/storage/studioStorage';
 
 interface MockEncoderStats {
   configsSeen: VideoEncoderConfig[];
@@ -267,3 +274,209 @@ test('requireVerifiedVideoEncoderConfig throws clear Turkish error when all mode
   );
   assert.equal(stats.closedStatesCount, stats.createdCount);
 });
+
+test('encoderProbeInFlight=true at startup permanently blocks hardware mode for that app version and switches to software with Turkish blocked notice', async () => {
+  const store = createInMemoryEncoderSettingsStore({
+    encoderProbeInFlight: true,
+    encoderProbeAppVersion: '1.0.57',
+    encoderHardwareBlocked: false,
+    encoderBlockedAppVersion: null,
+    encoderHardwareVerifiedVersion: null,
+    updatedAt: 1000,
+  });
+
+  const boot = await initAppEncoderSettingsOnStartup('1.0.57', store);
+  assert.equal(boot.crashedPreviously, true);
+  assert.equal(boot.state.encoderProbeInFlight, false);
+  assert.equal(boot.state.encoderHardwareBlocked, true);
+  assert.equal(boot.state.encoderBlockedAppVersion, '1.0.57');
+  assert.equal(boot.state.encoderHardwareVerifiedVersion, null);
+
+  const stats: MockEncoderStats = {
+    configsSeen: [],
+    createdCount: 0,
+    closedStatesCount: 0,
+    explicitCloseCalls: 0,
+    encodedFramesPerInstance: [],
+    flushedPerInstance: [],
+  };
+  const closedTimestamps: number[] = [];
+
+  const probed = await probeVideoEncoderConfig(
+    1920,
+    1080,
+    30,
+    8_000_000,
+    false,
+    false,
+    {
+      appVersion: '1.0.57',
+      encoderSettingsStore: store,
+      isConfigSupported: async (cfg) => ({ supported: true, config: cfg }),
+      createVideoEncoder: createMockEncoderFactory(
+        {
+          'prefer-hardware': 'ok',
+          'prefer-software': 'ok',
+        },
+        stats
+      ),
+      createSyntheticFrame: createFakeFrameFactory(closedTimestamps),
+    }
+  );
+
+  assert.ok(probed);
+  assert.equal(probed.hardwareAcceleration, 'prefer-software');
+  assert.equal(probed.hardwareBlocked, true);
+  assert.equal(probed.fellBackToSoftware, true);
+  assert.equal(probed.notice, HARDWARE_BLOCKED_ENCODER_NOTICE);
+  assert.equal(
+    stats.configsSeen.some((c) => c.hardwareAcceleration === 'prefer-hardware'),
+    false,
+    'Blocked hardware mode must never be attempted'
+  );
+
+  const afterReset = await resetHardwareEncoderBlock(store);
+  assert.equal(afterReset.encoderHardwareBlocked, false);
+  assert.equal(afterReset.encoderBlockedAppVersion, null);
+  assert.equal(afterReset.encoderProbeInFlight, false);
+});
+
+test('successful hardware smoke test writes sentinel before test, clears encoderProbeInFlight afterwards, and records verified version without blocking', async () => {
+  const store = createInMemoryEncoderSettingsStore();
+  let observedInFlightDuringSmokeTest = false;
+  let observedVersionDuringSmokeTest: string | null = null;
+
+  const stats: MockEncoderStats = {
+    configsSeen: [],
+    createdCount: 0,
+    closedStatesCount: 0,
+    explicitCloseCalls: 0,
+    encodedFramesPerInstance: [],
+    flushedPerInstance: [],
+  };
+  const closedTimestamps: number[] = [];
+  const baseFactory = createMockEncoderFactory({ 'prefer-hardware': 'ok' }, stats);
+
+  const probed = await probeVideoEncoderConfig(
+    1920,
+    1080,
+    30,
+    8_000_000,
+    false,
+    false,
+    {
+      appVersion: '1.0.57',
+      encoderSettingsStore: store,
+      isConfigSupported: async (cfg) => ({ supported: true, config: cfg }),
+      createVideoEncoder: (init) => {
+        const snap = store.snapshot();
+        observedInFlightDuringSmokeTest = Boolean(snap?.encoderProbeInFlight);
+        observedVersionDuringSmokeTest = snap?.encoderProbeAppVersion ?? null;
+        return baseFactory(init);
+      },
+      createSyntheticFrame: createFakeFrameFactory(closedTimestamps),
+    }
+  );
+
+  assert.equal(observedInFlightDuringSmokeTest, true);
+  assert.equal(observedVersionDuringSmokeTest, '1.0.57');
+  assert.ok(probed);
+  assert.equal(probed.hardwareAcceleration, 'prefer-hardware');
+  assert.equal(probed.notice, null);
+
+  const saved = store.snapshot();
+  assert.ok(saved);
+  assert.equal(saved.encoderProbeInFlight, false);
+  assert.equal(saved.encoderHardwareBlocked, false);
+  assert.equal(saved.encoderHardwareVerifiedVersion, '1.0.57');
+
+  const nextBoot = await initAppEncoderSettingsOnStartup('1.0.57', store);
+  assert.equal(nextBoot.crashedPreviously, false);
+  assert.equal(nextBoot.state.encoderHardwareBlocked, false);
+});
+
+test('YouTube path does not select hardware mode before first successful smoke test even when encoderHardwareBlocked=false, and shows blocked notice only when blocked', async () => {
+  const unverifiedSettings = createInMemoryEncoderSettingsStore({
+    encoderProbeInFlight: false,
+    encoderHardwareBlocked: false,
+    encoderBlockedAppVersion: null,
+    encoderHardwareVerifiedVersion: null,
+  });
+
+  const boot = await initAppEncoderSettingsOnStartup('1.0.57', unverifiedSettings);
+  const ytUnverified = resolveYouTubeEncoderMode(boot.state, '1.0.57');
+  assert.equal(ytUnverified.preferSoftwareOnly, true);
+  assert.equal(ytUnverified.encoderBlockedNotice, null);
+  assert.equal(ytUnverified.reason, 'unverified_youtube_safe');
+
+  const stats: MockEncoderStats = {
+    configsSeen: [],
+    createdCount: 0,
+    closedStatesCount: 0,
+    explicitCloseCalls: 0,
+    encodedFramesPerInstance: [],
+    flushedPerInstance: [],
+  };
+  const closedTimestamps: number[] = [];
+
+  const ytProbed = await probeVideoEncoderConfig(
+    1920,
+    1080,
+    30,
+    8_000_000,
+    ytUnverified.preferSoftwareOnly,
+    false,
+    {
+      appVersion: '1.0.57',
+      encoderSettingsStore: unverifiedSettings,
+      isConfigSupported: async (cfg) => ({ supported: true, config: cfg }),
+      createVideoEncoder: createMockEncoderFactory(
+        {
+          'prefer-hardware': 'ok',
+          'prefer-software': 'ok',
+        },
+        stats
+      ),
+      createSyntheticFrame: createFakeFrameFactory(closedTimestamps),
+    }
+  );
+
+  assert.ok(ytProbed);
+  assert.equal(ytProbed.hardwareAcceleration, 'prefer-software');
+  assert.equal(
+    stats.configsSeen.some((c) => c.hardwareAcceleration !== 'prefer-software'),
+    false,
+    'YouTube path must skip hardware entirely until first successful smoke test'
+  );
+
+  const blockedResolution = resolveYouTubeEncoderMode(
+    {
+      encoderProbeInFlight: false,
+      encoderProbeAppVersion: null,
+      encoderHardwareBlocked: true,
+      encoderBlockedAppVersion: '1.0.57',
+      encoderHardwareVerifiedVersion: null,
+      updatedAt: 2000,
+    },
+    '1.0.57'
+  );
+  assert.equal(blockedResolution.preferSoftwareOnly, true);
+  assert.equal(blockedResolution.encoderBlockedNotice, HARDWARE_BLOCKED_ENCODER_NOTICE);
+  assert.equal(blockedResolution.reason, 'blocked');
+
+  const verifiedResolution = resolveYouTubeEncoderMode(
+    {
+      encoderProbeInFlight: false,
+      encoderProbeAppVersion: null,
+      encoderHardwareBlocked: false,
+      encoderBlockedAppVersion: null,
+      encoderHardwareVerifiedVersion: '1.0.57',
+      updatedAt: 3000,
+    },
+    '1.0.57'
+  );
+  assert.equal(verifiedResolution.preferSoftwareOnly, false);
+  assert.equal(verifiedResolution.encoderBlockedNotice, null);
+  assert.equal(verifiedResolution.reason, 'verified_hardware');
+});
+

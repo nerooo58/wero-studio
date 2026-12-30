@@ -661,3 +661,288 @@ export async function deleteExportedVideoRecord(id: string): Promise<void> {
     // ignore
   }
 }
+
+// ============================================================================
+// Encoder Crash Sentinel & Hardware Block Persistence (IndexedDB STORE_META)
+// ============================================================================
+
+const ENCODER_PROBE_STATE_META_KEY = 'wero_encoder_probe_state_v1';
+
+export const HARDWARE_BLOCKED_ENCODER_NOTICE =
+  'Bu cihazda donanım kodlayıcı önceki denemede kapandığı için yazılım kodlama kullanılıyor.' as const;
+
+export interface AppEncoderSettings {
+  encoderProbeInFlight: boolean;
+  encoderProbeAppVersion: string | null;
+  encoderHardwareBlocked: boolean;
+  encoderBlockedAppVersion: string | null;
+  encoderHardwareVerifiedVersion: string | null;
+  updatedAt: number;
+}
+
+export const DEFAULT_APP_ENCODER_SETTINGS: AppEncoderSettings = {
+  encoderProbeInFlight: false,
+  encoderProbeAppVersion: null,
+  encoderHardwareBlocked: false,
+  encoderBlockedAppVersion: null,
+  encoderHardwareVerifiedVersion: null,
+  updatedAt: 0,
+};
+
+export interface EncoderSettingsStoreAdapter {
+  read: () => Promise<Partial<AppEncoderSettings> | null>;
+  write: (state: AppEncoderSettings) => Promise<void>;
+}
+
+export function getCurrentAppVersion(): string {
+  return typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
+    ? __APP_VERSION__
+    : '1.0.57';
+}
+
+export function normalizeAppEncoderSettings(
+  raw?: Partial<AppEncoderSettings> | null
+): AppEncoderSettings {
+  return {
+    encoderProbeInFlight: Boolean(raw?.encoderProbeInFlight),
+    encoderProbeAppVersion:
+      typeof raw?.encoderProbeAppVersion === 'string' && raw.encoderProbeAppVersion.trim()
+        ? raw.encoderProbeAppVersion.trim()
+        : null,
+    encoderHardwareBlocked: Boolean(raw?.encoderHardwareBlocked),
+    encoderBlockedAppVersion:
+      typeof raw?.encoderBlockedAppVersion === 'string' && raw.encoderBlockedAppVersion.trim()
+        ? raw.encoderBlockedAppVersion.trim()
+        : null,
+    encoderHardwareVerifiedVersion:
+      typeof raw?.encoderHardwareVerifiedVersion === 'string' &&
+      raw.encoderHardwareVerifiedVersion.trim()
+        ? raw.encoderHardwareVerifiedVersion.trim()
+        : null,
+    updatedAt:
+      typeof raw?.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0,
+  };
+}
+
+export function isHardwareEncoderBlockedForVersion(
+  state: AppEncoderSettings,
+  currentAppVersion: string = getCurrentAppVersion()
+): boolean {
+  if (!state.encoderHardwareBlocked) return false;
+  if (!state.encoderBlockedAppVersion) return true;
+  return state.encoderBlockedAppVersion === currentAppVersion;
+}
+
+export function reconcileEncoderStateOnStartup(
+  state: AppEncoderSettings,
+  currentAppVersion: string = getCurrentAppVersion()
+): { nextState: AppEncoderSettings; crashedPreviously: boolean; changed: boolean } {
+  const normalized = normalizeAppEncoderSettings(state);
+
+  // If encoderProbeInFlight remained true across restarts, native code aborted mid-probe.
+  if (normalized.encoderProbeInFlight) {
+    const blockedVersion = normalized.encoderProbeAppVersion || currentAppVersion;
+    return {
+      nextState: {
+        encoderProbeInFlight: false,
+        encoderProbeAppVersion: null,
+        encoderHardwareBlocked: true,
+        encoderBlockedAppVersion: blockedVersion,
+        encoderHardwareVerifiedVersion: null,
+        updatedAt: Date.now(),
+      },
+      crashedPreviously: true,
+      changed: true,
+    };
+  }
+
+  // Clear outdated version-scoped block when running on a newer app version.
+  if (
+    normalized.encoderHardwareBlocked &&
+    normalized.encoderBlockedAppVersion !== null &&
+    normalized.encoderBlockedAppVersion !== currentAppVersion
+  ) {
+    return {
+      nextState: {
+        ...normalized,
+        encoderHardwareBlocked: false,
+        encoderBlockedAppVersion: null,
+        updatedAt: Date.now(),
+      },
+      crashedPreviously: false,
+      changed: true,
+    };
+  }
+
+  return {
+    nextState: normalized,
+    crashedPreviously: false,
+    changed: false,
+  };
+}
+
+export interface YouTubeEncoderModeResolution {
+  preferSoftwareOnly: boolean;
+  encoderBlockedNotice: string | null;
+  reason: 'blocked' | 'unverified_youtube_safe' | 'verified_hardware';
+}
+
+/**
+ * YouTube "hazırla" policy:
+ * 1) If hardware was blocked due to prior crash on this device/version -> force software + show Turkish blocked notice.
+ * 2) Even if encoderHardwareBlocked is false, before hardware has passed a successful smoke test on this version ->
+ *    force software safely without showing the previous-crash notice.
+ * 3) Only use hardware on YouTube once verified on this device/version.
+ */
+export function resolveYouTubeEncoderMode(
+  state: AppEncoderSettings,
+  currentAppVersion: string = getCurrentAppVersion()
+): YouTubeEncoderModeResolution {
+  if (isHardwareEncoderBlockedForVersion(state, currentAppVersion)) {
+    return {
+      preferSoftwareOnly: true,
+      encoderBlockedNotice: HARDWARE_BLOCKED_ENCODER_NOTICE,
+      reason: 'blocked',
+    };
+  }
+  if (state.encoderHardwareVerifiedVersion !== currentAppVersion) {
+    return {
+      preferSoftwareOnly: true,
+      encoderBlockedNotice: null,
+      reason: 'unverified_youtube_safe',
+    };
+  }
+  return {
+    preferSoftwareOnly: false,
+    encoderBlockedNotice: null,
+    reason: 'verified_hardware',
+  };
+}
+
+const indexedDbEncoderSettingsStore: EncoderSettingsStoreAdapter = {
+  async read(): Promise<Partial<AppEncoderSettings> | null> {
+    try {
+      const db = await openStudioDb();
+      const tx = db.transaction(STORE_META, 'readonly');
+      const row = await idbRequest<{ key: string; value?: Partial<AppEncoderSettings> } | undefined>(
+        tx.objectStore(STORE_META).get(ENCODER_PROBE_STATE_META_KEY)
+      );
+      return row?.value ?? null;
+    } catch {
+      return null;
+    }
+  },
+  async write(state: AppEncoderSettings): Promise<void> {
+    try {
+      const db = await openStudioDb();
+      const tx = db.transaction(STORE_META, 'readwrite');
+      tx.objectStore(STORE_META).put({
+        key: ENCODER_PROBE_STATE_META_KEY,
+        value: state,
+      });
+      await waitTransaction(tx);
+    } catch {
+      // ignore transient IndexedDB errors cleanly
+    }
+  },
+};
+
+export function createInMemoryEncoderSettingsStore(
+  initial?: Partial<AppEncoderSettings> | null
+): EncoderSettingsStoreAdapter & { snapshot: () => AppEncoderSettings | null } {
+  let stored: AppEncoderSettings | null = initial ? normalizeAppEncoderSettings(initial) : null;
+  return {
+    async read() {
+      return stored ? { ...stored } : null;
+    },
+    async write(state: AppEncoderSettings) {
+      stored = normalizeAppEncoderSettings(state);
+    },
+    snapshot() {
+      return stored ? { ...stored } : null;
+    },
+  };
+}
+
+export async function loadAppEncoderSettings(
+  store: EncoderSettingsStoreAdapter = indexedDbEncoderSettingsStore
+): Promise<AppEncoderSettings> {
+  const raw = await store.read();
+  return normalizeAppEncoderSettings(raw);
+}
+
+export async function saveAppEncoderSettings(
+  state: AppEncoderSettings,
+  store: EncoderSettingsStoreAdapter = indexedDbEncoderSettingsStore
+): Promise<AppEncoderSettings> {
+  const normalized = normalizeAppEncoderSettings(state);
+  await store.write(normalized);
+  return normalized;
+}
+
+export async function initAppEncoderSettingsOnStartup(
+  currentAppVersion: string = getCurrentAppVersion(),
+  store: EncoderSettingsStoreAdapter = indexedDbEncoderSettingsStore
+): Promise<{ state: AppEncoderSettings; crashedPreviously: boolean }> {
+  const current = await loadAppEncoderSettings(store);
+  const { nextState, crashedPreviously, changed } = reconcileEncoderStateOnStartup(
+    current,
+    currentAppVersion
+  );
+  if (changed) {
+    await saveAppEncoderSettings(nextState, store);
+  }
+  return { state: nextState, crashedPreviously };
+}
+
+export async function markHardwareEncoderProbeStarted(
+  currentAppVersion: string = getCurrentAppVersion(),
+  store: EncoderSettingsStoreAdapter = indexedDbEncoderSettingsStore
+): Promise<AppEncoderSettings> {
+  const current = await loadAppEncoderSettings(store);
+  const next: AppEncoderSettings = {
+    ...current,
+    encoderProbeInFlight: true,
+    encoderProbeAppVersion: currentAppVersion,
+    updatedAt: Date.now(),
+  };
+  return saveAppEncoderSettings(next, store);
+}
+
+export async function markHardwareEncoderProbeFinished(
+  passed: boolean,
+  currentAppVersion: string = getCurrentAppVersion(),
+  store: EncoderSettingsStoreAdapter = indexedDbEncoderSettingsStore
+): Promise<AppEncoderSettings> {
+  const current = await loadAppEncoderSettings(store);
+  const next: AppEncoderSettings = {
+    ...current,
+    encoderProbeInFlight: false,
+    encoderProbeAppVersion: null,
+    ...(passed
+      ? {
+          encoderHardwareBlocked: false,
+          encoderBlockedAppVersion: null,
+          encoderHardwareVerifiedVersion: currentAppVersion,
+        }
+      : {}),
+    updatedAt: Date.now(),
+  };
+  return saveAppEncoderSettings(next, store);
+}
+
+export async function resetHardwareEncoderBlock(
+  store: EncoderSettingsStoreAdapter = indexedDbEncoderSettingsStore
+): Promise<AppEncoderSettings> {
+  const current = await loadAppEncoderSettings(store);
+  const next: AppEncoderSettings = {
+    ...current,
+    encoderProbeInFlight: false,
+    encoderProbeAppVersion: null,
+    encoderHardwareBlocked: false,
+    encoderBlockedAppVersion: null,
+    updatedAt: Date.now(),
+  };
+  return saveAppEncoderSettings(next, store);
+}
+

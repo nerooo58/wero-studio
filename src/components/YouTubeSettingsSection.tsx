@@ -32,9 +32,12 @@ import {
   YouTubeChannelSummary,
   YouTubeRedirectMode,
 } from '../youtube/types';
+import { HARDWARE_BLOCKED_ENCODER_NOTICE } from '../storage/studioStorage';
 
 interface YouTubeSettingsSectionProps {
   onStatusChange?: (status: YouTubeAuthStatus) => void;
+  encoderHardwareBlocked?: boolean;
+  onRetryHardwareEncoder?: () => Promise<void> | void;
 }
 
 function formatCompactCount(raw: string): string {
@@ -47,7 +50,11 @@ function formatCompactCount(raw: string): string {
   }
 }
 
-export function YouTubeSettingsSection({ onStatusChange }: YouTubeSettingsSectionProps) {
+export function YouTubeSettingsSection({
+  onStatusChange,
+  encoderHardwareBlocked = false,
+  onRetryHardwareEncoder,
+}: YouTubeSettingsSectionProps) {
   const [status, setStatus] = useState<YouTubeAuthStatus | null>(null);
   const [clientIdDraft, setClientIdDraft] = useState('');
   const [redirectMode, setRedirectMode] = useState<YouTubeRedirectMode>('play_services');
@@ -57,6 +64,7 @@ export function YouTubeSettingsSection({ onStatusChange }: YouTubeSettingsSectio
   const [busyAction, setBusyAction] = useState<'save' | 'connect' | 'disconnect' | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [encoderResetFeedback, setEncoderResetFeedback] = useState<string | null>(null);
 
   const isNative = isNativeYouTubeSupported();
 
@@ -473,6 +481,44 @@ export function YouTubeSettingsSection({ onStatusChange }: YouTubeSettingsSectio
                 ))}
               </div>
             </div>
+          )}
+        </div>
+      )}
+      {/* Hardware Encoder Safety Control */}
+      {onRetryHardwareEncoder && (
+        <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#F2F4F7]">Video Kodlayıcı Modu</span>
+            <span
+              className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                encoderHardwareBlocked
+                  ? 'bg-[#F59E0B]/15 text-[#FDE68A]'
+                  : 'bg-[#10B981]/15 text-[#6EE7B7]'
+              }`}
+            >
+              {encoderHardwareBlocked ? 'Yazılım Modu Kilitli' : 'Otomatik / Hazır'}
+            </span>
+          </div>
+          {encoderHardwareBlocked && (
+            <p className="text-[11px] text-[#FDE68A] leading-relaxed">
+              {HARDWARE_BLOCKED_ENCODER_NOTICE}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={async () => {
+              await onRetryHardwareEncoder();
+              setEncoderResetFeedback(
+                'Donanım kodlayıcı kilidi sıfırlandı. Sonraki dışa aktarmada yeniden test edilebilir.'
+              );
+            }}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#22D3EE] cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Donanım kodlayıcıyı yeniden dene</span>
+          </button>
+          {encoderResetFeedback && (
+            <p className="text-[11px] text-[#6EE7B7] leading-snug">{encoderResetFeedback}</p>
           )}
         </div>
       )}

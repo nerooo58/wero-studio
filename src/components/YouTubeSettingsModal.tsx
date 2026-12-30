@@ -6,12 +6,16 @@ interface YouTubeSettingsModalProps {
   open: boolean;
   onClose: () => void;
   onStatusChange?: (status: YouTubeAuthStatus) => void;
+  encoderHardwareBlocked?: boolean;
+  onRetryHardwareEncoder?: () => Promise<void> | void;
 }
 
 export function YouTubeSettingsModal({
   open,
   onClose,
   onStatusChange,
+  encoderHardwareBlocked = false,
+  onRetryHardwareEncoder,
 }: YouTubeSettingsModalProps) {
   if (!open) return null;
 
@@ -47,7 +51,11 @@ export function YouTubeSettingsModal({
         </header>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
-          <YouTubeSettingsSection onStatusChange={onStatusChange} />
+          <YouTubeSettingsSection
+            onStatusChange={onStatusChange}
+            encoderHardwareBlocked={encoderHardwareBlocked}
+            onRetryHardwareEncoder={onRetryHardwareEncoder}
+          />
         </div>
       </div>
     </div>
