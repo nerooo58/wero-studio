@@ -75,6 +75,7 @@ import { SceneEditor } from './components/SceneEditor';
 import { MediaLibrary } from './components/MediaLibrary';
 import { StylePanel } from './components/StylePanel';
 import { ExportModal } from './components/ExportModal';
+import { EXPORT_ROUTE_LABELS, orchestrateReliableExport } from './engine/exportReliability';
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
 import { MyVideosModal } from './components/MyVideosModal';
 import { HomeScreen } from './components/HomeScreen';
@@ -2222,28 +2223,40 @@ export default function App() {
         }
       }
 
-      const result = await exportVideoRealTime({
-        timings,
-        settings,
-        totalDuration,
-        mediaMap: mediaMapRef.current,
-        masterAudioEl: masterAudioItem ? masterAudioRef.current : null,
-        hasAnyAudio,
-        subtitles,
-        subtitleStyle,
-        speechClips,
-        mediaItems,
+      const reliableOutcome = await orchestrateReliableExport({
+        shouldTryNative: false,
         signal: abortController.signal,
-        onProgress: (info) => {
-          setExportState((prev) => ({
-            ...prev,
-            progress: info.progress,
-            currentTime: info.currentTime,
-            mimeType: info.mimeType,
-            fileExtension: info.extension,
-          }));
+        tryNative: async () => {
+          throw new Error('Tam proje native zaman çizelgesi henüz etkin değil.');
         },
+        mapNativeResult: () => {
+          throw new Error('Kullanılmayan native eşleyici.');
+        },
+        runJsFallback: () =>
+          exportVideoRealTime({
+            timings,
+            settings,
+            totalDuration,
+            mediaMap: mediaMapRef.current,
+            masterAudioEl: masterAudioItem ? masterAudioRef.current : null,
+            hasAnyAudio,
+            subtitles,
+            subtitleStyle,
+            speechClips,
+            mediaItems,
+            signal: abortController.signal,
+            onProgress: (info) => {
+              setExportState((prev) => ({
+                ...prev,
+                progress: info.progress,
+                currentTime: info.currentTime,
+                mimeType: info.mimeType,
+                fileExtension: info.extension,
+              }));
+            },
+          }),
       });
+      const result = reliableOutcome.result;
 
       const nativeResult = await saveAndShareExportedVideo(result.blob, result.fileName);
 
@@ -2286,6 +2299,7 @@ export default function App() {
         ...prev,
       ]);
 
+      const resolvedRoute = reliableOutcome.route;
       setExportState({
         status: 'done',
         progress: 100,
@@ -2297,6 +2311,12 @@ export default function App() {
         fileName: result.fileName,
         nativeUri: nativeResult.nativeUri,
         savedLocation: nativeResult.savedLocation,
+        exportRoute: resolvedRoute,
+        exportRouteLabel: EXPORT_ROUTE_LABELS[resolvedRoute],
+        fallbackNotice: reliableOutcome.fallbackReason,
+        downgradeNotice: result.downgradeNotice ?? null,
+        actualResolution: result.actualResolution,
+        actualFps: result.actualFps,
         errorMessage: null,
       });
 
@@ -3184,7 +3204,12 @@ export default function App() {
         format={settings.format}
         resolution={settings.exportResolution ?? '1080p'}
         fps={settings.exportFps ?? 30}
+        settings={settings}
         mediaItems={mediaItems}
+        scenes={scenes}
+        subtitles={subtitles}
+        subtitleStyle={subtitleStyle}
+        hasBottomWaveform={settings.showWaveform}
         nativeTestOpen={nativeExportTestOpen}
         onOpenNativeTest={() => setNativeExportTestOpen(true)}
         onCloseNativeTest={() => setNativeExportTestOpen(false)}

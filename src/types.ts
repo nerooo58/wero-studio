@@ -249,6 +249,12 @@ export interface ExportState {
   fileName: string;
   nativeUri?: string | null;
   savedLocation?: string | null;
+  exportRoute?: 'media3_native' | 'transmux' | 'js_fallback';
+  exportRouteLabel?: string | null;
+  fallbackNotice?: string | null;
+  downgradeNotice?: string | null;
+  actualResolution?: ExportResolution;
+  actualFps?: ExportFps;
   errorMessage: string | null;
 }
 

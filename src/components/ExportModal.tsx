@@ -4,9 +4,12 @@ import {
   ExportResolution,
   ExportState,
   MediaItem,
+  ProjectSettings,
+  Scene,
   VideoFormat,
   getExportProfileSummary,
 } from '../types';
+import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 import { formatTime } from '../engine/easing';
 import { NativeExportTestPanel } from './NativeExportTestPanel';
 
@@ -15,7 +18,12 @@ interface ExportModalProps {
   format: VideoFormat;
   resolution?: ExportResolution;
   fps?: ExportFps;
+  settings?: ProjectSettings;
   mediaItems?: MediaItem[];
+  scenes?: Scene[];
+  subtitles?: SubtitleSegment[];
+  subtitleStyle?: SubtitleStyle;
+  hasBottomWaveform?: boolean;
   nativeTestOpen?: boolean;
   onOpenNativeTest?: () => void;
   onCloseNativeTest?: () => void;
@@ -29,7 +37,12 @@ export function ExportModal({
   format,
   resolution = '1080p',
   fps = 30,
+  settings,
   mediaItems = [],
+  scenes = [],
+  subtitles = [],
+  subtitleStyle,
+  hasBottomWaveform = false,
   nativeTestOpen = false,
   onOpenNativeTest,
   onCloseNativeTest,
@@ -39,10 +52,21 @@ export function ExportModal({
 }: ExportModalProps) {
   if (state.status === 'idle' && !nativeTestOpen) return null;
 
-  const profile = getExportProfileSummary(format, resolution, fps);
+  const actualRes = state.actualResolution ?? resolution;
+  const actualFps = state.actualFps ?? fps;
+  const profile = getExportProfileSummary(format, actualRes, actualFps);
   const extLabel = state.fileExtension ? state.fileExtension.toUpperCase() : 'MP4 / WebM';
   const isNativeSaved = Boolean(state.nativeUri);
   const showingNativeTest = nativeTestOpen && state.status !== 'recording';
+  const routeLabel =
+    state.exportRouteLabel ||
+    (state.exportRoute === 'media3_native'
+      ? 'Media3 Native'
+      : state.exportRoute === 'transmux'
+        ? 'Transmux'
+        : state.exportRoute === 'js_fallback'
+          ? 'JS Yedek'
+          : null);
 
   return (
     <div
@@ -58,6 +82,11 @@ export function ExportModal({
             format={format}
             resolution={resolution}
             fps={fps}
+            settings={settings}
+            scenes={scenes}
+            subtitles={subtitles}
+            subtitleStyle={subtitleStyle}
+            hasBottomWaveform={hasBottomWaveform}
             onClose={() => onCloseNativeTest?.()}
           />
         ) : (
@@ -70,8 +99,13 @@ export function ExportModal({
                   {state.status === 'error' && 'Dışa Aktarma Durduruldu'}
                 </h2>
                 <p className="mt-1 text-xs font-mono tabular-nums text-[#8A92A2]">
-                  {profile.width}×{profile.height} · {fps} FPS · ~{profile.bitrateMbps} Mbps · {extLabel} · {formatTime(state.totalDuration)}
+                  {profile.width}×{profile.height} · {actualFps} FPS · ~{profile.bitrateMbps} Mbps · {extLabel} · {formatTime(state.totalDuration)}
                 </p>
+                {routeLabel && (
+                  <div className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded-md border border-[#1E222B] bg-[#11141A] text-[10px] font-mono text-[#22D3EE]">
+                    Yol: {routeLabel}
+                  </div>
+                )}
               </div>
               {state.status !== 'recording' && (
                 <button
@@ -128,6 +162,14 @@ export function ExportModal({
                       : 'Video oluşturuldu ve indirme başlatıldı.'}
                   </span>
                 </div>
+                {(state.downgradeNotice || state.fallbackNotice) && (
+                  <div className="mt-3 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 p-3 space-y-1 text-xs text-[#FDE68A] leading-relaxed">
+                    {state.downgradeNotice && <div>{state.downgradeNotice}</div>}
+                    {state.fallbackNotice && (
+                      <div className="text-[#FCD34D]/90">{state.fallbackNotice}</div>
+                    )}
+                  </div>
+                )}
                 <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5">
                   {onOpenNativeTest ? (
                     <button
@@ -136,7 +178,7 @@ export function ExportModal({
                       className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors cursor-pointer"
                     >
                       <Gauge className="w-3.5 h-3.5" />
-                      <span>Native Hız Testi (Aşama 1)</span>
+                      <span>Native Hız Testi (Aşama 1–5)</span>
                     </button>
                   ) : (
                     <span />
@@ -193,7 +235,7 @@ export function ExportModal({
                       className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors cursor-pointer"
                     >
                       <Gauge className="w-3.5 h-3.5" />
-                      <span>Native Hız Testi (Aşama 1)</span>
+                      <span>Native Hız Testi (Aşama 1–5)</span>
                     </button>
                   ) : (
                     <span />

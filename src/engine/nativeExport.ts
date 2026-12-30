@@ -1,5 +1,16 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Share } from '@capacitor/share';
+import {
+  NativeOverlayItemSpec,
+  computeOverlayDurationComparison,
+  prepareOverlayBitmapsSequential,
+} from './nativeOverlayPrep';
+import {
+  ProjectNativeRouteReport,
+  evaluateProjectNativeExportRoute,
+  prepareMigratedTemplateOverlaysSequential,
+} from './nativeTemplateCompat';
+import { MediaItem, ProjectSettings, Scene } from '../types';
 
 export interface NativeSaveResult {
   isNativeAndroid: boolean;
@@ -66,9 +77,41 @@ export interface NativeTrimExportResult {
   nativeUri: string | null;
   savedLocation: string | null;
   progressSupported: boolean;
+  actualFps?: number;
+  resolutionDowngraded?: boolean;
+  fpsDowngraded?: boolean;
+  integrityValid?: boolean;
+  integrityReasonCode?: string;
+  integrityMessage?: string;
+  timestampsMonotonic?: boolean;
+  playable?: boolean;
+  videoSamplesChecked?: number;
 }
 
-export type NativeTestStage = 'preparing' | 'encoding';
+export interface NativeOverlayBridgePayload {
+  overlayId: string;
+  overlayPath: string;
+  startMs: number;
+  endMs: number;
+  centerX: number;
+  centerY: number;
+  widthRatio: number;
+  heightRatio: number;
+}
+
+export interface NativeOverlayExportResult extends NativeTrimExportResult {
+  overlayMode: boolean;
+  overlayCount: number;
+  overlayLanes: number;
+  overlayPathsCleaned: boolean;
+  overlayPrepElapsedMs?: number;
+  overlayTotalBytes?: number;
+  phase1BaselineMs?: number | null;
+  phaseDiffMs?: number | null;
+  phaseDiffPercent?: number | null;
+}
+
+export type NativeTestStage = 'preparing' | 'overlays' | 'encoding';
 
 export interface NativeTrimExportTestParams {
   mediaUrl: string;
@@ -82,6 +125,60 @@ export interface NativeTrimExportTestParams {
   onStageChange?: (stage: NativeTestStage) => void;
   onProgress?: (event: NativeExportProgressEvent) => void;
 }
+
+export interface NativeOverlayExportTestParams extends NativeTrimExportTestParams {
+  overlays: NativeOverlayItemSpec[];
+  hasBottomWaveform?: boolean;
+  phase1BaselineMs?: number | null;
+  onOverlayPrepProgress?: (done: number, total: number) => void;
+}
+
+export interface NativePhase3ExportTestParams extends NativeTrimExportTestParams {
+  scenes: Scene[];
+  settings: ProjectSettings;
+  mediaItems?: MediaItem[];
+  phase1BaselineMs?: number | null;
+  onOverlayPrepProgress?: (done: number, total: number) => void;
+}
+
+export interface NativeSmartTransmuxSegmentInput {
+  inputUri?: string;
+  inputPath?: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface NativeSmartTransmuxResult extends NativeTrimExportResult {
+  usedTransmux: boolean;
+  transmuxFallbackReason?: string | null;
+  keyframeAlignedStartMs?: number;
+  keyframeDriftMs?: number;
+  copiedVideoSamples?: number;
+  copiedAudioSamples?: number;
+  segmentCount?: number;
+  failedSegmentIndex?: number;
+  phase1BaselineMs?: number | null;
+  phaseDiffMs?: number | null;
+  phaseDiffPercent?: number | null;
+}
+
+export interface NativeSmartTransmuxTestParams extends NativeTrimExportTestParams {
+  maxKeyframeDriftMs?: number;
+  segments?: NativeSmartTransmuxSegmentInput[];
+  phase1BaselineMs?: number | null;
+}
+
+export type NativePhase3RunOutcome =
+  | {
+      usedRoute: 'native_media3';
+      routeReport: ProjectNativeRouteReport;
+      result: NativeOverlayExportResult;
+    }
+  | {
+      usedRoute: 'js_fallback';
+      routeReport: ProjectNativeRouteReport;
+      result: null;
+    };
 
 interface MediaGalleryPluginInterface {
   openVideoStream(options: { fileName: string; mimeType: string }): Promise<{ sessionId: string }>;
@@ -125,6 +222,49 @@ interface NativeExportPluginInterface {
     deleteInputAfter?: boolean;
     fileName?: string;
   }): Promise<NativeTrimExportResult>;
+  saveTempOverlayPng(options: {
+    jobSessionId: string;
+    overlayId: string;
+    data: string;
+  }): Promise<{
+    overlayPath: string;
+    bytesWritten: number;
+  }>;
+  cleanupTempOverlays(options: {
+    jobSessionId?: string;
+    overlayPaths?: string[];
+  }): Promise<{
+    cleaned: boolean;
+    deletedCount: number;
+  }>;
+  exportTrimmedClipWithOverlaysTest(options: {
+    inputUri?: string;
+    inputPath?: string;
+    startMs: number;
+    endMs: number;
+    width?: number;
+    height?: number;
+    fps?: number;
+    saveToGallery?: boolean;
+    deleteInputAfter?: boolean;
+    fileName?: string;
+    overlaySessionId?: string;
+    overlays: NativeOverlayBridgePayload[];
+  }): Promise<NativeOverlayExportResult>;
+  exportSmartTransmuxTest(options: {
+    inputUri?: string;
+    inputPath?: string;
+    startMs: number;
+    endMs: number;
+    maxKeyframeDriftMs?: number;
+    width?: number;
+    height?: number;
+    fps?: number;
+    saveToGallery?: boolean;
+    deleteInputAfter?: boolean;
+    fileName?: string;
+    segments?: NativeSmartTransmuxSegmentInput[];
+  }): Promise<NativeSmartTransmuxResult>;
   addListener(
     eventName: 'nativeExportProgress',
     listenerFunc: (event: NativeExportProgressEvent) => void
@@ -271,6 +411,423 @@ export async function runNativeTrimmedClipTest(
     });
     exportFinishedCleanly = true;
     return result;
+  } finally {
+    if (listenerHandle) {
+      await listenerHandle.remove().catch(() => {});
+    }
+    if (stagedInput && !exportFinishedCleanly) {
+      await NativeExportPlugin.cleanupTempInput({
+        inputId: stagedInput.inputId,
+        inputPath: stagedInput.inputPath,
+      }).catch(() => {});
+    }
+  }
+}
+
+export async function runNativeOverlayExportTest(
+  params: NativeOverlayExportTestParams
+): Promise<NativeOverlayExportResult> {
+  if (!isNativeExportSupported()) {
+    throw new Error('Yalnızca Android cihazda kullanılabilir.');
+  }
+
+  const startMs = Math.max(0, Math.round(params.startMs));
+  const endMs = Math.max(startMs + 500, Math.round(params.endMs));
+  const targetWidth = Math.max(320, Math.round(params.width || 1280));
+  const targetHeight = Math.max(320, Math.round(params.height || 720));
+  const overlaySessionId = `ov_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  let stagedInput: { inputId: string; inputPath: string } | null = null;
+  let listenerHandle: PluginListenerHandle | null = null;
+  let exportFinishedCleanly = false;
+  const uploadedPaths: string[] = [];
+  const overlayPayloads: NativeOverlayBridgePayload[] = [];
+
+  try {
+    let inputUri: string | undefined;
+    let inputPath: string | undefined;
+
+    if (isDirectAndroidUri(params.mediaUrl)) {
+      inputUri = params.mediaUrl;
+    } else {
+      params.onStageChange?.('preparing');
+      const response = await fetch(params.mediaUrl);
+      if (!response.ok) {
+        throw new Error('Seçilen video belleği okunamadı.');
+      }
+      const sourceBlob = await response.blob();
+      stagedInput = await stageBlobForNativeExport(sourceBlob, params.fileName || 'clip.mp4');
+      inputPath = stagedInput.inputPath;
+    }
+
+    params.onStageChange?.('overlays');
+    const prepResult = await prepareOverlayBitmapsSequential({
+      overlays: params.overlays,
+      outputWidth: targetWidth,
+      outputHeight: targetHeight,
+      hasBottomWaveform: params.hasBottomWaveform,
+      onProgress: params.onOverlayPrepProgress,
+      onOverlayEncoded: async (meta, pngBase64) => {
+        const saved = await NativeExportPlugin.saveTempOverlayPng({
+          jobSessionId: overlaySessionId,
+          overlayId: meta.id,
+          data: pngBase64,
+        });
+        uploadedPaths.push(saved.overlayPath);
+        overlayPayloads.push({
+          overlayId: meta.id,
+          overlayPath: saved.overlayPath,
+          startMs: meta.startMs,
+          endMs: meta.endMs,
+          centerX: meta.centerX,
+          centerY: meta.centerY,
+          widthRatio: meta.widthRatio,
+          heightRatio: meta.heightRatio,
+        });
+      },
+    });
+
+    if (overlayPayloads.length === 0) {
+      throw new Error('Bindirilecek geçerli metin veya altyazı katmanı bulunamadı.');
+    }
+
+    params.onStageChange?.('encoding');
+    if (params.onProgress) {
+      listenerHandle = await NativeExportPlugin.addListener('nativeExportProgress', (event) => {
+        params.onProgress?.(event);
+      });
+    }
+
+    const result = await NativeExportPlugin.exportTrimmedClipWithOverlaysTest({
+      inputUri,
+      inputPath,
+      startMs,
+      endMs,
+      width: targetWidth,
+      height: targetHeight,
+      fps: params.fps,
+      saveToGallery: Boolean(params.saveToGallery),
+      deleteInputAfter: Boolean(stagedInput),
+      fileName: `wero-native-overlay-test-${Date.now()}.mp4`,
+      overlaySessionId,
+      overlays: overlayPayloads,
+    });
+    exportFinishedCleanly = true;
+
+    const comparison = computeOverlayDurationComparison(
+      result.elapsedMs,
+      params.phase1BaselineMs
+    );
+
+    return {
+      ...result,
+      overlayMode: true,
+      overlayCount: result.overlayCount ?? overlayPayloads.length,
+      overlayLanes: result.overlayLanes ?? 1,
+      overlayPathsCleaned: result.overlayPathsCleaned ?? true,
+      overlayPrepElapsedMs: prepResult.prepElapsedMs,
+      overlayTotalBytes: prepResult.totalPngBytes,
+      phase1BaselineMs: comparison?.phase1BaselineMs ?? null,
+      phaseDiffMs: comparison?.deltaMs ?? null,
+      phaseDiffPercent: comparison?.deltaPercent ?? null,
+    };
+  } finally {
+    if (listenerHandle) {
+      await listenerHandle.remove().catch(() => {});
+    }
+    if (stagedInput && !exportFinishedCleanly) {
+      await NativeExportPlugin.cleanupTempInput({
+        inputId: stagedInput.inputId,
+        inputPath: stagedInput.inputPath,
+      }).catch(() => {});
+    }
+    // Always guarantee temp overlay PNG cleanup on both success and failure
+    if (uploadedPaths.length > 0 || overlaySessionId) {
+      await NativeExportPlugin.cleanupTempOverlays({
+        jobSessionId: overlaySessionId,
+        overlayPaths: uploadedPaths,
+      }).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Phase 3 safe template export runner:
+ * - Always checks evaluateProjectNativeExportRoute() first.
+ * - If ANY scene or project layer is not yet native-supported, returns 'js_fallback'
+ *   immediately without crashing or producing a partial/mismatched video.
+ * - Otherwise renders migrated templates sequentially via the exact existing canvas
+ *   renderers (0x0 reset after every frame), streams PNGs to native cache, and
+ *   runs Media3 OverlayEffect with guaranteed finally cleanup.
+ */
+export async function runNativePhase3TemplateTest(
+  params: NativePhase3ExportTestParams
+): Promise<NativePhase3RunOutcome> {
+  const supported = isNativeExportSupported();
+  const routeReport = evaluateProjectNativeExportRoute({
+    scenes: params.scenes,
+    settings: params.settings,
+    mediaItems: params.mediaItems,
+    isNativeAndroid: supported,
+  });
+
+  if (routeReport.route !== 'native_media3') {
+    return {
+      usedRoute: 'js_fallback',
+      routeReport,
+      result: null,
+    };
+  }
+
+  const startMs = Math.max(0, Math.round(params.startMs));
+  const endMs = Math.max(startMs + 500, Math.round(params.endMs));
+  const targetWidth = Math.max(320, Math.round(params.width || 1280));
+  const targetHeight = Math.max(320, Math.round(params.height || 720));
+  const overlaySessionId = `p3_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  let stagedInput: { inputId: string; inputPath: string } | null = null;
+  let listenerHandle: PluginListenerHandle | null = null;
+  let exportFinishedCleanly = false;
+  const uploadedPaths: string[] = [];
+  const overlayPayloads: NativeOverlayBridgePayload[] = [];
+
+  try {
+    let inputUri: string | undefined;
+    let inputPath: string | undefined;
+
+    if (isDirectAndroidUri(params.mediaUrl)) {
+      inputUri = params.mediaUrl;
+    } else {
+      params.onStageChange?.('preparing');
+      const response = await fetch(params.mediaUrl);
+      if (!response.ok) {
+        throw new Error('Seçilen video belleği okunamadı.');
+      }
+      const sourceBlob = await response.blob();
+      stagedInput = await stageBlobForNativeExport(sourceBlob, params.fileName || 'clip.mp4');
+      inputPath = stagedInput.inputPath;
+    }
+
+    params.onStageChange?.('overlays');
+    const prepTemplates = await prepareMigratedTemplateOverlaysSequential({
+      scenes: params.scenes,
+      settings: params.settings,
+      outputWidth: targetWidth,
+      outputHeight: targetHeight,
+      clipStartMs: startMs,
+      clipEndMs: endMs,
+      maxTotalFrames: 12,
+      onProgress: params.onOverlayPrepProgress,
+      onOverlayEncoded: async (meta, pngBase64) => {
+        const saved = await NativeExportPlugin.saveTempOverlayPng({
+          jobSessionId: overlaySessionId,
+          overlayId: meta.id,
+          data: pngBase64,
+        });
+        uploadedPaths.push(saved.overlayPath);
+        overlayPayloads.push({
+          overlayId: meta.id,
+          overlayPath: saved.overlayPath,
+          startMs: meta.startMs,
+          endMs: meta.endMs,
+          centerX: meta.centerX,
+          centerY: meta.centerY,
+          widthRatio: meta.widthRatio,
+          heightRatio: meta.heightRatio,
+        });
+      },
+    });
+
+    let totalPrepMs = prepTemplates.prepElapsedMs;
+    let totalPngBytes = prepTemplates.totalPngBytes;
+
+    // Optional transparent captions for fullscreen media (#1) templates
+    if (prepTemplates.captionSpecs.length > 0) {
+      const capPrep = await prepareOverlayBitmapsSequential({
+        overlays: prepTemplates.captionSpecs,
+        outputWidth: targetWidth,
+        outputHeight: targetHeight,
+        hasBottomWaveform: false,
+        onOverlayEncoded: async (meta, pngBase64) => {
+          const saved = await NativeExportPlugin.saveTempOverlayPng({
+            jobSessionId: overlaySessionId,
+            overlayId: meta.id,
+            data: pngBase64,
+          });
+          uploadedPaths.push(saved.overlayPath);
+          overlayPayloads.push({
+            overlayId: meta.id,
+            overlayPath: saved.overlayPath,
+            startMs: meta.startMs,
+            endMs: meta.endMs,
+            centerX: meta.centerX,
+            centerY: meta.centerY,
+            widthRatio: meta.widthRatio,
+            heightRatio: meta.heightRatio,
+          });
+        },
+      });
+      totalPrepMs += capPrep.prepElapsedMs;
+      totalPngBytes += capPrep.totalPngBytes;
+    }
+
+    params.onStageChange?.('encoding');
+    if (params.onProgress) {
+      listenerHandle = await NativeExportPlugin.addListener('nativeExportProgress', (event) => {
+        params.onProgress?.(event);
+      });
+    }
+
+    const result =
+      overlayPayloads.length > 0
+        ? await NativeExportPlugin.exportTrimmedClipWithOverlaysTest({
+            inputUri,
+            inputPath,
+            startMs,
+            endMs,
+            width: targetWidth,
+            height: targetHeight,
+            fps: params.fps,
+            saveToGallery: Boolean(params.saveToGallery),
+            deleteInputAfter: Boolean(stagedInput),
+            fileName: `wero-native-phase3-${Date.now()}.mp4`,
+            overlaySessionId,
+            overlays: overlayPayloads,
+          })
+        : {
+            ...(await NativeExportPlugin.exportTrimmedClipTest({
+              inputUri,
+              inputPath,
+              startMs,
+              endMs,
+              width: targetWidth,
+              height: targetHeight,
+              fps: params.fps,
+              saveToGallery: Boolean(params.saveToGallery),
+              deleteInputAfter: Boolean(stagedInput),
+              fileName: `wero-native-phase3-${Date.now()}.mp4`,
+            })),
+            overlayMode: true,
+            overlayCount: 0,
+            overlayLanes: 0,
+            overlayPathsCleaned: true,
+          };
+
+    exportFinishedCleanly = true;
+
+    const comparison = computeOverlayDurationComparison(
+      result.elapsedMs,
+      params.phase1BaselineMs
+    );
+
+    return {
+      usedRoute: 'native_media3',
+      routeReport,
+      result: {
+        ...result,
+        overlayMode: true,
+        overlayCount: result.overlayCount ?? overlayPayloads.length,
+        overlayLanes: result.overlayLanes ?? 1,
+        overlayPathsCleaned: result.overlayPathsCleaned ?? true,
+        overlayPrepElapsedMs: totalPrepMs,
+        overlayTotalBytes: totalPngBytes,
+        phase1BaselineMs: comparison?.phase1BaselineMs ?? null,
+        phaseDiffMs: comparison?.deltaMs ?? null,
+        phaseDiffPercent: comparison?.deltaPercent ?? null,
+      },
+    };
+  } finally {
+    if (listenerHandle) {
+      await listenerHandle.remove().catch(() => {});
+    }
+    if (stagedInput && !exportFinishedCleanly) {
+      await NativeExportPlugin.cleanupTempInput({
+        inputId: stagedInput.inputId,
+        inputPath: stagedInput.inputPath,
+      }).catch(() => {});
+    }
+    if (uploadedPaths.length > 0 || overlaySessionId) {
+      await NativeExportPlugin.cleanupTempOverlays({
+        jobSessionId: overlaySessionId,
+        overlayPaths: uploadedPaths,
+      }).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Phase 4 smart render (lossless transmux) test runner:
+ * - Uses official Android MediaExtractor / MediaMuxer to align to nearest SYNC_SAMPLE
+ *   and copy packets without re-encoding whenever format/profile/resolution match.
+ * - Falls back transparently to Media3 Transformer re-encode inside native code if
+ *   any mismatch or excessive keyframe drift is detected.
+ * - Never touches or alters user original media files; cleans temp staged inputs in finally.
+ */
+export async function runNativeSmartTransmuxTest(
+  params: NativeSmartTransmuxTestParams
+): Promise<NativeSmartTransmuxResult> {
+  if (!isNativeExportSupported()) {
+    throw new Error('Yalnızca Android cihazda kullanılabilir.');
+  }
+
+  const startMs = Math.max(0, Math.round(params.startMs));
+  const endMs = Math.max(startMs + 500, Math.round(params.endMs));
+  let stagedInput: { inputId: string; inputPath: string } | null = null;
+  let listenerHandle: PluginListenerHandle | null = null;
+  let exportFinishedCleanly = false;
+
+  try {
+    let inputUri: string | undefined;
+    let inputPath: string | undefined;
+
+    if (isDirectAndroidUri(params.mediaUrl)) {
+      inputUri = params.mediaUrl;
+    } else {
+      params.onStageChange?.('preparing');
+      const response = await fetch(params.mediaUrl);
+      if (!response.ok) {
+        throw new Error('Seçilen video belleği okunamadı.');
+      }
+      const sourceBlob = await response.blob();
+      stagedInput = await stageBlobForNativeExport(sourceBlob, params.fileName || 'clip.mp4');
+      inputPath = stagedInput.inputPath;
+    }
+
+    params.onStageChange?.('encoding');
+    if (params.onProgress) {
+      listenerHandle = await NativeExportPlugin.addListener('nativeExportProgress', (event) => {
+        params.onProgress?.(event);
+      });
+    }
+
+    const result = await NativeExportPlugin.exportSmartTransmuxTest({
+      inputUri,
+      inputPath,
+      startMs,
+      endMs,
+      maxKeyframeDriftMs: params.maxKeyframeDriftMs ?? 1500,
+      width: params.width,
+      height: params.height,
+      fps: params.fps,
+      saveToGallery: Boolean(params.saveToGallery),
+      deleteInputAfter: Boolean(stagedInput),
+      fileName: `wero-native-transmux-test-${Date.now()}.mp4`,
+      segments: params.segments,
+    });
+    exportFinishedCleanly = true;
+
+    const comparison = computeOverlayDurationComparison(
+      result.elapsedMs,
+      params.phase1BaselineMs
+    );
+
+    return {
+      ...result,
+      usedTransmux: Boolean(result.usedTransmux),
+      phase1BaselineMs: comparison?.phase1BaselineMs ?? null,
+      phaseDiffMs: comparison?.deltaMs ?? null,
+      phaseDiffPercent: comparison?.deltaPercent ?? null,
+    };
   } finally {
     if (listenerHandle) {
       await listenerHandle.remove().catch(() => {});

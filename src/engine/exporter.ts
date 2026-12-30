@@ -9,6 +9,11 @@ import {
   getExportVideoBitrate,
   getResolution,
 } from '../types';
+import {
+  ExportRouteId,
+  detectQualityDowngrade,
+  formatActualExportFileName,
+} from './exportReliability';
 import { MediaAssetEntry } from '../scenes/common';
 import { getActiveMediaPlaybackMap } from '../scenes/mediaSlots';
 import { audioEngine } from './audioEngine';
@@ -84,6 +89,13 @@ export interface ExportJobResult {
   mimeType: string;
   extension: string;
   fileName: string;
+  requestedResolution?: ExportResolution;
+  requestedFps?: ExportFps;
+  actualResolution?: ExportResolution;
+  actualFps?: ExportFps;
+  wasDowngraded?: boolean;
+  downgradeNotice?: string | null;
+  exportRoute?: ExportRouteId;
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -1111,12 +1123,29 @@ async function tryWebCodecsExport(
     const url = URL.createObjectURL(blob);
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
     const formatSlug = settings.format === '16:9' ? '16x9' : '9x16';
+    const requestedResolution: ExportResolution = settings.exportResolution ?? '1080p';
+    const requestedFps: ExportFps = settings.exportFps ?? 30;
+    const downgrade = detectQualityDowngrade({
+      requestedResolution,
+      requestedFps,
+      actualResolution: exportResolution,
+      actualFps: exportFps,
+      reason: 'Donanım/bellek sınırı nedeniyle',
+    });
+    const baseFileName = `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.mp4`;
     return {
       blob,
       url,
       mimeType: 'video/mp4',
       extension: 'mp4',
-      fileName: `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.mp4`,
+      fileName: formatActualExportFileName(baseFileName, downgrade),
+      requestedResolution,
+      requestedFps,
+      actualResolution: exportResolution,
+      actualFps: exportFps,
+      wasDowngraded: downgrade.downgraded,
+      downgradeNotice: downgrade.notice,
+      exportRoute: 'js_fallback',
     };
   } finally {
     mixedAudio = null;
@@ -1433,12 +1462,27 @@ async function exportWithMediaRecorderFallback(
       const url = URL.createObjectURL(blob);
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       const formatSlug = settings.format === '16:9' ? '16x9' : '9x16';
+      const downgrade = detectQualityDowngrade({
+        requestedResolution: requestedRes,
+        requestedFps,
+        actualResolution: exportResolution,
+        actualFps: exportFps,
+        reason: 'Yedek kayıt motorunda cihaz güvenliği için',
+      });
+      const baseFileName = `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.${ext}`;
       resolve({
         blob,
         url,
         mimeType: actualMime,
         extension: ext,
-        fileName: `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.${ext}`,
+        fileName: formatActualExportFileName(baseFileName, downgrade),
+        requestedResolution: requestedRes,
+        requestedFps,
+        actualResolution: exportResolution,
+        actualFps: exportFps,
+        wasDowngraded: downgrade.downgraded,
+        downgradeNotice: downgrade.notice,
+        exportRoute: 'js_fallback',
       });
     };
 
