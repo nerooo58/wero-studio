@@ -279,8 +279,8 @@ export function YouTubeReviewModal({
                 <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#1E222B] bg-[#11141A] text-[10px] font-mono text-[#22D3EE] shrink-0">
                   Yol:{' '}
                   {exportRouteLabel ||
-                    (exportRoute === 'media3_native'
-                      ? 'Media3 Native'
+                    (exportRoute === 'clean_native'
+                      ? 'CleanExport Native'
                       : exportRoute === 'transmux'
                         ? 'Transmux'
                         : 'JS Yedek')}
@@ -754,14 +754,14 @@ export function YouTubeReviewModal({
                   <div className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#1E222B] bg-[#11141A] text-[10px] font-mono text-[#22D3EE]">
                     {formatExportRouteBadge(
                       exportRouteLabel ||
-                        (exportRoute === 'media3_native'
-                          ? 'Media3 Native'
+                        (exportRoute === 'clean_native'
+                          ? 'CleanExport Native'
                           : exportRoute === 'transmux'
                             ? 'Transmux'
                             : exportRoute === 'js_fallback'
                               ? 'JS Yedek'
                               : isNative
-                                ? 'Media3 Native'
+                                ? 'CleanExport Native'
                                 : 'JS Yedek'),
                       exportResolution,
                       exportFps

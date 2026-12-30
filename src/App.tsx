@@ -31,19 +31,17 @@ import { THEME_PALETTES, createId, createSceneByType } from './presets';
 import { buildSceneTimings, getTotalDuration, resolveSceneAtTime } from './engine/timeline';
 import { renderFrame } from './engine/renderer';
 import { audioEngine } from './engine/audioEngine';
-import { exportVideoRealTime, validateExportTimelineSources } from './engine/exporter';
+import { validateExportTimelineSources } from './engine/exporter';
 import {
-  cancelNativeTrimmedClipTest,
   isNativeExportSupported,
   reopenNativeVideoShare,
   saveAndShareExportedVideo,
 } from './engine/nativeExport';
-import { exportProjectWithNativeMedia3 } from './engine/nativeProjectExport';
 import {
-  UnifiedExportJobOutput,
-  runUnifiedExportJob,
-  runYouTubePrepareSequence,
-} from './engine/exportJobApi';
+  cancelActiveCleanExport,
+  runCleanExport,
+  runYouTubePrepareAfterExport,
+} from './engine/cleanExportEngine';
 import { AudioBeatMap, analyzeAudioBeats, snapScenesToMusicBeats } from './engine/beatAnalyzer';
 import { detectMediaFocalPoint } from './engine/smartFraming';
 import {
@@ -92,7 +90,6 @@ import { ExportModal } from './components/ExportModal';
 import {
   EXPORT_ROUTE_LABELS,
   INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
-  validateExportOutputIntegrity,
 } from './engine/exportReliability';
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
 import { MyVideosModal } from './components/MyVideosModal';
@@ -539,7 +536,6 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [mediaVersion, setMediaVersion] = useState(0);
   const [exportState, setExportState] = useState<ExportState>(INITIAL_EXPORT_STATE);
-  const [nativeExportTestOpen, setNativeExportTestOpen] = useState(false);
   const [storageNotice, setStorageNotice] = useState<{
     id: number;
     tone: 'error' | 'warning';
@@ -2452,7 +2448,7 @@ export default function App() {
         );
       }
 
-      const reliableOutcome = await runUnifiedExportJob({
+      const cleanRes = await runCleanExport({
         caller: 'manual_export',
         timings,
         settings,
@@ -2464,136 +2460,37 @@ export default function App() {
         subtitleStyle,
         speechClips,
         mediaItems,
+        saveToGallery: true,
+        keepPreviewCopy: true,
         signal: abortController.signal,
-        glShaderEngineEnabled: true,
-        adapters: {
-          shouldTryNative: isNativeExportSupported(),
-          runNative: async (config) => {
-            const res = await exportProjectWithNativeMedia3({
-              timings,
-              settings: config.effectiveSettings,
-              totalDuration,
-              mediaMap: exportMediaMap,
-              masterAudioEl: exportMasterAudioEl,
-              subtitles,
-              subtitleStyle,
-              speechClips,
-              mediaItems,
-              saveToGallery: config.saveToGallery,
-              keepPreviewCopy: config.keepPreviewCopy,
-              glShaderEngineEnabled: config.glShaderEngineEnabled,
-              textureAtlasBudgetBytes: config.textureAtlasBudgetBytes,
-              timelineContract: config.timelineContract,
-              signal: abortController.signal,
-              onProgress: (info) => {
-                setExportState((prev) => ({
-                  ...prev,
-                  progress: info.progress,
-                  currentTime: info.currentTime,
-                  stageLabel: info.stageLabel ?? prev.stageLabel,
-                  mimeType: info.mimeType,
-                  fileExtension: info.extension,
-                  exportRoute: 'media3_native',
-                  exportRouteLabel: EXPORT_ROUTE_LABELS.media3_native,
-                  downgradeNotice: info.notice ?? prev.downgradeNotice,
-                }));
-              },
-            });
-            return {
-              output: {
-                fileName: res.fileName,
-                mimeType: res.mimeType,
-                extension: res.extension,
-                sizeBytes: res.sizeBytes,
-                blob: null,
-                previewUrl: res.previewUri
-                  ? Capacitor.convertFileSrc(res.previewUri)
-                  : res.nativeUri,
-                nativeUri: res.nativeUri,
-                previewUri: res.previewUri,
-                savedLocation: res.savedLocation,
-                requestedResolution: res.requestedResolution,
-                requestedFps: res.requestedFps,
-                actualResolution: res.actualResolution,
-                actualFps: res.actualFps,
-                downgradeNotice: res.downgradeNotice,
-                integritySkipped: res.integritySkipped,
-                integrityMessage: res.integrityMessage,
-                engineRouteUsed: res.engineRouteUsed,
-              },
-              durationMs:
-                res.nativeResult.outputDurationMs > 0
-                  ? res.nativeResult.outputDurationMs
-                  : Math.round(res.durationSec * 1000),
-              timestampsMonotonic: res.nativeResult.timestampsMonotonic !== false,
-              playable: res.nativeResult.playable !== false,
-              integritySkipped: Boolean(res.integritySkipped),
-            };
-          },
-          validateNative: (res) =>
-            validateExportOutputIntegrity({
-              fileExists: Boolean(res.output.nativeUri || res.output.previewUri) && res.output.sizeBytes > 0,
-              fileSizeBytes: res.output.sizeBytes,
-              expectedDurationMs: Math.round(totalDuration * 1000),
-              actualDurationMs: res.durationMs,
-              timestampsMonotonic: res.timestampsMonotonic,
-              playable: res.playable,
-              skippedTimeout: Boolean(res.integritySkipped),
-            }),
-          runJsFallback: async (config): Promise<UnifiedExportJobOutput> => {
-            const jsResult = await exportVideoRealTime({
-              timings,
-              settings: config.effectiveSettings,
-              totalDuration,
-              mediaMap: exportMediaMap,
-              masterAudioEl: exportMasterAudioEl,
-              hasAnyAudio,
-              subtitles,
-              subtitleStyle,
-              speechClips,
-              mediaItems,
-              signal: abortController.signal,
-              onProgress: (info) => {
-                setExportState((prev) => ({
-                  ...prev,
-                  progress: info.progress,
-                  currentTime: info.currentTime,
-                  stageLabel: info.stageLabel ?? prev.stageLabel,
-                  mimeType: info.mimeType,
-                  fileExtension: info.extension,
-                  exportRoute: 'js_fallback',
-                  exportRouteLabel: EXPORT_ROUTE_LABELS.js_fallback,
-                  downgradeNotice: info.notice ?? prev.downgradeNotice,
-                }));
-              },
-            });
-            const nativeResult = await saveAndShareExportedVideo(
-              jsResult.blob,
-              jsResult.fileName
-            );
-            return {
-              fileName: jsResult.fileName,
-              mimeType: jsResult.mimeType,
-              extension: jsResult.extension,
-              sizeBytes: jsResult.blob.size,
-              blob: jsResult.blob,
-              previewUrl: jsResult.url,
-              nativeUri: nativeResult.nativeUri,
-              previewUri: null,
-              savedLocation: nativeResult.savedLocation,
-              requestedResolution: jsResult.requestedResolution,
-              requestedFps: jsResult.requestedFps,
-              actualResolution: jsResult.actualResolution,
-              actualFps: jsResult.actualFps,
-              downgradeNotice: jsResult.downgradeNotice ?? null,
-              engineRouteUsed: 'js_fallback',
-            };
-          },
+        onProgress: (info) => {
+          setExportState((prev) => ({
+            ...prev,
+            progress: info.progress,
+            currentTime: info.currentTime,
+            stageLabel: info.stageLabel,
+            mimeType: info.mimeType,
+            fileExtension: info.extension,
+            exportRoute: isNativeExportSupported() ? 'clean_native' : 'js_fallback',
+            exportRouteLabel: isNativeExportSupported()
+              ? EXPORT_ROUTE_LABELS.clean_native
+              : EXPORT_ROUTE_LABELS.js_fallback,
+            downgradeNotice: info.notice ?? prev.downgradeNotice,
+          }));
         },
       });
+      if (!isNativeExportSupported() && cleanRes.blob) {
+        const savedWeb = await saveAndShareExportedVideo(cleanRes.blob, cleanRes.fileName);
+        cleanRes.nativeUri = savedWeb.nativeUri;
+        cleanRes.savedLocation = savedWeb.savedLocation;
+      }
+      const reliableOutcome = {
+        route: cleanRes.route,
+        fallbackReason: null as string | null,
+      };
       const result = {
-        ...reliableOutcome.output,
-        downloadUrl: reliableOutcome.output.previewUrl,
+        ...cleanRes,
+        downloadUrl: cleanRes.previewUrl,
       };
 
       // Persist exported video permanently to IndexedDB for "Videolarım" (blob omitted on native path to save RAM)
@@ -2980,7 +2877,7 @@ export default function App() {
         : prev
     );
     updateDiagnosticStep('export', 'Kullanıcı tarafından iptal edildi', '', true);
-    void cancelNativeTrimmedClipTest().catch(() => {});
+    void cancelActiveCleanExport().catch(() => {});
   }, []);
 
   // Silent update check on startup
@@ -3228,7 +3125,7 @@ export default function App() {
           message: ytEncoderMode.encoderBlockedNotice || 'MP4 video dışa aktarılıyor…',
         });
 
-        const outcome = await runUnifiedExportJob({
+        const result = await runCleanExport({
           caller: 'youtube_prepare',
           timings: exportTimings,
           settings: params.exportSettings,
@@ -3240,136 +3137,24 @@ export default function App() {
           subtitleStyle: params.exportSubtitleStyle,
           speechClips: params.exportSpeechClips,
           mediaItems: allMedia,
+          saveToGallery: true,
+          keepPreviewCopy: true,
           signal: abortController.signal,
-          glShaderEngineEnabled: true,
-          preferSoftwareOnly: ytEncoderMode.preferSoftwareOnly,
-          encoderBlockedNotice: ytEncoderMode.encoderBlockedNotice ?? undefined,
-          adapters: {
-            shouldTryNative: isNativeExportSupported(),
-            runNative: async (config) => {
-              const res = await exportProjectWithNativeMedia3({
-                timings: exportTimings,
-                settings: config.effectiveSettings,
-                totalDuration: exportTotalDur,
-                mediaMap: exportMediaMap,
-                masterAudioEl: exportMasterAudioEl,
-                subtitles: params.exportSubtitles,
-                subtitleStyle: params.exportSubtitleStyle,
-                speechClips: params.exportSpeechClips,
-                mediaItems: allMedia,
-                saveToGallery: config.saveToGallery,
-                keepPreviewCopy: config.keepPreviewCopy,
-                glShaderEngineEnabled: config.glShaderEngineEnabled,
-                textureAtlasBudgetBytes: config.textureAtlasBudgetBytes,
-                timelineContract: config.timelineContract,
-                signal: abortController.signal,
-                onProgress: (info) => {
-                  dispatchYouTubeSession({
-                    type: 'EXPORT_PROGRESS',
-                    percent: info.progress,
-                    message:
-                      info.stageLabel ||
-                      info.notice ||
-                      'Media3 Native ile MP4 video hazırlanıyor…',
-                  });
-                },
-              });
-              return {
-                output: {
-                  fileName: res.fileName,
-                  mimeType: res.mimeType,
-                  extension: res.extension,
-                  sizeBytes: res.sizeBytes,
-                  blob: null,
-                  previewUrl: res.previewUri
-                    ? Capacitor.convertFileSrc(res.previewUri)
-                    : res.nativeUri,
-                  nativeUri: res.nativeUri,
-                  previewUri: res.previewUri,
-                  savedLocation: res.savedLocation,
-                  requestedResolution: res.requestedResolution,
-                  requestedFps: res.requestedFps,
-                  actualResolution: res.actualResolution,
-                  actualFps: res.actualFps,
-                  downgradeNotice: res.downgradeNotice,
-                  integritySkipped: res.integritySkipped,
-                  integrityMessage: res.integrityMessage,
-                  engineRouteUsed: res.engineRouteUsed,
-                },
-                durationMs:
-                  res.nativeResult.outputDurationMs > 0
-                    ? res.nativeResult.outputDurationMs
-                    : Math.round(res.durationSec * 1000),
-                timestampsMonotonic: res.nativeResult.timestampsMonotonic !== false,
-                playable: res.nativeResult.playable !== false,
-                integritySkipped: Boolean(res.integritySkipped),
-              };
-            },
-            validateNative: (res) =>
-              validateExportOutputIntegrity({
-                fileExists: Boolean(res.output.nativeUri || res.output.previewUri) && res.output.sizeBytes > 0,
-                fileSizeBytes: res.output.sizeBytes,
-                expectedDurationMs: Math.round(exportTotalDur * 1000),
-                actualDurationMs: res.durationMs,
-                timestampsMonotonic: res.timestampsMonotonic,
-                playable: res.playable,
-                skippedTimeout: Boolean(res.integritySkipped),
-              }),
-            runJsFallback: async (config): Promise<UnifiedExportJobOutput> => {
-              const jsResult = await exportVideoRealTime({
-                timings: exportTimings,
-                settings: config.effectiveSettings,
-                totalDuration: exportTotalDur,
-                mediaMap: exportMediaMap,
-                masterAudioEl: exportMasterAudioEl,
-                hasAnyAudio: exportHasAudio,
-                subtitles: params.exportSubtitles,
-                subtitleStyle: params.exportSubtitleStyle,
-                speechClips: params.exportSpeechClips,
-                mediaItems: allMedia,
-                signal: abortController.signal,
-                preferSoftwareOnly: ytEncoderMode.preferSoftwareOnly,
-                encoderBlockedNotice: ytEncoderMode.encoderBlockedNotice,
-                onEncoderSettingsUpdated: setAppEncoderSettings,
-                onProgress: (info) => {
-                  dispatchYouTubeSession({
-                    type: 'EXPORT_PROGRESS',
-                    percent: info.progress,
-                    message:
-                      info.stageLabel ||
-                      ytEncoderMode.encoderBlockedNotice ||
-                      info.notice ||
-                      'MP4 video dışa aktarılıyor…',
-                  });
-                },
-              });
-              const savedNative = await saveAndShareExportedVideo(
-                jsResult.blob,
-                jsResult.fileName
-              );
-              return {
-                fileName: jsResult.fileName,
-                mimeType: jsResult.mimeType,
-                extension: jsResult.extension,
-                sizeBytes: jsResult.blob.size,
-                blob: jsResult.blob,
-                previewUrl: jsResult.url,
-                nativeUri: savedNative.nativeUri,
-                previewUri: null,
-                savedLocation: savedNative.savedLocation,
-                requestedResolution: jsResult.requestedResolution,
-                requestedFps: jsResult.requestedFps,
-                actualResolution: jsResult.actualResolution,
-                actualFps: jsResult.actualFps,
-                downgradeNotice: jsResult.downgradeNotice ?? null,
-                engineRouteUsed: 'js_fallback',
-              };
-            },
+          onProgress: (info) => {
+            dispatchYouTubeSession({
+              type: 'EXPORT_PROGRESS',
+              percent: info.progress,
+              message: info.stageLabel || info.notice || 'MP4 video hazırlanıyor…',
+            });
           },
         });
+        const outcome = {
+          route: result.route,
+          routeLabel: result.routeLabel,
+          fallbackReason: null as string | null,
+        };
 
         youtubeExportAbortRef.current = null;
-        const result = outcome.output;
 
         const exportedRecord = {
           id: createId('vid'),
@@ -3408,7 +3193,7 @@ export default function App() {
         ]);
 
         const skipHeavyExportVerify =
-          outcome.route === 'media3_native' &&
+          outcome.route === 'clean_native' &&
           Boolean(result.nativeUri) &&
           result.sizeBytes > 1024;
         if (!skipHeavyExportVerify) {
@@ -3953,7 +3738,7 @@ export default function App() {
         },
         onVerify: async (exported) => {
           const isCompletedNative =
-            exported.info.exportRoute === 'media3_native' &&
+            exported.info.exportRoute === 'clean_native' &&
             Boolean(exported.info.nativeUri) &&
             exported.info.sizeBytes > 1024;
           if (!isCompletedNative) {
@@ -4048,7 +3833,7 @@ export default function App() {
   const handleCancelYouTubeUpload = useCallback(() => {
     youtubeExportAbortRef.current?.abort();
     youtubeExportAbortRef.current = null;
-    void cancelNativeTrimmedClipTest().catch(() => {});
+    void cancelActiveCleanExport().catch(() => {});
     void cancelYouTubeUpload();
     dispatchYouTubeSession({ type: 'CANCEL', message: 'İşlem iptal edildi.' });
   }, [dispatchYouTubeSession]);
@@ -4213,12 +3998,12 @@ export default function App() {
           },
         });
 
-        // Step 2 (v1.0.62 single-engine sequence):
-        // Finish the unified video export job 100% FIRST; start cover + AI title/description/tags ONLY AFTER export succeeds.
+        // Step 2 (v1.0.63 single-engine sequence):
+        // Finish runCleanExport 100% FIRST; start cover + AI title/description/tags ONLY AFTER export succeeds.
         setYoutubeReviewOpen(true);
 
         try {
-          await runYouTubePrepareSequence({
+          await runYouTubePrepareAfterExport({
             runExport: () =>
               exportProjectForYouTube({
                 exportScenes: alignedScenes,
@@ -4460,7 +4245,6 @@ export default function App() {
                 audioItems={audioItems}
                 onChange={setSettings}
                 onSelectTheme={handleSelectTheme}
-                onOpenNativeExportTest={() => setNativeExportTestOpen(true)}
                 encoderHardwareBlocked={encoderHardwareBlocked}
                 onRetryHardwareEncoder={handleRetryHardwareEncoder}
               />
@@ -4559,7 +4343,6 @@ export default function App() {
                   audioItems={audioItems}
                   onChange={setSettings}
                   onSelectTheme={handleSelectTheme}
-                  onOpenNativeExportTest={() => setNativeExportTestOpen(true)}
                   encoderHardwareBlocked={encoderHardwareBlocked}
                   onRetryHardwareEncoder={handleRetryHardwareEncoder}
                 />
@@ -4711,18 +4494,8 @@ export default function App() {
         format={settings.format}
         resolution={settings.exportResolution ?? '1080p'}
         fps={settings.exportFps ?? 30}
-        settings={settings}
-        mediaItems={mediaItems}
-        scenes={scenes}
-        subtitles={subtitles}
-        subtitleStyle={subtitleStyle}
-        hasBottomWaveform={settings.showWaveform}
-        nativeTestOpen={nativeExportTestOpen}
-        onOpenNativeTest={() => setNativeExportTestOpen(true)}
-        onCloseNativeTest={() => setNativeExportTestOpen(false)}
         onCancel={handleCancelExport}
         onClose={() => {
-          setNativeExportTestOpen(false);
           setExportState(INITIAL_EXPORT_STATE);
         }}
         onShareNative={(uri, name) => {

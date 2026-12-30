@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Gauge, RefreshCw, Volume2 } from 'lucide-react';
+import { RefreshCw, Volume2 } from 'lucide-react';
 import {
   BackgroundMotion,
   EXPORT_FPS_OPTIONS,
@@ -23,7 +23,6 @@ interface StylePanelProps {
   audioItems: MediaItem[];
   onChange: (updated: ProjectSettings) => void;
   onSelectTheme?: (palette: ThemePalette) => void;
-  onOpenNativeExportTest?: () => void;
   encoderHardwareBlocked?: boolean;
   onRetryHardwareEncoder?: () => Promise<void> | void;
 }
@@ -33,7 +32,6 @@ export function StylePanel({
   audioItems,
   onChange,
   onSelectTheme,
-  onOpenNativeExportTest,
   encoderHardwareBlocked = false,
   onRetryHardwareEncoder,
 }: StylePanelProps) {
@@ -147,22 +145,6 @@ export function StylePanel({
             })}
           </div>
         </div>
-
-        {onOpenNativeExportTest && (
-          <div className="pt-3 border-t border-[#1A1D24]">
-            <button
-              type="button"
-              onClick={onOpenNativeExportTest}
-              className="w-full min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:border-[#06B6D4]/50 hover:text-[#22D3EE] text-xs font-medium text-[#98A0AF] flex items-center justify-between gap-2 transition-colors cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Gauge className="w-3.5 h-3.5 text-[#22D3EE]" />
-                <span>Native Export Hız Testi (Aşama 1)</span>
-              </span>
-              <span className="text-[10px] font-mono text-[#64748B]">Media3</span>
-            </button>
-          </div>
-        )}
 
         {onRetryHardwareEncoder && (
           <div className="pt-3 border-t border-[#1A1D24] space-y-2">

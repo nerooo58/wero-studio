@@ -53,7 +53,7 @@ describe('Wero Studio v1.0.60 YouTube yükleme öncesi kilit düzeltmesi', () =>
         nativeUri: 'content://media/external/video/media/99',
         integrityValid: true,
         integrityMessage: 'Hazır',
-        exportRoute: 'media3_native',
+        exportRoute: 'clean_native',
       },
       integrity: { valid: true, message: 'Hazır' },
     });
@@ -72,14 +72,14 @@ describe('Wero Studio v1.0.60 YouTube yükleme öncesi kilit düzeltmesi', () =>
     assert.equal(state.uploadProgress.message, 'Oturum ve kanal yetkisi kontrol ediliyor...');
   });
 
-  it('tamamlanmış media3_native çıktıda ağır bütünlük taramasını atlar (< 50 ms) ve [YouTubeUpload] loglar', async () => {
+  it('tamamlanmış clean_native çıktıda ağır bütünlük taramasını atlar (< 50 ms) ve [YouTubeUpload] loglar', async () => {
     clearDiagnosticBufferForTest();
     const startedAt = Date.now();
     const res = await verifyExportedVideoForYouTube({
       nativeUri: 'content://media/external/video/media/42',
       fileSizeBytes: 88 * 1024 * 1024,
       expectedDurationSec: 120,
-      exportRoute: 'media3_native',
+      exportRoute: 'clean_native',
     });
     const elapsedMs = Date.now() - startedAt;
 
@@ -114,19 +114,19 @@ describe('Wero Studio v1.0.60 YouTube yükleme öncesi kilit düzeltmesi', () =>
     assert.equal(ok, 'bagli');
   });
 
-  it('sürüm 1.0.62 / versionCode 63 güncellenmiştir ve latest.json sha256 korunmuştur', () => {
+  it('sürüm 1.0.63 / versionCode 64 güncellenmiştir ve latest.json sha256 korunmuştur', () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'));
     const latest = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'latest.json'), 'utf-8'));
     const gradle = fs.readFileSync(path.resolve(process.cwd(), 'android/app/build.gradle'), 'utf-8');
 
-    assert.equal(pkg.version, '1.0.62');
-    assert.equal(pkg.versionCode, 63);
-    assert.equal(latest.version, '1.0.62');
-    assert.equal(latest.versionCode, 63);
+    assert.equal(pkg.version, '1.0.63');
+    assert.equal(pkg.versionCode, 64);
+    assert.equal(latest.version, '1.0.63');
+    assert.equal(latest.versionCode, 64);
     assert.equal(
       latest.sha256,
-      'cda8a2458ef3025c5a8a90424fe007977f2df1978042962f1632dd206b5e643a'
+      '0e571af990a8ad986ded78a8c9deead54d517b1757884431f10fbccc353b0b92'
     );
-    assert.match(gradle, /version:\s*'1\.0\.62',\s*versionCode:\s*63/);
+    assert.match(gradle, /version:\s*'1\.0\.63',\s*versionCode:\s*64/);
   });
 });

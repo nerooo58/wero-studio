@@ -1,9 +1,9 @@
 import { ExportFps, ExportResolution } from '../types';
 
-export type ExportRouteId = 'media3_native' | 'transmux' | 'js_fallback';
+export type ExportRouteId = 'clean_native' | 'transmux' | 'js_fallback';
 
 export const EXPORT_ROUTE_LABELS: Record<ExportRouteId, string> = {
-  media3_native: 'Media3 Native',
+  clean_native: 'CleanExport Native',
   transmux: 'Transmux',
   js_fallback: 'JS Yedek',
 };
@@ -355,7 +355,7 @@ export async function orchestrateReliableExport<TNative, TResult>(
 ): Promise<ReliableExportOutcome<TResult>> {
   const {
     shouldTryNative,
-    preferredNativeRoute = 'media3_native',
+    preferredNativeRoute = 'clean_native',
     signal,
     tryNative,
     validateNativeResult,

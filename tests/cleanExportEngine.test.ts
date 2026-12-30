@@ -1,0 +1,448 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  DEFAULT_CLEAN_EXPORT_PROFILE,
+  MAX_FRAME_DEDUP_BATCH,
+  buildCleanAudioTrackSpecs,
+  buildCleanExportConfig,
+  computeFrameDedupKey,
+  runCleanExport,
+  runYouTubePrepareAfterExport,
+} from '../src/engine/cleanExportEngine.ts';
+import type { ProjectSettings, Scene, SceneTiming } from '../src/types.ts';
+
+function makeSettings(overrides?: Partial<ProjectSettings>): ProjectSettings {
+  return {
+    format: '16:9',
+    palette: {
+      id: 'koyu-pro',
+      name: 'Koyu Pro',
+      background: '#08090B',
+      card: '#11141A',
+      text: '#F2F4F7',
+      muted: '#8A92A2',
+      accent: '#06B6D4',
+    },
+    backgroundMotion: 'none',
+    showWaveform: false,
+    masterAudioVolume: 1,
+    masterAudioMuted: false,
+    ...overrides,
+  };
+}
+
+function makeTitleScene(overrides?: Partial<Extract<Scene, { type: 'title' }>>): Scene {
+  return {
+    id: 'sc_1',
+    type: 'title',
+    templateId: 1,
+    title: 'Deneme Başlık',
+    subtitle: 'Alt başlık',
+    kicker: 'Giriş',
+    duration: 2,
+    transition: 'none',
+    transitionDuration: 0.4,
+    motionStyle: 'smooth',
+    textAnimation: 'normal',
+    ...overrides,
+  };
+}
+
+describe('Wero Studio v1.0.63 CleanExportEngine (sıfır Media3 / sıfır GLSL)', () => {
+  it('CleanExportPlugin.kt, build.gradle ve cleanExportEngine.ts içinde hiçbir Media3, GLSL veya OfflineAudioContext kalmamıştır', () => {
+    const cleanKt = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/nerooo58/werostudio/CleanExportPlugin.kt'),
+      'utf-8'
+    );
+    const gradle = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/build.gradle'),
+      'utf-8'
+    );
+    const cleanTs = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/engine/cleanExportEngine.ts'),
+      'utf-8'
+    );
+    const appTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+
+    // No Media3 dependencies or imports
+    assert.equal(gradle.includes('androidx.media3'), false);
+    assert.equal(/import\s+androidx\.media3/.test(cleanKt), false);
+    assert.equal(/\bTransformer\b/.test(cleanKt), false);
+    assert.equal(/\bGlEffect\b/.test(cleanKt), false);
+    assert.equal(/\bGLES20\b/.test(cleanKt), false);
+    assert.equal(/glCreateShader/.test(cleanKt), false);
+
+    // No JS OfflineAudioContext or Float32 PCM mix in CleanExportEngine
+    assert.equal(/new\s+OfflineAudioContext|OfflineAudioContext\s*\(/.test(cleanTs), false);
+    assert.equal(/new\s+Float32Array/.test(cleanTs), false);
+    assert.equal(/import\s+.*media3/.test(cleanTs), false);
+    assert.equal(/NativeExportPlugin/.test(cleanTs), false);
+
+    // Old files deleted
+    const deletedPaths = [
+      'android/app/src/main/java/com/nerooo58/werostudio/NativeExportPlugin.kt',
+      'android/app/src/main/java/com/nerooo58/werostudio/export/gl/WeroShaderProgram.kt',
+      'src/engine/exportJobApi.ts',
+      'src/engine/nativeProjectExport.ts',
+      'src/engine/timelineContract.ts',
+      'src/components/NativeExportTestPanel.tsx',
+    ];
+    for (const rel of deletedPaths) {
+      assert.equal(fs.existsSync(path.resolve(process.cwd(), rel)), false, `${rel} silinmiş olmalı`);
+    }
+
+    // Both App.tsx export flows call runCleanExport directly
+    assert.match(appTsx, /caller:\s*'manual_export'/);
+    assert.match(appTsx, /caller:\s*'youtube_prepare'/);
+    assert.equal(appTsx.includes('exportProjectWithNativeMedia3'), false);
+    assert.equal(appTsx.includes('runUnifiedExportJob'), false);
+  });
+
+  it('manual_export ve youtube_prepare birebir aynı tek motor konfigürasyonunu (varsayılan 1080p 30 FPS) üretir', () => {
+    const baseSettings = makeSettings();
+    const manual = buildCleanExportConfig({ caller: 'manual_export', settings: baseSettings });
+    const yt = buildCleanExportConfig({ caller: 'youtube_prepare', settings: baseSettings });
+
+    assert.deepEqual(DEFAULT_CLEAN_EXPORT_PROFILE, { resolution: '1080p', fps: 30 });
+    assert.equal(manual.requestedResolution, '1080p');
+    assert.equal(manual.requestedFps, 30);
+    assert.equal(manual.width, 1920);
+    assert.equal(manual.height, 1080);
+
+    assert.equal(yt.requestedResolution, manual.requestedResolution);
+    assert.equal(yt.requestedFps, manual.requestedFps);
+    assert.equal(yt.width, manual.width);
+    assert.equal(yt.height, manual.height);
+    assert.equal(yt.saveToGallery, manual.saveToGallery);
+    assert.equal(yt.keepPreviewCopy, manual.keepPreviewCopy);
+  });
+
+  it('durağan kareleri repeatCount ile gruplar ve her karede ACK backpressure sırasını korur', async () => {
+    const scene = makeTitleScene({ duration: 2 });
+    const timings: SceneTiming[] = [{ scene, index: 0, start: 0, end: 2 }];
+    const settings = makeSettings({ exportResolution: '1080p', exportFps: 30 });
+
+    // Hold window produces identical dedup key
+    const k1 = computeFrameDedupKey({
+      scene,
+      sceneDuration: 2,
+      localTime: 1.0,
+      globalTime: 1.0,
+      subtitleCueKey: 'none',
+      hasVideoMovement: false,
+      settings,
+      frameIndex: 30,
+    });
+    const k2 = computeFrameDedupKey({
+      scene,
+      sceneDuration: 2,
+      localTime: 1.03,
+      globalTime: 1.03,
+      subtitleCueKey: 'none',
+      hasVideoMovement: false,
+      settings,
+      frameIndex: 31,
+    });
+    assert.equal(k1, k2);
+
+    const events: string[] = [];
+    const pushedBatches: Array<{ frameIndex: number; repeatCount: number }> = [];
+    const progressLabels: string[] = [];
+
+    const result = await runCleanExport({
+      caller: 'manual_export',
+      timings,
+      settings,
+      totalDuration: 2,
+      mediaMap: new Map(),
+      onProgress: (info) => progressLabels.push(info.stageLabel),
+      adapters: {
+        isNativeSupported: () => true,
+        renderFrameToBase64: ({ frameIndex }) => {
+          events.push(`render:${frameIndex}`);
+          return 'ZmFrZQ==';
+        },
+        plugin: {
+          startSession: async () => ({
+            sessionId: 'sess_1',
+            actualWidth: 1920,
+            actualHeight: 1080,
+            actualFps: 30,
+            inputMode: 'surface',
+            videoEncoderName: 'c2.android.avc.encoder',
+            downgraded: false,
+            downgradeTag: '',
+            downgradeNotice: null,
+          }),
+          pushFrame: async (opts) => {
+            events.push(`pushStart:${opts.frameIndex}`);
+            await new Promise((r) => setTimeout(r, 1));
+            events.push(`ack:${opts.frameIndex}`);
+            pushedBatches.push({ frameIndex: opts.frameIndex, repeatCount: opts.repeatCount });
+            return {
+              accepted: true,
+              frameIndex: opts.frameIndex,
+              repeatCount: opts.repeatCount,
+              framesWritten: opts.frameIndex + opts.repeatCount,
+              inputMode: 'surface',
+            };
+          },
+          openAudioStage: async ({ audioId }) => ({ audioId }),
+          writeAudioChunk: async () => ({ bytesWritten: 0 }),
+          finishAudioStage: async ({ audioId }) => ({ audioId, path: '' }),
+          finishSession: async () => ({
+            nativeUri: 'content://media/external/video/media/77',
+            previewUri: 'file:///cache/clean_preview/test.mp4',
+            savedLocation: 'Movies/Wero Studio',
+            savedToGallery: true,
+            fileName: 'wero-test.mp4',
+            fileSizeBytes: 2 * 1024 * 1024,
+            durationSec: 2,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            actualFps: 30,
+            videoEncoderName: 'c2.android.avc.encoder',
+            inputMode: 'surface',
+            audioIncluded: false,
+            downgraded: false,
+            downgradeTag: '',
+            downgradeNotice: null,
+            integrityValid: true,
+            integritySkipped: false,
+            integrityMessage: 'OK',
+          }),
+          cancelSession: async () => ({ cancelled: true }),
+        },
+      },
+    });
+
+    assert.equal(result.route, 'clean_native');
+    assert.ok(result.framesReused > 0, 'Durağan karelerde repeatCount yeniden kullanımı olmalı');
+    assert.ok(
+      pushedBatches.some((b) => b.repeatCount > 1 && b.repeatCount <= MAX_FRAME_DEDUP_BATCH),
+      'En az bir batch repeatCount > 1 olmalı'
+    );
+    assert.equal(result.framesRendered + result.framesReused, result.totalFrames);
+
+    // Verify strict sequential ACK backpressure: render N+1 always occurs after ack N
+    for (let i = 1; i < pushedBatches.length; i++) {
+      const prevAckIdx = events.indexOf(`ack:${pushedBatches[i - 1].frameIndex}`);
+      const nextRenderIdx = events.indexOf(`render:${pushedBatches[i].frameIndex}`);
+      assert.ok(prevAckIdx >= 0 && nextRenderIdx > prevAckIdx, 'Backpressure sırası bozulmamalı');
+    }
+
+    assert.ok(progressLabels.some((l) => l.startsWith('Kareler işleniyor:')));
+    assert.ok(progressLabels.includes('Ses karıştırılıyor...'));
+    assert.ok(progressLabels.includes('MP4 kaydediliyor...'));
+    assert.equal(progressLabels[progressLabels.length - 1], 'Tamamlandı');
+  });
+
+  it('1080p60 -> 720p30 düşüşünde dosya adına _720p30 etiketi ve Türkçe uyarı ekler; iptalde cancelSession çağırır', async () => {
+    const scene = makeTitleScene({ duration: 0.5 });
+    const timings: SceneTiming[] = [{ scene, index: 0, start: 0, end: 0.5 }];
+
+    const downgradedRes = await runCleanExport({
+      caller: 'youtube_prepare',
+      fileName: 'wero-youtube-demo.mp4',
+      timings,
+      settings: makeSettings({ exportResolution: '1080p', exportFps: 60 }),
+      totalDuration: 0.5,
+      mediaMap: new Map(),
+      adapters: {
+        isNativeSupported: () => true,
+        renderFrameToBase64: () => 'ZmFrZQ==',
+        plugin: {
+          startSession: async () => ({
+            sessionId: 'sess_down',
+            actualWidth: 1280,
+            actualHeight: 720,
+            actualFps: 30,
+            inputMode: 'bytebuffer',
+            videoEncoderName: 'c2.android.avc.encoder',
+            downgraded: true,
+            downgradeTag: '_720p30',
+            downgradeNotice:
+              'Donanım sınırları nedeniyle çıktı 1080p 60 FPS yerine 720p 30 FPS olarak oluşturuldu.',
+          }),
+          pushFrame: async (opts) => ({
+            accepted: true,
+            frameIndex: opts.frameIndex,
+            repeatCount: opts.repeatCount,
+            framesWritten: opts.frameIndex + opts.repeatCount,
+            inputMode: 'bytebuffer',
+          }),
+          openAudioStage: async ({ audioId }) => ({ audioId }),
+          writeAudioChunk: async () => ({ bytesWritten: 0 }),
+          finishAudioStage: async ({ audioId }) => ({ audioId, path: '' }),
+          finishSession: async () => ({
+            nativeUri: 'content://media/external/video/media/99',
+            previewUri: null,
+            savedLocation: 'Movies/Wero Studio',
+            savedToGallery: true,
+            fileName: 'wero-youtube-demo_720p30.mp4',
+            fileSizeBytes: 512_000,
+            durationSec: 0.5,
+            outputWidth: 1280,
+            outputHeight: 720,
+            actualFps: 30,
+            videoEncoderName: 'c2.android.avc.encoder',
+            inputMode: 'bytebuffer',
+            audioIncluded: false,
+            downgraded: true,
+            downgradeTag: '_720p30',
+            downgradeNotice:
+              'Donanım sınırları nedeniyle çıktı 1080p 60 FPS yerine 720p 30 FPS olarak oluşturuldu.',
+            integrityValid: true,
+            integritySkipped: false,
+            integrityMessage: 'OK',
+          }),
+          cancelSession: async () => ({ cancelled: true }),
+        },
+      },
+    });
+
+    assert.equal(downgradedRes.downgraded, true);
+    assert.equal(downgradedRes.fileName, 'wero-youtube-demo_720p30.mp4');
+    assert.match(downgradedRes.downgradeNotice ?? '', /720p 30 FPS/);
+    assert.equal(downgradedRes.inputMode, 'bytebuffer');
+
+    // Cancel cleanup test
+    const controller = new AbortController();
+    let cancelledCalled = false;
+    await assert.rejects(() =>
+      runCleanExport({
+        caller: 'manual_export',
+        timings,
+        settings: makeSettings(),
+        totalDuration: 1,
+        mediaMap: new Map(),
+        signal: controller.signal,
+        adapters: {
+          isNativeSupported: () => true,
+          renderFrameToBase64: () => {
+            controller.abort();
+            return 'ZmFrZQ==';
+          },
+          plugin: {
+            startSession: async () => ({
+              sessionId: 'sess_cancel',
+              actualWidth: 1920,
+              actualHeight: 1080,
+              actualFps: 30,
+              inputMode: 'surface',
+              videoEncoderName: 'c2.android.avc.encoder',
+              downgraded: false,
+              downgradeTag: '',
+              downgradeNotice: null,
+            }),
+            pushFrame: async (opts) => ({
+              accepted: true,
+              frameIndex: opts.frameIndex,
+              repeatCount: opts.repeatCount,
+              framesWritten: 1,
+              inputMode: 'surface',
+            }),
+            openAudioStage: async ({ audioId }) => ({ audioId }),
+            writeAudioChunk: async () => ({ bytesWritten: 0 }),
+            finishAudioStage: async ({ audioId }) => ({ audioId, path: '' }),
+            finishSession: async () => {
+              throw new Error('should not finish when cancelled');
+            },
+            cancelSession: async () => {
+              cancelledCalled = true;
+              return { cancelled: true };
+            },
+          },
+        },
+      })
+    );
+    assert.equal(cancelledCalled, true);
+  });
+
+  it('runYouTubePrepareAfterExport kapak/AI hazırlığını yalnızca export %100 tamamlandıktan sonra başlatır', async () => {
+    const order: string[] = [];
+    await runYouTubePrepareAfterExport({
+      runExport: async () => {
+        order.push('export_start');
+        await new Promise((r) => setTimeout(r, 5));
+        order.push('export_done');
+        return 'ok';
+      },
+      onPrepareAfterExport: async () => {
+        order.push('prep_start');
+        return 'ready';
+      },
+    });
+    assert.deepEqual(order, ['export_start', 'export_done', 'prep_start']);
+
+    let prepCalledOnFail = false;
+    await assert.rejects(() =>
+      runYouTubePrepareAfterExport({
+        runExport: async () => {
+          throw new Error('export failed');
+        },
+        onPrepareAfterExport: async () => {
+          prepCalledOnFail = true;
+        },
+      })
+    );
+    assert.equal(prepCalledOnFail, false);
+  });
+
+  it('ses miks spesifikasyonlarını OfflineAudioContext olmadan (video/konuşma/loop+duck bgMusic) üretir', () => {
+    const videoScene: Scene = {
+      id: 'v1',
+      type: 'media',
+      templateId: 1,
+      title: 'Klip',
+      subtitle: '',
+      duration: 5,
+      transition: 'none',
+      transitionDuration: 0.4,
+      motionStyle: 'smooth',
+      textAnimation: 'normal',
+      layout: 'fullscreen',
+      fit: 'cover',
+      showCaption: false,
+      muteVideo: false,
+      mediaStartOffset: 0,
+      mediaId: 'vid_1',
+    };
+    const specs = buildCleanAudioTrackSpecs({
+      timings: [{ scene: videoScene, index: 0, start: 0, end: 5 }],
+      settings: makeSettings({
+        bgMusicMediaId: 'bgm_1',
+        bgMusicVolume: 0.3,
+        bgMusicLoop: true,
+        bgMusicAutoDuck: true,
+      }),
+      totalDuration: 10,
+      mediaItems: [
+        { id: 'vid_1', name: 'k.mp4', kind: 'video', mimeType: 'video/mp4', url: 'content://v/1', size: 1000 },
+        { id: 'bgm_1', name: 'm.mp3', kind: 'audio', mimeType: 'audio/mpeg', url: 'content://a/1', size: 1000 },
+        { id: 'sp_m', name: 'ses.mp3', kind: 'audio', mimeType: 'audio/mpeg', url: 'content://s/1', size: 1000 },
+      ],
+      speechClips: [
+        {
+          id: 'sp_1',
+          mediaId: 'sp_m',
+          name: 'ses.mp3',
+          timelineStartSec: 2,
+          sourceStartSec: 0,
+          durationSec: 3,
+          sourceDurationSec: 3,
+          volume: 1,
+          muted: false,
+        },
+      ],
+    });
+
+    assert.equal(specs.length, 3);
+    const bg = specs.find((t) => t.id === 'bg_music');
+    assert.ok(bg);
+    assert.equal(bg.loop, true);
+    assert.ok(bg.envelopePoints.length >= 2);
+  });
+});

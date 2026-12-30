@@ -280,10 +280,10 @@ export async function verifyExportedVideoForYouTube(params: {
   const timeoutMs = params.timeoutMs ?? INTEGRITY_TIMEOUT_MS;
   const startedAt = Date.now();
 
-  // Fast path: Completed Media3 Native exports already have a finalized MP4 on disk.
+  // Fast path: Completed CleanExport Native exports already have a finalized MP4 on disk.
   // Never re-run heavy MediaExtractor / <video> / Blob scans before YouTube upload.
   if (
-    params.exportRoute === 'media3_native' &&
+    params.exportRoute === 'clean_native' &&
     Boolean(params.nativeUri) &&
     knownSize > INTEGRITY_MIN_VALID_BYTES
   ) {
@@ -291,12 +291,12 @@ export async function verifyExportedVideoForYouTube(params: {
     pushDiagnosticLog(
       'INFO',
       'YouTubeUpload',
-      `[YouTubeUpload] Hızlı dosya kontrolü geçti — Media3 çıktısı yeniden taranmadı (${elapsedMs} ms, ${knownSize} bayt)`
+      `[YouTubeUpload] Hızlı dosya kontrolü geçti — CleanExport çıktısı yeniden taranmadı (${elapsedMs} ms, ${knownSize} bayt)`
     );
     return {
       valid: true,
       fastPathSkipped: true,
-      message: 'Media3 çıktı dosyası hazır.',
+      message: 'CleanExport çıktı dosyası hazır.',
       durationMs: expectedDurationMs,
       fileSizeBytes: knownSize,
     };

@@ -1,19 +1,14 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Download, FileText, Gauge, Share2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Download, FileText, Share2, X } from 'lucide-react';
 import {
   ExportFps,
   ExportResolution,
   ExportState,
-  MediaItem,
-  ProjectSettings,
-  Scene,
   VideoFormat,
   getExportProfileSummary,
 } from '../types';
-import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 import { formatTime } from '../engine/easing';
 import { formatExportRouteBadge } from '../engine/exportReliability';
-import { NativeExportTestPanel } from './NativeExportTestPanel';
 import { saveDiagnosticsLog } from '../diagnostics/crashLogger';
 
 interface ExportModalProps {
@@ -21,15 +16,6 @@ interface ExportModalProps {
   format: VideoFormat;
   resolution?: ExportResolution;
   fps?: ExportFps;
-  settings?: ProjectSettings;
-  mediaItems?: MediaItem[];
-  scenes?: Scene[];
-  subtitles?: SubtitleSegment[];
-  subtitleStyle?: SubtitleStyle;
-  hasBottomWaveform?: boolean;
-  nativeTestOpen?: boolean;
-  onOpenNativeTest?: () => void;
-  onCloseNativeTest?: () => void;
   onCancel: () => void;
   onClose: () => void;
   onShareNative?: (nativeUri: string, fileName: string) => void;
@@ -41,15 +27,6 @@ export function ExportModal({
   format,
   resolution = '1080p',
   fps = 30,
-  settings,
-  mediaItems = [],
-  scenes = [],
-  subtitles = [],
-  subtitleStyle,
-  hasBottomWaveform = false,
-  nativeTestOpen = false,
-  onOpenNativeTest,
-  onCloseNativeTest,
   onCancel,
   onClose,
   onShareNative,
@@ -80,18 +57,17 @@ export function ExportModal({
     }
   }, [state.status]);
 
-  if (state.status === 'idle' && !nativeTestOpen) return null;
+  if (state.status === 'idle') return null;
 
   const actualRes = state.actualResolution ?? resolution;
   const actualFps = state.actualFps ?? fps;
   const profile = getExportProfileSummary(format, actualRes, actualFps);
   const extLabel = state.fileExtension ? state.fileExtension.toUpperCase() : 'MP4 / WebM';
   const isNativeSaved = Boolean(state.nativeUri);
-  const showingNativeTest = nativeTestOpen && state.status !== 'recording';
   const routeLabel =
     state.exportRouteLabel ||
-    (state.exportRoute === 'media3_native'
-      ? 'Media3 Native'
+    (state.exportRoute === 'clean_native'
+      ? 'CleanExport Native'
       : state.exportRoute === 'transmux'
         ? 'Transmux'
         : state.exportRoute === 'js_fallback'
@@ -134,21 +110,7 @@ export function ExportModal({
       aria-labelledby="export-modal-title"
     >
       <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-[#0D0F13] border border-[#1E222B] p-6 shadow-[0_32px_88px_rgba(0,0,0,0.8)]">
-        {showingNativeTest ? (
-          <NativeExportTestPanel
-            mediaItems={mediaItems}
-            format={format}
-            resolution={resolution}
-            fps={fps}
-            settings={settings}
-            scenes={scenes}
-            subtitles={subtitles}
-            subtitleStyle={subtitleStyle}
-            hasBottomWaveform={hasBottomWaveform}
-            onClose={() => onCloseNativeTest?.()}
-          />
-        ) : (
-          <>
+        <>
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 id="export-modal-title" className="font-display text-lg font-bold text-[#F2F4F7]">
@@ -306,16 +268,6 @@ export function ExportModal({
                 )}
                 <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    {onOpenNativeTest && (
-                      <button
-                        type="button"
-                        onClick={onOpenNativeTest}
-                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors cursor-pointer"
-                      >
-                        <Gauge className="w-3.5 h-3.5" />
-                        <span>Native Hız Testi (Aşama 1–5)</span>
-                      </button>
-                    )}
                     <button
                       type="button"
                       disabled={logSaving}
@@ -410,16 +362,6 @@ export function ExportModal({
                 )}
                 <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    {onOpenNativeTest && (
-                      <button
-                        type="button"
-                        onClick={onOpenNativeTest}
-                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors cursor-pointer"
-                      >
-                        <Gauge className="w-3.5 h-3.5" />
-                        <span>Native Hız Testi (Aşama 1–5)</span>
-                      </button>
-                    )}
                     <button
                       type="button"
                       disabled={logSaving}
@@ -440,8 +382,7 @@ export function ExportModal({
                 </div>
               </div>
             )}
-          </>
-        )}
+        </>
       </div>
     </div>
   );

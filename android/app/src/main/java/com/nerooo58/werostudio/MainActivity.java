@@ -9,7 +9,7 @@ public class MainActivity extends BridgeActivity {
         CrashLogManager.installUncaughtHandler(getApplicationContext());
         registerPlugin(UpdaterPlugin.class);
         registerPlugin(MediaGalleryPlugin.class);
-        registerPlugin(NativeExportPlugin.class);
+        registerPlugin(CleanExportPlugin.class);
         registerPlugin(YouTubeAuthPlugin.class);
         registerPlugin(CrashLogPlugin.class);
         super.onCreate(savedInstanceState);
