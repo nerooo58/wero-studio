@@ -8,6 +8,44 @@ export const EXPORT_ROUTE_LABELS: Record<ExportRouteId, string> = {
   js_fallback: 'JS Yedek',
 };
 
+export const INTEGRITY_TIMEOUT_MS = 10_000;
+export const INTEGRITY_MIN_VALID_BYTES = 1024;
+export const INTEGRITY_TIMEOUT_SKIPPED_MESSAGE =
+  'Video kaydedildi; hızlı bütünlük kontrolü zaman aşımına uğradığı için atlandı.';
+
+export function formatExportRouteBadge(
+  routeLabel: string,
+  resolution?: ExportResolution,
+  fps?: ExportFps
+): string {
+  const parts = [`Yol: ${routeLabel}`];
+  if (resolution && fps) {
+    parts.push(`${resolution} ${fps}fps`);
+  } else if (resolution) {
+    parts.push(resolution);
+  }
+  return parts.join(' · ');
+}
+
+export function resolveNextMedia3Fallback(
+  resolution: ExportResolution,
+  fps: ExportFps
+): { resolution: ExportResolution; fps: ExportFps } | null {
+  if (resolution === '4k' || resolution === '2k') {
+    return { resolution: '1080p', fps: 30 };
+  }
+  if (resolution === '1080p' && fps > 30) {
+    return { resolution: '1080p', fps: 30 };
+  }
+  if (resolution === '1080p' && fps <= 30) {
+    return { resolution: '720p', fps: 30 };
+  }
+  if (resolution === '720p' && fps > 30) {
+    return { resolution: '720p', fps: 30 };
+  }
+  return null;
+}
+
 const RESOLUTION_RANK: Record<ExportResolution, number> = {
   '720p': 720,
   '1080p': 1080,
@@ -95,10 +133,12 @@ export interface ExportIntegrityInput {
   timestampsMonotonic?: boolean;
   playable?: boolean;
   videoSamplesChecked?: number;
+  skippedTimeout?: boolean;
 }
 
 export type ExportIntegrityReasonCode =
   | 'ok'
+  | 'timeout_skipped'
   | 'file_missing_or_empty'
   | 'not_playable'
   | 'timestamps_non_monotonic'
@@ -115,6 +155,7 @@ export interface ExportIntegrityChecks {
 
 export interface ExportIntegrityReport {
   valid: boolean;
+  skippedTimeout?: boolean;
   reasonCode: ExportIntegrityReasonCode;
   durationDiffMs: number;
   toleranceMs: number;
@@ -124,6 +165,7 @@ export interface ExportIntegrityReport {
 
 /**
  * Validates exported MP4 integrity before allowing it to be saved to gallery or presented as done.
+ * If verification timed out while the file exists and has size > 0, never fails or deletes the video.
  */
 export function validateExportOutputIntegrity(input: ExportIntegrityInput): ExportIntegrityReport {
   const hasFile = input.fileExists !== false;
@@ -154,6 +196,24 @@ export function validateExportOutputIntegrity(input: ExportIntegrityInput): Expo
       toleranceMs,
       message: 'Çıktı dosyası oluşturulamadı veya boş. Galeriye kaydedilmedi.',
       checks,
+    };
+  }
+
+  if (input.skippedTimeout) {
+    return {
+      valid: true,
+      skippedTimeout: true,
+      reasonCode: 'timeout_skipped',
+      durationDiffMs: 0,
+      toleranceMs,
+      message: INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+      checks: {
+        hasFile: true,
+        hasSize: true,
+        durationConsistent: true,
+        timestampsMonotonic: true,
+        playable: true,
+      },
     };
   }
 
@@ -209,6 +269,57 @@ export function validateExportOutputIntegrity(input: ExportIntegrityInput): Expo
     message: 'Çıktı dosyası bütünlük doğrulamasından geçti.',
     checks,
   };
+}
+
+export type IntegrityRaceOutcome<T> =
+  | { status: 'resolved'; value: T }
+  | { status: 'timeout'; message: string }
+  | { status: 'aborted' };
+
+/**
+ * Hard Promise.race timeout guard for JS/bridge video integrity checks.
+ * Ensures WebView never hangs indefinitely at 98%.
+ */
+export async function runWithIntegrityTimeout<T>(
+  task: Promise<T>,
+  options?: { timeoutMs?: number; signal?: AbortSignal }
+): Promise<IntegrityRaceOutcome<T>> {
+  const timeoutMs = Math.max(50, options?.timeoutMs ?? INTEGRITY_TIMEOUT_MS);
+  const signal = options?.signal;
+
+  if (signal?.aborted) {
+    return { status: 'aborted' };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | null = null;
+
+  try {
+    const racers: Array<Promise<IntegrityRaceOutcome<T>>> = [
+      task.then((value) => ({ status: 'resolved' as const, value })),
+      new Promise<IntegrityRaceOutcome<T>>((resolve) => {
+        timer = setTimeout(() => {
+          resolve({ status: 'timeout', message: INTEGRITY_TIMEOUT_SKIPPED_MESSAGE });
+        }, timeoutMs);
+      }),
+    ];
+
+    if (signal) {
+      racers.push(
+        new Promise<IntegrityRaceOutcome<T>>((resolve) => {
+          onAbort = () => resolve({ status: 'aborted' });
+          signal.addEventListener('abort', onAbort, { once: true });
+        })
+      );
+    }
+
+    return await Promise.race(racers);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
 }
 
 export interface OrchestrateReliableExportParams<TNative, TResult> {

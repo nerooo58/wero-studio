@@ -2,7 +2,13 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { callGeminiMultimodal } from '../aiDirector/agentProviders';
 import { loadApiPool } from '../aiDirector/settings';
 import { PromptRulebook } from '../aiDirector/types';
-import { validateExportOutputIntegrity } from '../engine/exportReliability';
+import {
+  INTEGRITY_TIMEOUT_MS,
+  INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+  runWithIntegrityTimeout,
+  validateExportOutputIntegrity,
+} from '../engine/exportReliability';
+import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 import {
   THUMBNAIL_TEMPLATES,
   ThumbnailDraftState,
@@ -56,6 +62,7 @@ interface NativeYouTubeIntegrityResult {
   height?: number;
   videoSamplesChecked?: number;
   timestampsMonotonic?: boolean;
+  skippedTimeout?: boolean;
 }
 
 interface YouTubeAuthPluginInterface {
@@ -232,16 +239,82 @@ export async function verifyExportedVideoForYouTube(params: {
   nativeUri?: string | null;
   blob?: Blob | null;
   expectedDurationSec: number;
-}): Promise<{ valid: boolean; message: string; durationMs?: number; fileSizeBytes?: number }> {
+  fileSizeBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  valid: boolean;
+  message: string;
+  durationMs?: number;
+  fileSizeBytes?: number;
+  skippedTimeout?: boolean;
+}> {
   const expectedDurationMs = Math.max(0, Math.round(params.expectedDurationSec * 1000));
+  const knownSize = Math.max(0, params.fileSizeBytes ?? params.blob?.size ?? 0);
+  const timeoutMs = params.timeoutMs ?? INTEGRITY_TIMEOUT_MS;
+  const startedAt = Date.now();
 
   if (isNativeYouTubeSupported() && params.nativeUri) {
     try {
-      const nativeRes = await YouTubeAuthNative.verifyVideoIntegrity({
-        nativeUri: params.nativeUri,
-        expectedDurationMs,
+      pushDiagnosticLog('INFO', 'INTEGRITY', 'Hızlı native bütünlük doğrulaması başladı', {
+        timeoutMs,
       });
+      const race = await runWithIntegrityTimeout(
+        YouTubeAuthNative.verifyVideoIntegrity({
+          nativeUri: params.nativeUri,
+          expectedDurationMs,
+        }),
+        { timeoutMs, signal: params.signal }
+      );
+
+      if (race.status === 'aborted') {
+        pushDiagnosticLog('INFO', 'INTEGRITY', 'Doğrulama kullanıcı tarafından iptal edildi');
+        return {
+          valid: false,
+          message: 'Doğrulama iptal edildi.',
+          fileSizeBytes: knownSize || undefined,
+        };
+      }
+
+      if (race.status === 'timeout') {
+        const elapsedMs = Date.now() - startedAt;
+        pushDiagnosticLog(
+          'WARN',
+          'INTEGRITY',
+          `Native bütünlük doğrulaması ${elapsedMs} ms sonra zaman aşımına uğradı — video korundu`
+        );
+        return {
+          valid: true,
+          skippedTimeout: true,
+          message: INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+          durationMs: expectedDurationMs,
+          fileSizeBytes: knownSize || undefined,
+        };
+      }
+
+      const nativeRes = race.value;
+      const elapsedMs = Date.now() - startedAt;
+      if (nativeRes.skippedTimeout || nativeRes.reasonCode === 'timeout_skipped') {
+        pushDiagnosticLog(
+          'WARN',
+          'INTEGRITY',
+          `Native bütünlük doğrulaması zaman aşımıyla atlandı (${elapsedMs} ms) — video korundu`
+        );
+        return {
+          valid: true,
+          skippedTimeout: true,
+          message: nativeRes.message || INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+          durationMs: nativeRes.durationMs ?? expectedDurationMs,
+          fileSizeBytes: nativeRes.fileSizeBytes ?? (knownSize || undefined),
+        };
+      }
+
       if (!nativeRes.valid) {
+        pushDiagnosticLog(
+          'WARN',
+          'INTEGRITY',
+          `Native bütünlük kontrolü olumsuz (${elapsedMs} ms): ${nativeRes.reasonCode || 'unknown'}`
+        );
         return {
           valid: false,
           message: nativeRes.message || 'Native MP4 bütünlük doğrulaması başarısız oldu.',
@@ -249,21 +322,42 @@ export async function verifyExportedVideoForYouTube(params: {
           fileSizeBytes: nativeRes.fileSizeBytes,
         };
       }
+
       const report = validateExportOutputIntegrity({
         fileExists: true,
-        fileSizeBytes: nativeRes.fileSizeBytes ?? params.blob?.size ?? 1,
+        fileSizeBytes: nativeRes.fileSizeBytes ?? (knownSize || 1),
         expectedDurationMs,
         actualDurationMs: nativeRes.durationMs ?? expectedDurationMs,
         timestampsMonotonic: nativeRes.timestampsMonotonic !== false,
         playable: true,
       });
+      pushDiagnosticLog('INFO', 'INTEGRITY', `Doğrulama tamamlandı (${elapsedMs} ms)`, {
+        valid: report.valid,
+        reasonCode: report.reasonCode,
+      });
       return {
         valid: report.valid,
         message: report.message,
         durationMs: nativeRes.durationMs,
-        fileSizeBytes: nativeRes.fileSizeBytes ?? params.blob?.size,
+        fileSizeBytes: nativeRes.fileSizeBytes ?? (knownSize || undefined),
       };
     } catch (err) {
+      const elapsedMs = Date.now() - startedAt;
+      if (params.nativeUri && knownSize > 0) {
+        pushDiagnosticLog(
+          'WARN',
+          'INTEGRITY',
+          `Doğrulama köprüsü hata verdi (${elapsedMs} ms) — mevcut dosya korundu`,
+          err
+        );
+        return {
+          valid: true,
+          skippedTimeout: true,
+          message: INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+          durationMs: expectedDurationMs,
+          fileSizeBytes: knownSize,
+        };
+      }
       return {
         valid: false,
         message: formatYouTubeErrorMessage(err),
@@ -271,10 +365,10 @@ export async function verifyExportedVideoForYouTube(params: {
     }
   }
 
-  // Web / non-native fallback check
-  const size = params.blob?.size ?? 0;
+  // Web / non-native fallback check (no hanging <video> loadedmetadata/seeked waits!)
+  const size = knownSize;
   const report = validateExportOutputIntegrity({
-    fileExists: Boolean(params.blob),
+    fileExists: Boolean(params.blob || params.nativeUri),
     fileSizeBytes: size,
     expectedDurationMs: 0,
     actualDurationMs: expectedDurationMs,

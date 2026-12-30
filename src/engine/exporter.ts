@@ -85,6 +85,7 @@ export interface ExportJobOptions {
     currentTime: number;
     mimeType: string;
     extension: string;
+    stageLabel?: string;
     notice?: string;
   }) => void;
   signal: AbortSignal;
@@ -1050,6 +1051,9 @@ async function tryWebCodecsExport(
     currentTime: 0,
     mimeType: 'video/mp4',
     extension: 'mp4',
+    stageLabel: pass.preferSoftwareOnly
+      ? 'Yazılım video kodlayıcı test ediliyor…'
+      : 'Donanım kodlayıcı uyumluluğu test ediliyor…',
   });
   await sleepMs(0);
 
@@ -1073,6 +1077,7 @@ async function tryWebCodecsExport(
       currentTime: 0,
       mimeType: 'video/mp4',
       extension: 'mp4',
+      stageLabel: 'Kodlayıcı profili doğrulandı…',
       notice: activeEncoderNotice,
     });
   }
@@ -1102,6 +1107,7 @@ async function tryWebCodecsExport(
       currentTime: 0,
       mimeType: 'video/mp4',
       extension: 'mp4',
+      stageLabel: 'Ses kanalları karıştırılıyor…',
       ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
     });
     await sleepMs(0);
@@ -1136,6 +1142,17 @@ async function tryWebCodecsExport(
       currentTime: 0,
       mimeType: 'video/mp4',
       extension: 'mp4',
+      stageLabel: 'Sahneler ve kare zamanlaması hazırlanıyor…',
+      ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
+    });
+    await sleepMs(0);
+  } else {
+    onProgress({
+      progress: 4,
+      currentTime: 0,
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+      stageLabel: 'Sahneler ve kare zamanlaması hazırlanıyor…',
       ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
     });
     await sleepMs(0);
@@ -1423,6 +1440,7 @@ async function tryWebCodecsExport(
           currentTime: tick.timeSec,
           mimeType: 'video/mp4',
           extension: 'mp4',
+          stageLabel: `Kareler kodlanıyor (${i + 1}/${schedule.totalFrames})…`,
           ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
         });
       }
@@ -1482,11 +1500,21 @@ async function tryWebCodecsExport(
             currentTime: totalDuration,
             mimeType: 'video/mp4',
             extension: 'mp4',
+            stageLabel: 'Ses kodlanıyor ve MP4 dosyası paketleniyor…',
           });
           await sleepMs(0);
         }
       }
     }
+
+    onProgress({
+      progress: 98,
+      currentTime: totalDuration,
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+      stageLabel: 'Kodlayıcı tamponu boşaltılıyor ve MP4 birleştiriliyor…',
+      ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
+    });
 
     await videoEncoder.flush();
     if (videoErr) throw videoErr;
@@ -1520,6 +1548,7 @@ async function tryWebCodecsExport(
       currentTime: totalDuration,
       mimeType: 'video/mp4',
       extension: 'mp4',
+      stageLabel: 'Dışa aktarma tamamlandı',
       ...(activeEncoderNotice ? { notice: activeEncoderNotice } : {}),
     });
 
@@ -1647,6 +1676,13 @@ async function exportWithMediaRecorderFallback(
   };
 
   await audioEngine.resume();
+  onProgress({
+    progress: 2,
+    currentTime: 0,
+    mimeType: mimeInfo.mimeType || 'video/webm',
+    extension: mimeInfo.extension,
+    stageLabel: 'Yedek kayıt motoru ve ses kaynakları hazırlanıyor…',
+  });
   audioEngine.setExportSpeakerMuted(true);
   if (hasAnyAudio) {
     audioEngine.setExportKeepAlive(true);
@@ -1973,6 +2009,10 @@ async function exportWithMediaRecorderFallback(
           currentTime: clampedTime,
           mimeType: recorder.mimeType || mimeInfo.mimeType || 'video/webm',
           extension: (recorder.mimeType || mimeInfo.mimeType).includes('mp4') ? 'mp4' : 'webm',
+          stageLabel:
+            pct < 15
+              ? 'Yedek motor ile kayıt başlatılıyor…'
+              : 'Yedek motor ile video kaydediliyor…',
         });
       }
 

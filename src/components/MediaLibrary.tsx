@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Check,
+  FileText,
   Film,
   Image as ImageIcon,
   Music,
@@ -9,6 +10,7 @@ import {
 } from 'lucide-react';
 import { MediaItem, MediaKind } from '../types';
 import { formatAspectRatio, formatFileSize, formatTime } from '../engine/easing';
+import { saveDiagnosticsLog } from '../diagnostics/crashLogger';
 
 interface MediaLibraryProps {
   items: MediaItem[];
@@ -36,6 +38,30 @@ export function MediaLibrary({
 }: MediaLibraryProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [logSaving, setLogSaving] = useState(false);
+  const [logFeedback, setLogFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const handleSaveImportLog = async () => {
+    if (logSaving) return;
+    setLogSaving(true);
+    try {
+      const saved = await saveDiagnosticsLog({
+        prefix: 'wero-log',
+        reason: 'Medya İçe Aktarma ekranından manuel log kaydı',
+      });
+      setLogFeedback({
+        ok: true,
+        message: `Log kaydedildi: ${saved.savedLocation}`,
+      });
+    } catch (err) {
+      setLogFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Log kaydedilemedi.',
+      });
+    } finally {
+      setLogSaving(false);
+    }
+  };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -95,9 +121,31 @@ export function MediaLibrary({
         </span>
       </button>
 
-      <p className="px-1 text-[11px] leading-relaxed text-[#7C8596]">
-        İçe aktarılan dosyalar yalnızca bu projeye eklenir, cihaz galerisine yazılmaz. Galeriye kaydetmek için <strong className="text-[#CBD5E1] font-medium">Dışa Aktar</strong>’ı kullanın.
-      </p>
+      <div className="px-1 flex items-start justify-between gap-2">
+        <p className="text-[11px] leading-relaxed text-[#7C8596] flex-1">
+          İçe aktarılan dosyalar yalnızca bu projeye eklenir, cihaz galerisine yazılmaz. Galeriye kaydetmek için <strong className="text-[#CBD5E1] font-medium">Dışa Aktar</strong>’ı kullanın.
+        </p>
+        <button
+          type="button"
+          disabled={logSaving}
+          onClick={handleSaveImportLog}
+          className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#252A34] bg-[#0D1015] hover:bg-[#161B22] px-2.5 py-1.5 text-[10px] font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors disabled:opacity-50 cursor-pointer"
+        >
+          <FileText className="w-3 h-3" />
+          <span>{logSaving ? 'Kaydediliyor…' : 'Son Logu Kaydet'}</span>
+        </button>
+      </div>
+      {logFeedback && (
+        <div
+          className={`rounded-xl border px-3 py-2 text-[11px] leading-snug ${
+            logFeedback.ok
+              ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#A7F3D0]'
+              : 'border-[#F87171]/35 bg-[#F87171]/10 text-[#FECACA]'
+          }`}
+        >
+          {logFeedback.message}
+        </div>
+      )}
 
       {items.length === 0 ? (
         <div className="rounded-2xl border border-[#1E222B] bg-[#13161C] p-6 text-center">

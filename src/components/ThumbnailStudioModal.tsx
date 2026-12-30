@@ -16,14 +16,17 @@ import {
   X,
 } from 'lucide-react';
 import { saveExportedImageToGallery } from '../engine/nativeExport';
+import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 import { suggestThumbnailHeadlines } from '../thumbnail/aiSuggestions';
 import {
   LoadedThumbnailMediaMap,
   captureVideoFrameBlobUrl,
   exportThumbnailBlob,
   loadImageElement,
+  optimizeCustomImageForThumbnail,
   renderThumbnailToCanvas,
 } from '../thumbnail/renderer';
+import type { YouTubeThumbnailBundle } from '../youtube/types';
 import {
   THUMBNAIL_ACCENT_SWATCHES,
   THUMBNAIL_CATEGORY_LABELS,
@@ -50,6 +53,17 @@ interface ThumbnailStudioModalProps {
   onClose: () => void;
   mediaItems: MediaItem[];
   projectName?: string;
+  initialThumbnail?: YouTubeThumbnailBundle | null;
+  customSlotBlobs?: Record<string, Blob>;
+  onSaveThumbnail?: (
+    bundle: YouTubeThumbnailBundle,
+    customSlotBlobs: Record<string, Blob>,
+    options?: {
+      explicitSave?: boolean;
+      galleryLocation?: string | null;
+      galleryUri?: string | null;
+    }
+  ) => Promise<void> | void;
   onContentChange?: (kind: 'video' | 'thumbnail') => void;
 }
 
@@ -210,6 +224,9 @@ export function ThumbnailStudioModal({
   onClose,
   mediaItems,
   projectName,
+  initialThumbnail = null,
+  customSlotBlobs,
+  onSaveThumbnail,
   onContentChange,
 }: ThumbnailStudioModalProps) {
   const imageItems = useMemo(() => mediaItems.filter((m) => m.kind === 'image'), [mediaItems]);
@@ -243,14 +260,82 @@ export function ThumbnailStudioModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingUploadSlotRef = useRef<string>('bg');
   const tempObjectUrlsRef = useRef<Set<string>>(new Set());
-
+  const customSlotBlobsRef = useRef<Record<string, Blob>>({});
+  const wasOpenRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
   const activeTemplate = useMemo(() => getThumbnailTemplateById(draft.templateId), [draft.templateId]);
   const filteredTemplates = useMemo(() => getThumbnailTemplatesByCategory(category), [category]);
   const validation = useMemo(() => validateThumbnailDraft(draft), [draft]);
 
+  const latestStateRef = useRef({ draft, loadedImages, activeTemplate });
+  latestStateRef.current = { draft, loadedImages, activeTemplate };
+
+  const persistCurrentDraftSnapshot = useCallback(
+    async (explicitSave = false) => {
+      if (!onSaveThumbnail) return;
+      const snap = latestStateRef.current;
+      const fmt = snap.draft.exportFormat;
+      const exported = await exportThumbnailBlob(snap.draft, snap.loadedImages, fmt);
+      const objectUrl = URL.createObjectURL(exported.blob);
+      const mimeType: 'image/jpeg' | 'image/png' =
+        exported.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+      const hasCustomSlot = Object.keys(customSlotBlobsRef.current).length > 0;
+      const bundle: YouTubeThumbnailBundle = {
+        blob: exported.blob,
+        objectUrl,
+        mimeType,
+        extension: exported.extension,
+        byteSize: exported.byteSize,
+        templateId: snap.activeTemplate.id,
+        templateName: snap.activeTemplate.name,
+        draft: snap.draft,
+        isCustom: true,
+        source: hasCustomSlot ? 'upload' : 'template',
+        updatedAt: Date.now(),
+      };
+      await onSaveThumbnail(bundle, { ...customSlotBlobsRef.current }, { explicitSave });
+      dirtyRef.current = false;
+    },
+    [onSaveThumbnail]
+  );
+
+  const scheduleAutoPersist = useCallback(() => {
+    dirtyRef.current = true;
+    if (!onSaveThumbnail) return;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void persistCurrentDraftSnapshot(false).catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Kapak fotoğrafı otomatik kaydedilemedi.';
+        pushDiagnosticLog('ERROR', 'THUMBNAIL', msg, err);
+        setStatusNotice({ tone: 'error', message: msg });
+      });
+    }, 350);
+  }, [onSaveThumbnail, persistCurrentDraftSnapshot]);
+
+  const handleCloseWithFlush = useCallback(() => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (dirtyRef.current && onSaveThumbnail) {
+      void persistCurrentDraftSnapshot(false).catch((err) => {
+        pushDiagnosticLog('ERROR', 'THUMBNAIL', 'Kapanışta kapak kaydedilemedi', err);
+      });
+    }
+    onClose();
+  }, [onClose, onSaveThumbnail, persistCurrentDraftSnapshot]);
+
   useEffect(() => {
     const urls = tempObjectUrlsRef.current;
     return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
       urls.forEach((url) => {
         try {
           URL.revokeObjectURL(url);
@@ -262,32 +347,116 @@ export function ThumbnailStudioModal({
     };
   }, []);
 
+  // Hydrate studio draft from project's single-source-of-truth saved thumbnail on each open
   useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
     if (!open) return;
-    setStatusNotice(null);
-    setAiNotice(null);
-    if (videoItems.length > 0 && !selectedVideoId) {
-      setSelectedVideoId(videoItems[0].id);
-    }
-    setDraft((prev) => {
-      const hasAnyBg = Object.values(prev.slots).some((v) => Boolean(v?.sourceUrl));
-      if (hasAnyBg || imageItems.length === 0) return prev;
-      const tpl = getThumbnailTemplateById(prev.templateId);
-      return {
-        ...prev,
-        title: prev.title || (projectName ? projectName.slice(0, 44) : ''),
-        slots: {
-          ...prev.slots,
-          [tpl.slots[0].id]: {
-            mediaId: imageItems[0].id,
-            sourceUrl: imageItems[0].url,
-            sourceName: imageItems[0].name,
-            isTempObjectUrl: false,
+
+    if (justOpened) {
+      setStatusNotice(null);
+      setAiNotice(null);
+      dirtyRef.current = false;
+      if (videoItems.length > 0 && !selectedVideoId) {
+        setSelectedVideoId(videoItems[0].id);
+      }
+
+      if (initialThumbnail?.draft) {
+        const restoredBlobs: Record<string, Blob> = customSlotBlobs ? { ...customSlotBlobs } : {};
+        const restoredSlots: ThumbnailDraftState['slots'] = {};
+        const srcDraft = initialThumbnail.draft;
+
+        for (const [slotId, val] of Object.entries(srcDraft.slots || {})) {
+          if (!val) continue;
+          if (restoredBlobs[slotId]) {
+            const url = URL.createObjectURL(restoredBlobs[slotId]);
+            tempObjectUrlsRef.current.add(url);
+            restoredSlots[slotId] = {
+              ...val,
+              sourceUrl: url,
+              isTempObjectUrl: true,
+            };
+            continue;
+          }
+          if (val.mediaId) {
+            const matched = imageItems.find((img) => img.id === val.mediaId);
+            if (matched?.url) {
+              restoredSlots[slotId] = {
+                ...val,
+                sourceUrl: matched.url,
+                sourceName: val.sourceName || matched.name,
+                isTempObjectUrl: false,
+              };
+              continue;
+            }
+          }
+          if (val.sourceUrl && !val.sourceUrl.startsWith('blob:')) {
+            restoredSlots[slotId] = { ...val };
+          }
+        }
+
+        let restoredFg = srcDraft.foregroundMedia;
+        if (restoredBlobs[FG_SLOT_KEY]) {
+          const url = URL.createObjectURL(restoredBlobs[FG_SLOT_KEY]);
+          tempObjectUrlsRef.current.add(url);
+          restoredFg = {
+            ...(restoredFg || { sourceName: 'Ön plan PNG' }),
+            sourceUrl: url,
+            isTempObjectUrl: true,
+          };
+        } else if (restoredFg?.mediaId) {
+          const matchedFg = imageItems.find((img) => img.id === restoredFg?.mediaId);
+          if (matchedFg?.url) {
+            restoredFg = { ...restoredFg, sourceUrl: matchedFg.url, isTempObjectUrl: false };
+          }
+        }
+
+        // If user uploaded a full-bleed custom photo directly from YouTubeReviewModal, restore it in bg slot
+        if (
+          initialThumbnail.source === 'upload' &&
+          initialThumbnail.blob &&
+          Object.keys(restoredSlots).length === 0
+        ) {
+          restoredBlobs.bg = initialThumbnail.blob;
+          const url = URL.createObjectURL(initialThumbnail.blob);
+          tempObjectUrlsRef.current.add(url);
+          restoredSlots.bg = {
+            sourceUrl: url,
+            sourceName: 'Kayıtlı Kapak Fotoğrafı',
+            isTempObjectUrl: true,
+          };
+        }
+
+        customSlotBlobsRef.current = restoredBlobs;
+        setDraft({
+          ...srcDraft,
+          slots: restoredSlots,
+          foregroundMedia: restoredFg,
+        });
+        return;
+      }
+
+      customSlotBlobsRef.current = {};
+      setDraft((prev) => {
+        const hasAnyBg = Object.values(prev.slots).some((v) => Boolean(v?.sourceUrl));
+        if (hasAnyBg || imageItems.length === 0) return prev;
+        const tpl = getThumbnailTemplateById(prev.templateId);
+        return {
+          ...prev,
+          title: prev.title || (projectName ? projectName.slice(0, 44) : ''),
+          slots: {
+            ...prev.slots,
+            [tpl.slots[0].id]: {
+              mediaId: imageItems[0].id,
+              sourceUrl: imageItems[0].url,
+              sourceName: imageItems[0].name,
+              isTempObjectUrl: false,
+            },
           },
-        },
-      };
-    });
-  }, [open, imageItems, videoItems, projectName, selectedVideoId]);
+        };
+      });
+    }
+  }, [open, initialThumbnail, customSlotBlobs, imageItems, videoItems, projectName, selectedVideoId]);
 
   useEffect(() => {
     if (!open) return;
@@ -349,11 +518,11 @@ export function ThumbnailStudioModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isExporting) onClose();
+      if (e.key === 'Escape' && !isExporting) handleCloseWithFlush();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, isExporting, onClose]);
+  }, [open, isExporting, handleCloseWithFlush]);
 
   const handleSelectTemplate = useCallback((tpl: ThumbnailTemplateSpec) => {
     setDraft((prev) => {
@@ -375,10 +544,26 @@ export function ThumbnailStudioModal({
     });
     setStatusNotice(null);
     onContentChange?.('thumbnail');
-  }, [onContentChange]);
+    scheduleAutoPersist();
+  }, [onContentChange, scheduleAutoPersist]);
 
   const assignSlotMedia = useCallback(
-    (slotId: string, media: { mediaId?: string; sourceUrl: string; sourceName: string; isTempObjectUrl: boolean }) => {
+    (
+      slotId: string,
+      media: {
+        mediaId?: string;
+        sourceUrl: string;
+        sourceName: string;
+        isTempObjectUrl: boolean;
+        persistBlob?: Blob;
+      }
+    ) => {
+      if (media.persistBlob) {
+        customSlotBlobsRef.current[slotId] = media.persistBlob;
+      } else {
+        delete customSlotBlobsRef.current[slotId];
+      }
+
       setDraft((prev) => {
         if (slotId === FG_SLOT_KEY) {
           const old = prev.foregroundMedia;
@@ -391,7 +576,15 @@ export function ThumbnailStudioModal({
             }
           }
           if (media.isTempObjectUrl) tempObjectUrlsRef.current.add(media.sourceUrl);
-          return { ...prev, foregroundMedia: media };
+          return {
+            ...prev,
+            foregroundMedia: {
+              mediaId: media.mediaId,
+              sourceUrl: media.sourceUrl,
+              sourceName: media.sourceName,
+              isTempObjectUrl: media.isTempObjectUrl,
+            },
+          };
         }
 
         const old = prev.slots[slotId];
@@ -406,19 +599,41 @@ export function ThumbnailStudioModal({
         if (media.isTempObjectUrl) tempObjectUrlsRef.current.add(media.sourceUrl);
         return {
           ...prev,
-          slots: { ...prev.slots, [slotId]: media },
+          slots: {
+            ...prev.slots,
+            [slotId]: {
+              mediaId: media.mediaId,
+              sourceUrl: media.sourceUrl,
+              sourceName: media.sourceName,
+              isTempObjectUrl: media.isTempObjectUrl,
+            },
+          },
         };
       });
       setStatusNotice(null);
       onContentChange?.('thumbnail');
+      scheduleAutoPersist();
     },
-    [onContentChange]
+    [onContentChange, scheduleAutoPersist]
   );
 
-  const clearSlotMedia = useCallback((slotId: string) => {
-    setDraft((prev) => {
-      if (slotId === FG_SLOT_KEY) {
-        const old = prev.foregroundMedia;
+  const clearSlotMedia = useCallback(
+    (slotId: string) => {
+      delete customSlotBlobsRef.current[slotId];
+      setDraft((prev) => {
+        if (slotId === FG_SLOT_KEY) {
+          const old = prev.foregroundMedia;
+          if (old?.isTempObjectUrl && old.sourceUrl) {
+            try {
+              URL.revokeObjectURL(old.sourceUrl);
+              tempObjectUrlsRef.current.delete(old.sourceUrl);
+            } catch {
+              // ignore
+            }
+          }
+          return { ...prev, foregroundMedia: undefined };
+        }
+        const old = prev.slots[slotId];
         if (old?.isTempObjectUrl && old.sourceUrl) {
           try {
             URL.revokeObjectURL(old.sourceUrl);
@@ -427,37 +642,49 @@ export function ThumbnailStudioModal({
             // ignore
           }
         }
-        return { ...prev, foregroundMedia: undefined };
-      }
-      const old = prev.slots[slotId];
-      if (old?.isTempObjectUrl && old.sourceUrl) {
-        try {
-          URL.revokeObjectURL(old.sourceUrl);
-          tempObjectUrlsRef.current.delete(old.sourceUrl);
-        } catch {
-          // ignore
-        }
-      }
-      const nextSlots = { ...prev.slots };
-      delete nextSlots[slotId];
-      return { ...prev, slots: nextSlots };
-    });
-    onContentChange?.('thumbnail');
-  }, [onContentChange]);
+        const nextSlots = { ...prev.slots };
+        delete nextSlots[slotId];
+        return { ...prev, slots: nextSlots };
+      });
+      onContentChange?.('thumbnail');
+      scheduleAutoPersist();
+    },
+    [onContentChange, scheduleAutoPersist]
+  );
 
   const handleUploadLocalImage = useCallback(
-    (file: File | null, slotId: string) => {
+    async (file: File | null, slotId: string) => {
       if (!file) return;
       if (!file.type.startsWith('image/')) {
-        setStatusNotice({ tone: 'error', message: 'Lütfen geçerli bir görsel seçin (PNG, JPG, WebP).' });
+        setStatusNotice({
+          tone: 'error',
+          message: 'Lütfen geçerli bir görsel seçin (PNG, JPG, WebP).',
+        });
         return;
       }
-      const objectUrl = URL.createObjectURL(file);
-      assignSlotMedia(slotId, {
-        sourceUrl: objectUrl,
-        sourceName: file.name,
-        isTempObjectUrl: true,
-      });
+      setStatusNotice(null);
+      try {
+        // Foreground transparent PNG stays untouched to preserve alpha; background photos are scaled in one pass (1280x720, < 2 MB, zero filters).
+        const isForegroundPng = slotId === FG_SLOT_KEY && file.type === 'image/png';
+        const optimizedBlob = isForegroundPng
+          ? file
+          : (await optimizeCustomImageForThumbnail(file, { format: 'jpeg' })).blob;
+        const objectUrl = URL.createObjectURL(optimizedBlob);
+        assignSlotMedia(slotId, {
+          sourceUrl: objectUrl,
+          sourceName: file.name,
+          isTempObjectUrl: true,
+          persistBlob: optimizedBlob,
+        });
+        setStatusNotice({
+          tone: 'ok',
+          message: 'Kapak fotoğrafı güncellendi ve projeye kaydediliyor.',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Fotoğraf yüklenemedi.';
+        pushDiagnosticLog('ERROR', 'THUMBNAIL', `Fotoğraf yükleme hatası: ${file.name}`, err);
+        setStatusNotice({ tone: 'error', message: msg });
+      }
     },
     [assignSlotMedia]
   );
@@ -471,17 +698,18 @@ export function ThumbnailStudioModal({
     setStatusNotice(null);
     try {
       const captured = await captureVideoFrameBlobUrl(video.url, captureTimeSec);
+      const frameBlob = await fetch(captured.objectUrl).then((r) => r.blob());
       assignSlotMedia(videoPickerSlot, {
         sourceUrl: captured.objectUrl,
         sourceName: `${video.name} (${captureTimeSec.toFixed(1)}s)`,
         isTempObjectUrl: true,
+        persistBlob: frameBlob,
       });
       setVideoPickerSlot(null);
     } catch (err) {
-      setStatusNotice({
-        tone: 'error',
-        message: err instanceof Error ? err.message : 'Video karesi yakalanamadı.',
-      });
+      const msg = err instanceof Error ? err.message : 'Video karesi yakalanamadı.';
+      pushDiagnosticLog('ERROR', 'THUMBNAIL', msg, err);
+      setStatusNotice({ tone: 'error', message: msg });
     } finally {
       setIsCapturingFrame(false);
     }
@@ -512,13 +740,18 @@ export function ThumbnailStudioModal({
       accentText: split.accent,
     }));
     onContentChange?.('thumbnail');
-  }, [onContentChange]);
+    scheduleAutoPersist();
+  }, [onContentChange, scheduleAutoPersist]);
 
   const handleExport = useCallback(
     async (formatOverride?: ThumbnailExportFormat) => {
       const fmt = formatOverride ?? draft.exportFormat;
       setIsExporting(true);
       setStatusNotice(null);
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
       try {
         const result = await exportThumbnailBlob(draft, loadedImages, fmt);
         const fileName = formatThumbnailFileName(
@@ -528,12 +761,41 @@ export function ThumbnailStudioModal({
         );
         const nativeRes = await saveExportedImageToGallery(result.blob, fileName);
 
+        // Single source of truth: persist saved thumbnail to project + IndexedDB + active YouTube upload ref
+        if (onSaveThumbnail) {
+          const persistedUrl = URL.createObjectURL(result.blob);
+          const mimeType: 'image/jpeg' | 'image/png' =
+            result.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+          const hasCustomSlot = Object.keys(customSlotBlobsRef.current).length > 0;
+          const bundle: YouTubeThumbnailBundle = {
+            blob: result.blob,
+            objectUrl: persistedUrl,
+            mimeType,
+            extension: result.extension,
+            byteSize: result.byteSize,
+            templateId: activeTemplate.id,
+            templateName: activeTemplate.name,
+            draft,
+            isCustom: true,
+            source: hasCustomSlot ? 'upload' : 'template',
+            updatedAt: Date.now(),
+            savedGalleryLocation: nativeRes.savedLocation,
+            savedGalleryUri: nativeRes.nativeUri,
+          };
+          await onSaveThumbnail(bundle, { ...customSlotBlobsRef.current }, {
+            explicitSave: true,
+            galleryLocation: nativeRes.savedLocation,
+            galleryUri: nativeRes.nativeUri,
+          });
+          dirtyRef.current = false;
+        }
+
         if (nativeRes.isNativeAndroid) {
           setStatusNotice({
             tone: result.underYouTubeLimit ? 'ok' : 'warn',
             message: result.underYouTubeLimit
-              ? `Kaydedildi: ${nativeRes.savedLocation} (${result.width}×${result.height}, ${formatBytesCompact(result.byteSize)})`
-              : `Kaydedildi: ${nativeRes.savedLocation} (${formatBytesCompact(result.byteSize)}). 2 MB sınırı için JPG önerilir.`,
+              ? `Kapak fotoğrafı kaydedildi. (${nativeRes.savedLocation} · ${result.width}×${result.height} · ${formatBytesCompact(result.byteSize)})`
+              : `Kapak fotoğrafı kaydedildi: ${nativeRes.savedLocation} (${formatBytesCompact(result.byteSize)}). YouTube 2 MB sınırı için JPG önerilir.`,
           });
         } else {
           const dlUrl = URL.createObjectURL(result.blob);
@@ -548,20 +810,19 @@ export function ThumbnailStudioModal({
           setStatusNotice({
             tone: result.underYouTubeLimit ? 'ok' : 'warn',
             message: result.underYouTubeLimit
-              ? `İndirildi: ${fileName} (${result.width}×${result.height}, ${formatBytesCompact(result.byteSize)})`
-              : `İndirildi: ${fileName} (${formatBytesCompact(result.byteSize)}). 2 MB sınırı için JPG önerilir.`,
+              ? `Kapak fotoğrafı kaydedildi. (${fileName} · ${result.width}×${result.height} · ${formatBytesCompact(result.byteSize)})`
+              : `Kapak fotoğrafı kaydedildi: ${fileName} (${formatBytesCompact(result.byteSize)}). YouTube 2 MB sınırı için JPG önerilir.`,
           });
         }
       } catch (err) {
-        setStatusNotice({
-          tone: 'error',
-          message: err instanceof Error ? err.message : 'Kapak dışa aktarılamadı.',
-        });
+        const msg = err instanceof Error ? err.message : 'Kapak fotoğrafı kaydedilemedi.';
+        pushDiagnosticLog('ERROR', 'THUMBNAIL', msg, err);
+        setStatusNotice({ tone: 'error', message: msg });
       } finally {
         setIsExporting(false);
       }
     },
-    [draft, loadedImages]
+    [draft, loadedImages, activeTemplate.id, activeTemplate.name, onSaveThumbnail]
   );
 
   if (!open) return null;
@@ -595,7 +856,7 @@ export function ThumbnailStudioModal({
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseWithFlush}
             aria-label="Kapak Fotosu Stüdyosunu Kapat"
             className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-[#98A0AF] hover:text-white hover:bg-[#1B1F27] transition-colors cursor-pointer shrink-0"
           >
@@ -620,6 +881,7 @@ export function ThumbnailStudioModal({
                   onClick={() => {
                     setDraft((prev) => ({ ...prev, exportFormat: fmt }));
                     onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                   }}
                   className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
                     active ? 'bg-[#1D222C] text-[#22D3EE]' : 'text-[#8A92A2] hover:text-white'
@@ -856,6 +1118,7 @@ export function ThumbnailStudioModal({
                       const nextTitle = e.target.value;
                       setDraft((prev) => ({ ...prev, title: nextTitle }));
                       onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                     }}
                     placeholder={activeTemplate.titlePlaceholder}
                     className="w-full min-h-[42px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-extrabold text-[#FFFFFF] placeholder:text-[#4E5666]"
@@ -893,6 +1156,7 @@ export function ThumbnailStudioModal({
                       const nextAccent = e.target.value;
                       setDraft((prev) => ({ ...prev, accentText: nextAccent }));
                       onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                     }}
                     placeholder={activeTemplate.accentPlaceholder || 'Tek vurgu kelimesi'}
                     className="w-full min-h-[42px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-extrabold placeholder:text-[#4E5666]"
@@ -913,6 +1177,7 @@ export function ThumbnailStudioModal({
                           onClick={() => {
                             setDraft((prev) => ({ ...prev, accentColor: swatch.hex }));
                             onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                           }}
                           className={`min-h-[36px] px-2 rounded-lg border flex items-center gap-2 text-[11px] font-semibold transition-colors cursor-pointer ${
                             active
@@ -946,6 +1211,7 @@ export function ThumbnailStudioModal({
                         const nextTag = e.target.value;
                         setDraft((prev) => ({ ...prev, tag: nextTag }));
                         onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                       }}
                       placeholder={activeTemplate.tagPlaceholder || 'PART 2'}
                       className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-xs font-bold text-[#F2F4F7] placeholder:text-[#4E5666]"
@@ -958,6 +1224,7 @@ export function ThumbnailStudioModal({
                           onClick={() => {
                             setDraft((prev) => ({ ...prev, tag: t }));
                             onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                           }}
                           className="px-2 py-0.5 rounded bg-[#1B1F27] hover:bg-[#262C38] border border-[#2A303E] text-[10px] font-bold text-[#CBD5E1] cursor-pointer"
                         >
@@ -982,6 +1249,7 @@ export function ThumbnailStudioModal({
                         const nextNum = e.target.value;
                         setDraft((prev) => ({ ...prev, bigNumber: nextNum }));
                         onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                       }}
                       placeholder={activeTemplate.numberPlaceholder || '2'}
                       className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-mono font-extrabold text-[#FACC15] placeholder:text-[#4E5666]"
@@ -1004,6 +1272,7 @@ export function ThumbnailStudioModal({
                           const nextLeft = e.target.value;
                           setDraft((prev) => ({ ...prev, choiceLeft: nextLeft }));
                           onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                         }}
                         className="w-full min-h-[36px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-xs font-bold text-[#F2F4F7]"
                       />
@@ -1021,6 +1290,7 @@ export function ThumbnailStudioModal({
                           const nextRight = e.target.value;
                           setDraft((prev) => ({ ...prev, choiceRight: nextRight }));
                           onContentChange?.('thumbnail');
+                      scheduleAutoPersist();
                         }}
                         className="w-full min-h-[36px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-xs font-bold text-[#F2F4F7]"
                       />

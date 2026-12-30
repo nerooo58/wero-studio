@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
   THUMBNAIL_ACCENT_SWATCHES,
@@ -18,6 +20,15 @@ import {
   splitHeadlineForDualColor,
   validateThumbnailDraft,
 } from '../src/thumbnail/templates';
+import {
+  createInMemoryProjectThumbnailStore,
+  deleteProjectThumbnailRecord,
+  duplicateProjectThumbnailRecord,
+  loadProjectThumbnailRecord,
+  sanitizeThumbnailDraftForStorage,
+  saveProjectThumbnailRecord,
+  shouldPreserveExistingThumbnail,
+} from '../src/storage/studioStorage';
 
 describe('Kapak Fotosu (Thumbnail) — 20 Tam Ekran Viral Şablon', () => {
   it('tam olarak 20 benzersiz, tam ekran medyalı ve ön plan PNG destekli şablon tanımlar', () => {
@@ -134,5 +145,116 @@ describe('Kapak Fotosu (Thumbnail) — 20 Tam Ekran Viral Şablon', () => {
     );
     assert.equal(formatBytesCompact(512 * 1024), '512 KB');
     assert.equal(formatBytesCompact(1.5 * 1024 * 1024), '1.50 MB');
+  });
+
+  it('özel kapak fotoğrafı kalıcı kaydedilir, blob: URL temizlenir ve otomatik kapak üzerine yazılmaz', async () => {
+    const store = createInMemoryProjectThumbnailStore();
+    const draft = createInitialThumbnailDraft({
+      templateId: 'tl_two_line_yellow',
+      projectTitle: 'Özel Kapak',
+      firstImageMediaId: 'img_user_1',
+      firstImageUrl: 'blob:https://example.local/ephemeral-123',
+      firstImageName: 'benim-kapagim.jpg',
+    });
+    draft.foregroundMedia = {
+      sourceUrl: 'blob:https://example.local/fg-456',
+      sourceName: 'logo.png',
+      isTempObjectUrl: true,
+    };
+
+    const sanitized = sanitizeThumbnailDraftForStorage(draft);
+    assert.equal(sanitized.slots.bg.sourceUrl, undefined);
+    assert.equal(sanitized.slots.bg.mediaId, 'img_user_1');
+    assert.equal(sanitized.slots.bg.sourceName, 'benim-kapagim.jpg');
+    assert.equal(sanitized.foregroundMedia?.sourceUrl, undefined);
+    assert.equal(sanitized.foregroundMedia?.sourceName, 'logo.png');
+
+    const finalBlob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])], {
+      type: 'image/jpeg',
+    });
+    const slotBlob = new Blob([new Uint8Array([9, 8, 7])], { type: 'image/jpeg' });
+
+    const saved = await saveProjectThumbnailRecord(
+      {
+        projectId: 'proj_1',
+        blob: finalBlob,
+        customSlotBlobs: { bg: slotBlob },
+        meta: {
+          templateId: 'tl_two_line_yellow',
+          templateName: 'Özel Yüklenen Kapak',
+          mimeType: 'image/jpeg',
+          extension: 'jpg',
+          byteSize: finalBlob.size,
+          width: 1280,
+          height: 720,
+          source: 'upload',
+          isCustom: true,
+          savedGalleryLocation: 'Galeri/Pictures/Wero Studio/kapak.jpg',
+          draft,
+          updatedAt: 1700000000000,
+        },
+      },
+      store
+    );
+
+    // Proje tekrar açıldığında / modal kapatılıp açıldığında aynı özel kapak gelir
+    const reloaded = await loadProjectThumbnailRecord('proj_1', store);
+    assert.ok(reloaded);
+    assert.equal(reloaded?.meta.isCustom, true);
+    assert.equal(reloaded?.meta.source, 'upload');
+    assert.equal(reloaded?.meta.width, 1280);
+    assert.equal(reloaded?.meta.height, 720);
+    assert.equal(reloaded?.meta.savedGalleryLocation, 'Galeri/Pictures/Wero Studio/kapak.jpg');
+    assert.equal(reloaded?.meta.draft.slots.bg.sourceUrl, undefined);
+    assert.equal(reloaded?.customSlotBlobs?.bg.size, 3);
+
+    // Otomatik kapak üretimi kullanıcının özel kapağının üzerine YAZMAZ
+    assert.equal(shouldPreserveExistingThumbnail(saved.meta, 'auto'), true);
+    assert.equal(shouldPreserveExistingThumbnail(saved.meta, 'regenerate'), false);
+    assert.equal(shouldPreserveExistingThumbnail(saved.meta, 'upload'), false);
+    assert.equal(shouldPreserveExistingThumbnail(saved.meta, 'library'), false);
+    assert.equal(shouldPreserveExistingThumbnail(saved.meta, 'template'), false);
+
+    // Kopyalama ve silme senkron çalışır
+    const copied = await duplicateProjectThumbnailRecord('proj_1', 'proj_2', store);
+    assert.ok(copied);
+    assert.equal((await loadProjectThumbnailRecord('proj_2', store))?.meta.source, 'upload');
+    await deleteProjectThumbnailRecord('proj_1', store);
+    assert.equal(await loadProjectThumbnailRecord('proj_1', store), null);
+  });
+
+  it('YouTube yükleme canlı referansı kullanır, optimizer filtresizdir ve Android MediaStore fallback içerir', () => {
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+    const rendererSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/thumbnail/renderer.ts'), 'utf-8');
+    const studioSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ThumbnailStudioModal.tsx'), 'utf-8');
+    const reviewSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/YouTubeReviewModal.tsx'), 'utf-8');
+    const galleryKt = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/nerooo58/werostudio/MediaGalleryPlugin.kt'),
+      'utf-8'
+    );
+
+    // Single source of truth + live ref for YouTube upload (never stale closure)
+    assert.match(appSrc, /thumbnail:\s*youtubeThumbnailRef\.current/);
+    assert.match(appSrc, /shouldPreserveExistingThumbnail\(latestRef\.current\.projectThumbnailMeta,\s*'auto'\)/);
+    assert.match(appSrc, /onSaveThumbnail=\{handleSaveStudioThumbnail\}/);
+    assert.match(appSrc, /onUploadCustomThumbnail=\{handleUploadCustomYouTubeThumbnail\}/);
+
+    // Optimizer: zero filter, 1280x720, <2 MB, canvas reset in finally
+    assert.match(rendererSrc, /export async function optimizeCustomImageForThumbnail/);
+    assert.match(rendererSrc, /ctx\.filter = 'none'/);
+    assert.match(rendererSrc, /canvas\.width = 0;\s*\n\s*canvas\.height = 0;/);
+
+    // Studio & Review modal UX
+    assert.match(studioSrc, /optimizeCustomImageForThumbnail/);
+    assert.match(studioSrc, /Kapak fotoğrafı kaydedildi\./);
+    assert.match(studioSrc, /pushDiagnosticLog\('ERROR',\s*'THUMBNAIL'/);
+    assert.match(reviewSrc, /Kendi Fotoğrafını Yükle/);
+    assert.match(reviewSrc, /key=\{thumbnail\.objectUrl\}/);
+
+    // Android MediaStore Pictures/Wero Studio with SecurityException fallback
+    assert.match(galleryKt, /MediaStore\.Images\.Media\.EXTERNAL_CONTENT_URI/);
+    assert.match(galleryKt, /DIRECTORY_PICTURES\}\/Wero Studio/);
+    assert.match(galleryKt, /catch \(sec: SecurityException\)/);
+    assert.match(galleryKt, /resolveFallbackImageDir/);
   });
 });

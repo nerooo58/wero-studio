@@ -14,9 +14,12 @@ import { getActiveMediaPlaybackMap } from '../scenes/mediaSlots';
 import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 import { computeBgMusicEnvelopePoints } from './bgMusicMix';
 import {
+  EXPORT_ROUTE_LABELS,
   QualityDowngradeInfo,
   detectQualityDowngrade,
   formatActualExportFileName,
+  formatExportRouteBadge,
+  resolveNextMedia3Fallback,
 } from './exportReliability';
 import { validateExportTimelineSources } from './exporter';
 import {
@@ -40,6 +43,12 @@ import {
   stageBlobForNativeExport,
 } from './nativeExport';
 import { releaseRendererScratchBuffers, renderFrame } from './renderer';
+import {
+  createExportStageTracker,
+  pushDiagnosticLog,
+  updateDiagnosticStep,
+  updateExportDiagnosticContext,
+} from '../diagnostics/crashLogger';
 
 export interface NativeTargetProfile {
   width: number;
@@ -50,6 +59,7 @@ export interface NativeTargetProfile {
   actualFps: ExportFps;
   downgrade: QualityDowngradeInfo;
   lowRamCapped: boolean;
+  routeBadge: string;
   fileName: string;
 }
 
@@ -79,6 +89,7 @@ export interface NativeProjectExportOptions {
     currentTime: number;
     mimeType: string;
     extension: string;
+    stageLabel?: string;
     notice?: string;
   }) => void;
 }
@@ -99,35 +110,64 @@ export interface NativeProjectExportOutcome {
   actualFps: ExportFps;
   downgradeNotice: string | null;
   wasDowngraded: boolean;
+  integritySkipped?: boolean;
+  integrityMessage?: string | null;
 }
 
-const LOW_RAM_DEVICE_MB_THRESHOLD = 2560;
-
 /**
- * Resolves safe output resolution & FPS for Native Media3 on Android.
- * On 2 GB RAM devices (lowMemory || totalRamMb <= 2560), proactively caps at 720p / 30fps
- * and attaches an explicit non-silent downgrade notice + `_720p30` filename suffix.
+ * Resolves output resolution & FPS for Native Media3 on Android.
+ * NEVER blindly forces 720p30 based on 2-3 GB RAM alone — hardware Media3 handles 1080p60 directly!
+ * Only downgrades ahead of time when getDeviceCapabilities() explicitly reports the hardware
+ * H.264 encoder does not support the requested resolution/FPS (sequential: 1080p60 -> 1080p30 -> 720p30).
  */
 export function resolveNativeTargetProfile(params: {
   format: VideoFormat;
   requestedResolution?: ExportResolution;
   requestedFps?: ExportFps;
-  deviceCaps?: Pick<DeviceCapabilitiesReport, 'lowMemory' | 'totalRamMb'> | null;
+  deviceCaps?: Partial<
+    Pick<
+      DeviceCapabilitiesReport,
+      | 'lowMemory'
+      | 'totalRamMb'
+      | 'hasHardwareH264'
+      | 'supports1080p60'
+      | 'supports1080p30'
+      | 'preferredH264Encoder'
+    >
+  > | null;
   stamp?: string;
 }): NativeTargetProfile {
   const requestedResolution: ExportResolution = params.requestedResolution ?? '1080p';
   const requestedFps: ExportFps = params.requestedFps ?? 30;
-  const lowRamCapped = Boolean(
-    params.deviceCaps &&
-      (params.deviceCaps.lowMemory ||
-        (params.deviceCaps.totalRamMb > 0 &&
-          params.deviceCaps.totalRamMb <= LOW_RAM_DEVICE_MB_THRESHOLD))
-  );
+  const caps = params.deviceCaps;
 
-  const actualResolution: ExportResolution = lowRamCapped ? '720p' : requestedResolution;
-  const actualFps: ExportFps = lowRamCapped
-    ? ((requestedFps > 30 ? 30 : requestedFps) as ExportFps)
-    : requestedFps;
+  let actualResolution: ExportResolution = requestedResolution;
+  let actualFps: ExportFps = requestedFps;
+  let encoderDowngradeReason: string | undefined;
+
+  if (caps && caps.hasHardwareH264) {
+    const enc = caps.preferredH264Encoder;
+    const explicitNo1080p60 =
+      caps.supports1080p60 === false ||
+      (enc && enc.maxFps > 0 && enc.maxFps < 55);
+    const explicitNo1080p30 =
+      caps.supports1080p30 === false ||
+      (enc && enc.maxWidth > 0 && enc.maxHeight > 0 && Math.max(enc.maxWidth, enc.maxHeight) < 1920);
+
+    if (actualResolution === '1080p' && actualFps > 30 && explicitNo1080p60) {
+      const next = resolveNextMedia3Fallback(actualResolution, actualFps);
+      if (next) {
+        actualResolution = next.resolution;
+        actualFps = next.fps;
+        encoderDowngradeReason = 'Cihaz donanım kodlayıcısı 1080p 60 FPS desteklemiyor';
+      }
+    }
+    if (actualResolution === '1080p' && explicitNo1080p30) {
+      actualResolution = '720p';
+      actualFps = 30;
+      encoderDowngradeReason = 'Cihaz donanım kodlayıcısı 1080p desteklemiyor';
+    }
+  }
 
   const res = getExportOutputResolution(params.format, actualResolution);
   const width = Math.max(320, res.width - (res.width % 2));
@@ -138,9 +178,7 @@ export function resolveNativeTargetProfile(params: {
     requestedFps,
     actualResolution,
     actualFps,
-    reason: lowRamCapped
-      ? '2 GB RAM cihaz koruması nedeniyle'
-      : 'Cihaz sınırları nedeniyle',
+    reason: encoderDowngradeReason ?? 'Cihaz donanım kodlayıcı sınırları nedeniyle',
   });
 
   const formatSlug = params.format === '16:9' ? '16x9' : '9x16';
@@ -156,7 +194,12 @@ export function resolveNativeTargetProfile(params: {
     actualResolution,
     actualFps,
     downgrade,
-    lowRamCapped,
+    lowRamCapped: false,
+    routeBadge: formatExportRouteBadge(
+      EXPORT_ROUTE_LABELS.media3_native,
+      actualResolution,
+      actualFps
+    ),
     fileName: formatActualExportFileName(baseFileName, downgrade),
   };
 }
@@ -463,6 +506,29 @@ export async function exportProjectWithNativeMedia3(
     );
   }
 
+  const stageTracker = createExportStageTracker('NATIVE_EXPORT');
+  const emitProgress = (
+    progress: number,
+    currentTime: number,
+    stageLabel?: string,
+    notice?: string
+  ) => {
+    if (stageLabel) {
+      updateDiagnosticStep('export', stageLabel, `%${Math.round(progress)}`);
+    }
+    onProgress?.({
+      progress: Math.max(0, Math.min(100, progress)),
+      currentTime,
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+      stageLabel,
+      notice,
+    });
+  };
+
+  stageTracker.enterStage('prep_caps', 'Cihaz donanım kodlayıcı kontrolü');
+  emitProgress(1, 0, 'Sahne kareleri ve ses hazırlanıyor (kare 0/0)');
+
   const plugin = getNativeExportPluginBridge();
   const deviceCaps = await getNativeDeviceCapabilities().catch(() => null);
   throwIfAborted();
@@ -473,20 +539,17 @@ export async function exportProjectWithNativeMedia3(
     requestedFps: settings.exportFps,
     deviceCaps,
   });
-
-  const emitProgress = (progress: number, currentTime: number, notice?: string) => {
-    onProgress?.({
-      progress: Math.max(0, Math.min(100, progress)),
-      currentTime,
-      mimeType: 'video/mp4',
-      extension: 'mp4',
-      notice,
-    });
-  };
+  const activeProfileLabel = `${targetProfile.actualResolution}${targetProfile.actualFps}`;
+  updateExportDiagnosticContext({
+    route: EXPORT_ROUTE_LABELS.media3_native,
+    resolution: `${targetProfile.actualResolution} ${targetProfile.actualFps}fps`,
+    subStage: `Sahne kareleri ve ses hazırlanıyor (kare 0/${timings.length})`,
+  });
 
   emitProgress(
     2,
     0,
+    `Sahne kareleri ve ses hazırlanıyor (kare 0/${timings.length})`,
     targetProfile.downgrade.notice ?? undefined
   );
 
@@ -580,18 +643,46 @@ export async function exportProjectWithNativeMedia3(
       const item = itemById.get(assetId);
       if (!item || !item.url) continue;
 
+      const shortName = item.name.length > 26 ? `${item.name.slice(0, 23)}…` : item.name;
       if (isDirectAndroidUri(item.url)) {
+        emitProgress(
+          2 + Math.round(((idx + 0.5) / Math.max(1, requiredIdsList.length)) * 10),
+          0,
+          `Medya kaynağı bağlanıyor (${idx + 1}/${requiredIdsList.length}): ${shortName}…`,
+          targetProfile.downgrade.notice ?? undefined
+        );
         assetsPayload[assetId] = {
           inputUri: item.url,
           deleteAfter: false,
         };
       } else {
+        emitProgress(
+          2 + Math.round((idx / Math.max(1, requiredIdsList.length)) * 10),
+          0,
+          `Medya hazırlanıyor (${idx + 1}/${requiredIdsList.length}): ${shortName}…`,
+          targetProfile.downgrade.notice ?? undefined
+        );
         const res = await fetch(item.url);
         if (!res.ok) {
           throw new Error(`Medya kaynağı okunamadı: ${item.name}`);
         }
         const blob = await res.blob();
-        const staged = await stageBlobForNativeExport(blob, item.name || `${assetId}.bin`);
+        const staged = await stageBlobForNativeExport(
+          blob,
+          item.name || `${assetId}.bin`,
+          (writtenBytes, totalBytes) => {
+            const frac = totalBytes > 0 ? writtenBytes / totalBytes : 1;
+            const stagePct =
+              2 + Math.round(((idx + frac) / Math.max(1, requiredIdsList.length)) * 10);
+            const chunkPct = Math.round(frac * 100);
+            emitProgress(
+              stagePct,
+              0,
+              `Medya kopyalanıyor (${idx + 1}/${requiredIdsList.length}): ${shortName} (%${chunkPct})…`,
+              targetProfile.downgrade.notice ?? undefined
+            );
+          }
+        );
         stagedInputs.push(staged);
         assetsPayload[assetId] = {
           inputPath: staged.inputPath,
@@ -600,7 +691,12 @@ export async function exportProjectWithNativeMedia3(
       }
 
       const stagePct = 2 + Math.round(((idx + 1) / Math.max(1, requiredIdsList.length)) * 10);
-      emitProgress(stagePct, 0, targetProfile.downgrade.notice ?? undefined);
+      emitProgress(
+        stagePct,
+        0,
+        `Medya hazırlandı (${idx + 1}/${requiredIdsList.length})…`,
+        targetProfile.downgrade.notice ?? undefined
+      );
     }
 
     // 2) Sequentially prepare PNG frames for graphic/image scenes and transparent PNG overlays for live video segments
@@ -622,6 +718,15 @@ export async function exportProjectWithNativeMedia3(
       const segStartMs = Math.max(0, Math.round(entry.timing.start * 1000));
       const segEndMs = Math.max(segStartMs + 100, Math.round(entry.timing.end * 1000));
       const segDurMs = segEndMs - segStartMs;
+      const startPrepPct = 8 + Math.round((sIdx / Math.max(1, scenePlan.length)) * 7);
+      const framePrepLabel = `Sahne kareleri ve ses hazırlanıyor (kare ${sIdx + 1}/${scenePlan.length})`;
+      stageTracker.enterStage('prep_frames', framePrepLabel);
+      emitProgress(
+        startPrepPct,
+        entry.timing.start * 0.25,
+        framePrepLabel,
+        targetProfile.downgrade.notice ?? undefined
+      );
 
       if (entry.kind === 'video') {
         const segOverlaysPayload: NativeOverlayBridgePayload[] = [];
@@ -757,10 +862,11 @@ export async function exportProjectWithNativeMedia3(
         }
       }
 
-      const prepPct = 12 + Math.round(((sIdx + 1) / Math.max(1, scenePlan.length)) * 16);
+      const prepPct = 8 + Math.round(((sIdx + 1) / Math.max(1, scenePlan.length)) * 7);
       emitProgress(
         prepPct,
         entry.timing.end * 0.25,
+        `Sahne kareleri ve ses hazırlanıyor (kare ${sIdx + 1}/${scenePlan.length})`,
         targetProfile.downgrade.notice ?? undefined
       );
     }
@@ -772,12 +878,67 @@ export async function exportProjectWithNativeMedia3(
 
     throwIfAborted();
 
+    const encodeLabel = `Donanım ile kodlanıyor (Media3 ${activeProfileLabel})`;
+    stageTracker.enterStage('media3_encode', encodeLabel);
+    updateExportDiagnosticContext({
+      route: EXPORT_ROUTE_LABELS.media3_native,
+      resolution: `${targetProfile.actualResolution} ${targetProfile.actualFps}fps`,
+      subStage: encodeLabel,
+    });
+    emitProgress(
+      15,
+      0,
+      encodeLabel,
+      targetProfile.downgrade.notice ?? undefined
+    );
+
     listenerHandle = await plugin.addListener('nativeExportProgress', (ev) => {
-      if (ev.progress >= 0) {
-        const mapped = 28 + Math.round((ev.progress / 100) * 70);
+      if (ev.progress >= 96 && ev.progress < 97) {
+        stageTracker.enterStage('mux_faststart', 'MP4 kapatılıyor (muxing / faststart)');
         emitProgress(
-          Math.min(99, mapped),
+          96,
+          totalDuration,
+          ev.stageLabel || 'MP4 kapatılıyor (muxing / faststart)',
+          targetProfile.downgrade.notice ?? undefined
+        );
+      } else if (ev.progress >= 97 && ev.progress < 98) {
+        stageTracker.enterStage('gallery_save', 'Movies/Wero Studio klasörüne kaydediliyor');
+        emitProgress(
+          97,
+          totalDuration,
+          ev.stageLabel || 'Movies/Wero Studio klasörüne kaydediliyor',
+          targetProfile.downgrade.notice ?? undefined
+        );
+      } else if (ev.progress >= 98 && ev.progress < 100) {
+        stageTracker.enterStage('integrity_check', 'Hızlı bütünlük doğrulaması (en fazla 10 sn)');
+        emitProgress(
+          98,
+          totalDuration,
+          ev.stageLabel || 'Hızlı bütünlük doğrulaması (en fazla 10 sn)',
+          targetProfile.downgrade.notice ?? undefined
+        );
+      } else if (ev.progress >= 100 || ev.state === 'completed') {
+        stageTracker.enterStage('completed', 'Tamamlandı');
+        emitProgress(
+          99,
+          totalDuration,
+          'Tamamlandı',
+          targetProfile.downgrade.notice ?? undefined
+        );
+      } else if (ev.progress >= 0) {
+        const mapped = 15 + Math.round((Math.min(95, ev.progress) / 95) * 80);
+        const nativeStage = ev.stageLabel || encodeLabel;
+        emitProgress(
+          Math.min(95, mapped),
           (ev.progress / 100) * totalDuration,
+          nativeStage,
+          targetProfile.downgrade.notice ?? undefined
+        );
+      } else if (ev.stageLabel || ev.state === 'unavailable') {
+        emitProgress(
+          15,
+          0,
+          ev.stageLabel || encodeLabel,
           targetProfile.downgrade.notice ?? undefined
         );
       }
@@ -801,14 +962,20 @@ export async function exportProjectWithNativeMedia3(
       bgMusic: audioPlan.bgMusic,
     });
 
-    // Reflect any runtime hardware downgrade returned by Media3 retry
+    stageTracker.finishCurrent();
+
+    // Reflect any runtime hardware downgrade returned by Media3 sequential fallback (1080p60 -> 1080p30 -> 720p30)
     const runtimeActualRes: ExportResolution =
       Math.min(nativeResult.outputWidth, nativeResult.outputHeight) <= 720 &&
       Math.max(nativeResult.outputWidth, nativeResult.outputHeight) <= 1280
         ? '720p'
-        : targetProfile.actualResolution;
+        : Math.min(nativeResult.outputWidth, nativeResult.outputHeight) <= 1080 &&
+            targetProfile.actualResolution !== '720p'
+          ? '1080p'
+          : targetProfile.actualResolution;
     const runtimeActualFps: ExportFps =
-      nativeResult.fpsDowngraded || (nativeResult.actualFps && nativeResult.actualFps < 28 && targetProfile.actualFps > 30)
+      nativeResult.fpsDowngraded ||
+      (nativeResult.actualFps && nativeResult.actualFps <= 35 && targetProfile.actualFps > 30)
         ? 30
         : targetProfile.actualFps;
 
@@ -817,13 +984,30 @@ export async function exportProjectWithNativeMedia3(
       requestedFps: targetProfile.requestedFps,
       actualResolution: runtimeActualRes,
       actualFps: runtimeActualFps,
-      reason: targetProfile.lowRamCapped
-        ? '2 GB RAM cihaz koruması nedeniyle'
-        : 'Cihaz donanım kodlayıcı sınırları nedeniyle',
+      reason: 'Cihaz donanım kodlayıcı sınırları nedeniyle',
     });
 
+    if (nativeResult.integritySkipped) {
+      pushDiagnosticLog(
+        'WARN',
+        'INTEGRITY',
+        nativeResult.integrityMessage ||
+          'Video kaydedildi; hızlı bütünlük kontrolü zaman aşımına uğradığı için atlandı.'
+      );
+    }
+
     const finalFileName = formatActualExportFileName(targetProfile.fileName, finalDowngrade);
-    emitProgress(100, totalDuration, finalDowngrade.notice ?? undefined);
+    updateExportDiagnosticContext({
+      route: EXPORT_ROUTE_LABELS.media3_native,
+      resolution: `${runtimeActualRes} ${runtimeActualFps}fps`,
+      subStage: 'Tamamlandı',
+    });
+    emitProgress(
+      100,
+      totalDuration,
+      'Tamamlandı',
+      finalDowngrade.notice ?? undefined
+    );
 
     return {
       nativeResult,
@@ -841,6 +1025,8 @@ export async function exportProjectWithNativeMedia3(
       actualFps: runtimeActualFps,
       downgradeNotice: finalDowngrade.notice,
       wasDowngraded: finalDowngrade.downgraded,
+      integritySkipped: Boolean(nativeResult.integritySkipped),
+      integrityMessage: nativeResult.integrityMessage ?? null,
     };
   } finally {
     signal.removeEventListener('abort', abortListener);

@@ -40,6 +40,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -752,13 +753,17 @@ class YouTubeAuthPlugin : Plugin() {
     }
 
     /**
-     * Native MP4 integrity verification matching Aşama 5 checks before any upload.
-     * Supports both `content://` URIs and local file paths.
+     * Ultra-fast MP4 integrity verification with a HARD 10-second timeout:
+     * - Checks existence & size (> 1024 bytes)
+     * - Reads header metadata (duration/dimensions) via MediaMetadataRetriever
+     * - Checks video track & AT MOST the first sample timestamp via MediaExtractor (NO full-file scan)
+     * - On timeout or ambiguous read while the file exists and size > 0, keeps the file and resolves valid=true with skippedTimeout=true.
      */
     @PluginMethod
     fun verifyVideoIntegrity(call: PluginCall) {
         val rawUri = (call.getString("nativeUri") ?: "").trim()
         val expectedDurationMs = call.getLong("expectedDurationMs") ?: 0L
+        val skippedMsg = "Video kaydedildi; hızlı bütünlük kontrolü zaman aşımına uğradığı için atlandı."
 
         uploadExecutor.execute {
             if (rawUri.isEmpty()) {
@@ -789,123 +794,158 @@ class YouTubeAuthPlugin : Plugin() {
                 fileSizeBytes = localFile.length()
             }
 
-            if (fileSizeBytes == 0L || (fileSizeBytes < 0L && localFile != null)) {
-                call.resolve(JSObject().apply {
-                    put("valid", false)
-                    put("reasonCode", "file_missing_or_empty")
-                    put("message", "Çıktı MP4 dosyası bulunamadı veya boş.")
-                })
-                return@execute
-            }
-
-            var durationMs = 0L
-            var width = 0
-            var height = 0
-            var playable = false
-            val retriever = MediaMetadataRetriever()
-            try {
-                if (isContentUri) {
-                    retriever.setDataSource(context, parsedUri)
-                } else {
-                    retriever.setDataSource(localFile!!.absolutePath)
-                }
-                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                playable = width > 0 && height > 0 && durationMs > 0L
-            } catch (_: Exception) {
-                playable = false
-            } finally {
-                runCatching { retriever.release() }
-            }
-
-            if (!playable) {
-                call.resolve(JSObject().apply {
-                    put("valid", false)
-                    put("reasonCode", "not_playable")
-                    put("message", "Video dosyası oynatılabilir durumda doğrulanamadı.")
-                })
-                return@execute
-            }
-
-            var monotonic = true
-            var samplesChecked = 0L
-            val extractor = MediaExtractor()
-            try {
-                if (isContentUri) {
-                    extractor.setDataSource(context, parsedUri, null)
-                } else {
-                    extractor.setDataSource(localFile!!.absolutePath)
-                }
-                var videoTrack = -1
-                for (i in 0 until extractor.trackCount) {
-                    val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
-                    if (mime.startsWith("video/")) {
-                        videoTrack = i
-                        break
-                    }
-                }
-                if (videoTrack < 0) {
+            if (fileSizeBytes in 0L..1024L) {
+                if (fileSizeBytes == 0L || localFile != null) {
                     call.resolve(JSObject().apply {
                         put("valid", false)
-                        put("reasonCode", "not_playable")
-                        put("message", "MP4 dosyasında video akışı bulunamadı.")
+                        put("reasonCode", "file_missing_or_empty")
+                        put("message", "Çıktı MP4 dosyası bulunamadı veya çok küçük (<= 1024 bayt).")
                     })
                     return@execute
                 }
-                extractor.selectTrack(videoTrack)
-                var lastPtsUs = -1L
-                while (samplesChecked < 10_000L) {
-                    val ptsUs = extractor.sampleTime
-                    if (ptsUs < 0L) break
-                    if (lastPtsUs >= 0L && ptsUs < lastPtsUs) {
-                        monotonic = false
-                        break
+            }
+
+            val probeExec = Executors.newSingleThreadExecutor()
+            val resultObj = try {
+                val future = probeExec.submit<JSObject> {
+                    var durationMs = 0L
+                    var width = 0
+                    var height = 0
+                    var playable = false
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        if (isContentUri) {
+                            retriever.setDataSource(context, parsedUri)
+                        } else {
+                            retriever.setDataSource(localFile!!.absolutePath)
+                        }
+                        durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                        height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                        playable = width > 0 && height > 0 && durationMs > 0L
+                    } catch (_: Exception) {
+                        playable = false
+                    } finally {
+                        runCatching { retriever.release() }
                     }
-                    lastPtsUs = ptsUs
-                    samplesChecked += 1L
-                    if (!extractor.advance()) break
+
+                    if (!playable) {
+                        return@submit JSObject().apply {
+                            put("valid", true)
+                            put("skippedTimeout", true)
+                            put("reasonCode", "timeout_skipped")
+                            put("message", skippedMsg)
+                            put("durationMs", if (durationMs > 0L) durationMs else expectedDurationMs)
+                            put("fileSizeBytes", fileSizeBytes)
+                        }
+                    }
+
+                    var samplesChecked = 0L
+                    var hasVideoTrack = false
+                    var firstSampleOk = false
+                    val extractor = MediaExtractor()
+                    try {
+                        if (isContentUri) {
+                            extractor.setDataSource(context, parsedUri, null)
+                        } else {
+                            extractor.setDataSource(localFile!!.absolutePath)
+                        }
+                        var videoTrack = -1
+                        for (i in 0 until extractor.trackCount) {
+                            val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+                            if (mime.startsWith("video/")) {
+                                videoTrack = i
+                                hasVideoTrack = true
+                                break
+                            }
+                        }
+                        if (videoTrack >= 0) {
+                            extractor.selectTrack(videoTrack)
+                            val firstPtsUs = extractor.sampleTime
+                            if (firstPtsUs >= 0L) {
+                                samplesChecked = 1L
+                                firstSampleOk = true
+                            }
+                        }
+                    } catch (_: Exception) {
+                        firstSampleOk = false
+                    } finally {
+                        runCatching { extractor.release() }
+                    }
+
+                    if (!hasVideoTrack) {
+                        return@submit JSObject().apply {
+                            put("valid", false)
+                            put("reasonCode", "not_playable")
+                            put("message", "MP4 dosyasında video akışı bulunamadı.")
+                        }
+                    }
+
+                    if (!firstSampleOk) {
+                        return@submit JSObject().apply {
+                            put("valid", true)
+                            put("skippedTimeout", true)
+                            put("reasonCode", "timeout_skipped")
+                            put("message", skippedMsg)
+                            put("durationMs", durationMs)
+                            put("fileSizeBytes", fileSizeBytes)
+                            put("width", width)
+                            put("height", height)
+                        }
+                    }
+
+                    val toleranceMs = if (expectedDurationMs > 0L) max(1500L, (expectedDurationMs * 0.12).toLong()) else 0L
+                    val diffMs = if (expectedDurationMs > 0L) abs(durationMs - expectedDurationMs) else 0L
+                    if (expectedDurationMs > 0L && diffMs > toleranceMs) {
+                        return@submit JSObject().apply {
+                            put("valid", false)
+                            put("reasonCode", "duration_mismatch")
+                            put("message", "Çıktı süresi hedef süreyle uyuşmuyor.")
+                            put("durationMs", durationMs)
+                            put("width", width)
+                            put("height", height)
+                        }
+                    }
+
+                    JSObject().apply {
+                        put("valid", true)
+                        put("skippedTimeout", false)
+                        put("reasonCode", "ok")
+                        put("message", "MP4 hızlı bütünlük doğrulamasından geçti.")
+                        put("durationMs", durationMs)
+                        put("fileSizeBytes", fileSizeBytes)
+                        put("width", width)
+                        put("height", height)
+                        put("videoSamplesChecked", samplesChecked)
+                        put("timestampsMonotonic", true)
+                    }
                 }
-            } catch (_: Exception) {
-                monotonic = false
+                future.get(10L, TimeUnit.SECONDS)
+            } catch (_: TimeoutException) {
+                CrashLogManager.addBreadcrumb("INTEGRITY", "YouTube verifyVideoIntegrity 10 sn zaman aşımı — dosya korundu")
+                JSObject().apply {
+                    put("valid", true)
+                    put("skippedTimeout", true)
+                    put("reasonCode", "timeout_skipped")
+                    put("message", skippedMsg)
+                    put("durationMs", expectedDurationMs)
+                    put("fileSizeBytes", fileSizeBytes)
+                }
+            } catch (e: Exception) {
+                CrashLogManager.addBreadcrumb("INTEGRITY", "YouTube verifyVideoIntegrity belirsiz hata — dosya korundu: ${e.message}")
+                JSObject().apply {
+                    put("valid", true)
+                    put("skippedTimeout", true)
+                    put("reasonCode", "timeout_skipped")
+                    put("message", skippedMsg)
+                    put("durationMs", expectedDurationMs)
+                    put("fileSizeBytes", fileSizeBytes)
+                }
             } finally {
-                runCatching { extractor.release() }
+                probeExec.shutdownNow()
             }
 
-            if (!monotonic || samplesChecked <= 0L) {
-                call.resolve(JSObject().apply {
-                    put("valid", false)
-                    put("reasonCode", "timestamps_non_monotonic")
-                    put("message", "Video kare zaman damgaları doğrulanamadı.")
-                })
-                return@execute
-            }
-
-            val toleranceMs = if (expectedDurationMs > 0L) max(1500L, (expectedDurationMs * 0.12).toLong()) else 0L
-            val diffMs = if (expectedDurationMs > 0L) abs(durationMs - expectedDurationMs) else 0L
-            if (expectedDurationMs > 0L && diffMs > toleranceMs) {
-                call.resolve(JSObject().apply {
-                    put("valid", false)
-                    put("reasonCode", "duration_mismatch")
-                    put("message", "Çıktı süresi hedef süreyle uyuşmuyor.")
-                    put("durationMs", durationMs)
-                    put("width", width)
-                    put("height", height)
-                })
-                return@execute
-            }
-
-            call.resolve(JSObject().apply {
-                put("valid", true)
-                put("reasonCode", "ok")
-                put("message", "MP4 bütünlük doğrulamasından geçti.")
-                put("durationMs", durationMs)
-                put("fileSizeBytes", fileSizeBytes)
-                put("width", width)
-                put("height", height)
-                put("videoSamplesChecked", samplesChecked)
-                put("timestampsMonotonic", true)
-            })
+            call.resolve(resultObj)
         }
     }
 

@@ -1,4 +1,5 @@
-import { AlertCircle, CheckCircle2, Download, Gauge, Share2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2, Download, FileText, Gauge, Share2, X } from 'lucide-react';
 import {
   ExportFps,
   ExportResolution,
@@ -11,7 +12,9 @@ import {
 } from '../types';
 import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 import { formatTime } from '../engine/easing';
+import { formatExportRouteBadge } from '../engine/exportReliability';
 import { NativeExportTestPanel } from './NativeExportTestPanel';
+import { saveDiagnosticsLog } from '../diagnostics/crashLogger';
 
 interface ExportModalProps {
   state: ExportState;
@@ -30,6 +33,7 @@ interface ExportModalProps {
   onCancel: () => void;
   onClose: () => void;
   onShareNative?: (nativeUri: string, fileName: string) => void;
+  onSelectQualityPreset?: (resolution: ExportResolution, fps: ExportFps) => void;
 }
 
 export function ExportModal({
@@ -49,7 +53,33 @@ export function ExportModal({
   onCancel,
   onClose,
   onShareNative,
+  onSelectQualityPreset,
 }: ExportModalProps) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [logSaving, setLogSaving] = useState(false);
+  const [logSaveFeedback, setLogSaveFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (state.status !== 'recording') return;
+    const baseStart = state.startedAt || Date.now();
+    const updateElapsed = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - baseStart) / 1000)));
+    };
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 500);
+    return () => window.clearInterval(timer);
+  }, [state.status, state.startedAt]);
+
+  useEffect(() => {
+    if (state.status === 'idle') {
+      setLogSaveFeedback(null);
+      setElapsedSec(0);
+    }
+  }, [state.status]);
+
   if (state.status === 'idle' && !nativeTestOpen) return null;
 
   const actualRes = state.actualResolution ?? resolution;
@@ -67,6 +97,34 @@ export function ExportModal({
         : state.exportRoute === 'js_fallback'
           ? 'JS Yedek'
           : null);
+
+  const handleSaveLog = async () => {
+    if (logSaving) return;
+    setLogSaving(true);
+    try {
+      const reason =
+        state.status === 'error'
+          ? `Export hatası: ${state.errorMessage || 'Bilinmeyen hata'}`
+          : state.status === 'recording'
+            ? `Export sırasında manuel kayıt (%${Math.round(state.progress)} — ${state.stageLabel || 'işleniyor'})`
+            : 'Export tamamlandıktan sonra manuel log kaydı';
+      const saved = await saveDiagnosticsLog({
+        prefix: 'wero-log',
+        reason,
+      });
+      setLogSaveFeedback({
+        ok: true,
+        message: `Log kaydedildi: ${saved.savedLocation}`,
+      });
+    } catch (err) {
+      setLogSaveFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Log kaydedilemedi.',
+      });
+    } finally {
+      setLogSaving(false);
+    }
+  };
 
   return (
     <div
@@ -103,7 +161,7 @@ export function ExportModal({
                 </p>
                 {routeLabel && (
                   <div className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded-md border border-[#1E222B] bg-[#11141A] text-[10px] font-mono text-[#22D3EE]">
-                    Yol: {routeLabel}
+                    {formatExportRouteBadge(routeLabel, actualRes, actualFps)}
                   </div>
                 )}
               </div>
@@ -120,8 +178,16 @@ export function ExportModal({
             </div>
 
             {state.status === 'recording' && (
-              <div className="mt-6">
-                <div className="flex items-center justify-between text-xs font-mono tabular-nums text-[#DCE2EE] mb-2.5">
+              <div className="mt-5">
+                <div className="mb-3 rounded-xl border border-[#1E222B] bg-[#08090B] px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-[#E2E8F0] truncate">
+                    {state.stageLabel || 'Video hazırlanıyor…'}
+                  </span>
+                  <span className="shrink-0 text-[11px] font-mono tabular-nums text-[#94A3B8]">
+                    Geçen: {formatTime(elapsedSec)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs font-mono tabular-nums text-[#DCE2EE] mb-2">
                   <span>
                     {formatTime(state.currentTime)} / {formatTime(state.totalDuration)}
                   </span>
@@ -135,7 +201,7 @@ export function ExportModal({
                     style={{ width: `${Math.min(100, Math.max(0, state.progress))}%` }}
                   />
                 </div>
-                <p className="mt-3.5 text-xs text-[#8A92A2] leading-relaxed">
+                <p className="mt-3 text-xs text-[#8A92A2] leading-relaxed">
                   Video kare kare yüksek hassasiyetle işleniyor. İşlem tamamlanana kadar bu ekranı açık tutun.
                 </p>
                 {state.downgradeNotice && (
@@ -143,7 +209,27 @@ export function ExportModal({
                     {state.downgradeNotice}
                   </div>
                 )}
-                <div className="mt-6 flex justify-end">
+                {logSaveFeedback && (
+                  <div
+                    className={`mt-3 rounded-xl border px-3 py-2 text-[11px] leading-snug ${
+                      logSaveFeedback.ok
+                        ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#A7F3D0]'
+                        : 'border-[#F87171]/35 bg-[#F87171]/10 text-[#FECACA]'
+                    }`}
+                  >
+                    {logSaveFeedback.message}
+                  </div>
+                )}
+                <div className="mt-5 flex items-center justify-between gap-2.5">
+                  <button
+                    type="button"
+                    disabled={logSaving}
+                    onClick={handleSaveLog}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>{logSaving ? 'Kaydediliyor…' : 'Son Logu Kaydet'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={onCancel}
@@ -167,6 +253,11 @@ export function ExportModal({
                       : 'Video oluşturuldu ve indirme başlatıldı.'}
                   </span>
                 </div>
+                {state.integrityNotice && (
+                  <div className="mt-3 rounded-xl border border-[#06B6D4]/30 bg-[#06B6D4]/10 p-3 text-xs text-[#CFFAFE] leading-relaxed">
+                    {state.integrityNotice}
+                  </div>
+                )}
                 {(state.downgradeNotice || state.fallbackNotice) && (
                   <div className="mt-3 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 p-3 space-y-1 text-xs text-[#FDE68A] leading-relaxed">
                     {state.downgradeNotice && <div>{state.downgradeNotice}</div>}
@@ -175,19 +266,66 @@ export function ExportModal({
                     )}
                   </div>
                 )}
-                <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5">
-                  {onOpenNativeTest ? (
+                {onSelectQualityPreset && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { res: '1080p' as ExportResolution, f: 60 as ExportFps, label: '1080p 60 FPS' },
+                        { res: '1080p' as ExportResolution, f: 30 as ExportFps, label: '1080p 30 FPS' },
+                        { res: '720p' as ExportResolution, f: 30 as ExportFps, label: '720p 30 FPS' },
+                      ]
+                    ).map((opt) => {
+                      const active = resolution === opt.res && fps === opt.f;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => onSelectQualityPreset(opt.res, opt.f)}
+                          className={`px-2.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'border-[#06B6D4] bg-[#06B6D4]/15 text-[#22D3EE]'
+                              : 'border-[#1E222B] bg-[#08090B] text-[#8A92A2] hover:border-[#343B4A] hover:text-[#CBD5E1]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {logSaveFeedback && (
+                  <div
+                    className={`mt-3 rounded-xl border px-3 py-2 text-[11px] leading-snug ${
+                      logSaveFeedback.ok
+                        ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#A7F3D0]'
+                        : 'border-[#F87171]/35 bg-[#F87171]/10 text-[#FECACA]'
+                    }`}
+                  >
+                    {logSaveFeedback.message}
+                  </div>
+                )}
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onOpenNativeTest && (
+                      <button
+                        type="button"
+                        onClick={onOpenNativeTest}
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors cursor-pointer"
+                      >
+                        <Gauge className="w-3.5 h-3.5" />
+                        <span>Native Hız Testi (Aşama 1–5)</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={onOpenNativeTest}
-                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors cursor-pointer"
+                      disabled={logSaving}
+                      onClick={handleSaveLog}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors disabled:opacity-50 cursor-pointer"
                     >
-                      <Gauge className="w-3.5 h-3.5" />
-                      <span>Native Hız Testi (Aşama 1–5)</span>
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>{logSaving ? 'Kaydediliyor…' : 'Son Logu Kaydet'}</span>
                     </button>
-                  ) : (
-                    <span />
-                  )}
+                  </div>
                   <div className="flex items-center gap-2.5">
                     <button
                       type="button"
@@ -232,19 +370,66 @@ export function ExportModal({
                     {state.errorMessage || 'Video dışa aktarılırken beklenmeyen bir hata oluştu.'}
                   </span>
                 </div>
-                <div className="mt-6 flex flex-wrap items-center justify-between gap-2.5">
-                  {onOpenNativeTest ? (
+                {onSelectQualityPreset && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { res: '1080p' as ExportResolution, f: 60 as ExportFps, label: '1080p 60 FPS' },
+                        { res: '1080p' as ExportResolution, f: 30 as ExportFps, label: '1080p 30 FPS' },
+                        { res: '720p' as ExportResolution, f: 30 as ExportFps, label: '720p 30 FPS' },
+                      ]
+                    ).map((opt) => {
+                      const active = resolution === opt.res && fps === opt.f;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => onSelectQualityPreset(opt.res, opt.f)}
+                          className={`px-2.5 py-1 rounded-lg border text-[10px] font-mono font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'border-[#06B6D4] bg-[#06B6D4]/15 text-[#22D3EE]'
+                              : 'border-[#1E222B] bg-[#08090B] text-[#8A92A2] hover:border-[#343B4A] hover:text-[#CBD5E1]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {logSaveFeedback && (
+                  <div
+                    className={`mt-3 rounded-xl border px-3 py-2 text-[11px] leading-snug ${
+                      logSaveFeedback.ok
+                        ? 'border-[#10B981]/35 bg-[#10B981]/10 text-[#A7F3D0]'
+                        : 'border-[#F87171]/35 bg-[#F87171]/10 text-[#FECACA]'
+                    }`}
+                  >
+                    {logSaveFeedback.message}
+                  </div>
+                )}
+                <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onOpenNativeTest && (
+                      <button
+                        type="button"
+                        onClick={onOpenNativeTest}
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors cursor-pointer"
+                      >
+                        <Gauge className="w-3.5 h-3.5" />
+                        <span>Native Hız Testi (Aşama 1–5)</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={onOpenNativeTest}
-                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors cursor-pointer"
+                      disabled={logSaving}
+                      onClick={handleSaveLog}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-xl border border-[#252A34] bg-[#08090B] hover:bg-[#13161C] text-xs font-medium text-[#98A0AF] hover:text-[#22D3EE] transition-colors disabled:opacity-50 cursor-pointer"
                     >
-                      <Gauge className="w-3.5 h-3.5" />
-                      <span>Native Hız Testi (Aşama 1–5)</span>
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>{logSaving ? 'Kaydediliyor…' : 'Son Logu Kaydet'}</span>
                     </button>
-                  ) : (
-                    <span />
-                  )}
+                  </div>
                   <button
                     type="button"
                     onClick={onClose}

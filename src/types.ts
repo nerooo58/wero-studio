@@ -245,6 +245,8 @@ export interface ExportState {
   progress: number;
   currentTime: number;
   totalDuration: number;
+  stageLabel?: string | null;
+  startedAt?: number | null;
   mimeType: string;
   fileExtension: string;
   downloadUrl: string | null;
@@ -255,6 +257,7 @@ export interface ExportState {
   exportRouteLabel?: string | null;
   fallbackNotice?: string | null;
   downgradeNotice?: string | null;
+  integrityNotice?: string | null;
   actualResolution?: ExportResolution;
   actualFps?: ExportFps;
   errorMessage: string | null;

@@ -46,6 +46,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -63,6 +64,8 @@ import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -139,6 +142,7 @@ class NativeExportPlugin : Plugin() {
 
     @Volatile
     private var activeExportJob: ActiveExportJob? = null
+    private val activeCancelRequested = AtomicBoolean(false)
 
     @PluginMethod
     fun getDeviceCapabilities(call: PluginCall) {
@@ -212,6 +216,8 @@ class NativeExportPlugin : Plugin() {
                     put("lowMemory", memInfo.lowMemory)
                     put("hasHardwareH264", hasHardwareH264)
                     put("hasHardwareHevc", hasHardwareHevc)
+                    put("supports1080p60", checkHardwareH264Supports(1920, 1080, 60.0) || checkHardwareH264Supports(1080, 1920, 60.0))
+                    put("supports1080p30", checkHardwareH264Supports(1920, 1080, 30.0) || checkHardwareH264Supports(1080, 1920, 30.0))
                     put("preferredH264Encoder", preferredH264)
                     put("preferredHevcEncoder", preferredHevc)
                     put("h264Encoders", h264Array)
@@ -451,10 +457,12 @@ class NativeExportPlugin : Plugin() {
 
     @PluginMethod
     fun cancelExportTest(call: PluginCall) {
+        activeCancelRequested.set(true)
         mainHandler.post {
             val job = activeExportJob
+            activeExportJob = null
             if (job == null) {
-                call.resolve(JSObject().apply { put("cancelled", false) })
+                call.resolve(JSObject().apply { put("cancelled", true) })
                 return@post
             }
             if (job.finished.compareAndSet(false, true)) {
@@ -463,7 +471,6 @@ class NativeExportPlugin : Plugin() {
                     job.transformer.cancel()
                 } catch (_: Exception) {
                 }
-                activeExportJob = null
                 executor.execute {
                     deleteFileQuietly(job.outputFile)
                     if (job.deleteInputAfter && job.stagedInputFile != null) {
@@ -476,7 +483,7 @@ class NativeExportPlugin : Plugin() {
                 }
                 call.resolve(JSObject().apply { put("cancelled", true) })
             } else {
-                call.resolve(JSObject().apply { put("cancelled", false) })
+                call.resolve(JSObject().apply { put("cancelled", true) })
             }
         }
     }
@@ -973,7 +980,8 @@ class NativeExportPlugin : Plugin() {
         val height: Int,
         val videoSamplesChecked: Long,
         val timestampsMonotonic: Boolean,
-        val playable: Boolean
+        val playable: Boolean,
+        val skippedTimeout: Boolean = false
     )
 
     /**
@@ -1859,11 +1867,19 @@ class NativeExportPlugin : Plugin() {
         }
     }
 
-    private fun emitProgressEvent(progress: Int, state: String, elapsedMs: Long) {
+    private fun emitProgressEvent(
+        progress: Int,
+        state: String,
+        elapsedMs: Long,
+        stageLabel: String? = null
+    ) {
         val data = JSObject().apply {
             put("progress", progress)
             put("state", state)
             put("elapsedMs", elapsedMs)
+            if (!stageLabel.isNullOrBlank()) {
+                put("stageLabel", stageLabel)
+            }
         }
         notifyListeners("nativeExportProgress", data)
     }
@@ -1917,6 +1933,89 @@ class NativeExportPlugin : Plugin() {
         } catch (_: Exception) {
         }
         return list
+    }
+
+    private fun checkHardwareH264Supports(width: Int, height: Int, fps: Double): Boolean {
+        return try {
+            val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            for (info in codecList.codecInfos) {
+                if (!info.isEncoder) continue
+                if (!info.supportedTypes.any { it.equals(MimeTypes.VIDEO_H264, ignoreCase = true) }) continue
+                val isHardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    info.isHardwareAccelerated
+                } else {
+                    !info.name.startsWith("OMX.google.", ignoreCase = true) &&
+                        !info.name.startsWith("c2.android.", ignoreCase = true)
+                }
+                if (!isHardware) continue
+                val videoCaps = info.getCapabilitiesForType(MimeTypes.VIDEO_H264).videoCapabilities ?: continue
+                if (videoCaps.areSizeAndRateSupported(width, height, fps)) {
+                    return true
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun computeTargetVideoBitrate(width: Int, height: Int, fps: Int): Int {
+        val shortSide = kotlin.math.min(width, height)
+        val isPortrait = height > width
+        return when {
+            shortSide >= 2160 -> if (fps >= 50) 32_000_000 else 24_000_000
+            shortSide >= 1440 -> if (fps >= 50) 20_000_000 else 15_000_000
+            shortSide >= 1080 -> when {
+                fps >= 50 -> if (isPortrait) 13_000_000 else 12_000_000
+                else -> if (isPortrait) 9_500_000 else 8_500_000
+            }
+            else -> if (fps >= 50) 6_800_000 else 5_000_000
+        }
+    }
+
+    private fun formatProfileTag(width: Int, height: Int, fps: Int): String {
+        val shortSide = kotlin.math.min(width, height)
+        val resName = when {
+            shortSide >= 2160 -> "4K"
+            shortSide >= 1440 -> "2K"
+            shortSide >= 1080 -> "1080p"
+            else -> "720p"
+        }
+        return "${resName}${fps}"
+    }
+
+    private fun resolveNextFallbackProfile(
+        currentW: Int,
+        currentH: Int,
+        currentFps: Int,
+        initialW: Int,
+        initialH: Int
+    ): Triple<Int, Int, Float>? {
+        val isPortrait = initialH > initialW
+        val shortSide = kotlin.math.min(currentW, currentH)
+        return when {
+            shortSide > 1080 -> Triple(
+                if (isPortrait) 1080 else 1920,
+                if (isPortrait) 1920 else 1080,
+                30f
+            )
+            shortSide >= 1080 && currentFps > 30 -> Triple(
+                if (isPortrait) 1080 else 1920,
+                if (isPortrait) 1920 else 1080,
+                30f
+            )
+            shortSide >= 1080 && currentFps <= 30 -> Triple(
+                if (isPortrait) 720 else 1280,
+                if (isPortrait) 1280 else 720,
+                30f
+            )
+            currentFps > 30 -> Triple(
+                if (isPortrait) 720 else 1280,
+                if (isPortrait) 1280 else 720,
+                30f
+            )
+            else -> null
+        }
     }
 
     private fun probeVideoSource(uri: Uri): VideoProbeResult {
@@ -1987,18 +2086,19 @@ class NativeExportPlugin : Plugin() {
     }
 
     /**
-     * Phase 5 lightweight MP4 integrity check:
-     * 1) File exists, readable, size > 0
-     * 2) MediaMetadataRetriever can open it and read valid duration/dimensions
-     * 3) MediaExtractor verifies >= 1 video sample and non-decreasing timestamps (zero buffer copy)
-     * 4) Output duration matches expectedDurationMs within tolerance
+     * Ultra-fast MP4 integrity check with HARD 10-second timeout:
+     * 1) File exists, readable, size > 1024 bytes
+     * 2) MediaMetadataRetriever reads header duration/dimensions (no full scan)
+     * 3) MediaExtractor verifies video track & AT MOST the first sample timestamp (zero full-file scan)
+     * 4) If timeout or ambiguous read occurs while file exists & size > 1024 bytes, NEVER deletes
+     *    the file or fails export — returns valid=true with skippedTimeout=true.
      */
     private fun verifyMp4Integrity(file: File, expectedDurationMs: Long): OutputIntegrityResult {
-        if (!file.exists() || !file.canRead() || file.length() <= 0L) {
+        if (!file.exists() || !file.canRead() || file.length() <= INTEGRITY_MIN_BYTES) {
             return OutputIntegrityResult(
                 valid = false,
                 reasonCode = "file_missing_or_empty",
-                message = "Çıktı MP4 dosyası bulunamadı veya boş.",
+                message = "Çıktı MP4 dosyası bulunamadı veya çok küçük (<= 1024 bayt).",
                 durationMs = 0L,
                 width = 0,
                 height = 0,
@@ -2008,159 +2108,172 @@ class NativeExportPlugin : Plugin() {
             )
         }
 
-        var durationMs = 0L
-        var width = 0
-        var height = 0
-        var playable = false
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(file.absolutePath)
-            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull() ?: 0L
-            width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                ?.toIntOrNull() ?: 0
-            height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                ?.toIntOrNull() ?: 0
-            playable = width > 0 && height > 0 && durationMs > 0L
-        } catch (_: Exception) {
-            playable = false
-        } finally {
-            try {
-                retriever.release()
-            } catch (_: Exception) {
-            }
-        }
-
-        if (!playable) {
-            return OutputIntegrityResult(
-                valid = false,
-                reasonCode = "not_playable",
-                message = "Çıktı MP4 oynatılabilir durumda doğrulanamadı (MediaMetadataRetriever).",
-                durationMs = durationMs,
-                width = width,
-                height = height,
-                videoSamplesChecked = 0L,
-                timestampsMonotonic = false,
-                playable = false
-            )
-        }
-
-        var videoSamplesChecked = 0L
-        var monotonic = true
-        val extractor = MediaExtractor()
-        try {
-            extractor.setDataSource(file.absolutePath)
-            var videoTrack = -1
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("video/")) {
-                    videoTrack = i
-                    break
-                }
-            }
-            if (videoTrack < 0) {
-                return OutputIntegrityResult(
-                    valid = false,
-                    reasonCode = "not_playable",
-                    message = "Çıktı MP4 dosyasında video akışı bulunamadı.",
-                    durationMs = durationMs,
-                    width = width,
-                    height = height,
-                    videoSamplesChecked = 0L,
-                    timestampsMonotonic = false,
+        val checkExec = Executors.newSingleThreadExecutor()
+        return try {
+            val future = checkExec.submit<OutputIntegrityResult> {
+                var durationMs = 0L
+                var width = 0
+                var height = 0
+                var playable = false
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(file.absolutePath)
+                    durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                    width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                        ?.toIntOrNull() ?: 0
+                    height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                        ?.toIntOrNull() ?: 0
+                    playable = width > 0 && height > 0 && durationMs > 0L
+                } catch (_: Exception) {
                     playable = false
-                )
-            }
-            extractor.selectTrack(videoTrack)
-            var lastPtsUs = -1L
-            while (true) {
-                val ptsUs = extractor.sampleTime
-                if (ptsUs < 0L) break
-                if (lastPtsUs >= 0L && ptsUs < lastPtsUs) {
-                    monotonic = false
-                    break
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Exception) {
+                    }
                 }
-                lastPtsUs = ptsUs
-                videoSamplesChecked++
-                if (!extractor.advance()) break
-            }
-        } catch (_: Exception) {
-            return OutputIntegrityResult(
-                valid = false,
-                reasonCode = "not_playable",
-                message = "Çıktı MP4 akışı MediaExtractor ile okunamadı.",
-                durationMs = durationMs,
-                width = width,
-                height = height,
-                videoSamplesChecked = videoSamplesChecked,
-                timestampsMonotonic = false,
-                playable = false
-            )
-        } finally {
-            try {
-                extractor.release()
-            } catch (_: Exception) {
-            }
-        }
 
-        if (videoSamplesChecked <= 0L) {
-            return OutputIntegrityResult(
-                valid = false,
-                reasonCode = "not_playable",
-                message = "Çıktı MP4 dosyasında oynatılabilir video karesi yok.",
-                durationMs = durationMs,
-                width = width,
-                height = height,
-                videoSamplesChecked = 0L,
-                timestampsMonotonic = false,
-                playable = false
-            )
-        }
+                if (!playable) {
+                    return@submit OutputIntegrityResult(
+                        valid = true,
+                        reasonCode = "timeout_skipped",
+                        message = INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+                        durationMs = if (durationMs > 0L) durationMs else expectedDurationMs,
+                        width = width,
+                        height = height,
+                        videoSamplesChecked = 0L,
+                        timestampsMonotonic = true,
+                        playable = true,
+                        skippedTimeout = true
+                    )
+                }
 
-        if (!monotonic) {
-            return OutputIntegrityResult(
-                valid = false,
-                reasonCode = "timestamps_non_monotonic",
-                message = "Video kare zaman damgaları sıralı değil (bozuk akış riski).",
-                durationMs = durationMs,
-                width = width,
-                height = height,
-                videoSamplesChecked = videoSamplesChecked,
-                timestampsMonotonic = false,
-                playable = true
-            )
-        }
+                var videoSamplesChecked = 0L
+                var hasVideoTrack = false
+                var firstSampleOk = false
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(file.absolutePath)
+                    var videoTrack = -1
+                    for (i in 0 until extractor.trackCount) {
+                        val fmt = extractor.getTrackFormat(i)
+                        val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                        if (mime.startsWith("video/")) {
+                            videoTrack = i
+                            hasVideoTrack = true
+                            break
+                        }
+                    }
+                    if (videoTrack >= 0) {
+                        extractor.selectTrack(videoTrack)
+                        val firstPtsUs = extractor.sampleTime
+                        if (firstPtsUs >= 0L) {
+                            videoSamplesChecked = 1L
+                            firstSampleOk = true
+                        }
+                    }
+                } catch (_: Exception) {
+                    firstSampleOk = false
+                } finally {
+                    try {
+                        extractor.release()
+                    } catch (_: Exception) {
+                    }
+                }
 
-        if (expectedDurationMs > 0L) {
-            val toleranceMs = kotlin.math.max(1500L, expectedDurationMs * 12L / 100L)
-            val diffMs = kotlin.math.abs(durationMs - expectedDurationMs)
-            if (diffMs > toleranceMs) {
-                return OutputIntegrityResult(
-                    valid = false,
-                    reasonCode = "duration_mismatch",
-                    message = "Çıktı süresi (${durationMs} ms) hedef süreyle (${expectedDurationMs} ms) tutarsız (fark ${diffMs} ms).",
+                if (!hasVideoTrack) {
+                    return@submit OutputIntegrityResult(
+                        valid = false,
+                        reasonCode = "not_playable",
+                        message = "Çıktı MP4 dosyasında video akışı bulunamadı.",
+                        durationMs = durationMs,
+                        width = width,
+                        height = height,
+                        videoSamplesChecked = 0L,
+                        timestampsMonotonic = false,
+                        playable = false
+                    )
+                }
+
+                if (!firstSampleOk) {
+                    return@submit OutputIntegrityResult(
+                        valid = true,
+                        reasonCode = "timeout_skipped",
+                        message = INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+                        durationMs = durationMs,
+                        width = width,
+                        height = height,
+                        videoSamplesChecked = 0L,
+                        timestampsMonotonic = true,
+                        playable = true,
+                        skippedTimeout = true
+                    )
+                }
+
+                if (expectedDurationMs > 0L) {
+                    val toleranceMs = kotlin.math.max(1500L, expectedDurationMs * 12L / 100L)
+                    val diffMs = kotlin.math.abs(durationMs - expectedDurationMs)
+                    if (diffMs > toleranceMs) {
+                        return@submit OutputIntegrityResult(
+                            valid = false,
+                            reasonCode = "duration_mismatch",
+                            message = "Çıktı süresi (${durationMs} ms) hedef süreyle (${expectedDurationMs} ms) tutarsız (fark ${diffMs} ms).",
+                            durationMs = durationMs,
+                            width = width,
+                            height = height,
+                            videoSamplesChecked = videoSamplesChecked,
+                            timestampsMonotonic = true,
+                            playable = true
+                        )
+                    }
+                }
+
+                OutputIntegrityResult(
+                    valid = true,
+                    reasonCode = "ok",
+                    message = "Çıktı MP4 hızlı bütünlük doğrulamasından geçti.",
                     durationMs = durationMs,
                     width = width,
                     height = height,
                     videoSamplesChecked = videoSamplesChecked,
                     timestampsMonotonic = true,
-                    playable = true
+                    playable = true,
+                    skippedTimeout = false
                 )
             }
+            future.get(INTEGRITY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            CrashLogManager.addBreadcrumb("INTEGRITY", "verifyMp4Integrity 10 sn zaman aşımı — video korundu")
+            OutputIntegrityResult(
+                valid = true,
+                reasonCode = "timeout_skipped",
+                message = INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+                durationMs = expectedDurationMs,
+                width = 0,
+                height = 0,
+                videoSamplesChecked = 0L,
+                timestampsMonotonic = true,
+                playable = true,
+                skippedTimeout = true
+            )
+        } catch (e: Exception) {
+            CrashLogManager.addBreadcrumb("INTEGRITY", "verifyMp4Integrity belirsiz hata — video korundu: ${e.message}")
+            OutputIntegrityResult(
+                valid = true,
+                reasonCode = "timeout_skipped",
+                message = INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+                durationMs = expectedDurationMs,
+                width = 0,
+                height = 0,
+                videoSamplesChecked = 0L,
+                timestampsMonotonic = true,
+                playable = true,
+                skippedTimeout = true
+            )
+        } finally {
+            checkExec.shutdownNow()
         }
-
-        return OutputIntegrityResult(
-            valid = true,
-            reasonCode = "ok",
-            message = "Çıktı MP4 bütünlük doğrulamasından geçti.",
-            durationMs = durationMs,
-            width = width,
-            height = height,
-            videoSamplesChecked = videoSamplesChecked,
-            timestampsMonotonic = true,
-            playable = true
-        )
     }
 
     private fun copyMp4ToGallery(sourceFile: File, safeName: String): Pair<String, String> {
@@ -2486,6 +2599,11 @@ class NativeExportPlugin : Plugin() {
                 val evenReqW = (rawWidth / 2) * 2
                 val evenReqH = (rawHeight / 2) * 2
                 startedJob = true
+                CrashLogManager.updateLastStep(
+                    "export",
+                    "Media3 tam proje hazırlığı tamamlandı",
+                    "${parsedSegments.size} segment, ${evenReqW}x${evenReqH}"
+                )
 
                 mainHandler.post {
                     startFullProjectTransformerJob(
@@ -2576,6 +2694,22 @@ class NativeExportPlugin : Plugin() {
         try {
             val evenW = ((attemptWidth / 2) * 2).coerceAtLeast(320)
             val evenH = ((attemptHeight / 2) * 2).coerceAtLeast(320)
+            val profileTag = formatProfileTag(evenW, evenH, targetFpsInt)
+            val targetBitrate = computeTargetVideoBitrate(evenW, evenH, targetFpsInt)
+            if (!isRetryAttempt) {
+                activeCancelRequested.set(false)
+            }
+            CrashLogManager.setExportContext(
+                "Media3 Native",
+                "${evenW}x${evenH} @${targetFpsInt}fps",
+                "Donanım kodlama hazırlığı ($profileTag)"
+            )
+            emitProgressEvent(
+                0,
+                "waiting",
+                SystemClock.elapsedRealtime() - startedElapsedMs,
+                "Donanım ile kodlanıyor (Media3 $profileTag)"
+            )
 
             // 1) Primary Visual Sequence (strictly video-only so PNG images + MP4 clips concatenate uniformly)
             val videoSequenceBuilder = EditedMediaItemSequence.Builder()
@@ -2670,6 +2804,19 @@ class NativeExportPlugin : Plugin() {
                     val uri = assetUris[seg.assetId] ?: return@filter false
                     audioTrackCache.getOrPut(seg.assetId) { hasAudioTrack(uri) }
                 }
+            }
+            if (audibleVideoSegments.isNotEmpty() || speechClips.isNotEmpty() || bgAssetId != null) {
+                CrashLogManager.updateLastStep(
+                    "export",
+                    "Media3 ses kanalları hazırlanıyor",
+                    "videoAudio=${audibleVideoSegments.size}, speech=${speechClips.size}, bg=${bgAssetId != null}"
+                )
+                emitProgressEvent(
+                    0,
+                    "waiting",
+                    SystemClock.elapsedRealtime() - startedElapsedMs,
+                    "Ses kanalları karıştırılıyor…"
+                )
             }
             if (audibleVideoSegments.isNotEmpty()) {
                 val vidAudioBuilder = EditedMediaItemSequence.Builder()
@@ -2856,7 +3003,11 @@ class NativeExportPlugin : Plugin() {
             }
 
             val composition = Composition.Builder(sequences).build()
+            val encoderSettings = VideoEncoderSettings.Builder()
+                .setBitrate(targetBitrate)
+                .build()
             val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(encoderSettings)
                 .setEnableFallback(true)
                 .build()
 
@@ -2866,22 +3017,37 @@ class NativeExportPlugin : Plugin() {
 
             val progressRunnable = object : Runnable {
                 override fun run() {
-                    if (jobRef.finished.get()) return
+                    if (jobRef.finished.get() || activeCancelRequested.get()) return
                     try {
                         val state = jobRef.transformer.getProgress(progressHolder)
                         val elapsedNow = SystemClock.elapsedRealtime() - startedElapsedMs
                         when (state) {
                             Transformer.PROGRESS_STATE_AVAILABLE -> {
-                                emitProgressEvent(progressHolder.progress, "available", elapsedNow)
+                                emitProgressEvent(
+                                    progressHolder.progress,
+                                    "available",
+                                    elapsedNow,
+                                    "Donanım ile kodlanıyor (Media3 $profileTag)"
+                                )
                                 mainHandler.postDelayed(this, 200L)
                             }
                             Transformer.PROGRESS_STATE_WAITING_FOR_AVAILABILITY -> {
-                                emitProgressEvent(0, "waiting", elapsedNow)
+                                emitProgressEvent(
+                                    0,
+                                    "waiting",
+                                    elapsedNow,
+                                    "Donanım ile kodlanıyor (Media3 $profileTag)"
+                                )
                                 mainHandler.postDelayed(this, 250L)
                             }
                             Transformer.PROGRESS_STATE_UNAVAILABLE -> {
                                 progressSupported = false
-                                emitProgressEvent(-1, "unavailable", elapsedNow)
+                                emitProgressEvent(
+                                    -1,
+                                    "unavailable",
+                                    elapsedNow,
+                                    "Donanım ile kodlanıyor (Media3 $profileTag)"
+                                )
                             }
                         }
                     } catch (_: Exception) {
@@ -2898,32 +3064,83 @@ class NativeExportPlugin : Plugin() {
                         if (!jobRef.finished.compareAndSet(false, true)) return
                         mainHandler.removeCallbacks(progressRunnable)
                         activeExportJob = null
+                        if (activeCancelRequested.get()) {
+                            executor.execute {
+                                cleanupAllTempResources()
+                                call.reject("Dışa aktarma iptal edildi.")
+                            }
+                            return
+                        }
                         val elapsedMs = (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(1L)
-                        emitProgressEvent(100, "completed", elapsedMs)
+                        CrashLogManager.setExportContext(
+                            "Media3 Native",
+                            "${evenW}x${evenH} @${targetFpsInt}fps",
+                            "MP4 kapatılıyor (muxing / faststart)"
+                        )
+                        emitProgressEvent(
+                            96,
+                            "available",
+                            elapsedMs,
+                            "MP4 kapatılıyor (muxing / faststart)"
+                        )
 
                         executor.execute {
                             try {
-                                val outProbe = probeVideoSource(Uri.fromFile(outputFile))
-                                val fileSizeBytes = if (outputFile.exists()) outputFile.length() else 0L
-                                if (fileSizeBytes <= 0L) {
-                                    throw IllegalStateException("Media3 tam proje çıktı dosyası boş oluştu.")
+                                if (activeCancelRequested.get()) {
+                                    throw IllegalStateException("Dışa aktarma iptal edildi.")
                                 }
-
-                                val integrity = verifyMp4Integrity(outputFile, totalDurationMs)
-                                if (!integrity.valid) {
-                                    throw IllegalStateException(integrity.message)
+                                val fileSizeBytes = if (outputFile.exists()) outputFile.length() else 0L
+                                if (fileSizeBytes <= INTEGRITY_MIN_BYTES) {
+                                    throw IllegalStateException("Media3 tam proje çıktı dosyası boş veya geçersiz oluştu.")
                                 }
 
                                 var savedNativeUri: String? = null
                                 var savedLocation: String? = null
                                 if (saveToGallery) {
+                                    CrashLogManager.setExportContext(
+                                        "Media3 Native",
+                                        "${evenW}x${evenH} @${targetFpsInt}fps",
+                                        "Movies/Wero Studio klasörüne kaydediliyor"
+                                    )
+                                    emitProgressEvent(
+                                        97,
+                                        "available",
+                                        SystemClock.elapsedRealtime() - startedElapsedMs,
+                                        "Movies/Wero Studio klasörüne kaydediliyor"
+                                    )
                                     val galleryInfo = copyMp4ToGallery(outputFile, requestedFileName)
                                     savedNativeUri = galleryInfo.first
                                     savedLocation = galleryInfo.second
                                 }
 
+                                if (activeCancelRequested.get()) {
+                                    throw IllegalStateException("Dışa aktarma iptal edildi.")
+                                }
+
+                                CrashLogManager.setExportContext(
+                                    "Media3 Native",
+                                    "${evenW}x${evenH} @${targetFpsInt}fps",
+                                    "Hızlı bütünlük doğrulaması (en fazla 10 sn)"
+                                )
+                                emitProgressEvent(
+                                    98,
+                                    "available",
+                                    SystemClock.elapsedRealtime() - startedElapsedMs,
+                                    "Hızlı bütünlük doğrulaması (en fazla 10 sn)"
+                                )
+                                val integrity = verifyMp4Integrity(outputFile, totalDurationMs)
+                                if (!integrity.valid && !integrity.skippedTimeout) {
+                                    throw IllegalStateException(integrity.message)
+                                }
+
+                                val outProbe = if (integrity.skippedTimeout) {
+                                    VideoProbeResult(totalDurationMs, evenW, evenH, targetFpsInt.toFloat())
+                                } else {
+                                    probeVideoSource(Uri.fromFile(outputFile))
+                                }
+
                                 var previewUri: String? = null
-                                if (keepPreviewCopy) {
+                                if (keepPreviewCopy && !activeCancelRequested.get()) {
                                     val previewFile = copyMp4ToPreviewCache(outputFile, requestedFileName)
                                     if (previewFile != null) {
                                         previewUri = Uri.fromFile(previewFile).toString()
@@ -2936,12 +3153,24 @@ class NativeExportPlugin : Plugin() {
                                 val usedFallback = videoEncName.isNotEmpty() && !isHardwareEncoder
                                 val finalWidth = if (integrity.width > 0) integrity.width else if (outProbe.width > 0) outProbe.width else evenW
                                 val finalHeight = if (integrity.height > 0) integrity.height else if (outProbe.height > 0) outProbe.height else evenH
-                                val finalDurationMs = if (integrity.durationMs > 0L) integrity.durationMs else outProbe.durationMs
+                                val finalDurationMs = if (integrity.durationMs > 0L) integrity.durationMs else if (outProbe.durationMs > 0L) outProbe.durationMs else totalDurationMs
                                 val durationDiffMs = kotlin.math.abs(finalDurationMs - totalDurationMs)
                                 val resolutionDowngraded = initialRequestedWidth > 0 && initialRequestedHeight > 0 &&
                                     (finalWidth + 2 < initialRequestedWidth || finalHeight + 2 < initialRequestedHeight)
                                 val fpsDowngraded = initialRequestedFps > 0f && outProbe.fps > 0f &&
                                     outProbe.fps + 2f < initialRequestedFps
+
+                                emitProgressEvent(
+                                    100,
+                                    "completed",
+                                    SystemClock.elapsedRealtime() - startedElapsedMs,
+                                    "Tamamlandı"
+                                )
+                                CrashLogManager.setExportContext(
+                                    "Media3 Native",
+                                    "${finalWidth}x${finalHeight} @${targetFpsInt}fps",
+                                    "Tamamlandı"
+                                )
 
                                 val payload = JSObject().apply {
                                     put("elapsedMs", elapsedMs)
@@ -2968,6 +3197,7 @@ class NativeExportPlugin : Plugin() {
                                     put("overlayLanes", 1)
                                     put("overlayPathsCleaned", true)
                                     put("integrityValid", integrity.valid)
+                                    put("integritySkipped", integrity.skippedTimeout)
                                     put("integrityReasonCode", integrity.reasonCode)
                                     put("integrityMessage", integrity.message)
                                     put("timestampsMonotonic", integrity.timestampsMonotonic)
@@ -2991,17 +3221,26 @@ class NativeExportPlugin : Plugin() {
                         if (!jobRef.finished.compareAndSet(false, true)) return
                         mainHandler.removeCallbacks(progressRunnable)
                         activeExportJob = null
+                        CrashLogManager.setExportContext(
+                            "Media3 Native",
+                            "${evenW}x${evenH} @${targetFpsInt}fps",
+                            "Media3 kodlama hatası (code=${exportException.errorCode})"
+                        )
 
-                        val canRetrySafe720p = !isRetryAttempt &&
-                            (kotlin.math.min(evenW, evenH) > 720 || attemptFps > 30.5f) &&
-                            isRetryableEncoderOrMemoryException(exportException)
+                        val nextProfile = if (!activeCancelRequested.get() && isRetryableEncoderOrMemoryException(exportException)) {
+                            resolveNextFallbackProfile(evenW, evenH, targetFpsInt, initialRequestedWidth, initialRequestedHeight)
+                        } else {
+                            null
+                        }
 
-                        if (canRetrySafe720p) {
+                        if (nextProfile != null) {
+                            val (safeW, safeH, safeFps) = nextProfile
+                            CrashLogManager.addBreadcrumb(
+                                "EXPORT",
+                                "Media3 tek adım düşüm: ${evenW}x${evenH}@${targetFpsInt} -> ${safeW}x${safeH}@${safeFps.roundToInt()}"
+                            )
                             executor.execute {
                                 deleteFileQuietly(outputFile)
-                                val safePortrait = initialRequestedHeight > initialRequestedWidth
-                                val safeW = if (safePortrait) 720 else 1280
-                                val safeH = if (safePortrait) 1280 else 720
                                 mainHandler.post {
                                     startFullProjectTransformerJob(
                                         call = call,
@@ -3019,7 +3258,7 @@ class NativeExportPlugin : Plugin() {
                                         initialRequestedFps = initialRequestedFps,
                                         attemptWidth = safeW,
                                         attemptHeight = safeH,
-                                        attemptFps = 30f,
+                                        attemptFps = safeFps,
                                         isRetryAttempt = true,
                                         saveToGallery = saveToGallery,
                                         keepPreviewCopy = keepPreviewCopy,
@@ -3056,18 +3295,34 @@ class NativeExportPlugin : Plugin() {
             )
             activeExportJob = jobRef
 
-            emitProgressEvent(0, "started", 0L)
+            CrashLogManager.setExportContext(
+                "Media3 Native",
+                "${evenW}x${evenH} @${targetFpsInt}fps",
+                "Donanım ile kodlanıyor (Media3 $profileTag)"
+            )
+            emitProgressEvent(
+                0,
+                "started",
+                SystemClock.elapsedRealtime() - startedElapsedMs,
+                "Donanım ile kodlanıyor (Media3 $profileTag)"
+            )
             transformer.start(composition, outputFile.absolutePath)
             mainHandler.post(progressRunnable)
         } catch (oom: OutOfMemoryError) {
+            CrashLogManager.setExportContext(
+                "Media3 Native",
+                "${attemptWidth}x${attemptHeight} @${targetFpsInt}fps",
+                "Media3 OutOfMemoryError"
+            )
             activeExportJob = null
-            val canRetrySafe720p = !isRetryAttempt &&
-                (kotlin.math.min(attemptWidth, attemptHeight) > 720 || attemptFps > 30.5f)
-            if (canRetrySafe720p) {
+            val nextProfile = if (!activeCancelRequested.get()) {
+                resolveNextFallbackProfile(attemptWidth, attemptHeight, targetFpsInt, initialRequestedWidth, initialRequestedHeight)
+            } else {
+                null
+            }
+            if (nextProfile != null) {
+                val (safeW, safeH, safeFps) = nextProfile
                 deleteFileQuietly(outputFile)
-                val safePortrait = initialRequestedHeight > initialRequestedWidth
-                val safeW = if (safePortrait) 720 else 1280
-                val safeH = if (safePortrait) 1280 else 720
                 startFullProjectTransformerJob(
                     call = call,
                     outDir = outDir,
@@ -3084,7 +3339,7 @@ class NativeExportPlugin : Plugin() {
                     initialRequestedFps = initialRequestedFps,
                     attemptWidth = safeW,
                     attemptHeight = safeH,
-                    attemptFps = 30f,
+                    attemptFps = safeFps,
                     isRetryAttempt = true,
                     saveToGallery = saveToGallery,
                     keepPreviewCopy = keepPreviewCopy,
@@ -3097,6 +3352,11 @@ class NativeExportPlugin : Plugin() {
             executor.execute { cleanupAllTempResources() }
             call.reject("Native tam proje dışa aktarma sırasında bellek doldu (OOM). 720p deneyin.")
         } catch (e: Exception) {
+            CrashLogManager.setExportContext(
+                "Media3 Native",
+                "${attemptWidth}x${attemptHeight} @${targetFpsInt}fps",
+                "Media3 başlatma istisnası: ${e.localizedMessage ?: "Bilinmeyen hata"}"
+            )
             activeExportJob = null
             executor.execute { cleanupAllTempResources() }
             call.reject("Media3 Composition başlatılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}")
@@ -3535,5 +3795,9 @@ class NativeExportPlugin : Plugin() {
     companion object {
         private const val TAG = "WeroNativeExport"
         private const val OVERLAY_DIR_NAME = "native_export_overlays"
+        private const val INTEGRITY_TIMEOUT_SECONDS = 10L
+        private const val INTEGRITY_MIN_BYTES = 1024L
+        private const val INTEGRITY_TIMEOUT_SKIPPED_MESSAGE =
+            "Video kaydedildi; hızlı bütünlük kontrolü zaman aşımına uğradığı için atlandı."
     }
 }

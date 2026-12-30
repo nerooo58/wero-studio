@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Share } from '@capacitor/share';
+import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 import {
   NativeOverlayItemSpec,
   computeOverlayDurationComparison,
@@ -47,6 +48,8 @@ export interface DeviceCapabilitiesReport {
   lowMemory: boolean;
   hasHardwareH264: boolean;
   hasHardwareHevc: boolean;
+  supports1080p60?: boolean;
+  supports1080p30?: boolean;
   preferredH264Encoder: CodecCapabilityInfo | null;
   preferredHevcEncoder: CodecCapabilityInfo | null;
   h264Encoders: CodecCapabilityInfo[];
@@ -59,6 +62,7 @@ export interface NativeExportProgressEvent {
   progress: number;
   state: 'started' | 'available' | 'waiting' | 'unavailable' | 'completed';
   elapsedMs: number;
+  stageLabel?: string;
 }
 
 export interface NativeTrimExportResult {
@@ -81,6 +85,7 @@ export interface NativeTrimExportResult {
   resolutionDowngraded?: boolean;
   fpsDowngraded?: boolean;
   integrityValid?: boolean;
+  integritySkipped?: boolean;
   integrityReasonCode?: string;
   integrityMessage?: string;
   timestampsMonotonic?: boolean;
@@ -382,7 +387,11 @@ export function isDirectAndroidUri(url: string): boolean {
   return url.startsWith('file://') || url.startsWith('content://');
 }
 
-export async function stageBlobForNativeExport(blob: Blob, fileName: string): Promise<{
+export async function stageBlobForNativeExport(
+  blob: Blob,
+  fileName: string,
+  onChunkProgress?: (writtenBytes: number, totalBytes: number) => void
+): Promise<{
   inputId: string;
   inputPath: string;
 }> {
@@ -396,6 +405,7 @@ export async function stageBlobForNativeExport(blob: Blob, fileName: string): Pr
       throw new Error('Seçilen video dosyası boş görünüyor.');
     }
 
+    let lastNotifyAt = 0;
     for (let offset = 0; offset < totalSize; offset += STREAM_CHUNK_BYTES) {
       const end = Math.min(totalSize, offset + STREAM_CHUNK_BYTES);
       const sliceBuffer = await blob.slice(offset, end).arrayBuffer();
@@ -404,6 +414,13 @@ export async function stageBlobForNativeExport(blob: Blob, fileName: string): Pr
         inputId,
         data: encodedChunk,
       });
+      if (onChunkProgress) {
+        const now = Date.now();
+        if (end >= totalSize || now - lastNotifyAt >= 250) {
+          lastNotifyAt = now;
+          onChunkProgress(end, totalSize);
+        }
+      }
     }
 
     const finished = await NativeExportPlugin.finishTempInputStream({ inputId });
@@ -1047,8 +1064,10 @@ export async function saveExportedImageToGallery(
     completed = true;
     savedUri = finished.uri;
     savedLocation = finished.savedLocation;
+    pushDiagnosticLog('INFO', 'THUMBNAIL', `Galeriye kaydedildi: ${savedLocation || fileName} (${totalSize} B)`);
   } catch (err) {
     const detail = err instanceof Error && err.message ? err.message : 'Bilinmeyen depolama hatası';
+    pushDiagnosticLog('ERROR', 'THUMBNAIL', `Galeriye kayıt başarısız: ${fileName}`, detail);
     throw new Error(`Kapak görseli cihaz galerisine kaydedilemedi: ${detail}`);
   } finally {
     if (sessionId && !completed) {

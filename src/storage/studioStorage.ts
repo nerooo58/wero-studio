@@ -14,14 +14,18 @@ import {
   Scene,
   VideoFormat,
 } from '../types';
+import type { ThumbnailDraftState, ThumbnailLayoutId } from '../thumbnail/templates';
+import type { YouTubeThumbnailSource } from '../youtube/types';
+import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 
 const DB_NAME = 'wero_studio_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_PROJECTS = 'projects';
 const STORE_MEDIA = 'media_files';
 const STORE_EXPORTS = 'exported_videos';
 const STORE_META = 'meta';
+const STORE_THUMBNAILS = 'project_thumbnails';
 
 const FALLBACK_ACTIVE_PROJECT_KEY = 'wero_active_project_id';
 const REMEMBERED_DEFAULTS_KEY = 'wero_remembered_defaults_v1';
@@ -32,6 +36,30 @@ export interface ProjectEditorPrefs {
   groqLang?: 'tr' | 'auto';
   silenceSensitivity?: number;
   timelineZoomPxPerSec?: number;
+}
+
+export interface SavedThumbnailMeta {
+  templateId: ThumbnailLayoutId;
+  templateName: string;
+  mimeType: 'image/jpeg' | 'image/png';
+  extension: 'jpg' | 'png';
+  byteSize: number;
+  width: number;
+  height: number;
+  source: YouTubeThumbnailSource;
+  isCustom: boolean;
+  sourceMediaId?: string | null;
+  savedGalleryLocation?: string | null;
+  savedGalleryUri?: string | null;
+  draft: ThumbnailDraftState;
+  updatedAt: number;
+}
+
+export interface StoredProjectThumbnailRecord {
+  projectId: string;
+  blob: Blob;
+  customSlotBlobs?: Record<string, Blob>;
+  meta: SavedThumbnailMeta;
 }
 
 export interface SavedProjectRecord {
@@ -46,6 +74,7 @@ export interface SavedProjectRecord {
   editorPrefs?: ProjectEditorPrefs;
   aiDiagnosticSummary?: AIDiagnosticSummary;
   youtubeCustomTitles?: string[];
+  thumbnailMeta?: SavedThumbnailMeta | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -302,6 +331,9 @@ function openStudioDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_THUMBNAILS)) {
+        db.createObjectStore(STORE_THUMBNAILS, { keyPath: 'projectId' });
       }
     };
 
@@ -700,7 +732,7 @@ export interface EncoderSettingsStoreAdapter {
 export function getCurrentAppVersion(): string {
   return typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
     ? __APP_VERSION__
-    : '1.0.58';
+    : '1.0.59';
 }
 
 export function normalizeAppEncoderSettings(
@@ -948,4 +980,188 @@ export async function resetHardwareEncoderBlock(
   };
   return saveAppEncoderSettings(next, store);
 }
+
+// ============================================================================
+// Persistent Project Thumbnail Store (Single Source of Truth in IndexedDB)
+// ============================================================================
+
+export function sanitizeThumbnailDraftForStorage(draft: ThumbnailDraftState): ThumbnailDraftState {
+  const cleanSlots: ThumbnailDraftState['slots'] = {};
+  for (const [slotId, val] of Object.entries(draft.slots || {})) {
+    if (!val) continue;
+    cleanSlots[slotId] = {
+      mediaId: val.mediaId,
+      // Ephemeral blob: URLs become invalid after reload; persist only durable non-blob URLs
+      sourceUrl: val.sourceUrl && !val.sourceUrl.startsWith('blob:') ? val.sourceUrl : undefined,
+      sourceName: val.sourceName,
+      isTempObjectUrl: Boolean(val.isTempObjectUrl),
+    };
+  }
+  const cleanFg = draft.foregroundMedia
+    ? {
+        mediaId: draft.foregroundMedia.mediaId,
+        sourceUrl:
+          draft.foregroundMedia.sourceUrl && !draft.foregroundMedia.sourceUrl.startsWith('blob:')
+            ? draft.foregroundMedia.sourceUrl
+            : undefined,
+        sourceName: draft.foregroundMedia.sourceName,
+        isTempObjectUrl: Boolean(draft.foregroundMedia.isTempObjectUrl),
+      }
+    : undefined;
+  return {
+    ...draft,
+    slots: cleanSlots,
+    foregroundMedia: cleanFg,
+  };
+}
+
+/**
+ * Prevents automatic thumbnail generation from overwriting a user's saved custom thumbnail.
+ * Explicit user actions ('regenerate' / 'upload' / 'library' / 'template') always proceed.
+ */
+export function shouldPreserveExistingThumbnail(
+  existingMeta: SavedThumbnailMeta | null | undefined,
+  trigger: 'auto' | 'regenerate' | 'upload' | 'library' | 'template'
+): boolean {
+  if (trigger !== 'auto') return false;
+  return Boolean(existingMeta?.isCustom);
+}
+
+export interface ProjectThumbnailStoreAdapter {
+  read: (projectId: string) => Promise<StoredProjectThumbnailRecord | null>;
+  write: (record: StoredProjectThumbnailRecord) => Promise<void>;
+  remove: (projectId: string) => Promise<void>;
+}
+
+const indexedDbThumbnailStore: ProjectThumbnailStoreAdapter = {
+  async read(projectId: string): Promise<StoredProjectThumbnailRecord | null> {
+    if (!projectId) return null;
+    try {
+      const db = await openStudioDb();
+      const tx = db.transaction(STORE_THUMBNAILS, 'readonly');
+      const rec = await idbRequest<StoredProjectThumbnailRecord | undefined>(
+        tx.objectStore(STORE_THUMBNAILS).get(projectId)
+      );
+      return rec ?? null;
+    } catch (err) {
+      pushDiagnosticLog('WARN', 'THUMBNAIL', 'Kapak IndexedDB okuma hatası', err);
+      return null;
+    }
+  },
+  async write(record: StoredProjectThumbnailRecord): Promise<void> {
+    const spaceCheck = await checkStorageSpaceForBlob(record.blob.size);
+    if (!spaceCheck.ok) {
+      const msg = formatStorageErrorMessage({ name: 'QuotaExceededError' }, 'Kapak fotoğrafı');
+      const quotaErr = new Error(msg);
+      quotaErr.name = 'QuotaExceededError';
+      pushDiagnosticLog('ERROR', 'THUMBNAIL', msg);
+      throw quotaErr;
+    }
+    try {
+      const db = await openStudioDb();
+      const tx = db.transaction(STORE_THUMBNAILS, 'readwrite');
+      tx.objectStore(STORE_THUMBNAILS).put(record);
+      await waitTransaction(tx);
+    } catch (err) {
+      const msg = formatStorageErrorMessage(err, 'Kapak fotoğrafı');
+      pushDiagnosticLog('ERROR', 'THUMBNAIL', 'Kapak IndexedDB kaydı başarısız', err);
+      const wrapped = new Error(msg);
+      if (err && typeof err === 'object' && 'name' in err && typeof (err as { name?: unknown }).name === 'string') {
+        wrapped.name = (err as { name: string }).name;
+      }
+      throw wrapped;
+    }
+  },
+  async remove(projectId: string): Promise<void> {
+    if (!projectId) return;
+    try {
+      const db = await openStudioDb();
+      const tx = db.transaction(STORE_THUMBNAILS, 'readwrite');
+      tx.objectStore(STORE_THUMBNAILS).delete(projectId);
+      await waitTransaction(tx);
+    } catch (err) {
+      pushDiagnosticLog('WARN', 'THUMBNAIL', 'Kapak IndexedDB silme hatası', err);
+    }
+  },
+};
+
+export function createInMemoryProjectThumbnailStore(): ProjectThumbnailStoreAdapter & {
+  snapshot: (projectId: string) => StoredProjectThumbnailRecord | null;
+} {
+  const map = new Map<string, StoredProjectThumbnailRecord>();
+  return {
+    async read(projectId: string) {
+      return map.get(projectId) ?? null;
+    },
+    async write(record: StoredProjectThumbnailRecord) {
+      map.set(record.projectId, {
+        ...record,
+        meta: {
+          ...record.meta,
+          draft: sanitizeThumbnailDraftForStorage(record.meta.draft),
+        },
+        customSlotBlobs: record.customSlotBlobs ? { ...record.customSlotBlobs } : undefined,
+      });
+    },
+    async remove(projectId: string) {
+      map.delete(projectId);
+    },
+    snapshot(projectId: string) {
+      return map.get(projectId) ?? null;
+    },
+  };
+}
+
+export async function saveProjectThumbnailRecord(
+  record: StoredProjectThumbnailRecord,
+  store: ProjectThumbnailStoreAdapter = indexedDbThumbnailStore
+): Promise<StoredProjectThumbnailRecord> {
+  const normalized: StoredProjectThumbnailRecord = {
+    projectId: record.projectId,
+    blob: record.blob,
+    customSlotBlobs: record.customSlotBlobs ? { ...record.customSlotBlobs } : undefined,
+    meta: {
+      ...record.meta,
+      draft: sanitizeThumbnailDraftForStorage(record.meta.draft),
+      updatedAt: record.meta.updatedAt || Date.now(),
+    },
+  };
+  await store.write(normalized);
+  return normalized;
+}
+
+export async function loadProjectThumbnailRecord(
+  projectId: string,
+  store: ProjectThumbnailStoreAdapter = indexedDbThumbnailStore
+): Promise<StoredProjectThumbnailRecord | null> {
+  return store.read(projectId);
+}
+
+export async function deleteProjectThumbnailRecord(
+  projectId: string,
+  store: ProjectThumbnailStoreAdapter = indexedDbThumbnailStore
+): Promise<void> {
+  return store.remove(projectId);
+}
+
+export async function duplicateProjectThumbnailRecord(
+  sourceProjectId: string,
+  targetProjectId: string,
+  store: ProjectThumbnailStoreAdapter = indexedDbThumbnailStore
+): Promise<StoredProjectThumbnailRecord | null> {
+  const existing = await store.read(sourceProjectId);
+  if (!existing) return null;
+  const copied: StoredProjectThumbnailRecord = {
+    projectId: targetProjectId,
+    blob: existing.blob,
+    customSlotBlobs: existing.customSlotBlobs ? { ...existing.customSlotBlobs } : undefined,
+    meta: {
+      ...existing.meta,
+      updatedAt: Date.now(),
+    },
+  };
+  await store.write(copied);
+  return copied;
+}
+
 

@@ -54,6 +54,8 @@ export interface YouTubeChapterEntry {
   label: string;
 }
 
+export type YouTubeThumbnailSource = 'template' | 'library' | 'upload' | 'auto';
+
 export interface YouTubeThumbnailBundle {
   blob: Blob;
   objectUrl: string;
@@ -63,6 +65,12 @@ export interface YouTubeThumbnailBundle {
   templateId: ThumbnailLayoutId;
   templateName: string;
   draft: ThumbnailDraftState;
+  isCustom?: boolean;
+  source?: YouTubeThumbnailSource;
+  sourceMediaId?: string | null;
+  updatedAt?: number;
+  savedGalleryLocation?: string | null;
+  savedGalleryUri?: string | null;
 }
 
 export interface YouTubePackageDraft {

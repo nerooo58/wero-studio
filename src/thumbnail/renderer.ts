@@ -1211,3 +1211,93 @@ export function loadImageElement(url: string): Promise<HTMLImageElement> {
     img.src = url;
   });
 }
+
+const EXTENDED_JPEG_QUALITY_LADDER = Array.from(
+  new Set([...THUMBNAIL_JPEG_QUALITY_LADDER, 0.56, 0.48, 0.42])
+);
+
+/**
+ * Single-pass, zero-filter optimizer for user-uploaded custom thumbnail photos.
+ * Scales cleanly to 1280×720 (object-cover) without any color filter, tint, or effect,
+ * keeps file strictly under YouTube's 2 MB limit, and resets the temporary canvas in finally.
+ */
+export async function optimizeCustomImageForThumbnail(
+  sourceBlob: Blob,
+  options?: { format?: ThumbnailExportFormat; maxBytes?: number }
+): Promise<ThumbnailExportResult> {
+  if (!sourceBlob || sourceBlob.size <= 0) {
+    throw new Error('Seçilen kapak fotoğrafı boş veya okunamadı.');
+  }
+
+  const format: ThumbnailExportFormat = options?.format ?? 'jpeg';
+  const maxBytes = options?.maxBytes ?? YOUTUBE_THUMBNAIL_MAX_BYTES;
+  const tempUrl = URL.createObjectURL(sourceBlob);
+  const canvas = document.createElement('canvas');
+  canvas.width = THUMBNAIL_WIDTH;
+  canvas.height = THUMBNAIL_HEIGHT;
+
+  try {
+    const img = await loadImageElement(tempUrl);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) {
+      throw new Error('Görsel işleme tuvali (Canvas 2D) oluşturulamadı.');
+    }
+
+    ctx.save();
+    ctx.filter = 'none';
+    ctx.fillStyle = '#08090B';
+    ctx.fillRect(0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
+    drawCleanCoverImage(ctx, img, 0, 0, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
+    ctx.restore();
+
+    if (format === 'png') {
+      const pngBlob = await canvasToBlobAsync(canvas, 'image/png');
+      if (pngBlob.size <= maxBytes) {
+        return {
+          blob: pngBlob,
+          mimeType: 'image/png',
+          extension: 'png',
+          byteSize: pngBlob.size,
+          width: THUMBNAIL_WIDTH,
+          height: THUMBNAIL_HEIGHT,
+          underYouTubeLimit: true,
+        };
+      }
+      // PNG exceeded 2 MB limit — fall through to lossless-looking high-quality JPG ladder
+    }
+
+    let bestBlob: Blob | null = null;
+    let bestQuality = EXTENDED_JPEG_QUALITY_LADDER[EXTENDED_JPEG_QUALITY_LADDER.length - 1];
+    for (const quality of EXTENDED_JPEG_QUALITY_LADDER) {
+      const candidate = await canvasToBlobAsync(canvas, 'image/jpeg', quality);
+      bestBlob = candidate;
+      bestQuality = quality;
+      if (candidate.size <= maxBytes) {
+        break;
+      }
+    }
+
+    if (!bestBlob) {
+      throw new Error('Kapak fotoğrafı optimize edilemedi.');
+    }
+
+    return {
+      blob: bestBlob,
+      mimeType: 'image/jpeg',
+      extension: 'jpg',
+      byteSize: bestBlob.size,
+      width: THUMBNAIL_WIDTH,
+      height: THUMBNAIL_HEIGHT,
+      qualityUsed: bestQuality,
+      underYouTubeLimit: bestBlob.size <= maxBytes,
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    try {
+      URL.revokeObjectURL(tempUrl);
+    } catch {
+      // ignore
+    }
+  }
+}

@@ -11,6 +11,13 @@ import {
 } from '../src/engine/exporter';
 import { MediaItem, ProjectSettings } from '../src/types';
 import { SpeechClip } from '../src/subtitles/types';
+import {
+  INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
+  formatExportRouteBadge,
+  resolveNextMedia3Fallback,
+  runWithIntegrityTimeout,
+  validateExportOutputIntegrity,
+} from '../src/engine/exportReliability';
 
 const BASE_SETTINGS: ProjectSettings = {
   format: '16:9',
@@ -37,9 +44,9 @@ const BASE_SETTINGS: ProjectSettings = {
   exportFps: 60,
 };
 
-describe('Native Media3 Tam Proje Dışa Aktarma & 2 GB RAM Koruması', () => {
-  it('2 GB RAM cihazlarda çözünürlüğü 720p/30fps ile sınırlar, dosya adına _720p30 ekler ve açık bildirim üretir', () => {
-    const lowRamProfile = resolveNativeTargetProfile({
+describe('Native Media3 1080p60, Kademeli Fallback ve Hızlı Bütünlük Doğrulama', () => {
+  it('Native Media3 2-3 GB RAM cihazlarda 1080p 60fps körü körüne düşürmez; yalnızca donanım yetersizse kademeli düşürür', () => {
+    const lowRamUnknownHardware = resolveNativeTargetProfile({
       format: '16:9',
       requestedResolution: '1080p',
       requestedFps: 60,
@@ -47,31 +54,87 @@ describe('Native Media3 Tam Proje Dışa Aktarma & 2 GB RAM Koruması', () => {
       stamp: '2026-01-01-12-00-00',
     });
 
-    assert.equal(lowRamProfile.lowRamCapped, true);
-    assert.equal(lowRamProfile.actualResolution, '720p');
-    assert.equal(lowRamProfile.actualFps, 30);
-    assert.equal(lowRamProfile.width, 1280);
-    assert.equal(lowRamProfile.height, 720);
-    assert.equal(lowRamProfile.downgrade.downgraded, true);
-    assert.equal(lowRamProfile.downgrade.fileTag, '_720p30');
-    assert.ok(lowRamProfile.fileName.endsWith('_720p30.mp4'));
-    assert.ok(lowRamProfile.downgrade.notice?.includes('2 GB RAM'));
+    assert.equal(lowRamUnknownHardware.lowRamCapped, false);
+    assert.equal(lowRamUnknownHardware.actualResolution, '1080p');
+    assert.equal(lowRamUnknownHardware.actualFps, 60);
+    assert.equal(lowRamUnknownHardware.width, 1920);
+    assert.equal(lowRamUnknownHardware.height, 1080);
+    assert.equal(lowRamUnknownHardware.downgrade.downgraded, false);
+    assert.equal(lowRamUnknownHardware.routeBadge, 'Yol: Media3 Native · 1080p 60fps');
 
-    const highRamProfile = resolveNativeTargetProfile({
-      format: '9:16',
+    const no1080p60Hardware = resolveNativeTargetProfile({
+      format: '16:9',
       requestedResolution: '1080p',
       requestedFps: 60,
-      deviceCaps: { lowMemory: false, totalRamMb: 8192 },
+      deviceCaps: {
+        lowMemory: true,
+        totalRamMb: 2048,
+        hasHardwareH264: true,
+        supports1080p60: false,
+        supports1080p30: true,
+      },
       stamp: '2026-01-01-12-00-00',
     });
 
-    assert.equal(highRamProfile.lowRamCapped, false);
-    assert.equal(highRamProfile.actualResolution, '1080p');
-    assert.equal(highRamProfile.actualFps, 60);
-    assert.equal(highRamProfile.width, 1080);
-    assert.equal(highRamProfile.height, 1920);
-    assert.equal(highRamProfile.downgrade.downgraded, false);
-    assert.equal(highRamProfile.downgrade.notice, null);
+    assert.equal(no1080p60Hardware.actualResolution, '1080p');
+    assert.equal(no1080p60Hardware.actualFps, 30);
+    assert.equal(no1080p60Hardware.downgrade.downgraded, true);
+    assert.equal(no1080p60Hardware.downgrade.fileTag, '_1080p30');
+    assert.ok(no1080p60Hardware.fileName.endsWith('_1080p30.mp4'));
+    assert.ok(no1080p60Hardware.downgrade.notice?.includes('1080p 60 FPS desteklemiyor'));
+
+    const no1080pHardware = resolveNativeTargetProfile({
+      format: '9:16',
+      requestedResolution: '1080p',
+      requestedFps: 60,
+      deviceCaps: {
+        lowMemory: true,
+        totalRamMb: 1980,
+        hasHardwareH264: true,
+        supports1080p60: false,
+        supports1080p30: false,
+      },
+      stamp: '2026-01-01-12-00-00',
+    });
+
+    assert.equal(no1080pHardware.actualResolution, '720p');
+    assert.equal(no1080pHardware.actualFps, 30);
+    assert.equal(no1080pHardware.downgrade.downgraded, true);
+    assert.equal(no1080pHardware.downgrade.fileTag, '_720p30');
+    assert.ok(no1080pHardware.fileName.endsWith('_720p30.mp4'));
+  });
+
+  it('resolveNextMedia3Fallback zinciri ve aktif yol rozeti doğru çalışır', () => {
+    assert.deepEqual(resolveNextMedia3Fallback('4k', 60), { resolution: '1080p', fps: 30 });
+    assert.deepEqual(resolveNextMedia3Fallback('2k', 30), { resolution: '1080p', fps: 30 });
+    assert.deepEqual(resolveNextMedia3Fallback('1080p', 60), { resolution: '1080p', fps: 30 });
+    assert.deepEqual(resolveNextMedia3Fallback('1080p', 30), { resolution: '720p', fps: 30 });
+    assert.equal(resolveNextMedia3Fallback('720p', 30), null);
+    assert.equal(
+      formatExportRouteBadge('Media3 Native', '1080p', 60),
+      'Yol: Media3 Native · 1080p 60fps'
+    );
+  });
+
+  it('10 sn bütünlük zaman aşımı videoyu silmez/kilitlemez ve Türkçe bildirim döndürür', async () => {
+    const neverResolving = new Promise<string>(() => {});
+    const outcome = await runWithIntegrityTimeout(neverResolving, { timeoutMs: 60 });
+    assert.equal(outcome.status, 'timeout');
+    if (outcome.status === 'timeout') {
+      assert.equal(outcome.message, INTEGRITY_TIMEOUT_SKIPPED_MESSAGE);
+    }
+
+    const report = validateExportOutputIntegrity({
+      fileExists: true,
+      fileSizeBytes: 2048,
+      expectedDurationMs: 12000,
+      actualDurationMs: 0,
+      skippedTimeout: true,
+    });
+    assert.equal(report.valid, true);
+    assert.equal(report.skippedTimeout, true);
+    assert.equal(report.reasonCode, 'timeout_skipped');
+    assert.equal(report.message, INTEGRITY_TIMEOUT_SKIPPED_MESSAGE);
   });
 
   it('ses planını OfflineAudioContext olmadan saf metadata olarak hazırlar (konuşma + müzik ducking zarfı)', () => {

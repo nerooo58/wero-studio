@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FileText,
   Info,
   Loader2,
   LogIn,
@@ -33,6 +34,7 @@ import {
   YouTubeRedirectMode,
 } from '../youtube/types';
 import { HARDWARE_BLOCKED_ENCODER_NOTICE } from '../storage/studioStorage';
+import { saveDiagnosticsLog } from '../diagnostics/crashLogger';
 
 interface YouTubeSettingsSectionProps {
   onStatusChange?: (status: YouTubeAuthStatus) => void;
@@ -65,6 +67,8 @@ export function YouTubeSettingsSection({
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'error' | 'info'; text: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [encoderResetFeedback, setEncoderResetFeedback] = useState<string | null>(null);
+  const [logSaving, setLogSaving] = useState(false);
+  const [logFeedback, setLogFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const isNative = isNativeYouTubeSupported();
 
@@ -522,6 +526,56 @@ export function YouTubeSettingsSection({
           )}
         </div>
       )}
+
+      {/* Diagnostics / Crash Log Saver */}
+      <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-[#F2F4F7]">Tanı &amp; Çökme Logları</span>
+          <span className="text-[10px] font-mono text-[#7E8799]">Downloads/WeroStudio-Logs</span>
+        </div>
+        <p className="text-[11px] text-[#98A0AF] leading-relaxed">
+          Son 200 olay satırını cihazın İndirilenler klasörüne .txt olarak kaydeder. API anahtarları, OAuth tokenları ve şifreler otomatik olarak maskelenir.
+        </p>
+        <button
+          type="button"
+          disabled={logSaving}
+          onClick={async () => {
+            if (logSaving) return;
+            setLogSaving(true);
+            setLogFeedback(null);
+            try {
+              const saved = await saveDiagnosticsLog({
+                prefix: 'wero-log',
+                reason: 'Ayarlar ekranından manuel tanı logu kaydı',
+              });
+              setLogFeedback({
+                ok: true,
+                text: `Log kaydedildi: ${saved.savedLocation}`,
+              });
+            } catch (err) {
+              setLogFeedback({
+                ok: false,
+                text: err instanceof Error ? err.message : 'Log kaydedilemedi.',
+              });
+            } finally {
+              setLogSaving(false);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#CBD5E1] hover:text-[#22D3EE] cursor-pointer disabled:opacity-50"
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>{logSaving ? 'Kaydediliyor…' : 'Son Logu Kaydet'}</span>
+        </button>
+        {logFeedback && (
+          <p
+            className={`text-[11px] leading-snug ${
+              logFeedback.ok ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'
+            }`}
+          >
+            {logFeedback.text}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

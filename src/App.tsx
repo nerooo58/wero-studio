@@ -86,6 +86,7 @@ import { StylePanel } from './components/StylePanel';
 import { ExportModal } from './components/ExportModal';
 import {
   EXPORT_ROUTE_LABELS,
+  INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
   orchestrateReliableExport,
   validateExportOutputIntegrity,
 } from './engine/exportReliability';
@@ -148,6 +149,7 @@ import {
   ExportedVideoMeta,
   ProjectEditorPrefs,
   SavedProjectRecord,
+  SavedThumbnailMeta,
   checkStorageSpaceForBlob,
   deleteExportedVideoRecord,
   AppEncoderSettings,
@@ -155,6 +157,8 @@ import {
   HARDWARE_BLOCKED_ENCODER_NOTICE,
   deleteMediaRecord,
   deleteProjectRecord,
+  deleteProjectThumbnailRecord,
+  duplicateProjectThumbnailRecord,
   formatStorageErrorMessage,
   getActiveProjectId,
   getCurrentAppVersion,
@@ -166,6 +170,7 @@ import {
   loadAllProjects,
   loadAppEncoderSettings,
   loadExportedVideoRecord,
+  loadProjectThumbnailRecord,
   loadRememberedDefaults,
   normalizeEditorPrefs,
   normalizeProjectSettings,
@@ -173,13 +178,30 @@ import {
   requestPersistentDeviceStorage,
   resetHardwareEncoderBlock,
   resolveYouTubeEncoderMode,
+  sanitizeThumbnailDraftForStorage,
   saveExportedVideoRecord,
   saveMediaRecord,
   saveProjectRecord,
+  saveProjectThumbnailRecord,
   saveRememberedDefaults,
   setActiveProjectId as persistActiveProjectId,
+  shouldPreserveExistingThumbnail,
   updateMediaRecordMetadata,
 } from './storage/studioStorage';
+import {
+  pushDiagnosticLog,
+  reportCriticalDiagnosticError,
+  saveDiagnosticsLog,
+  updateDiagnosticStep,
+} from './diagnostics/crashLogger';
+import { optimizeCustomImageForThumbnail } from './thumbnail/renderer';
+import {
+  THUMBNAIL_HEIGHT,
+  THUMBNAIL_TEMPLATES,
+  THUMBNAIL_WIDTH,
+  createInitialThumbnailDraft,
+  formatBytesCompact,
+} from './thumbnail/templates';
 import { UpdateModal, UpdateModalState } from './updater/UpdateModal';
 import {
   RemoteReleaseManifest,
@@ -419,6 +441,8 @@ const INITIAL_EXPORT_STATE: ExportState = {
   progress: 0,
   currentTime: 0,
   totalDuration: 0,
+  stageLabel: null,
+  startedAt: null,
   mimeType: '',
   fileExtension: '',
   downloadUrl: null,
@@ -447,6 +471,15 @@ export default function App() {
     createInitialYouTubeSession(buildLocalYouTubePackageDraft({ scenes: [] }))
   );
   const [youtubeThumbnail, setYoutubeThumbnail] = useState<YouTubeThumbnailBundle | null>(null);
+  const youtubeThumbnailRef = useRef<YouTubeThumbnailBundle | null>(null);
+  const [projectThumbnailMeta, setProjectThumbnailMeta] = useState<SavedThumbnailMeta | null>(null);
+  const [thumbnailSlotBlobs, setThumbnailSlotBlobs] = useState<Record<string, Blob>>({});
+  const thumbnailSlotBlobsRef = useRef<Record<string, Blob>>({});
+  const [thumbnailNotice, setThumbnailNotice] = useState<{
+    tone: 'ok' | 'warn' | 'error';
+    message: string;
+  } | null>(null);
+  const [isSavingThumbnail, setIsSavingThumbnail] = useState(false);
   const [youtubeRegenThumb, setYoutubeRegenThumb] = useState(false);
   const youtubeRulebookRef = useRef<PromptRulebook | undefined>(undefined);
   const youtubePromptRef = useRef<string>('');
@@ -665,6 +698,7 @@ export default function App() {
     speechClips,
     aiDiagnosticSummary,
     youtubeCustomTitles,
+    projectThumbnailMeta,
     editorPrefs,
     mediaItems,
   });
@@ -682,6 +716,7 @@ export default function App() {
     speechClips,
     aiDiagnosticSummary,
     youtubeCustomTitles,
+    projectThumbnailMeta,
     editorPrefs,
     mediaItems,
   };
@@ -1848,12 +1883,47 @@ export default function App() {
         if (restoredPrefs.activeTab) setActiveTab(restoredPrefs.activeTab);
         if (restoredPrefs.mobileTab) setMobileTab(restoredPrefs.mobileTab);
         setSelectedSceneId(chosen.selectedSceneId || chosen.scenes[0]?.id || '');
+        setProjectThumbnailMeta(chosen.thumbnailMeta ?? null);
 
         const initialSeek =
           chosen.scenes.length > 0 ? Math.min(0.8, (chosen.scenes[0]?.duration || 3) * 0.25) : 0;
         playTimeRef.current = initialSeek;
         setCurrentTime(initialSeek);
         persistActiveProjectId(chosen.id);
+
+        // Restore persisted thumbnail Blob from IndexedDB for the active project
+        try {
+          const savedThumb = await loadProjectThumbnailRecord(chosen.id);
+          if (active && savedThumb?.blob) {
+            const restoredUrl = URL.createObjectURL(savedThumb.blob);
+            const restoredBundle: YouTubeThumbnailBundle = {
+              blob: savedThumb.blob,
+              objectUrl: restoredUrl,
+              mimeType: savedThumb.meta.mimeType,
+              extension: savedThumb.meta.extension,
+              byteSize: savedThumb.meta.byteSize || savedThumb.blob.size,
+              templateId: savedThumb.meta.templateId,
+              templateName: savedThumb.meta.templateName,
+              draft: savedThumb.meta.draft,
+              isCustom: savedThumb.meta.isCustom,
+              source: savedThumb.meta.source,
+              sourceMediaId: savedThumb.meta.sourceMediaId ?? null,
+              updatedAt: savedThumb.meta.updatedAt,
+              savedGalleryLocation: savedThumb.meta.savedGalleryLocation ?? null,
+              savedGalleryUri: savedThumb.meta.savedGalleryUri ?? null,
+            };
+            youtubeThumbnailRef.current = restoredBundle;
+            setYoutubeThumbnail(restoredBundle);
+            setProjectThumbnailMeta(savedThumb.meta);
+            const restoredSlots = savedThumb.customSlotBlobs ? { ...savedThumb.customSlotBlobs } : {};
+            thumbnailSlotBlobsRef.current = restoredSlots;
+            setThumbnailSlotBlobs(restoredSlots);
+            setYoutubeThumbnailMode(savedThumb.meta.source === 'library' ? 'library' : 'template');
+            setSelectedThumbnailMediaId(savedThumb.meta.sourceMediaId ?? null);
+          }
+        } catch (err) {
+          pushDiagnosticLog('WARN', 'THUMBNAIL', 'Kayıtlı kapak yüklenemedi', err);
+        }
       } else {
         hasPersistedActiveProjectRef.current = false;
         setSavedProjects([]);
@@ -1889,6 +1959,7 @@ export default function App() {
       editorPrefs: normalizeEditorPrefs(snap.editorPrefs),
       aiDiagnosticSummary: snap.aiDiagnosticSummary,
       youtubeCustomTitles: snap.youtubeCustomTitles,
+      thumbnailMeta: snap.projectThumbnailMeta,
       createdAt: projectCreatedAtRef.current,
       updatedAt: Date.now(),
     };
@@ -1926,6 +1997,7 @@ export default function App() {
     speechClips,
     aiDiagnosticSummary,
     youtubeCustomTitles,
+    projectThumbnailMeta,
     editorPrefs,
     effectiveSelectedId,
     flushCurrentProjectSave,
@@ -2011,6 +2083,7 @@ export default function App() {
 
           // Show file immediately in the list while header metadata & storage complete
           setMediaItems((prev) => [...prev, item]);
+          updateDiagnosticStep('import', 'Dosya bilgisi alınıyor…', `${file.name} (${idx + 1}/${list.length})`, true);
           setImportProgress({
             fileName: file.name,
             stepLabel: 'Dosya bilgisi alınıyor…',
@@ -2064,6 +2137,7 @@ export default function App() {
               detailMessage: quotaErr.message,
             });
           } else {
+            updateDiagnosticStep('import', 'Kaydediliyor…', `${file.name} (${idx + 1}/${list.length})`, true);
             setImportProgress({
               fileName: file.name,
               stepLabel: 'Kaydediliyor…',
@@ -2090,6 +2164,7 @@ export default function App() {
                 `[WeroImport] IndexedDB kayıt (${kind}): ${file.name} — ${Math.round(getPerfNow() - saveStartedAt)} ms`
               );
             } catch (err) {
+              void reportCriticalDiagnosticError('IMPORT_STORAGE_ERROR', `Dosya kaydedilemedi: ${file.name}`, err);
               failedItems.push({
                 name: file.name,
                 reason: getShortStorageFailureReason(err),
@@ -2308,12 +2383,15 @@ export default function App() {
       progress: 0,
       currentTime: 0,
       totalDuration,
+      stageLabel: 'Medya kaynakları ve zaman çizelgesi doğrulanıyor…',
+      startedAt: Date.now(),
       mimeType: '',
       fileExtension: '',
       downloadUrl: null,
       fileName: '',
       errorMessage: null,
     });
+    updateDiagnosticStep('export', 'Dışa Aktar başlatılıyor', `${scenes.length} sahne`, true);
 
     const exportMasterAudioEl = masterAudioItem ? masterAudioRef.current : null;
     const exportMediaMap = new Map<string, MediaAssetEntry>(mediaMapRef.current);
@@ -2383,6 +2461,8 @@ export default function App() {
         actualResolution?: ExportResolution;
         actualFps?: ExportFps;
         downgradeNotice: string | null;
+        integritySkipped?: boolean;
+        integrityMessage?: string | null;
       }
 
       const reliableOutcome = await orchestrateReliableExport({
@@ -2407,6 +2487,7 @@ export default function App() {
                 ...prev,
                 progress: info.progress,
                 currentTime: info.currentTime,
+                stageLabel: info.stageLabel ?? prev.stageLabel,
                 mimeType: info.mimeType,
                 fileExtension: info.extension,
                 exportRoute: 'media3_native',
@@ -2426,6 +2507,7 @@ export default function App() {
                 : Math.round(res.durationSec * 1000),
             timestampsMonotonic: res.nativeResult.timestampsMonotonic !== false,
             playable: res.nativeResult.playable !== false,
+            skippedTimeout: Boolean(res.integritySkipped),
           }),
         mapNativeResult: (res): UnifiedExportResult => ({
           fileName: res.fileName,
@@ -2444,6 +2526,8 @@ export default function App() {
           actualResolution: res.actualResolution,
           actualFps: res.actualFps,
           downgradeNotice: res.downgradeNotice,
+          integritySkipped: res.integritySkipped,
+          integrityMessage: res.integrityMessage,
         }),
         runJsFallback: async (): Promise<UnifiedExportResult> => {
           const jsResult = await exportVideoRealTime({
@@ -2463,6 +2547,7 @@ export default function App() {
                 ...prev,
                 progress: info.progress,
                 currentTime: info.currentTime,
+                stageLabel: info.stageLabel ?? prev.stageLabel,
                 mimeType: info.mimeType,
                 fileExtension: info.extension,
                 exportRoute: 'js_fallback',
@@ -2537,11 +2622,16 @@ export default function App() {
       ]);
 
       const resolvedRoute = reliableOutcome.route;
+      const integrityNotice = result.integritySkipped
+        ? result.integrityMessage || INTEGRITY_TIMEOUT_SKIPPED_MESSAGE
+        : null;
+      updateDiagnosticStep('export', 'Tamamlandı', `${resolvedRoute} — ${result.fileName}`, true);
       setExportState({
         status: 'done',
         progress: 100,
         currentTime: totalDuration,
         totalDuration,
+        stageLabel: 'Tamamlandı',
         mimeType: result.mimeType,
         fileExtension: result.extension,
         downloadUrl: result.downloadUrl,
@@ -2552,6 +2642,7 @@ export default function App() {
         exportRouteLabel: EXPORT_ROUTE_LABELS[resolvedRoute],
         fallbackNotice: reliableOutcome.fallbackReason,
         downgradeNotice: result.downgradeNotice ?? null,
+        integrityNotice,
         actualResolution: result.actualResolution,
         actualFps: result.actualFps,
         errorMessage: null,
@@ -2569,11 +2660,14 @@ export default function App() {
     } catch (err) {
       outcomeStatus = 'error';
       const msg = err instanceof Error ? err.message : 'Bilinmeyen bir hata oluştu.';
-      setExportState((prev) => ({
-        ...prev,
-        status: 'error',
-        errorMessage: msg,
-      }));
+      if (!abortController.signal.aborted) {
+        void reportCriticalDiagnosticError('EXPORT_ERROR', msg, err);
+        setExportState((prev) => ({
+          ...prev,
+          status: 'error',
+          errorMessage: msg,
+        }));
+      }
     } finally {
       exportAbortRef.current = null;
       isExportingRef.current = false;
@@ -2640,7 +2734,53 @@ export default function App() {
       if (nextPrefs.activeTab) setActiveTab(nextPrefs.activeTab);
       if (nextPrefs.mobileTab) setMobileTab(nextPrefs.mobileTab);
       setSelectedSceneId(proj.selectedSceneId || proj.scenes[0]?.id || '');
+      setProjectThumbnailMeta(proj.thumbnailMeta ?? null);
+      setThumbnailNotice(null);
       persistActiveProjectId(proj.id);
+
+      // Immediately clear previous project's live thumbnail ref, then hydrate target project's saved thumbnail
+      youtubeThumbnailRef.current = null;
+      setYoutubeThumbnail((prev) => {
+        if (prev?.objectUrl) {
+          try {
+            URL.revokeObjectURL(prev.objectUrl);
+          } catch {
+            // ignore
+          }
+        }
+        return null;
+      });
+      thumbnailSlotBlobsRef.current = {};
+      setThumbnailSlotBlobs({});
+      setYoutubeThumbnailMode(proj.thumbnailMeta?.source === 'library' ? 'library' : 'template');
+      setSelectedThumbnailMediaId(proj.thumbnailMeta?.sourceMediaId ?? null);
+
+      void loadProjectThumbnailRecord(proj.id).then((savedThumb) => {
+        if (latestRef.current.activeProjectId !== proj.id || !savedThumb?.blob) return;
+        const restoredUrl = URL.createObjectURL(savedThumb.blob);
+        const restoredBundle: YouTubeThumbnailBundle = {
+          blob: savedThumb.blob,
+          objectUrl: restoredUrl,
+          mimeType: savedThumb.meta.mimeType,
+          extension: savedThumb.meta.extension,
+          byteSize: savedThumb.meta.byteSize || savedThumb.blob.size,
+          templateId: savedThumb.meta.templateId,
+          templateName: savedThumb.meta.templateName,
+          draft: savedThumb.meta.draft,
+          isCustom: savedThumb.meta.isCustom,
+          source: savedThumb.meta.source,
+          sourceMediaId: savedThumb.meta.sourceMediaId ?? null,
+          updatedAt: savedThumb.meta.updatedAt,
+          savedGalleryLocation: savedThumb.meta.savedGalleryLocation ?? null,
+          savedGalleryUri: savedThumb.meta.savedGalleryUri ?? null,
+        };
+        youtubeThumbnailRef.current = restoredBundle;
+        setYoutubeThumbnail(restoredBundle);
+        setProjectThumbnailMeta(savedThumb.meta);
+        const restoredSlots = savedThumb.customSlotBlobs ? { ...savedThumb.customSlotBlobs } : {};
+        thumbnailSlotBlobsRef.current = restoredSlots;
+        setThumbnailSlotBlobs(restoredSlots);
+      });
 
       const startAt =
         proj.scenes.length > 0 ? Math.min(0.8, (proj.scenes[0]?.duration || 3) * 0.25) : 0;
@@ -2704,6 +2844,7 @@ export default function App() {
         updatedAt: Date.now(),
       };
       await saveProjectRecord(cloned);
+      await duplicateProjectThumbnailRecord(source.id, cloned.id).catch(() => {});
       setSavedProjects((prev) => [cloned, ...prev]);
     },
     [flushCurrentProjectSave, savedProjects]
@@ -2729,6 +2870,7 @@ export default function App() {
   const handleDeleteSavedProject = useCallback(
     async (projectId: string) => {
       await deleteProjectRecord(projectId);
+      await deleteProjectThumbnailRecord(projectId).catch(() => {});
       const remaining = savedProjects.filter((p) => p.id !== projectId);
 
       if (remaining.length === 0) {
@@ -2810,6 +2952,18 @@ export default function App() {
       exportAbortRef.current.abort();
       exportAbortRef.current = null;
     }
+    isExportingRef.current = false;
+    setExportState((prev) =>
+      prev.status === 'recording'
+        ? {
+            ...prev,
+            status: 'error',
+            stageLabel: 'İptal edildi',
+            errorMessage: 'Dışa aktarma iptal edildi.',
+          }
+        : prev
+    );
+    updateDiagnosticStep('export', 'Kullanıcı tarafından iptal edildi', '', true);
     void cancelNativeTrimmedClipTest().catch(() => {});
   }, []);
 
@@ -3093,6 +3247,7 @@ export default function App() {
                   type: 'EXPORT_PROGRESS',
                   percent: info.progress,
                   message:
+                    info.stageLabel ||
                     info.notice ||
                     'Media3 Native ile MP4 video hazırlanıyor…',
                 });
@@ -3109,6 +3264,7 @@ export default function App() {
                   : Math.round(res.durationSec * 1000),
               timestampsMonotonic: res.nativeResult.timestampsMonotonic !== false,
               playable: res.nativeResult.playable !== false,
+              skippedTimeout: Boolean(res.integritySkipped),
             }),
           mapNativeResult: (res): UnifiedYouTubeExportResult => ({
             fileName: res.fileName,
@@ -3145,6 +3301,7 @@ export default function App() {
                   type: 'EXPORT_PROGRESS',
                   percent: info.progress,
                   message:
+                    info.stageLabel ||
                     ytEncoderMode.encoderBlockedNotice ||
                     info.notice ||
                     'MP4 video dışa aktarılıyor…',
@@ -3212,12 +3369,14 @@ export default function App() {
         dispatchYouTubeSession({
           type: 'EXPORT_VERIFYING',
           totalBytes: result.sizeBytes,
-          message: 'MP4 bütünlük doğrulaması yapılıyor…',
+          message: 'Hızlı bütünlük doğrulaması (en fazla 10 sn)',
         });
         const integrity = await verifyExportedVideoForYouTube({
           nativeUri: result.nativeUri,
           blob: result.blob,
+          fileSizeBytes: result.sizeBytes,
           expectedDurationSec: exportTotalDur,
+          signal: abortController.signal,
         });
 
         const combinedDowngradeNotice =
@@ -3307,10 +3466,197 @@ export default function App() {
     [dispatchYouTubeSession]
   );
 
+  const commitProjectThumbnail = useCallback(
+    async (
+      bundle: YouTubeThumbnailBundle,
+      slotBlobs: Record<string, Blob> = thumbnailSlotBlobsRef.current,
+      options?: {
+        targetProjectId?: string;
+        galleryLocation?: string | null;
+        galleryUri?: string | null;
+      }
+    ) => {
+      const targetId = options?.targetProjectId || latestRef.current.activeProjectId;
+      const now = Date.now();
+      const source = bundle.source ?? (bundle.isCustom ? 'template' : 'auto');
+      const isCustom = bundle.isCustom ?? source !== 'auto';
+      const meta: SavedThumbnailMeta = {
+        templateId: bundle.templateId,
+        templateName: bundle.templateName,
+        mimeType: bundle.mimeType,
+        extension: bundle.extension,
+        byteSize: bundle.byteSize || bundle.blob.size,
+        width: THUMBNAIL_WIDTH,
+        height: THUMBNAIL_HEIGHT,
+        source,
+        isCustom,
+        sourceMediaId: bundle.sourceMediaId ?? null,
+        savedGalleryLocation: options?.galleryLocation ?? bundle.savedGalleryLocation ?? null,
+        savedGalleryUri: options?.galleryUri ?? bundle.savedGalleryUri ?? null,
+        draft: sanitizeThumbnailDraftForStorage(bundle.draft),
+        updatedAt: now,
+      };
+      const enriched: YouTubeThumbnailBundle = {
+        ...bundle,
+        isCustom,
+        source,
+        updatedAt: now,
+        savedGalleryLocation: meta.savedGalleryLocation,
+        savedGalleryUri: meta.savedGalleryUri,
+      };
+
+      // Update live upload ref & UI state immediately so YouTube always uploads the latest thumbnail
+      const prevThumb = youtubeThumbnailRef.current;
+      youtubeThumbnailRef.current = enriched;
+      setYoutubeThumbnail(enriched);
+      setProjectThumbnailMeta(meta);
+      thumbnailSlotBlobsRef.current = { ...slotBlobs };
+      setThumbnailSlotBlobs({ ...slotBlobs });
+      setYoutubeThumbnailMode(source === 'library' ? 'library' : 'template');
+      setSelectedThumbnailMediaId(source === 'library' ? (bundle.sourceMediaId ?? null) : null);
+
+      if (prevThumb?.objectUrl && prevThumb.objectUrl !== enriched.objectUrl) {
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(prevThumb.objectUrl);
+          } catch {
+            // ignore
+          }
+        }, 400);
+      }
+
+      // Persist binary Blob + sanitized draft metadata to IndexedDB (throws real error on failure)
+      await saveProjectThumbnailRecord({
+        projectId: targetId,
+        blob: enriched.blob,
+        customSlotBlobs: Object.keys(slotBlobs).length > 0 ? { ...slotBlobs } : undefined,
+        meta,
+      });
+
+      // Keep project record in sync with thumbnailMeta as single source of truth
+      const snap = latestRef.current;
+      if (targetId === snap.activeProjectId && hasPersistedActiveProjectRef.current) {
+        const record: SavedProjectRecord = {
+          id: snap.activeProjectId,
+          name: snap.projectName || 'Adsız Proje',
+          scenes: snap.scenes,
+          settings: normalizeProjectSettings(snap.settings),
+          subtitles: snap.subtitles,
+          subtitleStyle: normalizeSubtitleStyle(snap.subtitleStyle),
+          speechClips: snap.speechClips,
+          selectedSceneId: snap.selectedSceneId,
+          editorPrefs: normalizeEditorPrefs(snap.editorPrefs),
+          aiDiagnosticSummary: snap.aiDiagnosticSummary,
+          youtubeCustomTitles: snap.youtubeCustomTitles,
+          thumbnailMeta: meta,
+          createdAt: projectCreatedAtRef.current,
+          updatedAt: Date.now(),
+        };
+        await saveProjectRecord(record);
+        setSavedProjects((prev) => {
+          const filtered = prev.filter((p) => p.id !== record.id);
+          return [record, ...filtered].sort((a, b) => b.updatedAt - a.updatedAt);
+        });
+      }
+
+      pushDiagnosticLog(
+        'INFO',
+        'THUMBNAIL',
+        `Kapak kalıcı kaydedildi (${source}, isCustom=${isCustom}, ${meta.byteSize} B)`
+      );
+    },
+    []
+  );
+
+  const handleSaveStudioThumbnail = useCallback(
+    async (
+      bundle: YouTubeThumbnailBundle,
+      customBlobs: Record<string, Blob>,
+      options?: {
+        explicitSave?: boolean;
+        galleryLocation?: string | null;
+        galleryUri?: string | null;
+      }
+    ) => {
+      await commitProjectThumbnail(bundle, customBlobs, {
+        galleryLocation: options?.galleryLocation,
+        galleryUri: options?.galleryUri,
+      });
+      if (options?.explicitSave) {
+        setThumbnailNotice({
+          tone: 'ok',
+          message: options.galleryLocation
+            ? `Kapak fotoğrafı kaydedildi. (${options.galleryLocation})`
+            : 'Kapak fotoğrafı kaydedildi.',
+        });
+      }
+    },
+    [commitProjectThumbnail]
+  );
+
+  const handleUploadCustomYouTubeThumbnail = useCallback(
+    async (file: File) => {
+      if (!file.type.startsWith('image/')) {
+        const msg = 'Lütfen geçerli bir görsel dosyası seçin (JPG, PNG, WebP).';
+        setThumbnailNotice({ tone: 'error', message: msg });
+        return;
+      }
+      setIsSavingThumbnail(true);
+      setThumbnailNotice(null);
+      try {
+        // Single-pass 1280×720 resize with zero color filters, strictly < 2 MB
+        const optimized = await optimizeCustomImageForThumbnail(file, { format: 'jpeg' });
+        const objectUrl = URL.createObjectURL(optimized.blob);
+        const tpl = THUMBNAIL_TEMPLATES[0];
+        const cleanDraft = createInitialThumbnailDraft({
+          templateId: tpl.id,
+          projectTitle: '',
+        });
+        cleanDraft.title = '';
+        cleanDraft.accentText = '';
+        cleanDraft.slots = {
+          bg: {
+            sourceName: file.name,
+            isTempObjectUrl: true,
+          },
+        };
+        const mimeType: 'image/jpeg' | 'image/png' =
+          optimized.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+        const bundle: YouTubeThumbnailBundle = {
+          blob: optimized.blob,
+          objectUrl,
+          mimeType,
+          extension: optimized.extension,
+          byteSize: optimized.byteSize,
+          templateId: tpl.id,
+          templateName: 'Özel Yüklenen Kapak',
+          draft: cleanDraft,
+          isCustom: true,
+          source: 'upload',
+          sourceMediaId: null,
+          updatedAt: Date.now(),
+        };
+        await commitProjectThumbnail(bundle, { bg: optimized.blob });
+        setThumbnailNotice({
+          tone: 'ok',
+          message: `Kapak fotoğrafı kaydedildi. (1280×720 · ${formatBytesCompact(optimized.byteSize)})`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Kapak fotoğrafı kaydedilemedi.';
+        pushDiagnosticLog('ERROR', 'THUMBNAIL', `YouTube özel kapak yükleme hatası: ${file.name}`, err);
+        setThumbnailNotice({ tone: 'error', message: msg });
+      } finally {
+        setIsSavingThumbnail(false);
+      }
+    },
+    [commitProjectThumbnail]
+  );
+
   const handleRegenerateYouTubeThumbnail = useCallback(async () => {
     setYoutubeThumbnailMode('template');
     setSelectedThumbnailMediaId(null);
     setYoutubeRegenThumb(true);
+    setThumbnailNotice(null);
     try {
       const nextThumb = await generateAutoThumbnailForPackage({
         scenes: latestRef.current.scenes,
@@ -3320,22 +3666,23 @@ export default function App() {
         titleHint: youtubePackage.title,
         rulebook: youtubeRulebookRef.current,
       });
-      setYoutubeThumbnail((prev) => {
-        if (prev?.objectUrl) {
-          try {
-            URL.revokeObjectURL(prev.objectUrl);
-          } catch {
-            // ignore
-          }
-        }
-        return nextThumb;
-      });
-    } catch {
-      // keep previous thumbnail if regeneration fails
+      await commitProjectThumbnail(
+        {
+          ...nextThumb,
+          isCustom: false,
+          source: 'auto',
+          sourceMediaId: null,
+        },
+        {}
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Kapak yeniden üretilemedi.';
+      pushDiagnosticLog('ERROR', 'THUMBNAIL', msg, err);
+      setThumbnailNotice({ tone: 'error', message: msg });
     } finally {
       setYoutubeRegenThumb(false);
     }
-  }, [youtubePackage.title]);
+  }, [youtubePackage.title, commitProjectThumbnail]);
 
   const handleAddYouTubeCustomTitle = useCallback((rawTitle: string) => {
     const check = validateYouTubeTitle(rawTitle);
@@ -3367,29 +3714,35 @@ export default function App() {
       setYoutubeThumbnailMode('library');
       setSelectedThumbnailMediaId(imageItem.id);
       setYoutubeRegenThumb(true);
+      setThumbnailNotice(null);
       try {
         const nextThumb = await generateThumbnailFromLibraryImage({
           imageItem,
           titleText: youtubePackage.title,
-          baseDraft: youtubeThumbnail?.draft,
+          baseDraft: youtubeThumbnailRef.current?.draft,
         });
-        setYoutubeThumbnail((prev) => {
-          if (prev?.objectUrl) {
-            try {
-              URL.revokeObjectURL(prev.objectUrl);
-            } catch {
-              // ignore
-            }
-          }
-          return nextThumb;
+        await commitProjectThumbnail(
+          {
+            ...nextThumb,
+            isCustom: true,
+            source: 'library',
+            sourceMediaId: imageItem.id,
+          },
+          {}
+        );
+        setThumbnailNotice({
+          tone: 'ok',
+          message: 'Kapak fotoğrafı kaydedildi.',
         });
-      } catch {
-        // keep previous thumbnail if library image fails to render
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Kütüphane görseli kapak yapılamadı.';
+        pushDiagnosticLog('ERROR', 'THUMBNAIL', msg, err);
+        setThumbnailNotice({ tone: 'error', message: msg });
       } finally {
         setYoutubeRegenThumb(false);
       }
     },
-    [youtubePackage.title, youtubeThumbnail?.draft]
+    [youtubePackage.title, commitProjectThumbnail]
   );
 
   // Refresh selected library thumbnail headline softly when the user picks or edits the YouTube title
@@ -3405,22 +3758,21 @@ export default function App() {
       void generateThumbnailFromLibraryImage({
         imageItem: targetImg,
         titleText: youtubePackage.title,
-        baseDraft: youtubeThumbnail?.draft,
+        baseDraft: youtubeThumbnailRef.current?.draft,
       })
-        .then((nextThumb) => {
-          setYoutubeThumbnail((prev) => {
-            if (prev?.objectUrl) {
-              try {
-                URL.revokeObjectURL(prev.objectUrl);
-              } catch {
-                // ignore
-              }
-            }
-            return nextThumb;
-          });
-        })
-        .catch(() => {
-          // ignore transient render errors
+        .then((nextThumb) =>
+          commitProjectThumbnail(
+            {
+              ...nextThumb,
+              isCustom: true,
+              source: 'library',
+              sourceMediaId: targetImg.id,
+            },
+            {}
+          )
+        )
+        .catch((err) => {
+          pushDiagnosticLog('WARN', 'THUMBNAIL', 'Kütüphane başlık yenileme hatası', err);
         });
     }, 260);
     return () => window.clearTimeout(timer);
@@ -3539,6 +3891,7 @@ export default function App() {
           return verifyExportedVideoForYouTube({
             nativeUri: exported.info.nativeUri,
             blob: youtubeExportedBlobRef.current,
+            fileSizeBytes: exported.info.sizeBytes,
             expectedDurationSec:
               exported.info.expectedDurationSec ?? getTotalDuration(latestRef.current.scenes),
           });
@@ -3558,7 +3911,8 @@ export default function App() {
             nativeUri: exported.info.nativeUri,
             mimeType: exported.info.mimeType || 'video/mp4',
             pkg: youtubeSessionRef.current.pkg,
-            thumbnail: youtubeThumbnail,
+            // Always read live ref so the newest user-saved thumbnail is uploaded (never a stale closure)
+            thumbnail: youtubeThumbnailRef.current,
             onProgress: (upd) => dispatchYouTubeSession({ type: 'UPLOAD_PROGRESS', progress: upd }),
           });
         },
@@ -3603,7 +3957,6 @@ export default function App() {
   }, [
     dispatchYouTubeSession,
     refreshYouTubeStatusNow,
-    youtubeThumbnail,
   ]);
 
   const handleCancelYouTubeUpload = useCallback(() => {
@@ -3809,6 +4162,9 @@ export default function App() {
         })();
 
         const thumbnailTask = (async () => {
+          if (shouldPreserveExistingThumbnail(latestRef.current.projectThumbnailMeta, 'auto')) {
+            return;
+          }
           try {
             const generatedThumb = await generateAutoThumbnailForPackage({
               scenes: alignedScenes,
@@ -3818,18 +4174,18 @@ export default function App() {
               titleHint: initialPkg.title,
               rulebook: plan.promptRulebook,
             });
-            setYoutubeThumbnail((prev) => {
-              if (prev?.objectUrl) {
-                try {
-                  URL.revokeObjectURL(prev.objectUrl);
-                } catch {
-                  // ignore
-                }
-              }
-              return generatedThumb;
-            });
-          } catch {
-            setYoutubeThumbnail(null);
+            await commitProjectThumbnail(
+              {
+                ...generatedThumb,
+                isCustom: false,
+                source: 'auto',
+                sourceMediaId: null,
+              },
+              {},
+              { targetProjectId: newProj.id }
+            );
+          } catch (err) {
+            pushDiagnosticLog('WARN', 'THUMBNAIL', 'Otomatik kapak oluşturulamadı', err);
           }
         })();
 
@@ -3851,6 +4207,7 @@ export default function App() {
     },
     [
       applyProjectToWorkspace,
+      commitProjectThumbnail,
       dispatchYouTubeSession,
       exportProjectForYouTube,
       flushCurrentProjectSave,
@@ -4279,6 +4636,9 @@ export default function App() {
         onShareNative={(uri, name) => {
           reopenNativeVideoShare(uri, name).catch(() => {});
         }}
+        onSelectQualityPreset={(res, fps) =>
+          setSettings((prev) => ({ ...prev, exportResolution: res, exportFps: fps }))
+        }
       />
 
       <MyVideosModal
@@ -4356,6 +4716,9 @@ export default function App() {
         onClose={() => setThumbnailOpen(false)}
         mediaItems={mediaItems}
         projectName={savedProjects.find((p) => p.id === activeProjectId)?.name || projectName}
+        initialThumbnail={youtubeThumbnail}
+        customSlotBlobs={thumbnailSlotBlobs}
+        onSaveThumbnail={handleSaveStudioThumbnail}
         onContentChange={handleThumbnailStudioContentChange}
       />
 
@@ -4372,6 +4735,9 @@ export default function App() {
         onSelectThumbnailMode={setYoutubeThumbnailMode}
         selectedThumbnailMediaId={selectedThumbnailMediaId}
         onSelectLibraryThumbnail={handleSelectYouTubeLibraryThumbnail}
+        onUploadCustomThumbnail={handleUploadCustomYouTubeThumbnail}
+        thumbnailNotice={thumbnailNotice}
+        isSavingThumbnail={isSavingThumbnail}
         onRegenerateThumbnail={handleRegenerateYouTubeThumbnail}
         onEditThumbnail={() => setThumbnailOpen(true)}
         isRegeneratingThumbnail={youtubeRegenThumb}
@@ -4387,6 +4753,11 @@ export default function App() {
         }
         exportRoute={youtubeExportedInfo.exportRoute}
         exportRouteLabel={youtubeExportedInfo.exportRouteLabel}
+        exportResolution={settings.exportResolution ?? '1080p'}
+        exportFps={settings.exportFps ?? 30}
+        onSelectExportQuality={(res, fps) =>
+          setSettings((prev) => ({ ...prev, exportResolution: res, exportFps: fps }))
+        }
         downgradeNotice={youtubeExportedInfo.downgradeNotice}
         authStatus={youtubeAuthStatus}
         onOpenYouTubeSettings={() => setYoutubeSettingsOpen(true)}
@@ -4435,14 +4806,32 @@ export default function App() {
               Yalnızca projeye eklenir · Galeriye kayıt Dışa Aktar ile yapılır
             </div>
           </div>
-          <button
-            type="button"
-            disabled={importProgress.cancelling}
-            onClick={handleCancelImport}
-            className="shrink-0 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-[#F8FAFC] transition hover:border-red-400/50 hover:bg-red-500/15 hover:text-red-200 disabled:opacity-50 cursor-pointer"
-          >
-            İptal
-          </button>
+          <div className="shrink-0 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                void saveDiagnosticsLog({
+                  prefix: 'wero-log',
+                  reason: `Import sırasında manuel log (${importProgress.fileName} — ${importProgress.stepLabel})`,
+                })
+                  .then((saved) => {
+                    showStorageNotice(`Log kaydedildi: ${saved.savedLocation}`, 'warning');
+                  })
+                  .catch(() => {});
+              }}
+              className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-medium text-[#CBD5E1] transition hover:border-[#22D3EE]/50 hover:text-[#22D3EE] cursor-pointer"
+            >
+              Log Kaydet
+            </button>
+            <button
+              type="button"
+              disabled={importProgress.cancelling}
+              onClick={handleCancelImport}
+              className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-[#F8FAFC] transition hover:border-red-400/50 hover:bg-red-500/15 hover:text-red-200 disabled:opacity-50 cursor-pointer"
+            >
+              İptal
+            </button>
+          </div>
         </div>
       )}
 

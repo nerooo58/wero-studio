@@ -291,14 +291,35 @@ class MediaGalleryPlugin : Plugin() {
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
 
-                    pendingUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                        ?: throw IllegalStateException("Galeri görsel kaydı oluşturulamadı (MediaStore null döndü).")
+                    val mediaUri = try {
+                        resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    } catch (sec: SecurityException) {
+                        CrashLogManager.addBreadcrumb("THUMBNAIL", "MediaStore izin reddi, uygulama klasörüne düşülüyor: ${sec.message}")
+                        null
+                    } catch (msErr: Exception) {
+                        CrashLogManager.addBreadcrumb("THUMBNAIL", "MediaStore insert hatası, uygulama klasörüne düşülüyor: ${msErr.message}")
+                        null
+                    }
 
-                    val rawOut = resolver.openOutputStream(pendingUri, "w")
-                        ?: throw IllegalStateException("Galeri görsel yazma akışı açılamadı.")
-
-                    openedStream = BufferedOutputStream(rawOut, 64 * 1024)
-                    savedLocation = "Galeri/Pictures/Wero Studio/$safeName"
+                    if (mediaUri != null) {
+                        val rawOut = resolver.openOutputStream(mediaUri, "w")
+                        if (rawOut != null) {
+                            pendingUri = mediaUri
+                            openedStream = BufferedOutputStream(rawOut, 64 * 1024)
+                            savedLocation = "Galeri/Pictures/Wero Studio/$safeName"
+                        } else {
+                            deleteMediaStoreRowQuietly(mediaUri)
+                            val fallbackDir = resolveFallbackImageDir()
+                            targetFile = resolveUniqueFile(fallbackDir.first, safeName)
+                            openedStream = BufferedOutputStream(FileOutputStream(targetFile, false), 64 * 1024)
+                            savedLocation = "${fallbackDir.second}/${targetFile.name}"
+                        }
+                    } else {
+                        val fallbackDir = resolveFallbackImageDir()
+                        targetFile = resolveUniqueFile(fallbackDir.first, safeName)
+                        openedStream = BufferedOutputStream(FileOutputStream(targetFile, false), 64 * 1024)
+                        savedLocation = "${fallbackDir.second}/${targetFile.name}"
+                    }
                 } else {
                     val publicPictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
                     val publicDir = File(publicPictures, "Wero Studio")
@@ -451,6 +472,7 @@ class MediaGalleryPlugin : Plugin() {
                 }
 
                 finalized = true
+                CrashLogManager.addBreadcrumb("THUMBNAIL", "Kapak kaydedildi: ${session.savedLocation} (${session.bytesWritten} B)")
                 val ret = JSObject().apply {
                     put("uri", resultUriString)
                     put("savedLocation", session.savedLocation)
@@ -458,6 +480,7 @@ class MediaGalleryPlugin : Plugin() {
                 }
                 call.resolve(ret)
             } catch (e: Exception) {
+                CrashLogManager.addBreadcrumb("THUMBNAIL", "Kapak kayıt hatası: ${e.message}")
                 call.reject("Görsel kaydı tamamlanamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}")
             } finally {
                 closeQuietly(session.outputStream)
@@ -539,6 +562,19 @@ class MediaGalleryPlugin : Plugin() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun resolveFallbackImageDir(): Pair<File, String> {
+        val fallbackExternal = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+        val appPicsDir = if (fallbackExternal != null) File(fallbackExternal, "Wero Studio") else null
+        if (appPicsDir != null && ensureWritableDir(appPicsDir)) {
+            return appPicsDir to "Uygulama Görselleri/Wero Studio"
+        }
+        val cacheExports = File(context.cacheDir, "exports")
+        if (!ensureWritableDir(cacheExports)) {
+            throw IllegalStateException("Depolama klasörü oluşturulamadı.")
+        }
+        return cacheExports to "Önbellek/exports"
     }
 
     private fun resolveUniqueFile(dir: File, fileName: String): File {
