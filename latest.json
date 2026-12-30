@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.46",
-  "versionCode": 47,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.46+47/wero-studio-1.0.46-47.apk",
-  "sha256": "dec7710bbb8e026c47d3e6440810b17b7b5b37408bc9a2e6b99458c15b0494c0",
-  "releaseNotes": "feat(ui,android): add Thumbnail Studio and image stream support"
+  "version": "1.0.47",
+  "versionCode": 48,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.47+48/wero-studio-1.0.47-48.apk",
+  "sha256": "0dc6160e4b5ce92f98056c7aa90800865e0ba79795ac48dff7da1a668acf7dc6",
+  "releaseNotes": "feat(thumbnail): overhaul thumbnail studio templates and renderer"
 }
