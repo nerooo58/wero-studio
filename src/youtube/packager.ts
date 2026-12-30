@@ -2,6 +2,11 @@ import {
   sanitizeObjectForbiddenWordsRecursive,
   sanitizeWithRulebookDeep,
 } from '../aiDirector/editorialGuards';
+import {
+  isPromptCommandOrLeak,
+  sanitizePromptLeak,
+  stripPromptCommandSentences,
+} from '../aiDirector/promptLeakSanitizer';
 import { PromptRulebook } from '../aiDirector/types';
 import { buildSceneTimings } from '../engine/timeline';
 import {
@@ -353,7 +358,9 @@ export function sanitizeYouTubeDescription(raw: string): string {
  */
 export function sanitizeYouTubePackage(
   pkg: YouTubePackageDraft,
-  rulebook?: PromptRulebook
+  rulebook?: PromptRulebook,
+  userPrompt?: string,
+  transcriptText?: string
 ): YouTubePackageDraft {
   const sanitized =
     rulebook?.forbiddenWords && rulebook.forbiddenWords.length > 0
@@ -376,28 +383,90 @@ export function sanitizeYouTubePackage(
           chapters: pkg.chapters,
         };
 
+  const chapterTitles = (sanitized.chapters || [])
+    .map((c) => c.label)
+    .filter((l) => l && !isPromptCommandOrLeak(l, userPrompt, { transcriptText }));
+
+  const safeTitle = (raw: string): string =>
+    sanitizeYouTubeTitle(
+      sanitizePromptLeak({
+        candidate: raw,
+        userPrompt,
+        rulebook,
+        transcriptText,
+        fallbacks: chapterTitles,
+        maxLen: YOUTUBE_MAX_TITLE_LENGTH,
+        defaultFallback: 'Öne Çıkan Video Özeti',
+        kind: 'youtube_title',
+      }),
+      'Öne Çıkan Video Özeti'
+    );
+
   const cleanSuggestions = Array.from(
     new Set(
       (sanitized.titleSuggestions || [])
         .map((t) => sanitizeYouTubeTitle(t, ''))
-        .filter((t) => t.length >= 2)
+        .filter(
+          (t) =>
+            t.length >= 2 &&
+            !isPromptCommandOrLeak(t, userPrompt, {
+              transcriptText,
+              allowedRequiredWords: rulebook?.requiredWords,
+            })
+        )
     )
   ).slice(0, 3);
 
-  const primaryTitle = sanitizeYouTubeTitle(
-    sanitized.title || cleanSuggestions[0] || 'Yeni Video'
+  const primaryTitle = safeTitle(
+    sanitized.title || cleanSuggestions[0] || chapterTitles[0] || 'Öne Çıkan Video Özeti'
   );
 
   if (!cleanSuggestions.some((t) => t.toLocaleLowerCase('tr-TR') === primaryTitle.toLocaleLowerCase('tr-TR'))) {
     cleanSuggestions.unshift(primaryTitle);
   }
+  while (cleanSuggestions.length < 3) {
+    const suffixVariant =
+      cleanSuggestions.length === 1
+        ? sanitizeYouTubeTitle(`${primaryTitle} — Öne Çıkan Anlar`)
+        : sanitizeYouTubeTitle(`${primaryTitle} | Özet`);
+    if (!cleanSuggestions.includes(suffixVariant)) {
+      cleanSuggestions.push(suffixVariant);
+    } else {
+      break;
+    }
+  }
+
+  // Strip prompt-command intro lines from description while keeping chapters intact
+  const descSections = (sanitized.description || '').split('\n\n');
+  const firstDesc = descSections[0] || '';
+  const cleanedIntro = stripPromptCommandSentences(firstDesc, userPrompt, {
+    transcriptText,
+    allowedRequiredWords: rulebook?.requiredWords,
+  });
+  const finalIntro =
+    cleanedIntro.length >= 8
+      ? cleanedIntro
+      : `${primaryTitle} — videodaki öne çıkan bölümleri ve kilit anları izleyebilirsiniz.`;
+  const cleanDescription = sanitizeYouTubeDescription(
+    [finalIntro, ...descSections.slice(1)].filter(Boolean).join('\n\n')
+  );
+
+  const safeTags = sanitizeYouTubeTags(
+    (sanitized.tags || []).filter(
+      (tag) =>
+        !isPromptCommandOrLeak(tag, userPrompt, {
+          transcriptText,
+          allowedRequiredWords: rulebook?.requiredWords,
+        })
+    )
+  );
 
   return {
     ...pkg,
     title: primaryTitle,
     titleSuggestions: cleanSuggestions.slice(0, 3),
-    description: sanitizeYouTubeDescription(sanitized.description),
-    tags: sanitizeYouTubeTags(sanitized.tags || []),
+    description: cleanDescription,
+    tags: safeTags,
     chapters: sanitized.chapters,
   };
 }
@@ -478,12 +547,30 @@ export function buildLocalYouTubePackageDraft(params: {
     params.transcriptText,
     260
   );
-  const firstSceneTitle = params.scenes.find((s) => s.title.trim())?.title.trim() || '';
-  const baseTopic =
-    sanitizeWithRulebookDeep(
-      params.rulebook?.mainTopic || firstSceneTitle || params.projectName || '',
+  const cleanSceneTitles = params.scenes
+    .map((s) => (s.title || '').trim())
+    .filter((t) => t.length >= 2 && !isPromptCommandOrLeak(t, params.prompt, { transcriptText: transcriptSummary }));
+  const firstSceneTitle = cleanSceneTitles[0] || '';
+  const cleanProjectName =
+    params.projectName &&
+    !/^projem\s*\d*$/i.test(params.projectName.trim()) &&
+    !isPromptCommandOrLeak(params.projectName, params.prompt, { transcriptText: transcriptSummary })
+      ? params.projectName.trim()
+      : '';
+
+  const baseTopic = sanitizePromptLeak({
+    candidate: sanitizeWithRulebookDeep(
+      firstSceneTitle || cleanProjectName || params.rulebook?.mainTopic || '',
       params.rulebook
-    ) || 'Yeni Video';
+    ),
+    userPrompt: params.prompt,
+    rulebook: params.rulebook,
+    transcriptText: transcriptSummary,
+    fallbacks: [firstSceneTitle, cleanProjectName, ...cleanSceneTitles],
+    maxLen: 62,
+    defaultFallback: 'Öne Çıkan Video',
+    kind: 'youtube_title',
+  });
 
   const shortTopic = baseTopic.replace(/\s+/g, ' ').trim().slice(0, 62);
   const isShorts = params.format === '9:16';
@@ -496,10 +583,15 @@ export function buildLocalYouTubePackageDraft(params: {
     sanitizeYouTubeTitle(`${shortTopic} — Bilmen Gerekenler`),
   ];
 
+  // CRITICAL: NEVER dump raw params.prompt into YouTube description! Use real transcript or scene summaries.
+  const scenesSummaryText =
+    cleanSceneTitles.length >= 2
+      ? `${cleanSceneTitles.slice(0, 3).join(', ')} bölümlerini içeren akıcı kurgu.`
+      : '';
   const rawIntro =
     transcriptSummary ||
-    (params.prompt || '').trim() ||
-    `${shortTopic} hakkında hazırlanan video.`;
+    scenesSummaryText ||
+    `${shortTopic} — videoda öne çıkan sahneleri ve kilit anları bir arada izleyebilirsiniz.`;
   const introLine = sanitizeWithRulebookDeep(rawIntro, params.rulebook).slice(0, 260);
 
   const chapterBlock = formatChaptersBlock(chapters);
@@ -509,8 +601,10 @@ export function buildLocalYouTubePackageDraft(params: {
   }
 
   const rawKeywords = [
-    ...extractTopicKeywords(`${shortTopic} ${transcriptSummary} ${params.prompt || ''}`),
-    ...(params.rulebook?.domainTerms || []),
+    ...extractTopicKeywords(`${shortTopic} ${transcriptSummary} ${cleanSceneTitles.join(' ')}`),
+    ...(params.rulebook?.domainTerms || []).filter(
+      (t) => !isPromptCommandOrLeak(t, params.prompt, { transcriptText: transcriptSummary })
+    ),
     ...(isShorts ? ['shorts', 'kısa video'] : ['türkçe', 'yeni video']),
   ];
 
@@ -525,7 +619,9 @@ export function buildLocalYouTubePackageDraft(params: {
       scheduledLocalIso: params.scheduledLocalIso || buildDefaultScheduledLocalIso(),
       source: 'local',
     },
-    params.rulebook
+    params.rulebook,
+    params.prompt,
+    transcriptSummary
   );
 }
 
@@ -634,14 +730,23 @@ export function pickBestThumbnailTemplateForVideo(params: {
   const template = getThumbnailTemplateById(chosenId) || THUMBNAIL_TEMPLATES[0];
   const draft = createInitialThumbnailDraft({ templateId: template.id });
 
-  // Build crisp 2–3 word viral headline sanitized through editorialGuards
-  const rawHeadline = sanitizeWithRulebookDeep(
-    params.titleHint ||
-      params.scenes.find((s) => s.title.trim())?.title.trim() ||
-      params.projectName ||
-      'YENİ VİDEO',
-    params.rulebook
-  );
+  // Build crisp 2–3 word viral headline sanitized against forbidden words AND prompt leaks
+  const cleanSceneTitle =
+    params.scenes
+      .map((s) => (s.title || '').trim())
+      .find((t) => t.length >= 2 && !isPromptCommandOrLeak(t, params.prompt)) || '';
+  const rawHeadline = sanitizePromptLeak({
+    candidate: sanitizeWithRulebookDeep(
+      params.titleHint || cleanSceneTitle || params.projectName || 'YENİ VİDEO',
+      params.rulebook
+    ),
+    userPrompt: params.prompt,
+    rulebook: params.rulebook,
+    fallbacks: [cleanSceneTitle, params.projectName, 'YENİ VİDEO'],
+    maxLen: 36,
+    defaultFallback: 'YENİ VİDEO',
+    kind: 'thumbnail',
+  });
   const compactWords = rawHeadline
     .replace(/[^\p{L}\p{N}\s?!#]+/gu, ' ')
     .split(/\s+/)

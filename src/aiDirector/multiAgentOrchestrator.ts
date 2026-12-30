@@ -34,6 +34,7 @@ import {
   getTemplateMultiFieldSchema,
 } from './catalogSummary';
 import { sanitizeForbiddenWords } from './localCopywriter';
+import { isPromptCommandOrLeak } from './promptLeakSanitizer';
 import {
   applyMinorInPlacePolishes,
   auditAssembledProjectPlan,
@@ -2328,6 +2329,8 @@ export function sanitizeCopywriterTextField(
     rulebook?: PromptRulebook;
     fallback?: string;
     allowRawHandle?: boolean;
+    userPrompt?: string;
+    transcriptText?: string;
   }
 ): { value: string | undefined; changed: boolean } {
   if (typeof rawValue !== 'string') {
@@ -2358,7 +2361,11 @@ export function sanitizeCopywriterTextField(
   if (
     cleaned.length < 2 ||
     isSuspiciousBoilerplateText(cleaned) ||
-    (!opts.allowRawHandle && isRawCameraFileName(cleaned))
+    (!opts.allowRawHandle && isRawCameraFileName(cleaned)) ||
+    isPromptCommandOrLeak(cleaned, opts.userPrompt, {
+      transcriptText: opts.transcriptText,
+      allowedRequiredWords: opts.rulebook?.requiredWords,
+    })
   ) {
     return { value: opts.fallback, changed: true };
   }
@@ -2473,6 +2480,7 @@ export async function runCopywriterAgent(params: {
       ? '8. 9:16 dikey Shorts formatı için başlıkları tam anlamlı, kısa ve vurucu Türkçe cümleler halinde tut.'
       : '8. 16:9 yatay video formatı için net, güçlü ve dengeli Türkçe başlıklar ve açıklamalar yaz.',
     '9. Promptta verilen ton, kanal kimliği, ZORUNLU ve YASAKLI kelime kurallarına harfiyen uy!',
+    '10. KRİTİK YASAK — PROMPT SIZINTISI SIFIR: Kullanıcının kurgu promptu yalnızca teknik/yaratıcı YÖNERGEDİR. "Bu bir denemedir", "kırmızı arka plan ekle", "hızlı geçiş yap", "Shorts olsun" gibi prompt cümlelerini veya komutlarını ASLA sahne başlığına, alt başlığa veya kart metinlerine kopyalama! Ekran metinlerini sadece videodaki konuşma (alignedSpeechSnippet) ve görsel içerik etiketlerinden türet.',
     'JSON ŞEMASI:',
     '{ "summary": "Kısa Türkçe özet", "scenes": [ { "sceneIndex": 0, "speechSegmentId": "varsa birebir aynı ID", "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "değer" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "..." } ] }',
   ].join('\n');
@@ -2480,7 +2488,7 @@ export async function runCopywriterAgent(params: {
   const compactCopyPrompt = [
     params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
     `FORMAT: ${params.format} | TARZ: ${styleOption.label}`,
-    `PROMPT: ${compactDisplayText(params.userPrompt || 'Akıcı Türkçe video metinleri yaz.', 320)}`,
+    `KULLANICI YÖNERGESİ (BU METNİ EKRANA KOPYALAMA, SADECE TARZ/TON REFERANSI OLARAK KULLAN): ${compactDisplayText(params.userPrompt || 'Akıcı Türkçe video metinleri yaz.', 320)}`,
     fallbackTopicHint ? `KONU ETİKETLERİ: ${fallbackTopicHint}` : '',
     `DOLDURULACAK SAHNE YAZILARI (${sceneBriefs.length}):\n${JSON.stringify(sceneBriefs)}`,
   ]
@@ -2560,11 +2568,18 @@ export async function runCopywriterAgent(params: {
       ...(binding.speechSegmentId ? { speechSegmentId: binding.speechSegmentId } : {}),
     };
 
+    const copyTranscriptText = params.transcripts
+      .map((t) => t.fullText)
+      .filter(Boolean)
+      .join(' ');
+
     if (patch.kicker !== undefined) {
       const res = sanitizeCopywriterTextField(patch.kicker, {
         maxChars: 56,
         rulebook: params.rulebook,
         fallback: orig.kicker,
+        userPrompt: params.userPrompt,
+        transcriptText: copyTranscriptText,
       });
       if (res.changed) cleanedFieldCount += 1;
       next.kicker = res.value;
@@ -2574,6 +2589,8 @@ export async function runCopywriterAgent(params: {
         maxChars: titleCap,
         rulebook: params.rulebook,
         fallback: orig.title,
+        userPrompt: params.userPrompt,
+        transcriptText: copyTranscriptText,
       });
       if (res.changed) cleanedFieldCount += 1;
       next.title = res.value;
@@ -2583,6 +2600,8 @@ export async function runCopywriterAgent(params: {
         maxChars: subCap,
         rulebook: params.rulebook,
         fallback: orig.subtitle,
+        userPrompt: params.userPrompt,
+        transcriptText: copyTranscriptText,
       });
       if (res.changed) cleanedFieldCount += 1;
       next.subtitle = res.value;
@@ -2596,6 +2615,8 @@ export async function runCopywriterAgent(params: {
           maxChars: 120,
           rulebook: params.rulebook,
           fallback: typeof origExtra[k] === 'string' ? (origExtra[k] as string) : undefined,
+          userPrompt: params.userPrompt,
+          transcriptText: copyTranscriptText,
         });
         if (res.changed) cleanedFieldCount += 1;
         if (res.value) mergedExtra[k] = res.value;

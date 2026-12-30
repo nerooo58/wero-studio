@@ -4,7 +4,7 @@ import {
 } from '../engine/transitionFamilies';
 import { createId } from '../presets';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
-import { MediaItem, SceneType } from '../types';
+import { MediaItem, SceneType, VideoFormat } from '../types';
 import {
   AgentSessionContext,
   MultimodalFrame,
@@ -33,6 +33,7 @@ import {
 } from './localDirectorEngine';
 import { runCoherenceSelfAuditPass } from './coherenceAudit';
 import { compactDisplayText } from './localCopywriter';
+import { sweepPlanPromptLeaks } from './promptLeakSanitizer';
 import {
   runClipExtractorAgent,
   runCopywriterAgent,
@@ -218,8 +219,14 @@ function buildDirectorPrompt(params: {
       ? params.transcripts[params.transcripts.length - 1].timelineStartSec +
         params.transcripts[params.transcripts.length - 1].durationSec
       : 0;
+  const explicitTargetSec =
+    params.options.wizardConfig?.targetDurationSec ?? params.options.targetDurationSec ?? null;
   const promptTargetSec =
-    totalAudioSec === 0 ? parsePromptTargetTotalSec(params.options.prompt) : null;
+    explicitTargetSec !== null && explicitTargetSec > 0
+      ? explicitTargetSec
+      : totalAudioSec === 0
+        ? parsePromptTargetTotalSec(params.options.prompt)
+        : null;
 
   const catalogBlock =
     params.catalogTier === 'full'
@@ -255,6 +262,7 @@ function buildDirectorPrompt(params: {
       ? '   - Kesit Çıkarıcı ajanının verdiği sanal video kesitlerindeki `startOffset` ve `duration` değerlerini birebir uygula (videoların bitim süresini aşma). Video içinde konuşma varsa ve dış ses yoksa `muteVideo: false`, dış ses konuşuyorsa `muteVideo: true` yap.'
       : '   - Uzun videolarda `startOffset` ile en vurucu ana atla; dış ses konuşuyorsa `muteVideo: true` yap.',
     '   - Ham kamera/telefon dosya adlarını ("IMG_1234", "VID_2025...", "Screenshot_...") ASLA sahne başlığı olarak yazma.',
+    '   - SIFIR PROMPT SIZINTISI: KULLANICININ KURGU PROMPTU YALNIZCA TEKNİK/YARATICI YÖNERGEDİR; EKRAN METİNLERİNE ("title", "subtitle", "kicker", "cards", "items", "extraFields") ASLA KOPYALAMA! ("Bu bir denemedir", "arka plan kırmızı olsun", "hızlı geçiş yap", "Shorts olsun" gibi komutları asla ekrana yazma.)',
     '   - Ekran görüntüsü/arayüz/yazı içeren veya hedef oranla ters yönelimli medyalarda `layout: "framed"`, `fit: "contain"` kullan; aynı yönelimli sinematik görsel/videolarda `layout: "fullscreen"`, `fit: "cover"` kullan (altyazı varsa `showCaption: false`).',
     '5. SÜRE, GÖRSEL CANLILIK, DİKKAT EĞRİSİ VE KONUŞMA UYUMU:',
     '   - İlk 3–8 sn güçlü kanca ile açılmalı, final hemen öncesi en enerjik kesitlerden biri gelmeli, kapanış CTA kısa ve net olmalı.',
@@ -517,15 +525,30 @@ export async function runAIDirectorPipeline(
   const videoItems = visualItems.filter((m) => m.kind === 'video');
   const imageItems = visualItems.filter((m) => m.kind === 'image');
 
+  const authoritativeFormat: VideoFormat = options.wizardConfig?.format ?? options.format;
+  const explicitTargetSec =
+    options.wizardConfig?.targetDurationSec ?? options.targetDurationSec ?? null;
+  const effectiveOptions: DirectorGenerateOptions = {
+    ...options,
+    format: authoritativeFormat,
+    targetDurationSec: explicitTargetSec,
+  };
+
   // Shared strict rulebook derived ONCE from the user prompt and distributed to ALL 6 agents
   const rulebook = buildPromptRulebook({
     prompt: options.prompt,
-    format: options.format,
+    format: authoritativeFormat,
     videoStyle: options.videoStyle,
     mediaDisplayNames: [...audioItems, ...visualItems].map(
       (m) => options.mediaNotes[m.id]?.displayName?.trim() || m.name
     ),
   });
+  rulebook.targetFormat = authoritativeFormat;
+  if (explicitTargetSec !== null && explicitTargetSec > 0) {
+    rulebook.targetDurationSec = explicitTargetSec;
+    rulebook.targetDurationMinSec = Math.round(explicitTargetSec * 0.85);
+    rulebook.targetDurationMaxSec = Math.round(explicitTargetSec * 1.15);
+  }
 
   const agentStatuses: Record<AgentId, AgentRunStatus> = {
     transcriber:
@@ -787,7 +810,7 @@ export async function runAIDirectorPipeline(
         allowFallback: options.allowFallback,
         legacyKeys,
         apiPool,
-        format: options.format,
+        format: authoritativeFormat,
         rulebook,
         existingSubtitles: options.existingSubtitles,
         cachedTranscripts: options.cachedTranscripts,
@@ -1288,7 +1311,7 @@ export async function runAIDirectorPipeline(
       mediaNotes: options.mediaNotes,
       userPrompt: options.prompt,
       videoStyle: options.videoStyle,
-      format: options.format,
+      format: authoritativeFormat,
       rulebook,
       existingSubtitles: allSubtitles,
     });
@@ -1356,7 +1379,7 @@ export async function runAIDirectorPipeline(
         visualItems,
         mediaNotes: options.mediaNotes,
         userPrompt: options.prompt,
-        format: options.format,
+        format: authoritativeFormat,
         rulebook,
         configs,
         allowFallback: options.allowFallback,
@@ -1410,7 +1433,7 @@ export async function runAIDirectorPipeline(
         mediaNotes: options.mediaNotes,
         userPrompt: options.prompt,
         videoStyle: options.videoStyle,
-        format: options.format,
+        format: authoritativeFormat,
         bgMusicName: bgMusicItem?.name,
         rulebook,
         catalogTier: 'compact',
@@ -1468,7 +1491,7 @@ export async function runAIDirectorPipeline(
         : [];
 
     const fullDirectorPrompts = buildDirectorPrompt({
-      options,
+      options: effectiveOptions,
       transcripts,
       visualItems,
       virtualClips,
@@ -1478,7 +1501,7 @@ export async function runAIDirectorPipeline(
       rulebook,
     });
     const compactDirectorPrompts = buildDirectorPrompt({
-      options,
+      options: effectiveOptions,
       transcripts,
       visualItems,
       virtualClips,
@@ -1549,7 +1572,7 @@ export async function runAIDirectorPipeline(
 
   // Automatic zero-cost minor polish before QA so trivial transition/template repeats never burn an LLM round
   if (parsedRaw) {
-    parsedRaw = applyMinorInPlacePolishes(parsedRaw, rulebook, options.format).draft;
+    parsedRaw = applyMinorInPlacePolishes(parsedRaw, rulebook, authoritativeFormat).draft;
   }
 
   // Helper to run an async QA / repair step while allowing instant "Mevcut En İyi Planla Bitir" or 3-min phase cap
@@ -1630,7 +1653,7 @@ export async function runAIDirectorPipeline(
       subtitles: allSubtitles,
       virtualClips,
       contentCards,
-      format: options.format,
+      format: authoritativeFormat,
       videoStyle: options.videoStyle,
       rulebook,
       userPrompt: options.prompt,
@@ -1680,7 +1703,7 @@ export async function runAIDirectorPipeline(
       subtitles: allSubtitles,
       virtualClips,
       contentCards,
-      format: options.format,
+      format: authoritativeFormat,
       videoStyle: options.videoStyle,
       rulebook,
       userPrompt: options.prompt,
@@ -1769,7 +1792,7 @@ export async function runAIDirectorPipeline(
             contentCards,
             speechClips,
             subtitles: previewPlaced.subtitles,
-            format: options.format,
+            format: authoritativeFormat,
             rulebook,
             userPrompt: options.prompt,
             round,
@@ -1871,7 +1894,7 @@ export async function runAIDirectorPipeline(
           virtualClips,
           rulebook,
           userPrompt: options.prompt,
-          format: options.format,
+          format: authoritativeFormat,
           videoStyle: options.videoStyle,
         });
         parsedRaw = autoRepaired.draft;
@@ -1886,7 +1909,7 @@ export async function runAIDirectorPipeline(
           contentCards,
           speechClips,
           subtitles: previewPlaced.subtitles,
-          format: options.format,
+          format: authoritativeFormat,
           rulebook,
           allowSilentGaps: true,
           userPrompt: options.prompt,
@@ -1963,7 +1986,7 @@ export async function runAIDirectorPipeline(
                 mediaNotes: options.mediaNotes,
                 userPrompt: options.prompt,
                 videoStyle: options.videoStyle,
-                format: options.format,
+                format: authoritativeFormat,
                 bgMusicName: bgMusicItem?.name,
                 rulebook,
                 previousPlan: parsedRaw!,
@@ -2024,7 +2047,7 @@ export async function runAIDirectorPipeline(
           break;
         }
 
-        const nextCandidate = applyMinorInPlacePolishes(repairStepRes.value.plan, rulebook, options.format).draft;
+        const nextCandidate = applyMinorInPlacePolishes(repairStepRes.value.plan, rulebook, authoritativeFormat).draft;
         if (Array.isArray(nextCandidate.scenes) && nextCandidate.scenes.length > 0) {
           parsedRaw = nextCandidate;
           if (repairStepRes.value.summaryText) {
@@ -2068,7 +2091,7 @@ export async function runAIDirectorPipeline(
           virtualClips,
           rulebook,
           userPrompt: options.prompt,
-          format: options.format,
+          format: authoritativeFormat,
           videoStyle: options.videoStyle,
         });
         parsedRaw = safetyFixed.draft;
@@ -2108,7 +2131,7 @@ export async function runAIDirectorPipeline(
       );
       const copyRes = await runCopywriterAgent({
         draft: parsedRaw,
-        format: options.format,
+        format: authoritativeFormat,
         videoStyle: options.videoStyle,
         userPrompt: options.prompt,
         transcripts,
@@ -2125,8 +2148,8 @@ export async function runAIDirectorPipeline(
       });
       // Faithfully lock Designer's approved scene order, durations, transitions, templates, media slots, and audio placements
       // Copy ONLY validated editable text fields + locked speechSegmentId (never spread arbitrary AI keys or timestamps)
-      const titleCap = options.format === '9:16' ? 110 : 150;
-      const subCap = options.format === '9:16' ? 200 : 260;
+      const titleCap = authoritativeFormat === '9:16' ? 110 : 150;
+      const subCap = authoritativeFormat === '9:16' ? 200 : 260;
       const approvedScenes = Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes : [];
       const polishedScenes = Array.isArray(copyRes.draft.scenes) ? copyRes.draft.scenes : [];
       const lockedScenes = approvedScenes.map((orig, idx) => {
@@ -2204,7 +2227,7 @@ export async function runAIDirectorPipeline(
         visualItems,
         mediaNotes: options.mediaNotes,
         speechClips,
-        format: options.format,
+        format: authoritativeFormat,
       })
     : null;
   parsedRaw = prioritizedFinal ? prioritizedFinal.draft : swept.draft;
@@ -2225,7 +2248,7 @@ export async function runAIDirectorPipeline(
     );
     const coherenceRes = runCoherenceSelfAuditPass({
       draft: parsedRaw,
-      format: options.format,
+      format: authoritativeFormat,
       videoStyle: options.videoStyle,
       rulebook,
       visualItems,
@@ -2259,7 +2282,7 @@ export async function runAIDirectorPipeline(
   if (parsedRaw && Array.isArray(parsedRaw.scenes) && parsedRaw.scenes.length >= 3) {
     const family = inferBestTransitionFamilyFromScenes(parsedRaw.scenes, {
       videoStyle: options.videoStyle,
-      format: options.format,
+      format: authoritativeFormat,
       tempo: rulebook.tempo,
       prompt: options.prompt,
     });
@@ -2267,6 +2290,18 @@ export async function runAIDirectorPipeline(
     if (normalizedTrans.changedCount > 0) {
       parsedRaw = { ...parsedRaw, scenes: normalizedTrans.scenes };
     }
+  }
+
+  // Final Zero-Prompt-Leak sweep across all scenes & screen copy before building validated plan
+  if (parsedRaw) {
+    parsedRaw = sweepPlanPromptLeaks({
+      raw: parsedRaw,
+      userPrompt: options.prompt,
+      rulebook,
+      subtitles: allSubtitles,
+      contentCards,
+      mediaNotes: options.mediaNotes,
+    });
   }
 
   const sceneDerivedPlacements = deriveSceneBoundAudioPlacements(
@@ -2283,7 +2318,7 @@ export async function runAIDirectorPipeline(
 
   const result = validateAndBuildDirectorPlan({
     raw: parsedRaw,
-    format: options.format,
+    format: authoritativeFormat,
     visualItems,
     mediaNotes: options.mediaNotes,
     speechClips: placementResult.speechClips,
@@ -2302,11 +2337,17 @@ export async function runAIDirectorPipeline(
     rulebook,
   });
 
-  // Always enforce smooth music auto-ducking when bgMusic + speech coexist
+  // Always honor explicit user music auto-duck toggle when bgMusic + speech coexist
+  const explicitAutoDuck =
+    options.wizardConfig?.bgMusicAutoDuck ?? options.bgMusicAutoDuck;
   const finalRecommendedAutoDuck =
-    options.bgMusicMediaId && placementResult.speechClips.length > 0
-      ? true
-      : result.recommendedBgMusicAutoDuck;
+    explicitAutoDuck !== undefined
+      ? explicitAutoDuck
+      : options.bgMusicMediaId && placementResult.speechClips.length > 0
+        ? true
+        : result.recommendedBgMusicAutoDuck;
+  const finalRecommendedSubtitlesEnabled =
+    options.wizardConfig?.subtitlesEnabled ?? options.subtitlesEnabled ?? true;
 
   agentStatuses.director = 'done';
   agentsSummary.director = `${result.stats.sceneCount} sahne, ${result.stats.totalDurationSec} sn proje uygulandı`;
@@ -2349,7 +2390,10 @@ export async function runAIDirectorPipeline(
 
   const finalResult: DirectorPlanResult = {
     ...result,
+    format: authoritativeFormat,
     recommendedBgMusicAutoDuck: finalRecommendedAutoDuck,
+    recommendedSubtitlesEnabled: finalRecommendedSubtitlesEnabled,
+    wizardConfig: options.wizardConfig,
     virtualClips,
     contentCards,
     designerPlanSummary,

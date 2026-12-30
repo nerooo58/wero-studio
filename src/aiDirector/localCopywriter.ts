@@ -11,6 +11,11 @@ import {
   VirtualVideoClip,
 } from './types';
 import { sanitizeWithRulebookDeep } from './editorialGuards';
+import {
+  isPromptCommandOrLeak,
+  sanitizePromptLeak,
+  stripPromptCommandSentences,
+} from './promptLeakSanitizer';
 
 export interface LocalCopyInsights {
   keywords: string[];
@@ -162,14 +167,22 @@ export function buildLocalCopyInsights(params: {
         .filter((t) => t.length >= 4)
     : [];
 
+  const transcriptFull = subtitleLines.join(' ').trim();
+  const safePromptTopicText = stripPromptCommandSentences(userPrompt, userPrompt, {
+    transcriptText: transcriptFull,
+    allowedRequiredWords: rulebook.requiredWords,
+  });
+
   const keywordSources =
     subtitles.length > 0
       ? [...subtitleLines.slice(0, 24), ...tagTexts, ...alignedPromptTexts]
-      : [userPrompt, ...tagTexts];
+      : [...tagTexts, ...(safePromptTopicText ? [safePromptTopicText] : [])];
   const statSources =
     subtitles.length > 0
       ? [...subtitleLines.slice(0, 24), ...alignedPromptTexts]
-      : [userPrompt];
+      : safePromptTopicText
+        ? [safePromptTopicText]
+        : [];
 
   const keywords = extractTopKeywords(keywordSources, 10);
   const stats = extractNumericStats(statSources, rulebook);
@@ -193,22 +206,25 @@ export function buildLocalCopyInsights(params: {
       }
     }
   } else {
-    const promptSentences = userPrompt
-      .split(/[.!?\n;]+/)
-      .map((s) => sanitizeForbiddenWords(s.trim(), rulebook))
-      .filter((s) => s.length >= 8);
-
-    for (const ps of promptSentences) {
-      // Strip meta-instructions like "16:9 olsun", "9:16 yap", or banned word rules
-      if (/^\d+:\d+|süre|kelime\s*yasak|yasak\s*kelime/i.test(ps) || isPromptDirectiveClause(ps)) continue;
-      actionPoints.push(compactDisplayText(ps, isShort ? 58 : 74));
+    // When no speech transcript exists, rely ONLY on media cards / tags / non-command topic info — never echo raw prompt commands!
+    for (const card of contentCards) {
+      const candidate = card.summary || card.contentTag || card.displayName;
+      if (candidate && !isPromptCommandOrLeak(candidate, userPrompt)) {
+        const clean = compactDisplayText(sanitizeForbiddenWords(candidate, rulebook), isShort ? 58 : 74);
+        if (
+          clean.length >= 4 &&
+          !actionPoints.some((a) => a.toLocaleLowerCase('tr-TR') === clean.toLocaleLowerCase('tr-TR'))
+        ) {
+          actionPoints.push(clean);
+        }
+      }
       if (actionPoints.length >= 4) break;
     }
   }
 
   for (const vc of virtualClips) {
     if (actionPoints.length >= 5) break;
-    if (vc.energyLevel === 'high' && vc.contentTag) {
+    if (vc.energyLevel === 'high' && vc.contentTag && !isPromptCommandOrLeak(vc.contentTag, userPrompt)) {
       const label = capitalizeTr(vc.contentTag);
       if (!actionPoints.some((a) => a.toLocaleLowerCase('tr-TR').includes(label.toLocaleLowerCase('tr-TR')))) {
         actionPoints.push(`${label} — Yüksek Enerjili An`);
@@ -219,11 +235,14 @@ export function buildLocalCopyInsights(params: {
   if (actionPoints.length < 2 && keywords.length > 0) {
     for (const kw of keywords) {
       if (actionPoints.length >= 4) break;
+      if (isPromptCommandOrLeak(kw, userPrompt, { transcriptText: transcriptFull, allowedRequiredWords: rulebook.requiredWords })) {
+        continue;
+      }
       actionPoints.push(`${capitalizeTr(kw)} Bölümü`);
     }
   }
 
-  // Short, punchy opening headline (complete Turkish phrase, never cut mid-word)
+  // Short, punchy opening headline (complete Turkish phrase, never cut mid-word, never prompt leak)
   let shortHeadline = '';
   if (actionPoints.length > 0) {
     shortHeadline = compactDisplayText(actionPoints[0], isShort ? 48 : 66);
@@ -237,9 +256,18 @@ export function buildLocalCopyInsights(params: {
           ? 'Adım Adım Net Anlatım'
           : videoStyle === 'documentary'
             ? 'Öne Çıkan Dosya'
-            : 'En İyi Anlar';
+            : 'Öne Çıkan Anlar';
   }
-  shortHeadline = sanitizeForbiddenWords(shortHeadline, rulebook) || 'Öne Çıkan Anlar';
+  shortHeadline = sanitizePromptLeak({
+    candidate: sanitizeForbiddenWords(shortHeadline, rulebook),
+    userPrompt,
+    rulebook,
+    transcriptText: transcriptFull,
+    fallbacks: contentCards.map((c) => c.summary || c.contentTag),
+    maxLen: isShort ? 52 : 68,
+    defaultFallback: isShort ? 'Kaçırmaman Gereken An' : 'Öne Çıkan Anlar',
+    kind: 'scene_title',
+  });
 
   // Crisp, natural Turkish sub-headline honoring required prompt words
   let subHeadline = '';
@@ -252,9 +280,18 @@ export function buildLocalCopyInsights(params: {
   } else if (keywords.length >= 2) {
     subHeadline = `${capitalizeTr(keywords[0])} ve ${keywords[1].toLocaleLowerCase('tr-TR')} odaklı akıcı kurgu`;
   } else {
-    subHeadline = isShort ? 'Hızlı ve net kurgu akışı' : 'Adım adım akıcı hikâye anlatımı';
+    subHeadline = isShort ? 'Hızlı ve net akış' : 'Adım adım akıcı anlatım';
   }
-  subHeadline = sanitizeForbiddenWords(compactDisplayText(subHeadline, 90), rulebook);
+  subHeadline = sanitizePromptLeak({
+    candidate: sanitizeForbiddenWords(compactDisplayText(subHeadline, 90), rulebook),
+    userPrompt,
+    rulebook,
+    transcriptText: transcriptFull,
+    fallbacks: [isShort ? 'Hızlı ve net akış' : 'Adım adım akıcı anlatım'],
+    maxLen: 90,
+    defaultFallback: isShort ? 'Hızlı ve net akış' : 'Adım adım akıcı anlatım',
+    kind: 'scene_subtitle',
+  });
 
   // Prompt-aware CTA
   const wantsSubscribe = /abone|subscribe/i.test(userPrompt);

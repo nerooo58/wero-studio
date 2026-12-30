@@ -34,6 +34,7 @@ import {
   sanitizeForbiddenWords,
   summarizeSubtitleWindowForScene,
 } from './localCopywriter';
+import { sanitizePromptLeak } from './promptLeakSanitizer';
 import {
   applyDesignerAudioPlacements,
   applyDeterministicCriticalRepairs,
@@ -792,9 +793,9 @@ export function buildLocalDirectorPlan(params: {
 }): DirectorPlanRaw {
   const isShort =
     params.format === '9:16' ||
-    params.rulebook.detectedFormatHint === '9:16' ||
     params.videoStyle === 'shorts_fast';
-  const effectiveFormat: VideoFormat = isShort ? '9:16' : params.format;
+  // Strictly honor the user's explicit aspect ratio (9:16 or 16:9) without overriding it
+  const effectiveFormat: VideoFormat = params.format;
   const pacing = getFormatPacingProfile(effectiveFormat, params.videoStyle, params.rulebook.tempo);
   const baseDur = pacing.targetAvgSec;
   const targetBeatSec = pacing.targetAvgSec;
@@ -2027,11 +2028,29 @@ export function buildLocalDirectorPlan(params: {
       placedBodyScenes += 1;
     }
   } else {
-    // Text-only project (no speech & no visuals): expand across mainTopic + subtopics into balanced scenes
+    // Text-only project (no speech & no visuals): expand across mainTopic + subtopics into balanced scenes (never echo prompt directives)
     const topicSegments =
       params.rulebook.subtopics && params.rulebook.subtopics.length >= 2
-        ? params.rulebook.subtopics.slice(0, 4)
-        : [params.rulebook.mainTopic || params.userPrompt || 'Ana Konu'];
+        ? params.rulebook.subtopics
+            .slice(0, 4)
+            .map((t) =>
+              sanitizePromptLeak({
+                candidate: t,
+                userPrompt: params.userPrompt,
+                rulebook: params.rulebook,
+                defaultFallback: 'Öne Çıkan Bölüm',
+                kind: 'scene_title',
+              })
+            )
+        : [
+            sanitizePromptLeak({
+              candidate: params.rulebook.mainTopic,
+              userPrompt: params.userPrompt,
+              rulebook: params.rulebook,
+              defaultFallback: 'Öne Çıkan Anlar',
+              kind: 'scene_title',
+            }),
+          ];
 
     for (let ti = 0; ti < topicSegments.length; ti++) {
       const segDur = isShort ? 2.6 : Math.max(pacing.minSceneSec, pacing.targetAvgSec);

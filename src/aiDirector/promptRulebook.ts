@@ -5,6 +5,7 @@ import {
   extractForbiddenReplacementsFromPrompt,
   sanitizeForbiddenTextDeep,
 } from './editorialGuards';
+import { isPromptCommandText } from './promptLeakSanitizer';
 
 function uniqueCleanList(items: string[], maxCount = 12): string[] {
   const seen = new Set<string>();
@@ -147,10 +148,11 @@ function extractMainTopicAndSubtopics(raw: string): {
     .map((s) => s.trim())
     .filter((s) => s.length >= 6);
 
-  const metaCommandRe = /^(?:kesinlikle|asla|sakın|lütfen|not:|kural:|format:|süre:|tempo:|yasak|zorunlu)/i;
+  const metaCommandRe = /^(?:kesinlikle|asla|sakın|lütfen|not:|kural:|format:|süre:|tempo:|yasak|zorunlu|bu\s+bir\s+deneme|bu\s+bir\s+test)/i;
   const contentSentences = sentences.filter((s) => {
     const l = s.toLocaleLowerCase('tr-TR');
     if (/^(?:abone|yorum|takip)\b/.test(l) && s.length < 40) return false;
+    if (isPromptCommandText(s) && s.length < 65) return false;
     return !metaCommandRe.test(l) || s.length > 55;
   });
 
@@ -160,12 +162,13 @@ function extractMainTopicAndSubtopics(raw: string): {
         /(?:profesyonel\s+bir\s+)?(?:youtube|shorts|reels)?\s*(?:video(?:su)?|kurgusu|edit(?:i)?)\s*(?:hazırla|yap|oluştur|kurgula)/gi,
         ''
       )
+      .replace(/(?:hızlı\s+geçiş(?:ler)?|arka\s*plan\s+[^\s]+(?:\s+[^\s]+)?)\s*(?:olsun|ekle|koy|yap|kullan)/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
 
-  const firstTopicRaw = stripBoilerplate(contentSentences[0] ?? sentences[0] ?? '');
+  const firstTopicRaw = stripBoilerplate(contentSentences[0] ?? '');
   const mainTopic =
-    firstTopicRaw.length >= 4
+    firstTopicRaw.length >= 4 && !isPromptCommandText(firstTopicRaw)
       ? firstTopicRaw.slice(0, 110).replace(/[.,;:\-–—]+$/, '').trim()
       : undefined;
 
@@ -178,6 +181,7 @@ function extractMainTopicAndSubtopics(raw: string): {
     for (const c of clauses) {
       const l = c.toLocaleLowerCase('tr-TR');
       if (/(?:kullanma|olmasın|koyma|yazma|yasak)/.test(l)) continue;
+      if (isPromptCommandText(c)) continue;
       if (!subtopics.some((ex) => ex.toLocaleLowerCase('tr-TR') === l)) {
         subtopics.push(c);
       }

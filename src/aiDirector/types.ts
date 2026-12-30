@@ -9,6 +9,21 @@ import {
   VideoFormat,
 } from '../types';
 import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
+import { YouTubePrepOptions } from '../youtube/types';
+
+export interface AIWizardConfig {
+  format: VideoFormat;
+  targetDurationSec: number | null;
+  videoStyle: DirectorVideoStyle;
+  runMode: DirectorRunMode;
+  prompt: string;
+  bgMusicMediaId?: string;
+  bgMusicAutoDuck: boolean;
+  subtitlesEnabled: boolean;
+  keepCurrentTheme: boolean;
+  activeAgents: Record<AgentId, boolean>;
+  youtubePrep?: YouTubePrepOptions;
+}
 
 export type DirectorVideoStyle =
   | 'energetic_youtube'
@@ -483,7 +498,9 @@ export interface DirectorPlanResult {
   recommendedBgMusicVolume?: number;
   recommendedBgMusicAutoDuck?: boolean;
   recommendedSubtitleStyle?: Partial<SubtitleStyle>;
+  recommendedSubtitlesEnabled?: boolean;
   bgMusicMediaId?: string;
+  wizardConfig?: AIWizardConfig;
   scenes: Scene[];
   speechClips: SpeechClip[];
   subtitles: SubtitleSegment[];
@@ -593,6 +610,10 @@ export interface DirectorGenerateOptions {
   videoStyle: DirectorVideoStyle;
   runMode?: DirectorRunMode;
   format: VideoFormat;
+  targetDurationSec?: number | null;
+  bgMusicAutoDuck?: boolean;
+  subtitlesEnabled?: boolean;
+  wizardConfig?: AIWizardConfig;
   primaryProvider: DirectorProvider;
   allowFallback: boolean;
   groqApiKey: string;

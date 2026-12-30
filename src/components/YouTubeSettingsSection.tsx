@@ -33,11 +33,16 @@ import {
   YouTubeChannelSummary,
   YouTubeRedirectMode,
 } from '../youtube/types';
+import {
+  loadYouTubeUltraAutomation,
+  saveYouTubeUltraAutomation,
+} from '../youtube/youtubeSettingsStorage';
 import { HARDWARE_BLOCKED_ENCODER_NOTICE } from '../storage/studioStorage';
 import { saveDiagnosticsLog } from '../diagnostics/crashLogger';
 
 interface YouTubeSettingsSectionProps {
   onStatusChange?: (status: YouTubeAuthStatus) => void;
+  onUltraAutomationChange?: (enabled: boolean) => void;
   encoderHardwareBlocked?: boolean;
   onRetryHardwareEncoder?: () => Promise<void> | void;
 }
@@ -54,12 +59,16 @@ function formatCompactCount(raw: string): string {
 
 export function YouTubeSettingsSection({
   onStatusChange,
+  onUltraAutomationChange,
   encoderHardwareBlocked = false,
   onRetryHardwareEncoder,
 }: YouTubeSettingsSectionProps) {
   const [status, setStatus] = useState<YouTubeAuthStatus | null>(null);
   const [clientIdDraft, setClientIdDraft] = useState('');
   const [redirectMode, setRedirectMode] = useState<YouTubeRedirectMode>('play_services');
+  const [ultraAutomation, setUltraAutomation] = useState<boolean>(() =>
+    loadYouTubeUltraAutomation()
+  );
   const [channel, setChannel] = useState<YouTubeChannelSummary | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [loadingChannel, setLoadingChannel] = useState(false);
@@ -488,6 +497,56 @@ export function YouTubeSettingsSection({
           )}
         </div>
       )}
+      {/* Ultra Automation Toggle (Default OFF, synced across Settings & AI Wizard) */}
+      <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 space-y-2.5">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={ultraAutomation}
+          onClick={() => {
+            const next = !ultraAutomation;
+            setUltraAutomation(next);
+            saveYouTubeUltraAutomation(next);
+            onUltraAutomationChange?.(next);
+          }}
+          className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-[#F2F4F7]">
+                Ultra Otomasyon (Onaysız Tam Otomatik Yükleme)
+              </span>
+              <span
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                  ultraAutomation
+                    ? 'bg-[#F59E0B]/15 text-[#FDE68A]'
+                    : 'bg-[#1B1F27] text-[#8A92A2]'
+                }`}
+              >
+                {ultraAutomation ? 'Açık' : 'Kapalı'}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-[#98A0AF] leading-relaxed">
+              {ultraAutomation
+                ? 'Açık: “YouTube İçin Hazırla” akışında MP4 dışa aktarma, dosya kontrolü ve oturum doğrulaması geçince İncele ve Onayla modalında beklemeden doğrudan YouTube’a yükler.'
+                : 'Kapalı (varsayılan): Yükleme öncesinde İncele ve Onayla penceresi açılır ve son onayınız beklenir.'}
+            </p>
+          </div>
+          <span
+            aria-hidden="true"
+            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+              ultraAutomation ? 'bg-[#F59E0B]' : 'bg-[#252A34]'
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                ultraAutomation ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </span>
+        </button>
+      </div>
+
       {/* Hardware Encoder Safety Control */}
       {onRetryHardwareEncoder && (
         <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 space-y-2.5">

@@ -2466,6 +2466,7 @@ export function resolveOrderedFallbackText(params: {
   userPrompt?: string;
   sceneTitle?: string;
   maxLen?: number;
+  allowPromptFallback?: boolean;
 }): { text: string; origin: 'transcript' | 'prompt' | 'title' } | null {
   const maxLen = params.maxLen ?? 72;
   const fromTranscript = extractShortTranscriptSentence({
@@ -2479,9 +2480,11 @@ export function resolveOrderedFallbackText(params: {
     return { text: fromTranscript, origin: 'transcript' };
   }
 
-  const fromPrompt = extractPromptKeyPhrase(params.userPrompt, Math.min(maxLen, 60));
-  if (fromPrompt) {
-    return { text: fromPrompt, origin: 'prompt' };
+  if (params.allowPromptFallback !== false) {
+    const fromPrompt = extractPromptKeyPhrase(params.userPrompt, Math.min(maxLen, 60));
+    if (fromPrompt) {
+      return { text: fromPrompt, origin: 'prompt' };
+    }
   }
 
   const fromTitle = isCleanVisibleTextCandidate(params.sceneTitle, maxLen);
@@ -3516,6 +3519,7 @@ export function applyDeterministicCriticalRepairs(params: {
         windowEndSec,
         userPrompt: params.userPrompt,
         sceneTitle: candidateTitle || undefined,
+        allowPromptFallback: false,
       });
 
       if (fallback) {

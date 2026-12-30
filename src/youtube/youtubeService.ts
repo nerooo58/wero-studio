@@ -585,8 +585,8 @@ export async function generateYouTubePackageWithAI(params: {
       : '';
 
   const userPrompt = `Video Formatı: ${params.format === '9:16' ? 'Dikey Shorts (9:16)' : 'Yatay YouTube (16:9)'}
-Konu / Kullanıcı İsteği: ${params.prompt?.trim() || params.projectName || 'Genel video'}
-${transcriptExcerpt ? `Transkript Özeti:\n${transcriptExcerpt}\n` : ''}Sahneler:
+Proje Adı: ${params.projectName || 'Genel video'}
+${params.prompt?.trim() ? `TEKNİK/YARATICI YÖNERGE (BU METNİ BAŞLIK, AÇIKLAMA VEYA ETİKETLERE ASLA KOPYALAMA! Yalnızca video tonu hakkında fikir verir): ${params.prompt.trim()}\n` : ''}${transcriptExcerpt ? `Transkript Özeti:\n${transcriptExcerpt}\n` : ''}Sahneler:
 ${sceneLines || 'Genel akış'}
 Bölüm Saatleri:
 ${chaptersBlock}${forbiddenNote}
@@ -598,6 +598,7 @@ Lütfen yalnızca aşağıdaki JSON biçiminde Türkçe YouTube yayın paketi ü
   "tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5"]
 }
 Kurallar:
+- Kullanıcının kurgu yönergesini ("bu bir denemedir", "kırmızı arka plan", "hızlı geçiş", "shorts olsun" vb.) BAŞLIK, AÇIKLAMA veya ETİKETLERE ASLA kopyalama! İçeriği videodaki transkript ve sahnelerden üret.
 - Tüm başlıklar 70 karakterin altında, dikkat çekici ama dürüst/temiz olsun.
 - Sahte kanal adı, "@kanal", "TBD", "Lorem" yazma.
 - Türkçe karakterleri doğru kullan.`;
@@ -606,7 +607,7 @@ Kurallar:
     const res = await callGeminiMultimodal({
       apiKey: geminiEntry.apiKey,
       systemInstruction:
-        'Sen Wero Studio için YouTube başlık, açıklama ve etiket hazırlayan Türkçe içerik editörüsün. Yalnızca geçerli JSON döndür.',
+        'Sen Wero Studio için YouTube başlık, açıklama ve etiket hazırlayan Türkçe içerik editörüsün. Kullanıcının teknik kurgu komutlarını asla izleyici metnine kopyalama; içeriği videodaki konuşma ve sahnelerden üret. Yalnızca geçerli JSON döndür.',
       userPrompt,
       timeoutMs: 18_000,
     });
@@ -653,7 +654,9 @@ Kurallar:
         scheduledLocalIso: params.scheduledLocalIso,
         source: 'ai',
       },
-      params.rulebook
+      params.rulebook,
+      params.prompt,
+      transcriptExcerpt
     );
   } catch {
     return {

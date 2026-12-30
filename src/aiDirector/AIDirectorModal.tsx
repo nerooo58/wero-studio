@@ -37,7 +37,9 @@ import { YouTubeAuthStatus, YouTubePrepOptions, YouTubeVisibility } from '../you
 import { getYouTubeAuthStatus } from '../youtube/youtubeService';
 import {
   loadDefaultYouTubeVisibility,
+  loadYouTubeUltraAutomation,
   saveDefaultYouTubeVisibility,
+  saveYouTubeUltraAutomation,
 } from '../youtube/youtubeSettingsStorage';
 import { formatAspectRatio, formatTime } from '../engine/easing';
 import { useVideoPoster } from '../engine/videoPosterCache';
@@ -110,6 +112,7 @@ import {
 } from './settings';
 import {
   AGENT_DEFINITIONS,
+  AIWizardConfig,
   AgentConfigsMap,
   AgentId,
   ApiPoolKeyEntry,
@@ -137,7 +140,12 @@ interface AIDirectorModalProps {
   onDeleteMedia: (mediaId: string) => void;
   onApplyPlan: (
     plan: DirectorPlanResult,
-    options: { applyPalette: boolean; youtubePrep?: YouTubePrepOptions; prompt?: string }
+    options: {
+      applyPalette: boolean;
+      youtubePrep?: YouTubePrepOptions;
+      prompt?: string;
+      wizardConfig?: AIWizardConfig;
+    }
   ) => void;
   onNotifyBuffersReady?: () => void;
 }
@@ -173,12 +181,15 @@ export function AIDirectorModal({
   const finishEarlyFnRef = useRef<(() => void) | null>(null);
   const runStartMsRef = useRef<number>(0);
   const transcriptCacheRef = useRef<Map<string, AudioTranscriptEntry>>(new Map());
+  const wasOpenRef = useRef<boolean>(false);
 
   const [view, setView] = useState<'studio' | 'settings'>('studio');
   const [settingsTab, setSettingsTab] = useState<'pool' | 'youtube'>('pool');
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [ytPrepEnabled, setYtPrepEnabled] = useState<boolean>(false);
-  const [ytUltraAutomation, setYtUltraAutomation] = useState<boolean>(false);
+  const [ytUltraAutomation, setYtUltraAutomation] = useState<boolean>(() =>
+    loadYouTubeUltraAutomation()
+  );
   const [ytVisibility, setYtVisibility] = useState<YouTubeVisibility>(() =>
     loadDefaultYouTubeVisibility()
   );
@@ -220,6 +231,9 @@ export function AIDirectorModal({
   );
   const [allowFallback, setAllowFallback] = useState<boolean>(initialPrefs.allowFallback);
   const [targetFormat, setTargetFormat] = useState<VideoFormat>(currentFormat);
+  const [targetDurationSec, setTargetDurationSec] = useState<number | null>(null);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(true);
+  const [bgMusicAutoDuck, setBgMusicAutoDuck] = useState<boolean>(true);
   const [keepCurrentTheme, setKeepCurrentTheme] = useState<boolean>(defaultKeepTheme);
 
   useEffect(() => {
@@ -228,6 +242,7 @@ export function AIDirectorModal({
       setCacheStats(getAnalysisCacheStats());
       setDailyUsage(loadDailyUsage());
       setCacheClearedMsg('');
+      setYtUltraAutomation(loadYouTubeUltraAutomation());
       void getYouTubeAuthStatus().then(setYtAuthStatus).catch(() => {});
     }
   }, [open, defaultKeepTheme, view]);
@@ -342,10 +357,13 @@ export function AIDirectorModal({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, previewMediaId, previewOrderedItems, previewIndex]);
 
-  // Sync format & reload saved 6-agent configs + migrated centralized API pool when modal opens
+  // Sync format ONLY on closed->open transition so user selection inside Step 1 is never overwritten
   useEffect(() => {
-    if (open) {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (justOpened) {
       setTargetFormat(currentFormat);
+      setYtUltraAutomation(loadYouTubeUltraAutomation());
       const loadedPool = loadApiPool();
       setApiPool(loadedPool);
       const loadedAgents = loadAgentConfigs();
@@ -360,7 +378,7 @@ export function AIDirectorModal({
         setDisplayPercent(0);
       }
     }
-  }, [open, currentFormat]);
+  }, [open, currentFormat, phase]);
 
   // Smooth incremental percentage climb while waiting on active specialist agents
   const isBusy =
@@ -739,11 +757,45 @@ export function AIDirectorModal({
         ? ''
         : apiPool.find((e) => e.enabled && e.provider === 'gemini')?.apiKey || '';
 
+      const youtubePrepOpt: YouTubePrepOptions | undefined = ytPrepEnabled
+        ? {
+            enabled: true,
+            ultraAutomation: ytUltraAutomation,
+            visibility: ytVisibility,
+            scheduledLocalIso: ytScheduledLocalIso,
+          }
+        : undefined;
+
+      const wizardConfig: AIWizardConfig = {
+        format: targetFormat,
+        targetDurationSec,
+        videoStyle,
+        runMode,
+        prompt: prompt.trim(),
+        bgMusicMediaId: bgMusicMediaId || undefined,
+        bgMusicAutoDuck,
+        subtitlesEnabled,
+        keepCurrentTheme,
+        activeAgents: {
+          transcriber: isAgentEnabled('transcriber', agentConfigs),
+          clipExtractor: isAgentEnabled('clipExtractor', agentConfigs),
+          designer: isAgentEnabled('designer', agentConfigs),
+          qaInspector: isAgentEnabled('qaInspector', agentConfigs),
+          copywriter: isAgentEnabled('copywriter', agentConfigs),
+          director: true,
+        },
+        youtubePrep: youtubePrepOpt,
+      };
+
       const result = await runAIDirectorPipeline(mediaItems, {
         prompt,
         videoStyle,
         runMode,
-        format: targetFormat,
+        format: wizardConfig.format,
+        targetDurationSec: wizardConfig.targetDurationSec,
+        bgMusicAutoDuck: wizardConfig.bgMusicAutoDuck,
+        subtitlesEnabled: wizardConfig.subtitlesEnabled,
+        wizardConfig,
         primaryProvider: agentConfigs.director.provider,
         allowFallback,
         groqApiKey: effectiveGroqFallback,
@@ -803,14 +855,8 @@ export function AIDirectorModal({
         onApplyPlan(result, {
           applyPalette: !keepCurrentTheme && Boolean(result.recommendedPaletteId),
           prompt: prompt.trim(),
-          youtubePrep: ytPrepEnabled
-            ? {
-                enabled: true,
-                ultraAutomation: ytUltraAutomation,
-                visibility: ytVisibility,
-                scheduledLocalIso: ytScheduledLocalIso,
-              }
-            : undefined,
+          youtubePrep: youtubePrepOpt,
+          wizardConfig,
         });
         setPhase('idle');
         setProgress(null);
@@ -1169,7 +1215,10 @@ export function AIDirectorModal({
               </div>
 
               {settingsTab === 'youtube' ? (
-                <YouTubeSettingsSection onStatusChange={setYtAuthStatus} />
+                <YouTubeSettingsSection
+                  onStatusChange={setYtAuthStatus}
+                  onUltraAutomationChange={setYtUltraAutomation}
+                />
               ) : (
                 <>
               {/* Security & Quota Tip Banner */}
@@ -2045,6 +2094,43 @@ export function AIDirectorModal({
                       ))}
                     </div>
                   </div>
+
+                  {/* Optional Target Duration Chips */}
+                  <div className="pt-2 border-t border-[#1E222B] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[#98A0AF]">
+                        Hedef Süre Tercihi
+                      </span>
+                      <span className="text-[11px] font-mono text-[#67E8F9]">
+                        {targetDurationSec ? `${targetDurationSec} sn` : 'Otomatik (Ses / İçerik)'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {[
+                        { label: 'Otomatik', val: null },
+                        { label: '15 sn', val: 15 },
+                        { label: '30 sn', val: 30 },
+                        { label: '60 sn', val: 60 },
+                        { label: '3 dk', val: 180 },
+                      ].map((opt) => {
+                        const active = targetDurationSec === opt.val;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => setTargetDurationSec(opt.val)}
+                            className={`min-h-[34px] px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#06B6D4]/20 border-[#06B6D4] text-[#22D3EE]'
+                                : 'bg-[#13161C] border-[#252A34] text-[#C8CDD6] hover:border-[#343B4A]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </section>
               )}
 
@@ -2146,6 +2232,77 @@ export function AIDirectorModal({
                       )}
                     </div>
                   )}
+
+                  {/* Subtitle & Audio Ducking Controls */}
+                  <div className="pt-2 border-t border-[#1E222B] grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={subtitlesEnabled}
+                      onClick={() => setSubtitlesEnabled((prev) => !prev)}
+                      className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                        subtitlesEnabled
+                          ? 'border-[#06B6D4]/45 bg-[#06B6D4]/10'
+                          : 'border-[#1E222B] bg-[#08090B] hover:border-[#343B4A]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#F2F4F7]">
+                          Ekranda Altyazılar
+                        </div>
+                        <div className="text-[11px] text-[#8A92A2]">
+                          {subtitlesEnabled ? 'Altyazılar videoda gösterilir' : 'Altyazılar gizli tutulur'}
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`relative w-10 h-5.5 rounded-full transition-colors shrink-0 ${
+                          subtitlesEnabled ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                            subtitlesEnabled ? 'translate-x-4.5' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    {bgMusicMediaId && (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={bgMusicAutoDuck}
+                        onClick={() => setBgMusicAutoDuck((prev) => !prev)}
+                        className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                          bgMusicAutoDuck
+                            ? 'border-[#10B981]/45 bg-[#10B981]/10'
+                            : 'border-[#1E222B] bg-[#08090B] hover:border-[#343B4A]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#F2F4F7]">
+                            Konuşmada Müziği Kıs
+                          </div>
+                          <div className="text-[11px] text-[#8A92A2]">
+                            {bgMusicAutoDuck ? 'Auto-Duck aktif' : 'Sabit müzik seviyesi'}
+                          </div>
+                        </div>
+                        <span
+                          aria-hidden="true"
+                          className={`relative w-10 h-5.5 rounded-full transition-colors shrink-0 ${
+                            bgMusicAutoDuck ? 'bg-[#10B981]' : 'bg-[#252A34]'
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 left-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                              bgMusicAutoDuck ? 'translate-x-4.5' : 'translate-x-0'
+                            }`}
+                          />
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </section>
               )}
 
@@ -2170,14 +2327,17 @@ export function AIDirectorModal({
                     </div>
                     <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-3">
                       <div className="text-[11px] text-[#8A92A2]">Format</div>
-                      <div className="mt-1 text-sm font-bold font-mono text-[#22D3EE]">
-                        {targetFormat}
+                      <div className="mt-1 text-sm font-bold font-mono text-[#22D3EE] truncate">
+                        {targetFormat === '9:16'
+                          ? '9:16 Dikey (1080×1920)'
+                          : '16:9 Yatay (1920×1080)'}
                       </div>
                     </div>
                     <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-3">
-                      <div className="text-[11px] text-[#8A92A2]">Tarz</div>
+                      <div className="text-[11px] text-[#8A92A2]">Tarz &amp; Süre</div>
                       <div className="mt-1 text-sm font-bold text-[#F2F4F7] truncate">
                         {DIRECTOR_VIDEO_STYLES.find((s) => s.id === videoStyle)?.label}
+                        {targetDurationSec ? ` · ${targetDurationSec} sn` : ''}
                       </div>
                     </div>
                     <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-3">
@@ -2185,6 +2345,7 @@ export function AIDirectorModal({
                       <div className="mt-1 text-sm font-bold font-mono tabular-nums text-[#F2F4F7]">
                         {selectedAudioIds.length}S · {selectedVisualIds.length}G
                         {bgMusicMediaId ? ' · 1M' : ''}
+                        {subtitlesEnabled ? ' · Altyazı' : ''}
                       </div>
                     </div>
                   </div>
@@ -2323,7 +2484,13 @@ export function AIDirectorModal({
                           type="button"
                           role="switch"
                           aria-checked={ytUltraAutomation}
-                          onClick={() => setYtUltraAutomation((prev) => !prev)}
+                          onClick={() => {
+                            setYtUltraAutomation((prev) => {
+                              const next = !prev;
+                              saveYouTubeUltraAutomation(next);
+                              return next;
+                            });
+                          }}
                           className={`w-full rounded-lg border px-3 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                             ytUltraAutomation
                               ? 'border-[#F59E0B]/55 bg-[#F59E0B]/10'
