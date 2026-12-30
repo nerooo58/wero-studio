@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.47",
-  "versionCode": 48,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.47+48/wero-studio-1.0.47-48.apk",
-  "sha256": "d7913ff153a469c2a51e016be50fd61d8a91df021de946fbf88b079e19bb721b",
-  "releaseNotes": "ci(android): print keystore SHA-1 fingerprint in release workflow"
+  "version": "1.0.48",
+  "versionCode": 49,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.48+49/wero-studio-1.0.48-49.apk",
+  "sha256": "d013233f7d6f728bce95fa787233e950643d0bcb3766c37e246a0c0809157b9e",
+  "releaseNotes": "feat(youtube): add native YouTube OAuth PKCE auth and resumable uploader"
 }
