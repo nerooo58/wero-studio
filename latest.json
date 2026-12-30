@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.48",
-  "versionCode": 49,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.48+49/wero-studio-1.0.48-49.apk",
-  "sha256": "4e9533d37c91c64c9198282965d17246a977e18edfe16dd0924e74a45f3ea260",
-  "releaseNotes": "feat(youtube): add Google Play Services auth and set as default redirect mode"
+  "version": "1.0.49",
+  "versionCode": 50,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.49+50/wero-studio-1.0.49-50.apk",
+  "sha256": "35cf0a2d1afcd0b3a6bc89aeb1e22a1ffeaf0568b17981d4636b8f71b98c3eff",
+  "releaseNotes": "chore: bump application version to 1.0.49 (versionCode 50)"
 }
