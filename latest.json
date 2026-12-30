@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.56",
-  "versionCode": 57,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.56+57/wero-studio-1.0.56-57.apk",
-  "sha256": "ddc7d6df283dcca9c9b0de25fc5426db78cd2d48741dd18c274d2922ecca2df3",
-  "releaseNotes": "feat(exporter): add hardware video encoder fallback and tests"
+  "version": "1.0.57",
+  "versionCode": 58,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.57+58/wero-studio-1.0.57-58.apk",
+  "sha256": "1025d8f278378ef9c444e2612f79ef3d29a45272e847f8904e69357836ed6dc0",
+  "releaseNotes": "feat: add hardware encoder fallback and version bump to 1.0.57"
 }
