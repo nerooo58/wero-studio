@@ -2558,9 +2558,15 @@ class NativeExportPlugin : Plugin() {
         val targetFpsInt = attemptFps.roundToInt().coerceIn(15, 60)
         val probeCache = HashMap<String, VideoProbeResult>()
         val audioTrackCache = HashMap<String, Boolean>()
+        var silentWavFile: File? = null
+
+        val getOrCreateSilentWav = {
+            silentWavFile ?: createSilentWavFile(outDir).also { silentWavFile = it }
+        }
 
         val cleanupAllTempResources = {
             deleteFileQuietly(outputFile)
+            deleteFileQuietly(silentWavFile)
             for (staged in stagedFiles) {
                 deleteIfInsideStageDir(staged)
             }
@@ -2667,8 +2673,8 @@ class NativeExportPlugin : Plugin() {
             }
             if (audibleVideoSegments.isNotEmpty()) {
                 val vidAudioBuilder = EditedMediaItemSequence.Builder()
-                vidAudioBuilder.experimentalSetForceAudioTrack(true)
                 var hasAnyAddedAudioItem = false
+                var pendingLeadingGapMs = 0L
                 for (seg in segments) {
                     val assetId = seg.assetId
                     val uri = if (assetId != null) assetUris[assetId] else null
@@ -2695,8 +2701,16 @@ class NativeExportPlugin : Plugin() {
                     val segHasAudio = seg.kind == "video" && !seg.muteAudio && seg.videoVolume > 0.001f &&
                         uri != null && (audioTrackCache[assetId] == true)
                     if (!segHasAudio || uri == null) {
-                        vidAudioBuilder.addGap(segActualDurMs * 1000L)
+                        if (!hasAnyAddedAudioItem) {
+                            pendingLeadingGapMs += segActualDurMs
+                        } else {
+                            vidAudioBuilder.addGap(segActualDurMs * 1000L)
+                        }
                     } else {
+                        if (!hasAnyAddedAudioItem && pendingLeadingGapMs > 0L) {
+                            appendAudioLeadingGap(vidAudioBuilder, pendingLeadingGapMs, getOrCreateSilentWav())
+                            pendingLeadingGapMs = 0L
+                        }
                         val clipCfg = MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(segClampedStartMs)
                             .setEndPositionMs(segClampedEndMs)
@@ -2738,7 +2752,6 @@ class NativeExportPlugin : Plugin() {
 
                 if (validSpeech.isNotEmpty()) {
                     val speechBuilder = EditedMediaItemSequence.Builder()
-                    speechBuilder.experimentalSetForceAudioTrack(true)
                     var cursorMs = 0L
                     var speechItemsAdded = 0
                     for (clip in validSpeech) {
@@ -2757,7 +2770,12 @@ class NativeExportPlugin : Plugin() {
                         if (clippedSrcEnd - srcStart < 20L) continue
 
                         if (startMs > cursorMs) {
-                            speechBuilder.addGap((startMs - cursorMs) * 1000L)
+                            val gapMs = startMs - cursorMs
+                            if (speechItemsAdded == 0) {
+                                appendAudioLeadingGap(speechBuilder, gapMs, getOrCreateSilentWav())
+                            } else {
+                                speechBuilder.addGap(gapMs * 1000L)
+                            }
                         }
                         val clipCfg = MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(srcStart)
@@ -2798,7 +2816,6 @@ class NativeExportPlugin : Plugin() {
                 if (bgUri != null && bgHasAudio) {
                     val bgProbe = probeCache.getOrPut(bgAssetId) { probeVideoSource(bgUri) }
                     val bgBuilder = EditedMediaItemSequence.Builder()
-                    bgBuilder.experimentalSetForceAudioTrack(true)
 
                     val mediaItemBuilder = MediaItem.Builder().setUri(bgUri)
                     if (!bgLoop && bgProbe.durationMs > totalDurationMs) {
@@ -3092,6 +3109,63 @@ class NativeExportPlugin : Plugin() {
             ExportException.ERROR_CODE_ENCODING_FAILED,
             ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED -> true
             else -> false
+        }
+    }
+
+    private fun createSilentWavFile(outDir: File): File {
+        val wavFile = File(outDir, "native_silence_100ms_${System.currentTimeMillis()}.wav")
+        val sampleRate = 44100
+        val channels = 2
+        val bitsPerSample = 16
+        val numSamples = sampleRate / 10 // 100 ms
+        val dataSize = numSamples * channels * (bitsPerSample / 8)
+        val totalChunkSize = 36 + dataSize
+        val byteRate = sampleRate * channels * (bitsPerSample / 8)
+        val blockAlign = channels * (bitsPerSample / 8)
+
+        val header = ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalChunkSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1.toShort())
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(blockAlign.toShort())
+            putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+        }.array()
+
+        BufferedOutputStream(FileOutputStream(wavFile, false), 32 * 1024).use { out ->
+            out.write(header)
+            out.write(ByteArray(dataSize))
+            out.flush()
+        }
+        return wavFile
+    }
+
+    private fun appendAudioLeadingGap(
+        builder: EditedMediaItemSequence.Builder,
+        gapMs: Long,
+        silentWavFile: File
+    ) {
+        if (gapMs < 20L) return
+        val leadSliceMs = gapMs.coerceAtMost(100L)
+        val clipCfg = MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionMs(0L)
+            .setEndPositionMs(leadSliceMs)
+            .build()
+        val silentItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(silentWavFile))
+            .setClippingConfiguration(clipCfg)
+            .build()
+        builder.addItem(EditedMediaItem.Builder(silentItem).setRemoveVideo(true).build())
+        val remainingGapMs = gapMs - leadSliceMs
+        if (remainingGapMs > 0L) {
+            builder.addGap(remainingGapMs * 1000L)
         }
     }
 
