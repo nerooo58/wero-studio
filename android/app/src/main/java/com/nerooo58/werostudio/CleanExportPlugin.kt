@@ -1024,11 +1024,12 @@ class CleanExportPlugin : Plugin() {
             }
             if (readers.isEmpty()) return false
 
-            videoExtractor = MediaExtractor().apply { setDataSource(videoOnlyMp4.absolutePath) }
+            val extractor = MediaExtractor().apply { setDataSource(videoOnlyMp4.absolutePath) }
+            videoExtractor = extractor
             var srcVideoIdx = -1
             var srcVideoFmt: MediaFormat? = null
-            for (i in 0 until videoExtractor.trackCount) {
-                val f = videoExtractor.getTrackFormat(i)
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
                 if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) {
                     srcVideoIdx = i
                     srcVideoFmt = f
@@ -1036,7 +1037,7 @@ class CleanExportPlugin : Plugin() {
                 }
             }
             if (srcVideoIdx < 0 || srcVideoFmt == null) return false
-            videoExtractor.selectTrack(srcVideoIdx)
+            extractor.selectTrack(srcVideoIdx)
 
             // Configure AAC-LC encoder (44.1 kHz, stereo, 160 kbps)
             val aacFmt = MediaFormat.createAudioFormat(AUDIO_MIME, TARGET_SAMPLE_RATE, TARGET_CHANNELS).apply {
@@ -1044,9 +1045,10 @@ class CleanExportPlugin : Plugin() {
                 setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, PCM_CHUNK_FRAMES * TARGET_CHANNELS * 4)
             }
-            aacCodec = MediaCodec.createEncoderByType(AUDIO_MIME)
-            aacCodec.configure(aacFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            aacCodec.start()
+            val enc = MediaCodec.createEncoderByType(AUDIO_MIME)
+            aacCodec = enc
+            enc.configure(aacFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            enc.start()
 
             // Force AAC codec format emission via a tiny prime chunk before starting MediaMuxer
             val totalSamples = ((totalDurationMs.toDouble() / 1000.0) * TARGET_SAMPLE_RATE).toLong().coerceAtLeast(1L)
@@ -1058,40 +1060,41 @@ class CleanExportPlugin : Plugin() {
             var muxerStarted = false
             var outVideoTrack = -1
             var outAudioTrack = -1
-            muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outMuxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = outMuxer
 
             val ensureMuxerStarted = {
                 if (!muxerStarted && outVideoTrack >= 0 && outAudioTrack >= 0) {
-                    muxer.start()
+                    outMuxer.start()
                     muxerStarted = true
                 }
             }
 
-            outVideoTrack = muxer.addTrack(srcVideoFmt)
+            outVideoTrack = outMuxer.addTrack(srcVideoFmt)
 
             val drainAac = { eos: Boolean ->
                 var spin = 0
                 while (spin < 160) {
                     spin++
-                    val outIdx = aacCodec.dequeueOutputBuffer(aacInfo, if (eos) DRAIN_TIMEOUT_US else 0L)
+                    val outIdx = enc.dequeueOutputBuffer(aacInfo, if (eos) DRAIN_TIMEOUT_US else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!eos) break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (outAudioTrack < 0) {
-                                outAudioTrack = muxer.addTrack(aacCodec.outputFormat)
+                                outAudioTrack = outMuxer.addTrack(enc.outputFormat)
                                 ensureMuxerStarted()
                             }
                         }
                         outIdx >= 0 -> {
-                            val buf = aacCodec.getOutputBuffer(outIdx)
+                            val buf = enc.getOutputBuffer(outIdx)
                             if (buf != null && (aacInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && aacInfo.size > 0 && muxerStarted) {
                                 buf.position(aacInfo.offset)
                                 buf.limit(aacInfo.offset + aacInfo.size)
-                                muxer.writeSampleData(outAudioTrack, buf, aacInfo)
+                                outMuxer.writeSampleData(outAudioTrack, buf, aacInfo)
                             }
-                            aacCodec.releaseOutputBuffer(outIdx, false)
+                            enc.releaseOutputBuffer(outIdx, false)
                             if ((aacInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                         }
                     }
@@ -1123,14 +1126,14 @@ class CleanExportPlugin : Plugin() {
                     mixBytes[byteCursor++] = ((v shr 8) and 0xFF).toByte()
                 }
 
-                val inIdx = aacCodec.dequeueInputBuffer(DRAIN_TIMEOUT_US)
+                val inIdx = enc.dequeueInputBuffer(DRAIN_TIMEOUT_US)
                 if (inIdx >= 0) {
-                    val inBuf = aacCodec.getInputBuffer(inIdx)
+                    val inBuf = enc.getInputBuffer(inIdx)
                     if (inBuf != null) {
                         inBuf.clear()
                         inBuf.put(mixBytes, 0, byteCursor)
                         val ptsUs = (writtenSamples * 1_000_000L) / TARGET_SAMPLE_RATE.toLong()
-                        aacCodec.queueInputBuffer(inIdx, 0, byteCursor, ptsUs, 0)
+                        enc.queueInputBuffer(inIdx, 0, byteCursor, ptsUs, 0)
                         writtenSamples += chunkFrames.toLong()
                     }
                 }
@@ -1138,21 +1141,21 @@ class CleanExportPlugin : Plugin() {
 
                 // Copy video track packets once muxer has both track formats
                 if (muxerStarted && !videoCopied) {
-                    copyVideoSamplesLossless(videoExtractor, muxer, outVideoTrack)
+                    copyVideoSamplesLossless(extractor, outMuxer, outVideoTrack)
                     videoCopied = true
                 }
             }
 
             // Send EOS to AAC encoder and finish draining
-            val eosInIdx = aacCodec.dequeueInputBuffer(DRAIN_TIMEOUT_US)
+            val eosInIdx = enc.dequeueInputBuffer(DRAIN_TIMEOUT_US)
             if (eosInIdx >= 0) {
                 val endPtsUs = (writtenSamples * 1_000_000L) / TARGET_SAMPLE_RATE.toLong()
-                aacCodec.queueInputBuffer(eosInIdx, 0, 0, endPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                enc.queueInputBuffer(eosInIdx, 0, 0, endPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             }
             drainAac(true)
 
             if (muxerStarted && !videoCopied) {
-                copyVideoSamplesLossless(videoExtractor, muxer, outVideoTrack)
+                copyVideoSamplesLossless(extractor, outMuxer, outVideoTrack)
             }
 
             return muxerStarted
