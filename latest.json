@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.49",
-  "versionCode": 50,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.49+50/wero-studio-1.0.49-50.apk",
-  "sha256": "35cf0a2d1afcd0b3a6bc89aeb1e22a1ffeaf0568b17981d4636b8f71b98c3eff",
-  "releaseNotes": "chore: bump application version to 1.0.49 (versionCode 50)"
+  "version": "1.0.55",
+  "versionCode": 56,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.55+56/wero-studio-1.0.55-56.apk",
+  "sha256": "76912d1bdfe372f48d3e5fd71aa9c23578785d340be3ca82c4a0943bb66ac619",
+  "releaseNotes": "feat: upgrade app version and improve YouTube and AI director workflows"
 }
