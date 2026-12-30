@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.59",
-  "versionCode": 60,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.59+60/wero-studio-1.0.59-60.apk",
-  "sha256": "086a602c73e115d37f788408078767070860bc00ddc2f52ae0ead66bf9c1fa85",
-  "releaseNotes": "feat(android): implement crash log manager and diagnostic plugin"
+  "version": "1.0.60",
+  "versionCode": 61,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.60+61/wero-studio-1.0.60-61.apk",
+  "sha256": "cda8a2458ef3025c5a8a90424fe007977f2df1978042962f1632dd206b5e643a",
+  "releaseNotes": "fix(export): optimize MP4 integrity check and update version to 1.0.60"
 }
