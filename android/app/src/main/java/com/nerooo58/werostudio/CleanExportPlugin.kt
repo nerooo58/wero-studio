@@ -48,7 +48,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Wero Studio CleanExportPlugin (v1.0.63)
+ * Wero Studio CleanExportPlugin (v1.0.64)
  *
  * Pure Android API video export engine:
  * - Zero androidx.media3 dependencies
@@ -115,6 +115,46 @@ class CleanExportPlugin : Plugin() {
             } catch (_: Exception) {
             }
         }
+
+        private fun computeDeterministicPtsUs(frameIndex: Long, fps: Int): Long {
+            val safeFps = max(1, fps).toDouble()
+            return Math.round(frameIndex.coerceAtLeast(0L).toDouble() * 1_000_000.0 / safeFps)
+        }
+
+        private fun clampMonotonicPtsUs(candidatePtsUs: Long, lastPtsUs: Long): Long {
+            val nonNegative = candidatePtsUs.coerceAtLeast(0L)
+            return if (lastPtsUs >= 0L) max(lastPtsUs + 1L, nonNegative) else nonNegative
+        }
+
+        private fun configureEncoderFormatSafe(codec: MediaCodec, format: MediaFormat) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
+            try {
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (e: Exception) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Log.w(TAG, "Encoder rejected KEY_MAX_B_FRAMES=0 (${e.message}); retrying with encoder default.")
+                    try {
+                        codec.reset()
+                    } catch (_: Exception) {
+                    }
+                    val fallbackFmt = MediaFormat.createVideoFormat(
+                        format.getString(MediaFormat.KEY_MIME) ?: VIDEO_MIME,
+                        format.getInteger(MediaFormat.KEY_WIDTH),
+                        format.getInteger(MediaFormat.KEY_HEIGHT)
+                    ).apply {
+                        setInteger(MediaFormat.KEY_COLOR_FORMAT, format.getInteger(MediaFormat.KEY_COLOR_FORMAT))
+                        setInteger(MediaFormat.KEY_BIT_RATE, format.getInteger(MediaFormat.KEY_BIT_RATE))
+                        setInteger(MediaFormat.KEY_FRAME_RATE, format.getInteger(MediaFormat.KEY_FRAME_RATE))
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, format.getInteger(MediaFormat.KEY_I_FRAME_INTERVAL))
+                    }
+                    codec.configure(fallbackFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                } else {
+                    throw e
+                }
+            }
+        }
     }
 
     private data class EnvelopePoint(val timeSec: Double, val gain: Float)
@@ -167,6 +207,11 @@ class CleanExportPlugin : Plugin() {
         var muxerStarted: Boolean = false,
         var framesWritten: Int = 0,
         var lastPtsUs: Long = -1L,
+        var lastMuxedVideoPtsUs: Long = -1L,
+        var muxedVideoSampleCount: Int = 0,
+        var lastMuxedAudioPtsUs: Long = -1L,
+        val startedAtNano: Long = System.nanoTime(),
+        val pendingVideoPtsUs: ArrayDeque<Long> = ArrayDeque(),
         val bufferInfo: MediaCodec.BufferInfo = MediaCodec.BufferInfo(),
         val cancelled: AtomicBoolean = AtomicBoolean(false),
         val released: AtomicBoolean = AtomicBoolean(false),
@@ -284,7 +329,7 @@ class CleanExportPlugin : Plugin() {
                             setInteger(MediaFormat.KEY_FRAME_RATE, attempt.fps)
                             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                         }
-                        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        configureEncoderFormatSafe(codec, format)
                         surface = codec.createInputSurface()
                         codec.start()
                         muxer = MediaMuxer(tempVideoFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -375,7 +420,6 @@ class CleanExportPlugin : Plugin() {
         val dataBase64 = call.getString("dataBase64").orEmpty()
         val frameIndex = (call.getInt("frameIndex") ?: 0).coerceAtLeast(0)
         val repeatCount = (call.getInt("repeatCount") ?: 1).coerceIn(1, 30)
-        val startPtsUs = (call.getDouble("presentationTimeUs") ?: 0.0).toLong().coerceAtLeast(0L)
 
         workerHandler.post {
             val session = activeSession
@@ -405,7 +449,6 @@ class CleanExportPlugin : Plugin() {
                     return@post
                 }
 
-                val frameDurUs = (1_000_000.0 / max(1, session.actualFps).toDouble()).toLong().coerceAtLeast(1L)
                 val destRect = Rect(0, 0, session.actualWidth, session.actualHeight)
 
                 for (r in 0 until repeatCount) {
@@ -413,7 +456,10 @@ class CleanExportPlugin : Plugin() {
                         call.reject("Dışa aktarma iptal edildi.")
                         return@post
                     }
-                    val ptsUs = max(session.lastPtsUs + 1L, startPtsUs + r * frameDurUs)
+                    // Deterministic timeline PTS (never derived from wall-clock System.nanoTime())
+                    val targetFrameIndex = frameIndex.toLong() + r.toLong()
+                    val exactPtsUs = computeDeterministicPtsUs(targetFrameIndex, session.actualFps)
+                    val ptsUs = clampMonotonicPtsUs(exactPtsUs, session.lastPtsUs)
                     var drawn = false
 
                     if (session.inputMode == "surface") {
@@ -427,12 +473,14 @@ class CleanExportPlugin : Plugin() {
                                 } finally {
                                     surface.unlockCanvasAndPost(canvas)
                                 }
+                                session.pendingVideoPtsUs.addLast(ptsUs)
                                 drainVideoEncoder(session, endOfStream = false)
                                 drawn = true
                             } catch (surfaceErr: Exception) {
                                 // Only switch once if lockCanvas is unsupported on this device
                                 if (session.framesWritten == 0) {
                                     Log.w(TAG, "Surface.lockCanvas rejected (${surfaceErr.message}); switching same MediaCodec to YUV420 ByteBuffer mode.")
+                                    session.pendingVideoPtsUs.clear()
                                     switchSessionToByteBufferMode(session)
                                 } else {
                                     throw surfaceErr
@@ -444,7 +492,10 @@ class CleanExportPlugin : Plugin() {
                     }
 
                     if (!drawn) {
-                        encodeBitmapViaByteBuffer(session, bitmap, ptsUs)
+                        val queued = encodeBitmapViaByteBuffer(session, bitmap, ptsUs)
+                        if (queued) {
+                            session.pendingVideoPtsUs.addLast(ptsUs)
+                        }
                         drainVideoEncoder(session, endOfStream = false)
                     }
 
@@ -458,6 +509,7 @@ class CleanExportPlugin : Plugin() {
                     put("repeatCount", repeatCount)
                     put("framesWritten", session.framesWritten)
                     put("inputMode", session.inputMode)
+                    put("lastPtsUs", session.lastPtsUs)
                 }
                 call.resolve(res)
             } catch (oom: OutOfMemoryError) {
@@ -579,6 +631,14 @@ class CleanExportPlugin : Plugin() {
                     throw IllegalStateException("Kodlanan video dosyası boş veya geçersiz oluştu.")
                 }
 
+                val frameDurUs = Math.round(1_000_000.0 / max(1, session.actualFps).toDouble()).coerceAtLeast(1L)
+                val finalVideoFrames = max(session.muxedVideoSampleCount, session.framesWritten)
+                val alignedVideoDurationMs = if (session.lastMuxedVideoPtsUs >= 0L) {
+                    Math.round((session.lastMuxedVideoPtsUs + frameDurUs).toDouble() / 1000.0).coerceAtLeast(100L)
+                } else {
+                    session.totalDurationMs
+                }
+
                 // 2) Native streaming PCM mix -> AAC-LC -> mux with lossless H.264 copy
                 val audioSpecs = parseAudioTrackSpecs(session, audioTracksArr)
                 var audioIncluded = false
@@ -589,20 +649,26 @@ class CleanExportPlugin : Plugin() {
                         "Ses karıştırılıyor..."
                     )
                     val mixedFile = File(session.outDir, "${sessionId}_final.mp4")
-                    val mixedOk = try {
+                    val audioResult = try {
                         muxVideoWithMixedAudioStreaming(
                             videoOnlyMp4 = session.tempVideoFile,
                             outputMp4 = mixedFile,
                             tracks = audioSpecs,
-                            totalDurationMs = session.totalDurationMs,
+                            totalDurationMs = alignedVideoDurationMs,
                             cancelled = session.cancelled
                         )
                     } catch (audioErr: Exception) {
                         Log.w(TAG, "Audio mixing skipped due to error: ${audioErr.message}")
                         deleteQuietly(mixedFile)
-                        false
+                        AudioMuxResult(success = false, lastVideoPtsUs = session.lastMuxedVideoPtsUs, lastAudioPtsUs = -1L)
                     }
-                    if (mixedOk && mixedFile.exists() && mixedFile.length() > INTEGRITY_MIN_BYTES) {
+                    if (audioResult.lastVideoPtsUs >= 0L) {
+                        session.lastMuxedVideoPtsUs = audioResult.lastVideoPtsUs
+                    }
+                    if (audioResult.lastAudioPtsUs >= 0L) {
+                        session.lastMuxedAudioPtsUs = audioResult.lastAudioPtsUs
+                    }
+                    if (audioResult.success && mixedFile.exists() && mixedFile.length() > INTEGRITY_MIN_BYTES) {
                         finalOutputFile = mixedFile
                         audioIncluded = true
                     } else {
@@ -650,6 +716,13 @@ class CleanExportPlugin : Plugin() {
                 val fastCheck = runFastIntegrityCheck(checkTarget)
                 val fileSizeBytes = checkTarget.length()
 
+                val elapsedRealMs = ((System.nanoTime() - session.startedAtNano) / 1_000_000L).coerceAtLeast(0L)
+                val lastVideoPtsMs = if (session.lastMuxedVideoPtsUs >= 0L) Math.round(session.lastMuxedVideoPtsUs.toDouble() / 1000.0) else 0L
+                val lastAudioPtsMs = if (session.lastMuxedAudioPtsUs >= 0L) Math.round(session.lastMuxedAudioPtsUs.toDouble() / 1000.0) else -1L
+                val summaryLog = "[CleanExport] Export tamamlandı | beklenenSüre=${session.totalDurationMs}ms | videoKare=$finalVideoFrames | sonVideoPts=${lastVideoPtsMs}ms | sonSesPts=${lastAudioPtsMs}ms | gerçekSüre=${elapsedRealMs}ms | mod=${session.inputMode}"
+                Log.i(TAG, summaryLog)
+                CrashLogManager.addBreadcrumb("CleanExport", summaryLog)
+
                 CrashLogManager.setExportContext(
                     "CleanExport Native",
                     "${session.actualWidth}x${session.actualHeight} @${session.actualFps}fps",
@@ -663,13 +736,17 @@ class CleanExportPlugin : Plugin() {
                     put("savedToGallery", session.saveToGallery && savedNativeUri != null)
                     put("fileName", finalFileName)
                     put("fileSizeBytes", fileSizeBytes)
-                    put("durationSec", session.totalDurationMs.toDouble() / 1000.0)
+                    put("durationSec", alignedVideoDurationMs.toDouble() / 1000.0)
                     put("outputWidth", session.actualWidth)
                     put("outputHeight", session.actualHeight)
                     put("actualFps", session.actualFps)
                     put("videoEncoderName", session.videoEncoderName)
                     put("inputMode", session.inputMode)
                     put("audioIncluded", audioIncluded)
+                    put("videoFramesWritten", finalVideoFrames)
+                    put("lastVideoPtsMs", lastVideoPtsMs)
+                    put("lastAudioPtsMs", lastAudioPtsMs)
+                    put("elapsedRealMs", elapsedRealMs)
                     put("downgraded", session.downgraded)
                     put("downgradeTag", session.downgradeTag)
                     put("downgradeNotice", session.downgradeNotice)
@@ -734,7 +811,7 @@ class CleanExportPlugin : Plugin() {
             setInteger(MediaFormat.KEY_FRAME_RATE, session.actualFps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        configureEncoderFormatSafe(codec, format)
         codec.start()
 
         session.videoCodec = codec
@@ -743,7 +820,7 @@ class CleanExportPlugin : Plugin() {
         session.colorFormat = chosenColor
     }
 
-    private fun encodeBitmapViaByteBuffer(session: ActiveSession, bitmap: Bitmap, ptsUs: Long) {
+    private fun encodeBitmapViaByteBuffer(session: ActiveSession, bitmap: Bitmap, ptsUs: Long): Boolean {
         val w = session.actualWidth
         val h = session.actualHeight
         val scaled = if (bitmap.width == w && bitmap.height == h) bitmap else Bitmap.createScaledBitmap(bitmap, w, h, true)
@@ -758,14 +835,19 @@ class CleanExportPlugin : Plugin() {
             convertArgbToYuv420(argb, yuv, w, h, semiPlanar)
 
             val codec = session.videoCodec
-            val inputIdx = codec.dequeueInputBuffer(DRAIN_TIMEOUT_US)
-            if (inputIdx >= 0) {
-                val inputBuf = codec.getInputBuffer(inputIdx) ?: return
-                inputBuf.clear()
-                val copyLen = min(inputBuf.remaining(), yuv.size)
-                inputBuf.put(yuv, 0, copyLen)
-                codec.queueInputBuffer(inputIdx, 0, copyLen, ptsUs, 0)
+            for (attempt in 0..8) {
+                val inputIdx = codec.dequeueInputBuffer(DRAIN_TIMEOUT_US)
+                if (inputIdx >= 0) {
+                    val inputBuf = codec.getInputBuffer(inputIdx) ?: return false
+                    inputBuf.clear()
+                    val copyLen = min(inputBuf.remaining(), yuv.size)
+                    inputBuf.put(yuv, 0, copyLen)
+                    codec.queueInputBuffer(inputIdx, 0, copyLen, ptsUs, 0)
+                    return true
+                }
+                drainVideoEncoder(session, endOfStream = false)
             }
+            return false
         } finally {
             if (scaled !== bitmap && !scaled.isRecycled) {
                 scaled.recycle()
@@ -822,14 +904,18 @@ class CleanExportPlugin : Plugin() {
         val codec = session.videoCodec
         val info = session.bufferInfo
         var eosSeen = false
-        var spinCount = 0
+        var tryAgainCount = 0
+        var totalSpins = 0
+        val maxSpins = if (endOfStream) 2000 else 250
 
-        while (!eosSeen && spinCount < 250) {
-            spinCount++
+        while (!eosSeen && totalSpins < maxSpins) {
+            totalSpins++
             val outIdx = codec.dequeueOutputBuffer(info, if (endOfStream) DRAIN_TIMEOUT_US else 0L)
             when {
                 outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     if (!endOfStream) return
+                    tryAgainCount++
+                    if (tryAgainCount >= 250) return
                 }
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     if (session.muxerStarted) {
@@ -840,11 +926,22 @@ class CleanExportPlugin : Plugin() {
                     session.muxerStarted = true
                 }
                 outIdx >= 0 -> {
+                    tryAgainCount = 0
                     val outBuf = codec.getOutputBuffer(outIdx)
                     if (outBuf != null && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0 && session.muxerStarted) {
+                        // Override encoder's wall-clock PTS with deterministic timeline PTS from FIFO queue
+                        val queuedPtsUs = if (session.pendingVideoPtsUs.isNotEmpty()) {
+                            session.pendingVideoPtsUs.removeFirst()
+                        } else {
+                            computeDeterministicPtsUs(session.muxedVideoSampleCount.toLong(), session.actualFps)
+                        }
+                        val deterministicPtsUs = clampMonotonicPtsUs(queuedPtsUs, session.lastMuxedVideoPtsUs)
+                        info.presentationTimeUs = deterministicPtsUs
                         outBuf.position(info.offset)
                         outBuf.limit(info.offset + info.size)
                         session.videoMuxer.writeSampleData(session.videoTrackIndex, outBuf, info)
+                        session.lastMuxedVideoPtsUs = deterministicPtsUs
+                        session.muxedVideoSampleCount++
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -1039,17 +1136,25 @@ class CleanExportPlugin : Plugin() {
         }
     }
 
+    private data class AudioMuxResult(
+        val success: Boolean,
+        val lastVideoPtsUs: Long,
+        val lastAudioPtsUs: Long
+    )
+
     private fun muxVideoWithMixedAudioStreaming(
         videoOnlyMp4: File,
         outputMp4: File,
         tracks: List<AudioTrackSpec>,
         totalDurationMs: Long,
         cancelled: AtomicBoolean
-    ): Boolean {
+    ): AudioMuxResult {
         val readers = mutableListOf<StreamingPcmReader>()
         var videoExtractor: MediaExtractor? = null
         var aacCodec: MediaCodec? = null
         var muxer: MediaMuxer? = null
+        var lastMuxedVideoPtsUs = -1L
+        var lastMuxedAudioPtsUs = -1L
 
         try {
             // Open only valid readable audio sources
@@ -1059,7 +1164,9 @@ class CleanExportPlugin : Plugin() {
                     readers.add(r)
                 }
             }
-            if (readers.isEmpty()) return false
+            if (readers.isEmpty()) {
+                return AudioMuxResult(success = false, lastVideoPtsUs = -1L, lastAudioPtsUs = -1L)
+            }
 
             val extractor = MediaExtractor().apply { setDataSource(videoOnlyMp4.absolutePath) }
             videoExtractor = extractor
@@ -1073,7 +1180,9 @@ class CleanExportPlugin : Plugin() {
                     break
                 }
             }
-            if (srcVideoIdx < 0 || srcVideoFmt == null) return false
+            if (srcVideoIdx < 0 || srcVideoFmt == null) {
+                return AudioMuxResult(success = false, lastVideoPtsUs = -1L, lastAudioPtsUs = -1L)
+            }
             extractor.selectTrack(srcVideoIdx)
 
             // Configure AAC-LC encoder (44.1 kHz, stereo, 160 kbps)
@@ -1087,8 +1196,9 @@ class CleanExportPlugin : Plugin() {
             enc.configure(aacFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             enc.start()
 
-            // Force AAC codec format emission via a tiny prime chunk before starting MediaMuxer
-            val totalSamples = ((totalDurationMs.toDouble() / 1000.0) * TARGET_SAMPLE_RATE).toLong().coerceAtLeast(1L)
+            // Align audio sample count strictly with the deterministic video timeline (0 µs origin)
+            val totalSamples = Math.round((totalDurationMs.toDouble() / 1000.0) * TARGET_SAMPLE_RATE).coerceAtLeast(1L)
+            val maxAudioPtsUs = totalDurationMs.coerceAtLeast(1L) * 1000L
             val mixFloat = FloatArray(PCM_CHUNK_FRAMES * TARGET_CHANNELS)
             val mixBytes = ByteArray(PCM_CHUNK_FRAMES * TARGET_CHANNELS * 2)
             val aacInfo = MediaCodec.BufferInfo()
@@ -1111,12 +1221,15 @@ class CleanExportPlugin : Plugin() {
 
             val drainAac = { eos: Boolean ->
                 var spin = 0
-                while (spin < 160) {
+                var tryAgain = 0
+                while (spin < 500) {
                     spin++
                     val outIdx = enc.dequeueOutputBuffer(aacInfo, if (eos) DRAIN_TIMEOUT_US else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!eos) break
+                            tryAgain++
+                            if (tryAgain >= 160) break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (outAudioTrack < 0) {
@@ -1125,11 +1238,17 @@ class CleanExportPlugin : Plugin() {
                             }
                         }
                         outIdx >= 0 -> {
+                            tryAgain = 0
                             val buf = enc.getOutputBuffer(outIdx)
                             if (buf != null && (aacInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && aacInfo.size > 0 && muxerStarted) {
-                                buf.position(aacInfo.offset)
-                                buf.limit(aacInfo.offset + aacInfo.size)
-                                outMuxer.writeSampleData(outAudioTrack, buf, aacInfo)
+                                val alignedPtsUs = clampMonotonicPtsUs(aacInfo.presentationTimeUs, lastMuxedAudioPtsUs)
+                                if (alignedPtsUs <= maxAudioPtsUs) {
+                                    aacInfo.presentationTimeUs = alignedPtsUs
+                                    buf.position(aacInfo.offset)
+                                    buf.limit(aacInfo.offset + aacInfo.size)
+                                    outMuxer.writeSampleData(outAudioTrack, buf, aacInfo)
+                                    lastMuxedAudioPtsUs = alignedPtsUs
+                                }
                             }
                             enc.releaseOutputBuffer(outIdx, false)
                             if ((aacInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
@@ -1169,7 +1288,7 @@ class CleanExportPlugin : Plugin() {
                     if (inBuf != null) {
                         inBuf.clear()
                         inBuf.put(mixBytes, 0, byteCursor)
-                        val ptsUs = (writtenSamples * 1_000_000L) / TARGET_SAMPLE_RATE.toLong()
+                        val ptsUs = Math.round((writtenSamples.toDouble() * 1_000_000.0) / TARGET_SAMPLE_RATE.toDouble())
                         enc.queueInputBuffer(inIdx, 0, byteCursor, ptsUs, 0)
                         writtenSamples += chunkFrames.toLong()
                     }
@@ -1178,7 +1297,7 @@ class CleanExportPlugin : Plugin() {
 
                 // Copy video track packets once muxer has both track formats
                 if (muxerStarted && !videoCopied) {
-                    copyVideoSamplesLossless(extractor, outMuxer, outVideoTrack)
+                    lastMuxedVideoPtsUs = copyVideoSamplesLossless(extractor, outMuxer, outVideoTrack)
                     videoCopied = true
                 }
             }
@@ -1186,16 +1305,20 @@ class CleanExportPlugin : Plugin() {
             // Send EOS to AAC encoder and finish draining
             val eosInIdx = enc.dequeueInputBuffer(DRAIN_TIMEOUT_US)
             if (eosInIdx >= 0) {
-                val endPtsUs = (writtenSamples * 1_000_000L) / TARGET_SAMPLE_RATE.toLong()
+                val endPtsUs = Math.round((writtenSamples.toDouble() * 1_000_000.0) / TARGET_SAMPLE_RATE.toDouble())
                 enc.queueInputBuffer(eosInIdx, 0, 0, endPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             }
             drainAac(true)
 
             if (muxerStarted && !videoCopied) {
-                copyVideoSamplesLossless(extractor, outMuxer, outVideoTrack)
+                lastMuxedVideoPtsUs = copyVideoSamplesLossless(extractor, outMuxer, outVideoTrack)
             }
 
-            return muxerStarted
+            return AudioMuxResult(
+                success = muxerStarted,
+                lastVideoPtsUs = lastMuxedVideoPtsUs,
+                lastAudioPtsUs = lastMuxedAudioPtsUs
+            )
         } finally {
             readers.forEach { it.release() }
             safeReleaseCodec(aacCodec)
@@ -1207,24 +1330,28 @@ class CleanExportPlugin : Plugin() {
         }
     }
 
-    private fun copyVideoSamplesLossless(extractor: MediaExtractor, muxer: MediaMuxer, trackIndex: Int) {
+    private fun copyVideoSamplesLossless(extractor: MediaExtractor, muxer: MediaMuxer, trackIndex: Int): Long {
         val sampleBuf = ByteBuffer.allocateDirect(1024 * 1024)
         val info = MediaCodec.BufferInfo()
+        var lastPtsUs = -1L
         while (true) {
             sampleBuf.clear()
             val size = extractor.readSampleData(sampleBuf, 0)
             if (size < 0) break
+            val alignedPtsUs = clampMonotonicPtsUs(extractor.sampleTime, lastPtsUs)
             info.offset = 0
             info.size = size
-            info.presentationTimeUs = extractor.sampleTime
+            info.presentationTimeUs = alignedPtsUs
             info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                 MediaCodec.BUFFER_FLAG_KEY_FRAME
             } else {
                 0
             }
             muxer.writeSampleData(trackIndex, sampleBuf, info)
+            lastPtsUs = alignedPtsUs
             extractor.advance()
         }
+        return lastPtsUs
     }
 
     private fun evaluateEnvelopeGain(points: List<EnvelopePoint>, timeSec: Double, baseGain: Float): Float {

@@ -329,8 +329,8 @@ export async function saveDiagnosticsLog(options?: {
   // Web / Desktop browser fallback download
   const now = new Date();
   const fileName = `${prefix}-${formatFileStamp(now)}.txt`;
-  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.63';
-  const appCode = typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 64;
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.64';
+  const appCode = typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 65;
   const reportText = redactSensitiveText(
     [
       '============================================================',

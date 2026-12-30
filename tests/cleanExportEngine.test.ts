@@ -7,7 +7,10 @@ import {
   MAX_FRAME_DEDUP_BATCH,
   buildCleanAudioTrackSpecs,
   buildCleanExportConfig,
+  clampMonotonicPtsUs,
+  computeDeterministicPtsUs,
   computeFrameDedupKey,
+  expandBatchFramePtsUs,
   runCleanExport,
   runYouTubePrepareAfterExport,
 } from '../src/engine/cleanExportEngine.ts';
@@ -456,5 +459,137 @@ describe('Wero Studio v1.0.63 CleanExportEngine (sıfır Media3 / sıfır GLSL)'
     assert.ok(bg);
     assert.equal(bg.loop, true);
     assert.ok(bg.envelopePoints.length >= 2);
+  });
+
+  it('deterministik video PTS hesaplaması (17 sn @ 30 fps = 510 kare -> 0..16966667 µs) ve monotoniklik koruması doğrudur', () => {
+    const fps = 30;
+    const totalFrames = 17 * fps; // 510 kare
+    assert.equal(totalFrames, 510);
+
+    const firstPts = computeDeterministicPtsUs(0, fps);
+    const lastPts = computeDeterministicPtsUs(totalFrames - 1, fps);
+    assert.equal(firstPts, 0);
+    assert.equal(lastPts, 16_966_667);
+
+    // Monotonik artış kontrolü (+1 µs koruması dahil)
+    assert.equal(clampMonotonicPtsUs(1000, -1), 1000);
+    assert.equal(clampMonotonicPtsUs(1000, 1000), 1001);
+    assert.equal(clampMonotonicPtsUs(500, 1000), 1001);
+    assert.equal(clampMonotonicPtsUs(-50, -1), 0);
+
+    // Tüm 510 kare ardışık olarak monoton artan olmalı ve 17.0 sn'ye hizalanmalı
+    let prev = -1;
+    for (let i = 0; i < totalFrames; i++) {
+      const pts = clampMonotonicPtsUs(computeDeterministicPtsUs(i, fps), prev);
+      assert.ok(pts > prev, `Kare ${i} PTS (${pts}) önceki (${prev}) değerden büyük olmalı`);
+      prev = pts;
+    }
+    const frameDurUs = Math.round(1_000_000 / fps);
+    const computedDurationMs = Math.round((prev + frameDurUs) / 1000);
+    assert.equal(computedDurationMs, 17_000);
+  });
+
+  it('repeatCount dedup grupları süre kısaltması veya uzaması olmadan 510 kare boyunca kesintisiz PTS üretir', async () => {
+    const scene = makeTitleScene({ duration: 17 });
+    const timings: SceneTiming[] = [{ scene, index: 0, start: 0, end: 17 }];
+    const settings = makeSettings({ exportResolution: '1080p', exportFps: 30 });
+
+    const expandedPts: number[] = [];
+    let lastScheduledPts = -1;
+
+    const result = await runCleanExport({
+      caller: 'manual_export',
+      timings,
+      settings,
+      totalDuration: 17,
+      mediaMap: new Map(),
+      adapters: {
+        isNativeSupported: () => true,
+        renderFrameToBase64: () => 'ZmFrZQ==',
+        plugin: {
+          startSession: async () => ({
+            sessionId: 'sess_17s',
+            actualWidth: 1920,
+            actualHeight: 1080,
+            actualFps: 30,
+            inputMode: 'surface',
+            videoEncoderName: 'c2.android.avc.encoder',
+            downgraded: false,
+            downgradeTag: '',
+            downgradeNotice: null,
+          }),
+          pushFrame: async (opts) => {
+            const batch = expandBatchFramePtsUs(
+              opts.frameIndex,
+              opts.repeatCount,
+              30,
+              lastScheduledPts
+            );
+            for (const p of batch) {
+              assert.ok(p > lastScheduledPts);
+              expandedPts.push(p);
+              lastScheduledPts = p;
+            }
+            return {
+              accepted: true,
+              frameIndex: opts.frameIndex,
+              repeatCount: opts.repeatCount,
+              framesWritten: expandedPts.length,
+              inputMode: 'surface',
+            };
+          },
+          openAudioStage: async ({ audioId }) => ({ audioId }),
+          writeAudioChunk: async () => ({ bytesWritten: 0 }),
+          finishAudioStage: async ({ audioId }) => ({ audioId, path: '' }),
+          finishSession: async () => ({
+            nativeUri: 'content://media/external/video/media/170',
+            previewUri: 'file:///cache/clean_preview/17s.mp4',
+            savedLocation: 'Movies/Wero Studio',
+            savedToGallery: true,
+            fileName: 'wero-17s.mp4',
+            fileSizeBytes: 5 * 1024 * 1024,
+            durationSec: 17,
+            outputWidth: 1920,
+            outputHeight: 1080,
+            actualFps: 30,
+            videoEncoderName: 'c2.android.avc.encoder',
+            inputMode: 'surface',
+            audioIncluded: true,
+            videoFramesWritten: 510,
+            lastVideoPtsMs: 16967,
+            lastAudioPtsMs: 16950,
+            elapsedRealMs: 24500,
+            downgraded: false,
+            downgradeTag: '',
+            downgradeNotice: null,
+            integrityValid: true,
+            integritySkipped: false,
+            integrityMessage: 'OK',
+          }),
+          cancelSession: async () => ({ cancelled: true }),
+        },
+      },
+    });
+
+    assert.equal(result.totalFrames, 510);
+    assert.equal(expandedPts.length, 510);
+    assert.equal(expandedPts[0], 0);
+    assert.equal(expandedPts[509], 16_966_667);
+    assert.equal(result.durationSec, 17);
+  });
+
+  it('CleanExportPlugin.kt FIFO PTS kuyruğu, KEY_MAX_B_FRAMES=0 koruması, ses hizası ve [CleanExport] özet logunu içerir', () => {
+    const cleanKt = fs.readFileSync(
+      path.resolve(process.cwd(), 'android/app/src/main/java/com/nerooo58/werostudio/CleanExportPlugin.kt'),
+      'utf-8'
+    );
+    assert.match(cleanKt, /pendingVideoPtsUs/);
+    assert.match(cleanKt, /computeDeterministicPtsUs/);
+    assert.match(cleanKt, /clampMonotonicPtsUs/);
+    assert.match(cleanKt, /info\.presentationTimeUs\s*=\s*deterministicPtsUs/);
+    assert.match(cleanKt, /KEY_MAX_B_FRAMES/);
+    assert.match(cleanKt, /\[CleanExport\] Export tamamlandı/);
+    assert.match(cleanKt, /sonVideoPts=/);
+    assert.match(cleanKt, /sonSesPts=/);
   });
 });

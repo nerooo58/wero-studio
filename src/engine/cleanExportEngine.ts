@@ -96,6 +96,10 @@ export interface CleanFinishSessionResult {
   videoEncoderName: string;
   inputMode: string;
   audioIncluded: boolean;
+  videoFramesWritten?: number;
+  lastVideoPtsMs?: number;
+  lastAudioPtsMs?: number;
+  elapsedRealMs?: number;
   downgraded: boolean;
   downgradeTag: string;
   downgradeNotice: string | null;
@@ -285,6 +289,46 @@ export function resolveCleanExportProfile(settings: ProjectSettings): CleanExpor
     resolution: '1080p',
     fps: rawFps >= 60 ? 60 : 30,
   };
+}
+
+/**
+ * Deterministic video frame presentation timestamp (µs) aligned to a 0 µs timeline clock.
+ * Identical formula to CleanExportPlugin.kt (never derived from wall-clock System.nanoTime()).
+ */
+export function computeDeterministicPtsUs(frameIndex: number, fps: number): number {
+  const safeIdx = Math.max(0, Math.floor(frameIndex));
+  const safeFps = Math.max(1, fps);
+  return Math.round((safeIdx * 1_000_000) / safeFps);
+}
+
+/**
+ * Enforces strict monotonic PTS growth (>= previous + 1 µs) to prevent MediaMuxer timestamp errors.
+ */
+export function clampMonotonicPtsUs(candidatePtsUs: number, lastPtsUs: number): number {
+  const nonNegative = Math.max(0, Math.round(candidatePtsUs));
+  return lastPtsUs >= 0 ? Math.max(lastPtsUs + 1, nonNegative) : nonNegative;
+}
+
+/**
+ * Expands a frame-deduplication batch (`frameIndex`, `repeatCount`) into exact sequential,
+ * strictly monotonic timeline PTS values matching CleanExportPlugin.kt's FIFO queue.
+ */
+export function expandBatchFramePtsUs(
+  startFrameIndex: number,
+  repeatCount: number,
+  fps: number,
+  initialLastPtsUs = -1
+): number[] {
+  const safeRepeat = Math.max(1, Math.floor(repeatCount));
+  const ptsList: number[] = [];
+  let prevPtsUs = initialLastPtsUs;
+  for (let r = 0; r < safeRepeat; r++) {
+    const exactPts = computeDeterministicPtsUs(startFrameIndex + r, fps);
+    const monoPts = clampMonotonicPtsUs(exactPts, prevPtsUs);
+    ptsList.push(monoPts);
+    prevPtsUs = monoPts;
+  }
+  return ptsList;
 }
 
 /**
@@ -603,11 +647,12 @@ function buildDefaultFileName(caller: CleanExportCaller): string {
 }
 
 /**
- * Single Export Engine entrypoint for Wero Studio (v1.0.63).
+ * Single Export Engine entrypoint for Wero Studio (v1.0.64).
  *
  * - Zero Media3, zero GLSL/OpenGL shaders, zero OfflineAudioContext / JS PCM mix.
  * - Renders upright WYSIWYG Canvas 2D frames on ONE recycled <canvas> and streams
  *   them one at a time with ACK backpressure to pure Android CleanExportPlugin.kt.
+ * - Deterministic timeline PTS stamps every frame (zero wall-clock slowdown).
  * - Consecutive static frames are deduplicated via repeatCount batches.
  */
 export async function runCleanExport(request: CleanExportRequest): Promise<CleanExportResult> {
@@ -730,7 +775,6 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
     const actualFps = fpsToExportFps(session.actualFps);
     const actualResolution = resolutionFromHeight(session.actualWidth, session.actualHeight);
     const totalFrames = Math.max(1, Math.round(safeDuration * actualFps));
-    const frameDurUs = Math.round(1_000_000 / actualFps);
 
     const downgrade = detectQualityDowngrade({
       requestedResolution: config.requestedResolution,
@@ -851,7 +895,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
         sessionId: session.sessionId,
         frameIndex: idx,
         repeatCount,
-        presentationTimeUs: idx * frameDurUs,
+        presentationTimeUs: computeDeterministicPtsUs(idx, actualFps),
         dataBase64: base64Frame,
       });
 
@@ -984,7 +1028,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
     pushDiagnosticLog(
       'INFO',
       'CleanExport',
-      `Tamamlandı: ${finalFileName}, ${finished.fileSizeBytes} B, rendered=${framesRendered}, reused=${framesReused}, audio=${finished.audioIncluded}`
+      `Tamamlandı: ${finalFileName}, ${finished.fileSizeBytes} B, beklenen=${Math.round(safeDuration * 1000)}ms, rendered=${framesRendered}, reused=${framesReused}, videoKare=${finished.videoFramesWritten ?? totalFrames}, sonVideoPts=${finished.lastVideoPtsMs ?? -1}ms, sonSesPts=${finished.lastAudioPtsMs ?? -1}ms, gerçekSüre=${finished.elapsedRealMs ?? -1}ms, audio=${finished.audioIncluded}`
     );
 
     return {
