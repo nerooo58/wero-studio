@@ -40,6 +40,8 @@ import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.TextureOverlay
+import com.nerooo58.werostudio.export.gl.WeroTimelineContractSpec
+import com.nerooo58.werostudio.export.gl.WeroTimelineGlEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -2446,6 +2448,8 @@ class NativeExportPlugin : Plugin() {
         val saveToGallery = call.getBoolean("saveToGallery") ?: false
         val keepPreviewCopy = call.getBoolean("keepPreviewCopy") ?: true
         val disableDynamicAnimations = call.getBoolean("disableDynamicAnimations") ?: false
+        val requestedGlShaderEngine = call.getBoolean("glShaderEngineEnabled") ?: true
+        val timelineContractObj = call.getObject("timelineContract")
         val rawOverlaySessionId = call.getString("overlaySessionId")?.trim().orEmpty()
         val overlaySessionId = if (rawOverlaySessionId.isNotEmpty()) {
             sanitizeToken(rawOverlaySessionId, "")
@@ -2689,12 +2693,27 @@ class NativeExportPlugin : Plugin() {
                     }
                 }
 
+                val parsedContract = try {
+                    WeroTimelineContractSpec.parse(timelineContractObj)
+                } catch (e: Exception) {
+                    CrashLogManager.addBreadcrumb("ExportEngine", "timelineContract ayrıştırılamadı: ${e.localizedMessage}")
+                    null
+                }
+                val glActive = requestedGlShaderEngine && parsedContract != null && parsedContract.recommendedEngineRoute == "gl_shader"
+                val activeEngineLabel = if (glActive) "gl_shader" else "legacy_bitmap_fallback"
+                val atlasBudgetMb = ((parsedContract?.textureAtlasBudgetBytes ?: WeroTimelineContractSpec.DEFAULT_ATLAS_BUDGET_BYTES) / (1024L * 1024L)).toInt()
+                Log.i("ExportEngine", "[ExportEngine] native start: yol=$activeEngineLabel, segments=${parsedSegments.size}, decoderLimit=2, atlasBudget=${atlasBudgetMb}MB")
+                CrashLogManager.addBreadcrumb(
+                    "ExportEngine",
+                    "[ExportEngine] yol=$activeEngineLabel, segments=${parsedSegments.size}, decoderLimit=2, atlasBudget=${atlasBudgetMb}MB"
+                )
+
                 val evenReqW = (rawWidth / 2) * 2
                 val evenReqH = (rawHeight / 2) * 2
                 startedJob = true
                 CrashLogManager.updateLastStep(
                     "export",
-                    "Media3 tam proje hazırlığı tamamlandı",
+                    "Media3 tam proje hazırlığı tamamlandı ($activeEngineLabel)",
                     "${parsedSegments.size} segment, ${evenReqW}x${evenReqH}"
                 )
 
@@ -2724,7 +2743,14 @@ class NativeExportPlugin : Plugin() {
                         overlayFiles = trackedOverlayFiles.toList(),
                         dynamicAnimationsEnabled = !disableDynamicAnimations,
                         usedStaticOverlayFallback = false,
-                        overlayFallbackReason = null
+                        overlayFallbackReason = null,
+                        glShaderEngineEnabled = glActive,
+                        timelineContract = parsedContract,
+                        engineFallbackReason = if (requestedGlShaderEngine && !glActive) {
+                            "Şablon veya sözleşme henüz GL shader paritesinde olmadığı için güvenli BitmapOverlay yedeği kullanıldı."
+                        } else {
+                            null
+                        }
                     )
                 }
             } catch (oom: OutOfMemoryError) {
@@ -2767,7 +2793,10 @@ class NativeExportPlugin : Plugin() {
         overlayFiles: List<File>,
         dynamicAnimationsEnabled: Boolean = true,
         usedStaticOverlayFallback: Boolean = false,
-        overlayFallbackReason: String? = null
+        overlayFallbackReason: String? = null,
+        glShaderEngineEnabled: Boolean = false,
+        timelineContract: WeroTimelineContractSpec? = null,
+        engineFallbackReason: String? = null
     ) {
         val startedElapsedMs = SystemClock.elapsedRealtime()
         val jobId = UUID.randomUUID().toString()
@@ -2811,8 +2840,17 @@ class NativeExportPlugin : Plugin() {
             )
 
             // 1) Primary Visual Sequence (strictly video-only so PNG images + MP4 clips concatenate uniformly)
+            // Single-engine Phase 1: max 2 concurrent video decoders, core declarative templates run on WeroTimelineGlEffect.
             val videoSequenceBuilder = EditedMediaItemSequence.Builder()
-            for (seg in segments) {
+            var timelineOffsetUs = 0L
+            for ((segIndex, seg) in segments.withIndex()) {
+                val clipSpec = timelineContract?.clips?.getOrNull(segIndex)
+                val layerSpec = timelineContract?.layers?.getOrNull(segIndex)
+                val segUseGlShader =
+                    glShaderEngineEnabled &&
+                        timelineContract != null &&
+                        layerSpec?.route == "gl_shader"
+
                 if (seg.kind == "image") {
                     val imgFile = File(seg.imagePath ?: "")
                     val imgMediaItem = MediaItem.Builder()
@@ -2827,7 +2865,15 @@ class NativeExportPlugin : Plugin() {
                             Presentation.LAYOUT_SCALE_TO_FIT
                         )
                     )
-                    if (dynamicAnimationsEnabled) {
+                    if (segUseGlShader && timelineContract != null) {
+                        imgEffects.add(
+                            WeroTimelineGlEffect(
+                                contract = timelineContract,
+                                segmentStartOffsetUs = timelineOffsetUs,
+                                clipSpec = clipSpec
+                            )
+                        )
+                    } else if (dynamicAnimationsEnabled) {
                         val hasMotion =
                             (seg.transitionIn != "none" && seg.transitionIn != "fade" && seg.transitionInMs > 0L) ||
                                 (seg.subtleMotion != "none")
@@ -2865,6 +2911,7 @@ class NativeExportPlugin : Plugin() {
                         .setEffects(Effects(emptyList(), imgEffects))
                         .build()
                     videoSequenceBuilder.addItem(editedImg)
+                    timelineOffsetUs += seg.durationMs * 1000L
                 } else {
                     val assetUri = assetUris[seg.assetId]
                         ?: throw IllegalStateException("Video varlığı eksik: ${seg.assetId}")
@@ -2879,6 +2926,7 @@ class NativeExportPlugin : Plugin() {
                     } else {
                         seg.sourceEndMs.coerceAtLeast(clampedStartMs + 20L)
                     }
+                    val clippedDurMs = (clampedEndMs - clampedStartMs).coerceAtLeast(100L)
 
                     val clipConfig = MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(clampedStartMs)
@@ -2902,41 +2950,51 @@ class NativeExportPlugin : Plugin() {
                             FrameDropEffect.createSimpleFrameDropEffect(probe.fps, attemptFps)
                         )
                     }
-                    if (dynamicAnimationsEnabled && seg.transitionIn != "none" && seg.transitionIn != "fade" && seg.transitionInMs > 0L) {
+                    if (segUseGlShader && timelineContract != null) {
                         vidEffects.add(
-                            SceneMotionMatrixTransformation(
-                                durationUs = (clampedEndMs - clampedStartMs).coerceAtLeast(100L) * 1000L,
-                                transitionIn = seg.transitionIn,
-                                transitionInUs = seg.transitionInMs * 1000L,
-                                subtleMotion = "none"
+                            WeroTimelineGlEffect(
+                                contract = timelineContract,
+                                segmentStartOffsetUs = timelineOffsetUs,
+                                clipSpec = clipSpec
                             )
                         )
-                    }
-                    val textureOverlays = ArrayList<TextureOverlay>()
-                    if (dynamicAnimationsEnabled) {
-                        val hasFade =
-                            (seg.transitionIn == "fade" && seg.transitionInMs > 0L) ||
-                                (seg.transitionOut == "fade" && seg.transitionOutMs > 0L)
-                        if (hasFade) {
-                            textureOverlays.add(
-                                FadeOverlayBitmapOverlay(
-                                    durationUs = (clampedEndMs - clampedStartMs).coerceAtLeast(100L) * 1000L,
-                                    transitionInUs = if (seg.transitionIn == "fade") seg.transitionInMs * 1000L else 0L,
-                                    transitionOutUs = if (seg.transitionOut == "fade") seg.transitionOutMs * 1000L else 0L
+                    } else {
+                        if (dynamicAnimationsEnabled && seg.transitionIn != "none" && seg.transitionIn != "fade" && seg.transitionInMs > 0L) {
+                            vidEffects.add(
+                                SceneMotionMatrixTransformation(
+                                    durationUs = clippedDurMs * 1000L,
+                                    transitionIn = seg.transitionIn,
+                                    transitionInUs = seg.transitionInMs * 1000L,
+                                    subtleMotion = "none"
                                 )
                             )
                         }
-                    }
-                    if (seg.overlays.isNotEmpty()) {
-                        val lanes = partitionOverlaysIntoLanes(seg.overlays)
-                        for (lane in lanes) {
-                            if (lane.isNotEmpty()) {
-                                textureOverlays.add(TimedBitmapOverlay(lane, dynamicAnimationsEnabled))
+                        val textureOverlays = ArrayList<TextureOverlay>()
+                        if (dynamicAnimationsEnabled) {
+                            val hasFade =
+                                (seg.transitionIn == "fade" && seg.transitionInMs > 0L) ||
+                                    (seg.transitionOut == "fade" && seg.transitionOutMs > 0L)
+                            if (hasFade) {
+                                textureOverlays.add(
+                                    FadeOverlayBitmapOverlay(
+                                        durationUs = clippedDurMs * 1000L,
+                                        transitionInUs = if (seg.transitionIn == "fade") seg.transitionInMs * 1000L else 0L,
+                                        transitionOutUs = if (seg.transitionOut == "fade") seg.transitionOutMs * 1000L else 0L
+                                    )
+                                )
                             }
                         }
-                    }
-                    if (textureOverlays.isNotEmpty()) {
-                        vidEffects.add(OverlayEffect(ImmutableList.copyOf(textureOverlays)))
+                        if (seg.overlays.isNotEmpty()) {
+                            val lanes = partitionOverlaysIntoLanes(seg.overlays)
+                            for (lane in lanes) {
+                                if (lane.isNotEmpty()) {
+                                    textureOverlays.add(TimedBitmapOverlay(lane, dynamicAnimationsEnabled))
+                                }
+                            }
+                        }
+                        if (textureOverlays.isNotEmpty()) {
+                            vidEffects.add(OverlayEffect(ImmutableList.copyOf(textureOverlays)))
+                        }
                     }
 
                     val editedVid = EditedMediaItem.Builder(vidMediaItem)
@@ -2944,6 +3002,7 @@ class NativeExportPlugin : Plugin() {
                         .setEffects(Effects(emptyList(), vidEffects))
                         .build()
                     videoSequenceBuilder.addItem(editedVid)
+                    timelineOffsetUs += clippedDurMs * 1000L
                 }
             }
 
@@ -3353,6 +3412,10 @@ class NativeExportPlugin : Plugin() {
                                     put("animationsEnabled", dynamicAnimationsEnabled)
                                     put("usedStaticOverlayFallback", usedStaticOverlayFallback)
                                     put("overlayFallbackReason", overlayFallbackReason)
+                                    put("engineRoute", if (glShaderEngineEnabled) "gl_shader" else "legacy_bitmap_fallback")
+                                    put("engineFallbackReason", engineFallbackReason)
+                                    put("atlasBudgetBytes", timelineContract?.textureAtlasBudgetBytes ?: WeroTimelineContractSpec.DEFAULT_ATLAS_BUDGET_BYTES)
+                                    put("maxConcurrentDecoders", WeroTimelineContractSpec.MAX_CONCURRENT_DECODERS)
                                     put("integrityValid", integrity.valid)
                                     put("integritySkipped", integrity.skippedTimeout)
                                     put("integrityReasonCode", integrity.reasonCode)
@@ -3388,6 +3451,49 @@ class NativeExportPlugin : Plugin() {
                             resolveNextFallbackProfile(evenW, evenH, targetFpsInt, initialRequestedWidth, initialRequestedHeight)
                         } else {
                             null
+                        }
+
+                        if (glShaderEngineEnabled && !activeCancelRequested.get() && isLikelyOverlayOrEffectError(exportException)) {
+                            val glFallbackReason =
+                                "GL shader efekt motoru bu cihazda çalıştırılamadı; güvenli BitmapOverlay yedeğine dönüldü."
+                            Log.w("ExportEngine", "[ExportEngine] yol=legacy_bitmap_fallback (${exportException.errorCode})")
+                            CrashLogManager.addBreadcrumb("ExportEngine", "$glFallbackReason (${exportException.errorCode})")
+                            executor.execute {
+                                deleteFileQuietly(outputFile)
+                                mainHandler.post {
+                                    startFullProjectTransformerJob(
+                                        call = call,
+                                        outDir = outDir,
+                                        requestedFileName = requestedFileName,
+                                        assetUris = assetUris,
+                                        segments = segments,
+                                        speechClips = speechClips,
+                                        bgAssetId = bgAssetId,
+                                        bgLoop = bgLoop,
+                                        bgEnvelope = bgEnvelope,
+                                        totalDurationMs = totalDurationMs,
+                                        initialRequestedWidth = initialRequestedWidth,
+                                        initialRequestedHeight = initialRequestedHeight,
+                                        initialRequestedFps = initialRequestedFps,
+                                        attemptWidth = evenW,
+                                        attemptHeight = evenH,
+                                        attemptFps = attemptFps,
+                                        isRetryAttempt = true,
+                                        saveToGallery = saveToGallery,
+                                        keepPreviewCopy = keepPreviewCopy,
+                                        stagedFiles = stagedFiles,
+                                        overlaySessionId = overlaySessionId,
+                                        overlayFiles = overlayFiles,
+                                        dynamicAnimationsEnabled = dynamicAnimationsEnabled,
+                                        usedStaticOverlayFallback = usedStaticOverlayFallback,
+                                        overlayFallbackReason = overlayFallbackReason,
+                                        glShaderEngineEnabled = false,
+                                        timelineContract = timelineContract,
+                                        engineFallbackReason = glFallbackReason
+                                    )
+                                }
+                            }
+                            return
                         }
 
                         if (dynamicAnimationsEnabled && !activeCancelRequested.get() && isLikelyOverlayOrEffectError(exportException)) {
@@ -3463,7 +3569,10 @@ class NativeExportPlugin : Plugin() {
                                         overlayFiles = overlayFiles,
                                         dynamicAnimationsEnabled = dynamicAnimationsEnabled,
                                         usedStaticOverlayFallback = usedStaticOverlayFallback,
-                                        overlayFallbackReason = overlayFallbackReason
+                                        overlayFallbackReason = overlayFallbackReason,
+                                        glShaderEngineEnabled = glShaderEngineEnabled,
+                                        timelineContract = timelineContract,
+                                        engineFallbackReason = engineFallbackReason
                                     )
                                 }
                             }

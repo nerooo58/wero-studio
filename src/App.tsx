@@ -39,6 +39,11 @@ import {
   saveAndShareExportedVideo,
 } from './engine/nativeExport';
 import { exportProjectWithNativeMedia3 } from './engine/nativeProjectExport';
+import {
+  UnifiedExportJobOutput,
+  runUnifiedExportJob,
+  runYouTubePrepareSequence,
+} from './engine/exportJobApi';
 import { AudioBeatMap, analyzeAudioBeats, snapScenesToMusicBeats } from './engine/beatAnalyzer';
 import { detectMediaFocalPoint } from './engine/smartFraming';
 import {
@@ -87,7 +92,6 @@ import { ExportModal } from './components/ExportModal';
 import {
   EXPORT_ROUTE_LABELS,
   INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
-  orchestrateReliableExport,
   validateExportOutputIntegrity,
 } from './engine/exportReliability';
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
@@ -2448,139 +2452,149 @@ export default function App() {
         );
       }
 
-      interface UnifiedExportResult {
-        fileName: string;
-        mimeType: string;
-        extension: string;
-        sizeBytes: number;
-        blob: Blob | null;
-        downloadUrl: string | null;
-        nativeUri: string | null;
-        previewUri: string | null;
-        savedLocation: string | null;
-        requestedResolution?: ExportResolution;
-        requestedFps?: ExportFps;
-        actualResolution?: ExportResolution;
-        actualFps?: ExportFps;
-        downgradeNotice: string | null;
-        integritySkipped?: boolean;
-        integrityMessage?: string | null;
-      }
-
-      const reliableOutcome = await orchestrateReliableExport({
-        shouldTryNative: isNativeExportSupported(),
+      const reliableOutcome = await runUnifiedExportJob({
+        caller: 'manual_export',
+        timings,
+        settings,
+        totalDuration,
+        mediaMap: exportMediaMap,
+        masterAudioEl: exportMasterAudioEl,
+        hasAnyAudio,
+        subtitles,
+        subtitleStyle,
+        speechClips,
+        mediaItems,
         signal: abortController.signal,
-        tryNative: () =>
-          exportProjectWithNativeMedia3({
-            timings,
-            settings,
-            totalDuration,
-            mediaMap: exportMediaMap,
-            masterAudioEl: exportMasterAudioEl,
-            subtitles,
-            subtitleStyle,
-            speechClips,
-            mediaItems,
-            saveToGallery: true,
-            keepPreviewCopy: true,
-            signal: abortController.signal,
-            onProgress: (info) => {
-              setExportState((prev) => ({
-                ...prev,
-                progress: info.progress,
-                currentTime: info.currentTime,
-                stageLabel: info.stageLabel ?? prev.stageLabel,
-                mimeType: info.mimeType,
-                fileExtension: info.extension,
-                exportRoute: 'media3_native',
-                exportRouteLabel: EXPORT_ROUTE_LABELS.media3_native,
-                downgradeNotice: info.notice ?? prev.downgradeNotice,
-              }));
-            },
-          }),
-        validateNativeResult: (res) =>
-          validateExportOutputIntegrity({
-            fileExists: Boolean(res.nativeUri || res.previewUri) && res.sizeBytes > 0,
-            fileSizeBytes: res.sizeBytes,
-            expectedDurationMs: Math.round(totalDuration * 1000),
-            actualDurationMs:
-              res.nativeResult.outputDurationMs > 0
-                ? res.nativeResult.outputDurationMs
-                : Math.round(res.durationSec * 1000),
-            timestampsMonotonic: res.nativeResult.timestampsMonotonic !== false,
-            playable: res.nativeResult.playable !== false,
-            skippedTimeout: Boolean(res.integritySkipped),
-          }),
-        mapNativeResult: (res): UnifiedExportResult => ({
-          fileName: res.fileName,
-          mimeType: res.mimeType,
-          extension: res.extension,
-          sizeBytes: res.sizeBytes,
-          blob: null,
-          downloadUrl: res.previewUri
-            ? Capacitor.convertFileSrc(res.previewUri)
-            : res.nativeUri,
-          nativeUri: res.nativeUri,
-          previewUri: res.previewUri,
-          savedLocation: res.savedLocation,
-          requestedResolution: res.requestedResolution,
-          requestedFps: res.requestedFps,
-          actualResolution: res.actualResolution,
-          actualFps: res.actualFps,
-          downgradeNotice: res.downgradeNotice,
-          integritySkipped: res.integritySkipped,
-          integrityMessage: res.integrityMessage,
-        }),
-        runJsFallback: async (): Promise<UnifiedExportResult> => {
-          const jsResult = await exportVideoRealTime({
-            timings,
-            settings,
-            totalDuration,
-            mediaMap: exportMediaMap,
-            masterAudioEl: exportMasterAudioEl,
-            hasAnyAudio,
-            subtitles,
-            subtitleStyle,
-            speechClips,
-            mediaItems,
-            signal: abortController.signal,
-            onProgress: (info) => {
-              setExportState((prev) => ({
-                ...prev,
-                progress: info.progress,
-                currentTime: info.currentTime,
-                stageLabel: info.stageLabel ?? prev.stageLabel,
-                mimeType: info.mimeType,
-                fileExtension: info.extension,
-                exportRoute: 'js_fallback',
-                exportRouteLabel: EXPORT_ROUTE_LABELS.js_fallback,
-                downgradeNotice: info.notice ?? prev.downgradeNotice,
-              }));
-            },
-          });
-          const nativeResult = await saveAndShareExportedVideo(
-            jsResult.blob,
-            jsResult.fileName
-          );
-          return {
-            fileName: jsResult.fileName,
-            mimeType: jsResult.mimeType,
-            extension: jsResult.extension,
-            sizeBytes: jsResult.blob.size,
-            blob: jsResult.blob,
-            downloadUrl: jsResult.url,
-            nativeUri: nativeResult.nativeUri,
-            previewUri: null,
-            savedLocation: nativeResult.savedLocation,
-            requestedResolution: jsResult.requestedResolution,
-            requestedFps: jsResult.requestedFps,
-            actualResolution: jsResult.actualResolution,
-            actualFps: jsResult.actualFps,
-            downgradeNotice: jsResult.downgradeNotice ?? null,
-          };
+        glShaderEngineEnabled: true,
+        adapters: {
+          shouldTryNative: isNativeExportSupported(),
+          runNative: async (config) => {
+            const res = await exportProjectWithNativeMedia3({
+              timings,
+              settings: config.effectiveSettings,
+              totalDuration,
+              mediaMap: exportMediaMap,
+              masterAudioEl: exportMasterAudioEl,
+              subtitles,
+              subtitleStyle,
+              speechClips,
+              mediaItems,
+              saveToGallery: config.saveToGallery,
+              keepPreviewCopy: config.keepPreviewCopy,
+              glShaderEngineEnabled: config.glShaderEngineEnabled,
+              textureAtlasBudgetBytes: config.textureAtlasBudgetBytes,
+              timelineContract: config.timelineContract,
+              signal: abortController.signal,
+              onProgress: (info) => {
+                setExportState((prev) => ({
+                  ...prev,
+                  progress: info.progress,
+                  currentTime: info.currentTime,
+                  stageLabel: info.stageLabel ?? prev.stageLabel,
+                  mimeType: info.mimeType,
+                  fileExtension: info.extension,
+                  exportRoute: 'media3_native',
+                  exportRouteLabel: EXPORT_ROUTE_LABELS.media3_native,
+                  downgradeNotice: info.notice ?? prev.downgradeNotice,
+                }));
+              },
+            });
+            return {
+              output: {
+                fileName: res.fileName,
+                mimeType: res.mimeType,
+                extension: res.extension,
+                sizeBytes: res.sizeBytes,
+                blob: null,
+                previewUrl: res.previewUri
+                  ? Capacitor.convertFileSrc(res.previewUri)
+                  : res.nativeUri,
+                nativeUri: res.nativeUri,
+                previewUri: res.previewUri,
+                savedLocation: res.savedLocation,
+                requestedResolution: res.requestedResolution,
+                requestedFps: res.requestedFps,
+                actualResolution: res.actualResolution,
+                actualFps: res.actualFps,
+                downgradeNotice: res.downgradeNotice,
+                integritySkipped: res.integritySkipped,
+                integrityMessage: res.integrityMessage,
+                engineRouteUsed: res.engineRouteUsed,
+              },
+              durationMs:
+                res.nativeResult.outputDurationMs > 0
+                  ? res.nativeResult.outputDurationMs
+                  : Math.round(res.durationSec * 1000),
+              timestampsMonotonic: res.nativeResult.timestampsMonotonic !== false,
+              playable: res.nativeResult.playable !== false,
+              integritySkipped: Boolean(res.integritySkipped),
+            };
+          },
+          validateNative: (res) =>
+            validateExportOutputIntegrity({
+              fileExists: Boolean(res.output.nativeUri || res.output.previewUri) && res.output.sizeBytes > 0,
+              fileSizeBytes: res.output.sizeBytes,
+              expectedDurationMs: Math.round(totalDuration * 1000),
+              actualDurationMs: res.durationMs,
+              timestampsMonotonic: res.timestampsMonotonic,
+              playable: res.playable,
+              skippedTimeout: Boolean(res.integritySkipped),
+            }),
+          runJsFallback: async (config): Promise<UnifiedExportJobOutput> => {
+            const jsResult = await exportVideoRealTime({
+              timings,
+              settings: config.effectiveSettings,
+              totalDuration,
+              mediaMap: exportMediaMap,
+              masterAudioEl: exportMasterAudioEl,
+              hasAnyAudio,
+              subtitles,
+              subtitleStyle,
+              speechClips,
+              mediaItems,
+              signal: abortController.signal,
+              onProgress: (info) => {
+                setExportState((prev) => ({
+                  ...prev,
+                  progress: info.progress,
+                  currentTime: info.currentTime,
+                  stageLabel: info.stageLabel ?? prev.stageLabel,
+                  mimeType: info.mimeType,
+                  fileExtension: info.extension,
+                  exportRoute: 'js_fallback',
+                  exportRouteLabel: EXPORT_ROUTE_LABELS.js_fallback,
+                  downgradeNotice: info.notice ?? prev.downgradeNotice,
+                }));
+              },
+            });
+            const nativeResult = await saveAndShareExportedVideo(
+              jsResult.blob,
+              jsResult.fileName
+            );
+            return {
+              fileName: jsResult.fileName,
+              mimeType: jsResult.mimeType,
+              extension: jsResult.extension,
+              sizeBytes: jsResult.blob.size,
+              blob: jsResult.blob,
+              previewUrl: jsResult.url,
+              nativeUri: nativeResult.nativeUri,
+              previewUri: null,
+              savedLocation: nativeResult.savedLocation,
+              requestedResolution: jsResult.requestedResolution,
+              requestedFps: jsResult.requestedFps,
+              actualResolution: jsResult.actualResolution,
+              actualFps: jsResult.actualFps,
+              downgradeNotice: jsResult.downgradeNotice ?? null,
+              engineRouteUsed: 'js_fallback',
+            };
+          },
         },
       });
-      const result = reliableOutcome.result;
+      const result = {
+        ...reliableOutcome.output,
+        downloadUrl: reliableOutcome.output.previewUrl,
+      };
 
       // Persist exported video permanently to IndexedDB for "Videolarım" (blob omitted on native path to save RAM)
       const exportId = createId('vid');
@@ -3214,123 +3228,148 @@ export default function App() {
           message: ytEncoderMode.encoderBlockedNotice || 'MP4 video dışa aktarılıyor…',
         });
 
-        interface UnifiedYouTubeExportResult {
-          fileName: string;
-          mimeType: string;
-          extension: string;
-          sizeBytes: number;
-          blob: Blob | null;
-          previewUrl: string | null;
-          nativeUri: string | null;
-          previewUri: string | null;
-          savedLocation: string | null;
-          downgradeNotice: string | null;
-        }
-
-        const outcome = await orchestrateReliableExport({
-          shouldTryNative: isNativeExportSupported(),
+        const outcome = await runUnifiedExportJob({
+          caller: 'youtube_prepare',
+          timings: exportTimings,
+          settings: params.exportSettings,
+          totalDuration: exportTotalDur,
+          mediaMap: exportMediaMap,
+          masterAudioEl: exportMasterAudioEl,
+          hasAnyAudio: exportHasAudio,
+          subtitles: params.exportSubtitles,
+          subtitleStyle: params.exportSubtitleStyle,
+          speechClips: params.exportSpeechClips,
+          mediaItems: allMedia,
           signal: abortController.signal,
-          tryNative: () =>
-            exportProjectWithNativeMedia3({
-              timings: exportTimings,
-              settings: params.exportSettings,
-              totalDuration: exportTotalDur,
-              mediaMap: exportMediaMap,
-              masterAudioEl: exportMasterAudioEl,
-              subtitles: params.exportSubtitles,
-              subtitleStyle: params.exportSubtitleStyle,
-              speechClips: params.exportSpeechClips,
-              mediaItems: allMedia,
-              saveToGallery: true,
-              keepPreviewCopy: true,
-              signal: abortController.signal,
-              onProgress: (info) => {
-                dispatchYouTubeSession({
-                  type: 'EXPORT_PROGRESS',
-                  percent: info.progress,
-                  message:
-                    info.stageLabel ||
-                    info.notice ||
-                    'Media3 Native ile MP4 video hazırlanıyor…',
-                });
-              },
-            }),
-          validateNativeResult: (res) =>
-            validateExportOutputIntegrity({
-              fileExists: Boolean(res.nativeUri || res.previewUri) && res.sizeBytes > 0,
-              fileSizeBytes: res.sizeBytes,
-              expectedDurationMs: Math.round(exportTotalDur * 1000),
-              actualDurationMs:
-                res.nativeResult.outputDurationMs > 0
-                  ? res.nativeResult.outputDurationMs
-                  : Math.round(res.durationSec * 1000),
-              timestampsMonotonic: res.nativeResult.timestampsMonotonic !== false,
-              playable: res.nativeResult.playable !== false,
-              skippedTimeout: Boolean(res.integritySkipped),
-            }),
-          mapNativeResult: (res): UnifiedYouTubeExportResult => ({
-            fileName: res.fileName,
-            mimeType: res.mimeType,
-            extension: res.extension,
-            sizeBytes: res.sizeBytes,
-            blob: null,
-            previewUrl: res.previewUri
-              ? Capacitor.convertFileSrc(res.previewUri)
-              : res.nativeUri,
-            nativeUri: res.nativeUri,
-            previewUri: res.previewUri,
-            savedLocation: res.savedLocation,
-            downgradeNotice: res.downgradeNotice,
-          }),
-          runJsFallback: async (): Promise<UnifiedYouTubeExportResult> => {
-            const jsResult = await exportVideoRealTime({
-              timings: exportTimings,
-              settings: params.exportSettings,
-              totalDuration: exportTotalDur,
-              mediaMap: exportMediaMap,
-              masterAudioEl: exportMasterAudioEl,
-              hasAnyAudio: exportHasAudio,
-              subtitles: params.exportSubtitles,
-              subtitleStyle: params.exportSubtitleStyle,
-              speechClips: params.exportSpeechClips,
-              mediaItems: allMedia,
-              signal: abortController.signal,
-              preferSoftwareOnly: ytEncoderMode.preferSoftwareOnly,
-              encoderBlockedNotice: ytEncoderMode.encoderBlockedNotice,
-              onEncoderSettingsUpdated: setAppEncoderSettings,
-              onProgress: (info) => {
-                dispatchYouTubeSession({
-                  type: 'EXPORT_PROGRESS',
-                  percent: info.progress,
-                  message:
-                    info.stageLabel ||
-                    ytEncoderMode.encoderBlockedNotice ||
-                    info.notice ||
-                    'MP4 video dışa aktarılıyor…',
-                });
-              },
-            });
-            const savedNative = await saveAndShareExportedVideo(
-              jsResult.blob,
-              jsResult.fileName
-            );
-            return {
-              fileName: jsResult.fileName,
-              mimeType: jsResult.mimeType,
-              extension: jsResult.extension,
-              sizeBytes: jsResult.blob.size,
-              blob: jsResult.blob,
-              previewUrl: jsResult.url,
-              nativeUri: savedNative.nativeUri,
-              previewUri: null,
-              savedLocation: savedNative.savedLocation,
-              downgradeNotice: jsResult.downgradeNotice ?? null,
-            };
+          glShaderEngineEnabled: true,
+          preferSoftwareOnly: ytEncoderMode.preferSoftwareOnly,
+          encoderBlockedNotice: ytEncoderMode.encoderBlockedNotice ?? undefined,
+          adapters: {
+            shouldTryNative: isNativeExportSupported(),
+            runNative: async (config) => {
+              const res = await exportProjectWithNativeMedia3({
+                timings: exportTimings,
+                settings: config.effectiveSettings,
+                totalDuration: exportTotalDur,
+                mediaMap: exportMediaMap,
+                masterAudioEl: exportMasterAudioEl,
+                subtitles: params.exportSubtitles,
+                subtitleStyle: params.exportSubtitleStyle,
+                speechClips: params.exportSpeechClips,
+                mediaItems: allMedia,
+                saveToGallery: config.saveToGallery,
+                keepPreviewCopy: config.keepPreviewCopy,
+                glShaderEngineEnabled: config.glShaderEngineEnabled,
+                textureAtlasBudgetBytes: config.textureAtlasBudgetBytes,
+                timelineContract: config.timelineContract,
+                signal: abortController.signal,
+                onProgress: (info) => {
+                  dispatchYouTubeSession({
+                    type: 'EXPORT_PROGRESS',
+                    percent: info.progress,
+                    message:
+                      info.stageLabel ||
+                      info.notice ||
+                      'Media3 Native ile MP4 video hazırlanıyor…',
+                  });
+                },
+              });
+              return {
+                output: {
+                  fileName: res.fileName,
+                  mimeType: res.mimeType,
+                  extension: res.extension,
+                  sizeBytes: res.sizeBytes,
+                  blob: null,
+                  previewUrl: res.previewUri
+                    ? Capacitor.convertFileSrc(res.previewUri)
+                    : res.nativeUri,
+                  nativeUri: res.nativeUri,
+                  previewUri: res.previewUri,
+                  savedLocation: res.savedLocation,
+                  requestedResolution: res.requestedResolution,
+                  requestedFps: res.requestedFps,
+                  actualResolution: res.actualResolution,
+                  actualFps: res.actualFps,
+                  downgradeNotice: res.downgradeNotice,
+                  integritySkipped: res.integritySkipped,
+                  integrityMessage: res.integrityMessage,
+                  engineRouteUsed: res.engineRouteUsed,
+                },
+                durationMs:
+                  res.nativeResult.outputDurationMs > 0
+                    ? res.nativeResult.outputDurationMs
+                    : Math.round(res.durationSec * 1000),
+                timestampsMonotonic: res.nativeResult.timestampsMonotonic !== false,
+                playable: res.nativeResult.playable !== false,
+                integritySkipped: Boolean(res.integritySkipped),
+              };
+            },
+            validateNative: (res) =>
+              validateExportOutputIntegrity({
+                fileExists: Boolean(res.output.nativeUri || res.output.previewUri) && res.output.sizeBytes > 0,
+                fileSizeBytes: res.output.sizeBytes,
+                expectedDurationMs: Math.round(exportTotalDur * 1000),
+                actualDurationMs: res.durationMs,
+                timestampsMonotonic: res.timestampsMonotonic,
+                playable: res.playable,
+                skippedTimeout: Boolean(res.integritySkipped),
+              }),
+            runJsFallback: async (config): Promise<UnifiedExportJobOutput> => {
+              const jsResult = await exportVideoRealTime({
+                timings: exportTimings,
+                settings: config.effectiveSettings,
+                totalDuration: exportTotalDur,
+                mediaMap: exportMediaMap,
+                masterAudioEl: exportMasterAudioEl,
+                hasAnyAudio: exportHasAudio,
+                subtitles: params.exportSubtitles,
+                subtitleStyle: params.exportSubtitleStyle,
+                speechClips: params.exportSpeechClips,
+                mediaItems: allMedia,
+                signal: abortController.signal,
+                preferSoftwareOnly: ytEncoderMode.preferSoftwareOnly,
+                encoderBlockedNotice: ytEncoderMode.encoderBlockedNotice,
+                onEncoderSettingsUpdated: setAppEncoderSettings,
+                onProgress: (info) => {
+                  dispatchYouTubeSession({
+                    type: 'EXPORT_PROGRESS',
+                    percent: info.progress,
+                    message:
+                      info.stageLabel ||
+                      ytEncoderMode.encoderBlockedNotice ||
+                      info.notice ||
+                      'MP4 video dışa aktarılıyor…',
+                  });
+                },
+              });
+              const savedNative = await saveAndShareExportedVideo(
+                jsResult.blob,
+                jsResult.fileName
+              );
+              return {
+                fileName: jsResult.fileName,
+                mimeType: jsResult.mimeType,
+                extension: jsResult.extension,
+                sizeBytes: jsResult.blob.size,
+                blob: jsResult.blob,
+                previewUrl: jsResult.url,
+                nativeUri: savedNative.nativeUri,
+                previewUri: null,
+                savedLocation: savedNative.savedLocation,
+                requestedResolution: jsResult.requestedResolution,
+                requestedFps: jsResult.requestedFps,
+                actualResolution: jsResult.actualResolution,
+                actualFps: jsResult.actualFps,
+                downgradeNotice: jsResult.downgradeNotice ?? null,
+                engineRouteUsed: 'js_fallback',
+              };
+            },
           },
         });
 
         youtubeExportAbortRef.current = null;
-        const result = outcome.result;
+        const result = outcome.output;
 
         const exportedRecord = {
           id: createId('vid'),
@@ -4174,81 +4213,87 @@ export default function App() {
           },
         });
 
-        // Step 2: Open review modal immediately and kick off metadata + thumbnail + background export together.
-        // Upload button stays disabled until export + integrity pass AND user explicitly clicks Upload.
+        // Step 2 (v1.0.62 single-engine sequence):
+        // Finish the unified video export job 100% FIRST; start cover + AI title/description/tags ONLY AFTER export succeeds.
         setYoutubeReviewOpen(true);
 
-        const metadataTask = (async () => {
-          const finalPkg = await generateYouTubePackageWithAI({
-            scenes: alignedScenes,
-            subtitles: plan.subtitles,
-            prompt: options.prompt,
-            projectName: projectTitle,
-            format: nextSettings.format,
-            visibility: ytPrep.visibility,
-            scheduledLocalIso: ytPrep.scheduledLocalIso,
-            rulebook: plan.promptRulebook,
-            runLocalOnly: plan.providerUsed === 'gemini' && plan.modelUsed === 'local-offline',
+        try {
+          await runYouTubePrepareSequence({
+            runExport: () =>
+              exportProjectForYouTube({
+                exportScenes: alignedScenes,
+                exportSettings: nextSettings,
+                exportSubtitles: plan.subtitles,
+                exportSubtitleStyle: nextSubStyle,
+                exportSpeechClips: plan.speechClips,
+                exportProjectId: newProj.id,
+                exportProjectName: projectTitle,
+              }),
+            onPrepareAfterExport: async () => {
+              const metadataTask = (async () => {
+                const finalPkg = await generateYouTubePackageWithAI({
+                  scenes: alignedScenes,
+                  subtitles: plan.subtitles,
+                  prompt: options.prompt,
+                  projectName: projectTitle,
+                  format: nextSettings.format,
+                  visibility: ytPrep.visibility,
+                  scheduledLocalIso: ytPrep.scheduledLocalIso,
+                  rulebook: plan.promptRulebook,
+                  runLocalOnly: plan.providerUsed === 'gemini' && plan.modelUsed === 'local-offline',
+                });
+                dispatchYouTubeSession({
+                  type: 'UPDATE_PACKAGE',
+                  updater: (prev) => ({
+                    ...finalPkg,
+                    title: prev.title !== initialPkg.title ? prev.title : finalPkg.title,
+                    visibility: prev.visibility,
+                    scheduledLocalIso: prev.scheduledLocalIso,
+                    customTitles: Array.from(
+                      new Set([
+                        ...(latestRef.current.youtubeCustomTitles || []),
+                        ...(prev.customTitles || []),
+                      ])
+                    ),
+                  }),
+                });
+                await refreshYouTubeStatusNow();
+              })();
+
+              const thumbnailTask = (async () => {
+                if (shouldPreserveExistingThumbnail(latestRef.current.projectThumbnailMeta, 'auto')) {
+                  return;
+                }
+                try {
+                  const generatedThumb = await generateAutoThumbnailForPackage({
+                    scenes: alignedScenes,
+                    mediaItems: latestRef.current.mediaItems,
+                    prompt: options.prompt,
+                    projectName: projectTitle,
+                    titleHint: initialPkg.title,
+                    rulebook: plan.promptRulebook,
+                  });
+                  await commitProjectThumbnail(
+                    {
+                      ...generatedThumb,
+                      isCustom: false,
+                      source: 'auto',
+                      sourceMediaId: null,
+                    },
+                    {},
+                    { targetProjectId: newProj.id }
+                  );
+                } catch (err) {
+                  pushDiagnosticLog('WARN', 'THUMBNAIL', 'Otomatik kapak oluşturulamadı', err);
+                }
+              })();
+
+              await Promise.allSettled([metadataTask, thumbnailTask]);
+            },
           });
-          dispatchYouTubeSession({
-            type: 'UPDATE_PACKAGE',
-            updater: (prev) => ({
-              ...finalPkg,
-              title: prev.title !== initialPkg.title ? prev.title : finalPkg.title,
-              visibility: prev.visibility,
-              scheduledLocalIso: prev.scheduledLocalIso,
-              customTitles: Array.from(
-                new Set([
-                  ...(latestRef.current.youtubeCustomTitles || []),
-                  ...(prev.customTitles || []),
-                ])
-              ),
-            }),
-          });
-          await refreshYouTubeStatusNow();
-        })();
-
-        const thumbnailTask = (async () => {
-          if (shouldPreserveExistingThumbnail(latestRef.current.projectThumbnailMeta, 'auto')) {
-            return;
-          }
-          try {
-            const generatedThumb = await generateAutoThumbnailForPackage({
-              scenes: alignedScenes,
-              mediaItems: latestRef.current.mediaItems,
-              prompt: options.prompt,
-              projectName: projectTitle,
-              titleHint: initialPkg.title,
-              rulebook: plan.promptRulebook,
-            });
-            await commitProjectThumbnail(
-              {
-                ...generatedThumb,
-                isCustom: false,
-                source: 'auto',
-                sourceMediaId: null,
-              },
-              {},
-              { targetProjectId: newProj.id }
-            );
-          } catch (err) {
-            pushDiagnosticLog('WARN', 'THUMBNAIL', 'Otomatik kapak oluşturulamadı', err);
-          }
-        })();
-
-        const exportTask = exportProjectForYouTube({
-          exportScenes: alignedScenes,
-          exportSettings: nextSettings,
-          exportSubtitles: plan.subtitles,
-          exportSubtitleStyle: nextSubStyle,
-          exportSpeechClips: plan.speechClips,
-          exportProjectId: newProj.id,
-          exportProjectName: projectTitle,
-        }).catch(() => {
-          // Export errors and user cancellations are reflected inside youtubeSession
-        });
-
-        await Promise.allSettled([metadataTask, thumbnailTask, exportTask]);
+        } catch {
+          // Export errors and user cancellations are reflected inside youtubeSession; cover/AI prep is intentionally skipped
+        }
         return;
       }
     },

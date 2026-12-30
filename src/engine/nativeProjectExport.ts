@@ -33,6 +33,10 @@ import {
   resolveNativeOverlayAnimation,
 } from './nativeOverlayAnimation';
 import {
+  TimelineContractPayload,
+  buildTimelineContractFromProject,
+} from './timelineContract';
+import {
   DeviceCapabilitiesReport,
   NativeFullProjectAssetInput,
   NativeFullProjectBgMusicInput,
@@ -88,6 +92,9 @@ export interface NativeProjectExportOptions {
   fileNamePrefix?: string;
   saveToGallery?: boolean;
   keepPreviewCopy?: boolean;
+  glShaderEngineEnabled?: boolean;
+  textureAtlasBudgetBytes?: number;
+  timelineContract?: TimelineContractPayload;
   signal: AbortSignal;
   onProgress?: (info: {
     progress: number;
@@ -117,6 +124,7 @@ export interface NativeProjectExportOutcome {
   wasDowngraded: boolean;
   integritySkipped?: boolean;
   integrityMessage?: string | null;
+  engineRouteUsed?: 'gl_shader' | 'legacy_bitmap_fallback';
 }
 
 /**
@@ -1028,6 +1036,20 @@ export async function exportProjectWithNativeMedia3(
     const totalDurationMs = Math.max(500, Math.round(totalDuration * 1000));
     exportSubmittedToNative = true;
 
+    const glShaderEngineEnabled = options.glShaderEngineEnabled !== false;
+    const timelineContract =
+      options.timelineContract ??
+      buildTimelineContractFromProject({
+        timings,
+        settings,
+        subtitles,
+        subtitleStyle,
+        resolution: targetProfile.actualResolution,
+        fps: targetProfile.actualFps,
+        glShaderEngineEnabled,
+        textureAtlasBudgetBytes: options.textureAtlasBudgetBytes,
+      });
+
     const nativeResult = await plugin.exportFullProject({
       width: targetProfile.width,
       height: targetProfile.height,
@@ -1042,7 +1064,17 @@ export async function exportProjectWithNativeMedia3(
       speechClips: audioPlan.speechClips,
       bgMusic: audioPlan.bgMusic,
       disableDynamicAnimations: false,
+      glShaderEngineEnabled,
+      timelineContract,
     });
+
+    if (nativeResult.engineFallbackReason) {
+      pushDiagnosticLog(
+        'WARN',
+        'ExportEngine',
+        `[ExportEngine] yol=${nativeResult.engineRoute || 'legacy_bitmap_fallback'} — ${nativeResult.engineFallbackReason}`
+      );
+    }
 
     if (nativeResult.usedStaticOverlayFallback) {
       pushDiagnosticLog(
@@ -1129,6 +1161,7 @@ export async function exportProjectWithNativeMedia3(
       wasDowngraded: finalDowngrade.downgraded,
       integritySkipped: Boolean(nativeResult.integritySkipped),
       integrityMessage: nativeResult.integrityMessage ?? null,
+      engineRouteUsed: nativeResult.engineRoute ?? timelineContract.parity.recommendedEngineRoute,
     };
   } finally {
     signal.removeEventListener('abort', abortListener);

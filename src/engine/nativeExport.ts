@@ -11,6 +11,7 @@ import type {
   NativeTransitionKind,
   OverlaySubtleMotionType,
 } from './nativeOverlayAnimation';
+import type { TimelineContractPayload } from './timelineContract';
 import {
   ProjectNativeRouteReport,
   evaluateProjectNativeExportRoute,
@@ -253,6 +254,10 @@ export interface NativeFullProjectExportResult extends NativeTrimExportResult {
   animationsEnabled?: boolean;
   usedStaticOverlayFallback?: boolean;
   overlayFallbackReason?: string | null;
+  engineRoute?: 'gl_shader' | 'legacy_bitmap_fallback';
+  engineFallbackReason?: string | null;
+  atlasBudgetBytes?: number;
+  maxConcurrentDecoders?: number;
 }
 
 interface NativeExportPluginInterface {
@@ -343,6 +348,8 @@ interface NativeExportPluginInterface {
     speechClips: NativeFullProjectSpeechClipInput[];
     bgMusic?: NativeFullProjectBgMusicInput | null;
     disableDynamicAnimations?: boolean;
+    glShaderEngineEnabled?: boolean;
+    timelineContract?: TimelineContractPayload;
   }): Promise<NativeFullProjectExportResult>;
   addListener(
     eventName: 'nativeExportProgress',
