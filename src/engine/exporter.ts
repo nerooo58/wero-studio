@@ -130,6 +130,84 @@ function isMobileOrTabletDevice(): boolean {
   );
 }
 
+export interface LowRamNavInfo {
+  userAgent?: string;
+  deviceMemory?: number;
+}
+
+export function isLowRamAndroidDevice(navInfo?: LowRamNavInfo): boolean {
+  const ua =
+    navInfo?.userAgent !== undefined
+      ? navInfo.userAgent
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent || ''
+        : '';
+  if (!/Android/i.test(ua)) return false;
+
+  const mem =
+    navInfo?.deviceMemory !== undefined
+      ? navInfo.deviceMemory
+      : typeof navigator !== 'undefined' && 'deviceMemory' in navigator
+        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+        : undefined;
+
+  if (typeof mem === 'number' && Number.isFinite(mem) && mem > 0) {
+    return mem <= 3;
+  }
+  return true;
+}
+
+export interface JsFallbackPassPlan {
+  lowRamAndroid: boolean;
+  effectiveResolution: ExportResolution;
+  effectiveFps: ExportFps;
+  singlePassOnly: boolean;
+  maxAudioSampleRate: number;
+  downgrade: ReturnType<typeof detectQualityDowngrade>;
+  passNotice: string | null;
+}
+
+export const LOW_RAM_ANDROID_FALLBACK_NOTICE =
+  '2 GB RAM Android cihaz koruması nedeniyle JS yedek dışa aktarma 720p 30 FPS tek geçişle sınırlandırıldı.' as const;
+
+export function resolveJsFallbackPassPlan(params: {
+  requestedResolution?: ExportResolution;
+  requestedFps?: ExportFps;
+  preferSoftwareOnly?: boolean;
+  lowRamAndroid?: boolean;
+}): JsFallbackPassPlan {
+  const requestedResolution: ExportResolution = params.requestedResolution ?? '1080p';
+  const requestedFps: ExportFps = params.requestedFps ?? 30;
+  const lowRamAndroid = params.lowRamAndroid ?? isLowRamAndroidDevice();
+
+  const effectiveResolution: ExportResolution = lowRamAndroid
+    ? '720p'
+    : requestedResolution;
+  const effectiveFps: ExportFps = lowRamAndroid
+    ? ((requestedFps > 30 ? 30 : requestedFps) as ExportFps)
+    : requestedFps;
+
+  const downgrade = detectQualityDowngrade({
+    requestedResolution,
+    requestedFps,
+    actualResolution: effectiveResolution,
+    actualFps: effectiveFps,
+    reason: lowRamAndroid
+      ? '2 GB RAM Android cihaz koruması nedeniyle'
+      : 'Cihaz sınırları nedeniyle',
+  });
+
+  return {
+    lowRamAndroid,
+    effectiveResolution,
+    effectiveFps,
+    singlePassOnly: lowRamAndroid,
+    maxAudioSampleRate: lowRamAndroid ? 44100 : 48000,
+    downgrade,
+    passNotice: downgrade.notice ?? (lowRamAndroid ? LOW_RAM_ANDROID_FALLBACK_NOTICE : null),
+  };
+}
+
 /**
  * Lightweight active-scene video pool for exports.
  * Keeps ONLY the video elements required by the active (and transitioning previous)
@@ -930,6 +1008,8 @@ interface WebCodecsPassConfig {
   forceBaselineOnly?: boolean;
   resolutionOverride?: ExportResolution;
   fpsOverride?: ExportFps;
+  maxAudioSampleRate?: number;
+  downgradeReason?: string;
   encoderFallbackNotice?: string;
 }
 
@@ -1026,11 +1106,15 @@ async function tryWebCodecsExport(
     });
     await sleepMs(0);
 
-    // Protect tablet memory on long projects when offline mixing audio
-    const effectiveMixRate =
-      isMobileOrTabletDevice() && schedule.encodedDurationSec > 90 && audioSampleRate > 44100
-        ? 44100
+    // Protect tablet memory on long projects or low-RAM Android when offline mixing audio
+    const cappedRate =
+      pass.maxAudioSampleRate && audioSampleRate > pass.maxAudioSampleRate
+        ? pass.maxAudioSampleRate
         : audioSampleRate;
+    const effectiveMixRate =
+      isMobileOrTabletDevice() && schedule.encodedDurationSec > 90 && cappedRate > 44100
+        ? 44100
+        : cappedRate;
 
     mixedAudio = await renderOfflineMixedAudio({
       timings,
@@ -1449,12 +1533,14 @@ async function tryWebCodecsExport(
       requestedFps,
       actualResolution: exportResolution,
       actualFps: exportFps,
-      reason: 'Donanım/bellek sınırı nedeniyle',
+      reason: pass.downgradeReason || 'Donanım/bellek sınırı nedeniyle',
     });
     const baseFileName = `wero-video-${formatSlug}-${exportResolution}-${exportFps}fps-${stamp}.mp4`;
-    const combinedNotice = [activeEncoderNotice, downgrade.notice]
-      .filter((n): n is string => Boolean(n && n.trim()))
-      .join(' ');
+    const combinedNotice = Array.from(
+      new Set(
+        [activeEncoderNotice, downgrade.notice].filter((n): n is string => Boolean(n && n.trim()))
+      )
+    ).join(' ');
     return {
       blob,
       url,
@@ -2164,63 +2250,92 @@ export async function exportVideoRealTime(options: ExportJobOptions): Promise<Ex
   try {
     const requestedRes = safeOptions.settings.exportResolution ?? '1080p';
     const requestedFps = safeOptions.settings.exportFps ?? 30;
+    const fallbackPlan = resolveJsFallbackPassPlan({
+      requestedResolution: requestedRes,
+      requestedFps: requestedFps,
+      preferSoftwareOnly: safeOptions.preferSoftwareOnly,
+    });
 
-    if (!safeOptions.preferSoftwareOnly) {
-      // Pass 1: Hardware / auto WebCodecs MP4 prioritizing H.264 High profile + faststart moov
+    if (fallbackPlan.singlePassOnly) {
+      // Low-RAM Android safety: never cascade through 4–5 consecutive WebCodecs passes.
+      // Cap at 720p/30fps + 44.1 kHz audio and run a single WebCodecs attempt before MediaRecorder.
       try {
-        const primary = await tryWebCodecsExport(safeOptions, { preferSoftwareOnly: false });
-        if (primary) return primary;
-      } catch (err) {
-        if (safeOptions.signal.aborted) throw err;
-        lastWebCodecsError = err instanceof Error ? err.message : String(err);
-        console.warn('[WeroEncode] Pass 1 başarısız oldu', { error: lastWebCodecsError });
-      }
-
-      // Pass 1.5: Hardware Baseline H.264 fallback (zero B-frames) in case hardware High threw on older SoCs
-      try {
-        const baselineHw = await tryWebCodecsExport(safeOptions, {
-          preferSoftwareOnly: false,
-          forceBaselineOnly: true,
+        const singlePassResult = await tryWebCodecsExport(safeOptions, {
+          preferSoftwareOnly: Boolean(safeOptions.preferSoftwareOnly),
+          resolutionOverride: fallbackPlan.effectiveResolution,
+          fpsOverride: fallbackPlan.effectiveFps,
+          maxAudioSampleRate: fallbackPlan.maxAudioSampleRate,
+          downgradeReason: '2 GB RAM Android cihaz koruması nedeniyle',
+          encoderFallbackNotice:
+            safeOptions.encoderBlockedNotice || fallbackPlan.passNotice || undefined,
         });
-        if (baselineHw) return baselineHw;
-      } catch (hwBaseErr) {
-        if (safeOptions.signal.aborted) throw hwBaseErr;
-        lastWebCodecsError = hwBaseErr instanceof Error ? hwBaseErr.message : String(hwBaseErr);
-        console.warn('[WeroEncode] Pass 1.5 başarısız oldu', { error: lastWebCodecsError });
+        if (singlePassResult) return singlePassResult;
+      } catch (lowRamErr) {
+        if (safeOptions.signal.aborted) throw lowRamErr;
+        lastWebCodecsError =
+          lowRamErr instanceof Error ? lowRamErr.message : String(lowRamErr);
+        console.warn('[WeroEncode] Düşük RAM tek geçiş başarısız oldu, MediaRecorder deneniyor', {
+          error: lastWebCodecsError,
+        });
       }
-    }
+    } else {
+      if (!safeOptions.preferSoftwareOnly) {
+        // Pass 1: Hardware / auto WebCodecs MP4 prioritizing H.264 High profile + faststart moov
+        try {
+          const primary = await tryWebCodecsExport(safeOptions, { preferSoftwareOnly: false });
+          if (primary) return primary;
+        } catch (err) {
+          if (safeOptions.signal.aborted) throw err;
+          lastWebCodecsError = err instanceof Error ? err.message : String(err);
+          console.warn('[WeroEncode] Pass 1 başarısız oldu', { error: lastWebCodecsError });
+        }
 
-    const softwareNotice = safeOptions.preferSoftwareOnly
-      ? safeOptions.encoderBlockedNotice ?? undefined
-      : SOFTWARE_FALLBACK_ENCODER_NOTICE;
+        // Pass 1.5: Hardware Baseline H.264 fallback (zero B-frames) in case hardware High threw on older SoCs
+        try {
+          const baselineHw = await tryWebCodecsExport(safeOptions, {
+            preferSoftwareOnly: false,
+            forceBaselineOnly: true,
+          });
+          if (baselineHw) return baselineHw;
+        } catch (hwBaseErr) {
+          if (safeOptions.signal.aborted) throw hwBaseErr;
+          lastWebCodecsError = hwBaseErr instanceof Error ? hwBaseErr.message : String(hwBaseErr);
+          console.warn('[WeroEncode] Pass 1.5 başarısız oldu', { error: lastWebCodecsError });
+        }
+      }
 
-    // Pass 2: Software H.264 WebCodecs fallback / safe software-only path
-    try {
-      const softwareResult = await tryWebCodecsExport(safeOptions, {
-        preferSoftwareOnly: true,
-        encoderFallbackNotice: softwareNotice,
-      });
-      if (softwareResult) return softwareResult;
-    } catch (swErr) {
-      if (safeOptions.signal.aborted) throw swErr;
-      lastWebCodecsError = swErr instanceof Error ? swErr.message : String(swErr);
-      console.warn('[WeroEncode] Pass 2 (yazılım kodlama) başarısız oldu', { error: lastWebCodecsError });
-    }
+      const softwareNotice = safeOptions.preferSoftwareOnly
+        ? safeOptions.encoderBlockedNotice ?? undefined
+        : SOFTWARE_FALLBACK_ENCODER_NOTICE;
 
-    // Pass 3: Safe tablet downgrade (720p / 30fps) via WebCodecs before falling back to MediaRecorder
-    if (requestedRes !== '720p' || requestedFps > 30) {
+      // Pass 2: Software H.264 WebCodecs fallback / safe software-only path
       try {
-        const safeResult = await tryWebCodecsExport(safeOptions, {
+        const softwareResult = await tryWebCodecsExport(safeOptions, {
           preferSoftwareOnly: true,
-          resolutionOverride: '720p',
-          fpsOverride: 30,
           encoderFallbackNotice: softwareNotice,
         });
-        if (safeResult) return safeResult;
-      } catch (safeErr) {
-        if (safeOptions.signal.aborted) throw safeErr;
-        lastWebCodecsError = safeErr instanceof Error ? safeErr.message : String(safeErr);
-        console.warn('[WeroEncode] Pass 3 (720p/30fps yazılım) başarısız oldu', { error: lastWebCodecsError });
+        if (softwareResult) return softwareResult;
+      } catch (swErr) {
+        if (safeOptions.signal.aborted) throw swErr;
+        lastWebCodecsError = swErr instanceof Error ? swErr.message : String(swErr);
+        console.warn('[WeroEncode] Pass 2 (yazılım kodlama) başarısız oldu', { error: lastWebCodecsError });
+      }
+
+      // Pass 3: Safe tablet downgrade (720p / 30fps) via WebCodecs before falling back to MediaRecorder
+      if (requestedRes !== '720p' || requestedFps > 30) {
+        try {
+          const safeResult = await tryWebCodecsExport(safeOptions, {
+            preferSoftwareOnly: true,
+            resolutionOverride: '720p',
+            fpsOverride: 30,
+            encoderFallbackNotice: softwareNotice,
+          });
+          if (safeResult) return safeResult;
+        } catch (safeErr) {
+          if (safeOptions.signal.aborted) throw safeErr;
+          lastWebCodecsError = safeErr instanceof Error ? safeErr.message : String(safeErr);
+          console.warn('[WeroEncode] Pass 3 (720p/30fps yazılım) başarısız oldu', { error: lastWebCodecsError });
+        }
       }
     }
 

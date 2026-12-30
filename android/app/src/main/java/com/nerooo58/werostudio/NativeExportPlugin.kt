@@ -27,6 +27,8 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
@@ -38,6 +40,7 @@ import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -61,6 +64,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 /**
@@ -90,6 +94,32 @@ class NativeExportPlugin : Plugin() {
         val heightRatio: Float
     )
 
+    private data class GainEnvelopePoint(
+        val timeMs: Long,
+        val gain: Float
+    )
+
+    private data class FullProjectSegmentSpec(
+        val kind: String, // "image" | "video"
+        val durationMs: Long,
+        val imagePath: String?,
+        val assetId: String?,
+        val sourceStartMs: Long,
+        val sourceEndMs: Long,
+        val muteAudio: Boolean,
+        val videoVolume: Float,
+        val overlays: List<TimedOverlaySpec>
+    )
+
+    private data class FullProjectSpeechClipSpec(
+        val assetId: String,
+        val sourceStartMs: Long,
+        val sourceEndMs: Long,
+        val timelineStartMs: Long,
+        val durationMs: Long,
+        val gain: Float
+    )
+
     private data class ActiveExportJob(
         val id: String,
         val transformer: Transformer,
@@ -97,6 +127,7 @@ class NativeExportPlugin : Plugin() {
         val outputFile: File,
         val stagedInputFile: File?,
         val deleteInputAfter: Boolean,
+        val stagedFiles: List<File> = emptyList(),
         val overlaySessionId: String? = null,
         val overlayFiles: List<File> = emptyList(),
         val finished: AtomicBoolean = AtomicBoolean(false)
@@ -437,6 +468,9 @@ class NativeExportPlugin : Plugin() {
                     deleteFileQuietly(job.outputFile)
                     if (job.deleteInputAfter && job.stagedInputFile != null) {
                         deleteIfInsideStageDir(job.stagedInputFile)
+                    }
+                    for (staged in job.stagedFiles) {
+                        deleteIfInsideStageDir(staged)
                     }
                     cleanupJobOverlayFiles(job.overlaySessionId, job.overlayFiles)
                 }
@@ -2228,6 +2262,1020 @@ class NativeExportPlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun exportFullProject(call: PluginCall) {
+        val rawWidth = (call.getInt("width") ?: 1280).coerceAtLeast(320)
+        val rawHeight = (call.getInt("height") ?: 720).coerceAtLeast(320)
+        val rawFps = (call.getDouble("fps") ?: 30.0).toFloat().coerceIn(15f, 60f)
+        val totalDurationMs = (call.getDouble("totalDurationMs") ?: 0.0).toLong().coerceAtLeast(0L)
+        val saveToGallery = call.getBoolean("saveToGallery") ?: false
+        val keepPreviewCopy = call.getBoolean("keepPreviewCopy") ?: true
+        val rawOverlaySessionId = call.getString("overlaySessionId")?.trim().orEmpty()
+        val overlaySessionId = if (rawOverlaySessionId.isNotEmpty()) {
+            sanitizeToken(rawOverlaySessionId, "")
+        } else {
+            null
+        }
+        val requestedFileName = sanitizeVideoFileName(
+            call.getString("fileName") ?: "wero-native-${System.currentTimeMillis()}.mp4"
+        )
+        val assetsObj = call.getObject("assets")
+        val segmentsArr = call.getArray("segments")
+        val speechArr = call.getArray("speechClips")
+        val bgMusicObj = call.getObject("bgMusic")
+
+        if (segmentsArr == null || segmentsArr.length() == 0 || totalDurationMs <= 0L) {
+            call.reject("Tam proje dışa aktarma için geçerli sahne segmenti bulunamadı.")
+            return
+        }
+
+        executor.execute {
+            val trackedStagedFiles = mutableListOf<File>()
+            val trackedOverlayFiles = mutableListOf<File>()
+            var startedJob = false
+
+            try {
+                if (activeExportJob != null) {
+                    call.reject("Şu anda başka bir native dışa aktarma devam ediyor.")
+                    return@execute
+                }
+
+                val outDir = File(context.cacheDir, "native_export_out")
+                if (!ensureWritableDir(outDir)) {
+                    call.reject("Geçici çıktı klasörü oluşturulamadı.")
+                    return@execute
+                }
+                cleanupOldFiles(outDir, maxAgeMs = 2L * 60L * 60L * 1000L)
+
+                if (outDir.usableSpace < 32L * 1024L * 1024L) {
+                    call.reject("Cihaz önbelleğinde yeterli boş alan yok (en az 32 MB gerekli).")
+                    return@execute
+                }
+
+                // 1) Parse asset URIs & track staged temp files
+                val assetUris = HashMap<String, Uri>()
+                if (assetsObj != null) {
+                    val keys = assetsObj.keys()
+                    while (keys.hasNext()) {
+                        val assetId = keys.next()
+                        val entry = assetsObj.optJSONObject(assetId) ?: continue
+                        val inputPath = entry.optString("inputPath", "").trim()
+                        val inputUri = entry.optString("inputUri", "").trim()
+                        val deleteAfter = entry.optBoolean("deleteAfter", false)
+                        if (inputPath.isNotEmpty()) {
+                            val f = File(inputPath)
+                            if (f.exists() && f.canRead() && f.length() > 0L) {
+                                assetUris[assetId] = Uri.fromFile(f)
+                                if (deleteAfter) {
+                                    trackedStagedFiles.add(f)
+                                }
+                            }
+                        } else if (inputUri.isNotEmpty()) {
+                            val parsedUri = Uri.parse(inputUri)
+                            assetUris[assetId] = parsedUri
+                            if (deleteAfter && parsedUri.scheme == "file" && !parsedUri.path.isNullOrEmpty()) {
+                                trackedStagedFiles.add(File(parsedUri.path!!))
+                            }
+                        }
+                    }
+                }
+
+                // 2) Parse sequential video/image segments
+                val parsedSegments = mutableListOf<FullProjectSegmentSpec>()
+                for (i in 0 until segmentsArr.length()) {
+                    val segObj = segmentsArr.optJSONObject(i) ?: continue
+                    val kind = segObj.optString("kind", "image").trim()
+                    val durMs = segObj.optDouble("durationMs", 0.0).toLong().coerceAtLeast(100L)
+                    if (kind == "image") {
+                        val imgPath = segObj.optString("imagePath", "").trim()
+                        val imgFile = if (imgPath.isNotEmpty()) File(imgPath) else null
+                        if (imgFile == null || !isInsideOverlayDir(imgFile) || !imgFile.exists() || imgFile.length() <= 0L) {
+                            call.reject("Sahne PNG karesi okunamadı (segment ${i + 1}).")
+                            return@execute
+                        }
+                        trackedOverlayFiles.add(imgFile)
+                        parsedSegments.add(
+                            FullProjectSegmentSpec(
+                                kind = "image",
+                                durationMs = durMs,
+                                imagePath = imgFile.absolutePath,
+                                assetId = null,
+                                sourceStartMs = 0L,
+                                sourceEndMs = durMs,
+                                muteAudio = true,
+                                videoVolume = 0f,
+                                overlays = emptyList()
+                            )
+                        )
+                    } else {
+                        val assetId = segObj.optString("assetId", "").trim()
+                        if (assetId.isEmpty() || !assetUris.containsKey(assetId)) {
+                            call.reject("Video segmenti için kaynak medya bulunamadı (segment ${i + 1}).")
+                            return@execute
+                        }
+                        val srcStart = segObj.optDouble("sourceStartMs", 0.0).toLong().coerceAtLeast(0L)
+                        val srcEnd = segObj.optDouble("sourceEndMs", (srcStart + durMs).toDouble()).toLong()
+                            .coerceAtLeast(srcStart + 100L)
+                        val muteAudio = segObj.optBoolean("muteAudio", false)
+                        val videoVolume = segObj.optDouble("videoVolume", 1.0).toFloat().coerceIn(0f, 1.5f)
+                        val segOverlays = mutableListOf<TimedOverlaySpec>()
+                        val ovArr = segObj.optJSONArray("overlays")
+                        if (ovArr != null) {
+                            for (j in 0 until ovArr.length()) {
+                                val ovObj = ovArr.optJSONObject(j) ?: continue
+                                val ovPath = ovObj.optString("overlayPath", "").trim()
+                                if (ovPath.isEmpty()) continue
+                                val ovFile = File(ovPath)
+                                if (!isInsideOverlayDir(ovFile) || !ovFile.exists() || !ovFile.canRead() || ovFile.length() <= 0L) {
+                                    continue
+                                }
+                                trackedOverlayFiles.add(ovFile)
+                                val ovStart = ovObj.optDouble("startMs", 0.0).toLong().coerceIn(0L, durMs)
+                                val ovEnd = ovObj.optDouble("endMs", durMs.toDouble()).toLong().coerceIn(0L, durMs)
+                                if (ovEnd <= ovStart) continue
+                                segOverlays.add(
+                                    TimedOverlaySpec(
+                                        id = sanitizeToken(ovObj.optString("overlayId", "seg_${i}_ov_$j"), "seg_${i}_ov_$j"),
+                                        file = ovFile,
+                                        startUs = ovStart * 1000L,
+                                        endUs = ovEnd * 1000L,
+                                        centerX = ovObj.optDouble("centerX", 0.5).toFloat().coerceIn(0.02f, 0.98f),
+                                        centerY = ovObj.optDouble("centerY", 0.5).toFloat().coerceIn(0.02f, 0.98f),
+                                        widthRatio = ovObj.optDouble("widthRatio", 1.0).toFloat().coerceIn(0.02f, 1.0f),
+                                        heightRatio = ovObj.optDouble("heightRatio", 1.0).toFloat().coerceIn(0.02f, 1.0f)
+                                    )
+                                )
+                            }
+                        }
+                        parsedSegments.add(
+                            FullProjectSegmentSpec(
+                                kind = "video",
+                                durationMs = durMs,
+                                imagePath = null,
+                                assetId = assetId,
+                                sourceStartMs = srcStart,
+                                sourceEndMs = srcEnd,
+                                muteAudio = muteAudio,
+                                videoVolume = videoVolume,
+                                overlays = segOverlays
+                            )
+                        )
+                    }
+                }
+
+                if (parsedSegments.isEmpty()) {
+                    call.reject("İhracat için geçerli sahne segmenti hazırlanmadı.")
+                    return@execute
+                }
+
+                // 3) Parse speech/master audio clips
+                val parsedSpeechClips = mutableListOf<FullProjectSpeechClipSpec>()
+                if (speechArr != null) {
+                    for (i in 0 until speechArr.length()) {
+                        val spObj = speechArr.optJSONObject(i) ?: continue
+                        val assetId = spObj.optString("assetId", "").trim()
+                        if (assetId.isEmpty() || !assetUris.containsKey(assetId)) continue
+                        val durMs = spObj.optDouble("durationMs", 0.0).toLong().coerceAtLeast(0L)
+                        if (durMs < 20L) continue
+                        val srcStart = spObj.optDouble("sourceStartMs", 0.0).toLong().coerceAtLeast(0L)
+                        val srcEnd = spObj.optDouble("sourceEndMs", (srcStart + durMs).toDouble()).toLong()
+                            .coerceAtLeast(srcStart + 20L)
+                        val timelineStart = spObj.optDouble("timelineStartMs", 0.0).toLong().coerceAtLeast(0L)
+                        val gain = spObj.optDouble("gain", 1.0).toFloat().coerceIn(0f, 3.0f)
+                        if (gain <= 0.001f) continue
+                        parsedSpeechClips.add(
+                            FullProjectSpeechClipSpec(
+                                assetId = assetId,
+                                sourceStartMs = srcStart,
+                                sourceEndMs = srcEnd,
+                                timelineStartMs = timelineStart,
+                                durationMs = (srcEnd - srcStart).coerceAtLeast(20L),
+                                gain = gain
+                            )
+                        )
+                    }
+                }
+
+                // 4) Parse background music + ducking/fade envelope
+                var bgAssetId: String? = null
+                var bgLoop = true
+                val bgEnvelope = mutableListOf<GainEnvelopePoint>()
+                if (bgMusicObj != null) {
+                    val candidateAssetId = bgMusicObj.optString("assetId", "").trim()
+                    if (candidateAssetId.isNotEmpty() && assetUris.containsKey(candidateAssetId)) {
+                        bgAssetId = candidateAssetId
+                        bgLoop = bgMusicObj.optBoolean("loop", true)
+                        val ptsArr = bgMusicObj.optJSONArray("envelopePoints")
+                        if (ptsArr != null) {
+                            for (i in 0 until ptsArr.length()) {
+                                val ptObj = ptsArr.optJSONObject(i) ?: continue
+                                val tSec = ptObj.optDouble("timeSec", 0.0).coerceAtLeast(0.0)
+                                val g = ptObj.optDouble("gain", 0.0).toFloat().coerceIn(0f, 2.0f)
+                                bgEnvelope.add(
+                                    GainEnvelopePoint(
+                                        timeMs = (tSec * 1000.0).toLong().coerceAtLeast(0L),
+                                        gain = g
+                                    )
+                                )
+                            }
+                            bgEnvelope.sortBy { it.timeMs }
+                        }
+                    }
+                }
+
+                val evenReqW = (rawWidth / 2) * 2
+                val evenReqH = (rawHeight / 2) * 2
+                startedJob = true
+
+                mainHandler.post {
+                    startFullProjectTransformerJob(
+                        call = call,
+                        outDir = outDir,
+                        requestedFileName = requestedFileName,
+                        assetUris = assetUris,
+                        segments = parsedSegments,
+                        speechClips = parsedSpeechClips,
+                        bgAssetId = bgAssetId,
+                        bgLoop = bgLoop,
+                        bgEnvelope = bgEnvelope,
+                        totalDurationMs = totalDurationMs,
+                        initialRequestedWidth = evenReqW,
+                        initialRequestedHeight = evenReqH,
+                        initialRequestedFps = rawFps,
+                        attemptWidth = evenReqW,
+                        attemptHeight = evenReqH,
+                        attemptFps = rawFps,
+                        isRetryAttempt = false,
+                        saveToGallery = saveToGallery,
+                        keepPreviewCopy = keepPreviewCopy,
+                        stagedFiles = trackedStagedFiles.toList(),
+                        overlaySessionId = overlaySessionId,
+                        overlayFiles = trackedOverlayFiles.toList()
+                    )
+                }
+            } catch (oom: OutOfMemoryError) {
+                call.reject("Native tam proje hazırlığı sırasında bellek doldu (OOM).")
+            } catch (e: Exception) {
+                call.reject("Native tam proje hazırlığı başarısız: ${e.localizedMessage ?: "Bilinmeyen hata"}")
+            } finally {
+                if (!startedJob) {
+                    for (staged in trackedStagedFiles) {
+                        deleteIfInsideStageDir(staged)
+                    }
+                    cleanupJobOverlayFiles(overlaySessionId, trackedOverlayFiles)
+                }
+            }
+        }
+    }
+
+    private fun startFullProjectTransformerJob(
+        call: PluginCall,
+        outDir: File,
+        requestedFileName: String,
+        assetUris: Map<String, Uri>,
+        segments: List<FullProjectSegmentSpec>,
+        speechClips: List<FullProjectSpeechClipSpec>,
+        bgAssetId: String?,
+        bgLoop: Boolean,
+        bgEnvelope: List<GainEnvelopePoint>,
+        totalDurationMs: Long,
+        initialRequestedWidth: Int,
+        initialRequestedHeight: Int,
+        initialRequestedFps: Float,
+        attemptWidth: Int,
+        attemptHeight: Int,
+        attemptFps: Float,
+        isRetryAttempt: Boolean,
+        saveToGallery: Boolean,
+        keepPreviewCopy: Boolean,
+        stagedFiles: List<File>,
+        overlaySessionId: String?,
+        overlayFiles: List<File>
+    ) {
+        val startedElapsedMs = SystemClock.elapsedRealtime()
+        val jobId = UUID.randomUUID().toString()
+        val outputFile = File(outDir, "native_full_${System.currentTimeMillis()}.mp4")
+        val targetFpsInt = attemptFps.roundToInt().coerceIn(15, 60)
+        val probeCache = HashMap<String, VideoProbeResult>()
+        val audioTrackCache = HashMap<String, Boolean>()
+
+        val cleanupAllTempResources = {
+            deleteFileQuietly(outputFile)
+            for (staged in stagedFiles) {
+                deleteIfInsideStageDir(staged)
+            }
+            cleanupJobOverlayFiles(overlaySessionId, overlayFiles)
+        }
+
+        try {
+            val evenW = ((attemptWidth / 2) * 2).coerceAtLeast(320)
+            val evenH = ((attemptHeight / 2) * 2).coerceAtLeast(320)
+
+            // 1) Primary Visual Sequence (strictly video-only so PNG images + MP4 clips concatenate uniformly)
+            val videoSequenceBuilder = EditedMediaItemSequence.Builder()
+            for (seg in segments) {
+                if (seg.kind == "image") {
+                    val imgFile = File(seg.imagePath ?: "")
+                    val imgMediaItem = MediaItem.Builder()
+                        .setUri(Uri.fromFile(imgFile))
+                        .setMimeType(MimeTypes.IMAGE_PNG)
+                        .setImageDurationMs(seg.durationMs)
+                        .build()
+                    val imgEffects = listOf<Effect>(
+                        Presentation.createForWidthAndHeight(
+                            evenW,
+                            evenH,
+                            Presentation.LAYOUT_SCALE_TO_FIT
+                        )
+                    )
+                    val editedImg = EditedMediaItem.Builder(imgMediaItem)
+                        .setDurationUs(seg.durationMs * 1000L)
+                        .setFrameRate(targetFpsInt)
+                        .setRemoveAudio(true)
+                        .setEffects(Effects(emptyList(), imgEffects))
+                        .build()
+                    videoSequenceBuilder.addItem(editedImg)
+                } else {
+                    val assetUri = assetUris[seg.assetId]
+                        ?: throw IllegalStateException("Video varlığı eksik: ${seg.assetId}")
+                    val probe = probeCache.getOrPut(seg.assetId ?: "") { probeVideoSource(assetUri) }
+                    val clampedStartMs = if (probe.durationMs > 0L) {
+                        seg.sourceStartMs.coerceIn(0L, (probe.durationMs - 50L).coerceAtLeast(0L))
+                    } else {
+                        seg.sourceStartMs.coerceAtLeast(0L)
+                    }
+                    val clampedEndMs = if (probe.durationMs > 0L) {
+                        seg.sourceEndMs.coerceIn(clampedStartMs + 20L, probe.durationMs)
+                    } else {
+                        seg.sourceEndMs.coerceAtLeast(clampedStartMs + 20L)
+                    }
+
+                    val clipConfig = MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clampedStartMs)
+                        .setEndPositionMs(clampedEndMs)
+                        .build()
+                    val vidMediaItem = MediaItem.Builder()
+                        .setUri(assetUri)
+                        .setClippingConfiguration(clipConfig)
+                        .build()
+
+                    val vidEffects = mutableListOf<Effect>()
+                    vidEffects.add(
+                        Presentation.createForWidthAndHeight(
+                            evenW,
+                            evenH,
+                            Presentation.LAYOUT_SCALE_TO_FIT
+                        )
+                    )
+                    if (attemptFps > 0f && probe.fps > attemptFps + 0.5f) {
+                        vidEffects.add(
+                            FrameDropEffect.createSimpleFrameDropEffect(probe.fps, attemptFps)
+                        )
+                    }
+                    if (seg.overlays.isNotEmpty()) {
+                        val lanes = partitionOverlaysIntoLanes(seg.overlays)
+                        val textureOverlays = ArrayList<TextureOverlay>(lanes.size)
+                        for (lane in lanes) {
+                            if (lane.isNotEmpty()) {
+                                textureOverlays.add(TimedBitmapOverlay(lane))
+                            }
+                        }
+                        if (textureOverlays.isNotEmpty()) {
+                            vidEffects.add(OverlayEffect(ImmutableList.copyOf(textureOverlays)))
+                        }
+                    }
+
+                    val editedVid = EditedMediaItem.Builder(vidMediaItem)
+                        .setRemoveAudio(true)
+                        .setEffects(Effects(emptyList(), vidEffects))
+                        .build()
+                    videoSequenceBuilder.addItem(editedVid)
+                }
+            }
+
+            val sequences = mutableListOf<EditedMediaItemSequence>()
+            sequences.add(videoSequenceBuilder.build())
+
+            // 2) Embedded unmuted video audio sequence (parallel to video sequence, silent gaps over graphic/muted scenes)
+            val audibleVideoSegments = segments.filter { seg ->
+                if (seg.kind != "video" || seg.muteAudio || seg.videoVolume <= 0.001f || seg.assetId == null) {
+                    false
+                } else {
+                    val uri = assetUris[seg.assetId] ?: return@filter false
+                    audioTrackCache.getOrPut(seg.assetId) { hasAudioTrack(uri) }
+                }
+            }
+            if (audibleVideoSegments.isNotEmpty()) {
+                val vidAudioBuilder = EditedMediaItemSequence.Builder()
+                vidAudioBuilder.experimentalSetForceAudioTrack(true)
+                var hasAnyAddedAudioItem = false
+                for (seg in segments) {
+                    val assetId = seg.assetId
+                    val uri = if (assetId != null) assetUris[assetId] else null
+                    val segProbe = if (seg.kind == "video" && assetId != null && uri != null) {
+                        probeCache.getOrPut(assetId) { probeVideoSource(uri) }
+                    } else {
+                        null
+                    }
+                    val segClampedStartMs = if (segProbe != null && segProbe.durationMs > 0L) {
+                        seg.sourceStartMs.coerceIn(0L, (segProbe.durationMs - 50L).coerceAtLeast(0L))
+                    } else {
+                        seg.sourceStartMs.coerceAtLeast(0L)
+                    }
+                    val segClampedEndMs = if (segProbe != null && segProbe.durationMs > 0L) {
+                        seg.sourceEndMs.coerceIn(segClampedStartMs + 20L, segProbe.durationMs)
+                    } else {
+                        seg.sourceEndMs.coerceAtLeast(segClampedStartMs + 20L)
+                    }
+                    val segActualDurMs = if (seg.kind == "video") {
+                        (segClampedEndMs - segClampedStartMs).coerceAtLeast(20L)
+                    } else {
+                        seg.durationMs
+                    }
+                    val segHasAudio = seg.kind == "video" && !seg.muteAudio && seg.videoVolume > 0.001f &&
+                        uri != null && (audioTrackCache[assetId] == true)
+                    if (!segHasAudio || uri == null) {
+                        vidAudioBuilder.addGap(segActualDurMs * 1000L)
+                    } else {
+                        val clipCfg = MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(segClampedStartMs)
+                            .setEndPositionMs(segClampedEndMs)
+                            .build()
+                        val item = MediaItem.Builder()
+                            .setUri(uri)
+                            .setClippingConfiguration(clipCfg)
+                            .build()
+                        val audioProcs = if (kotlin.math.abs(seg.videoVolume - 1f) > 0.01f) {
+                            listOf<AudioProcessor>(GainAudioProcessor(seg.videoVolume))
+                        } else {
+                            emptyList()
+                        }
+                        val editedAudio = EditedMediaItem.Builder(item)
+                            .setRemoveVideo(true)
+                            .apply {
+                                if (audioProcs.isNotEmpty()) {
+                                    setEffects(Effects(audioProcs, emptyList()))
+                                }
+                            }
+                            .build()
+                        vidAudioBuilder.addItem(editedAudio)
+                        hasAnyAddedAudioItem = true
+                    }
+                }
+                if (hasAnyAddedAudioItem) {
+                    sequences.add(vidAudioBuilder.build())
+                }
+            }
+
+            // 3) Speech / Master Audio Sequence (gaps + clipped audio segments + GainAudioProcessor)
+            if (speechClips.isNotEmpty()) {
+                val validSpeech = speechClips
+                    .filter { clip ->
+                        val uri = assetUris[clip.assetId] ?: return@filter false
+                        audioTrackCache.getOrPut(clip.assetId) { hasAudioTrack(uri) }
+                    }
+                    .sortedBy { it.timelineStartMs }
+
+                if (validSpeech.isNotEmpty()) {
+                    val speechBuilder = EditedMediaItemSequence.Builder()
+                    speechBuilder.experimentalSetForceAudioTrack(true)
+                    var cursorMs = 0L
+                    var speechItemsAdded = 0
+                    for (clip in validSpeech) {
+                        val uri = assetUris[clip.assetId] ?: continue
+                        var startMs = clip.timelineStartMs
+                        var srcStart = clip.sourceStartMs
+                        val srcEnd = clip.sourceEndMs
+                        if (startMs < cursorMs) {
+                            val trimDelta = cursorMs - startMs
+                            srcStart += trimDelta
+                            startMs = cursorMs
+                        }
+                        if (srcEnd - srcStart < 20L || startMs >= totalDurationMs) continue
+                        val maxAllowedDur = totalDurationMs - startMs
+                        val clippedSrcEnd = kotlin.math.min(srcEnd, srcStart + maxAllowedDur)
+                        if (clippedSrcEnd - srcStart < 20L) continue
+
+                        if (startMs > cursorMs) {
+                            speechBuilder.addGap((startMs - cursorMs) * 1000L)
+                        }
+                        val clipCfg = MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(srcStart)
+                            .setEndPositionMs(clippedSrcEnd)
+                            .build()
+                        val item = MediaItem.Builder()
+                            .setUri(uri)
+                            .setClippingConfiguration(clipCfg)
+                            .build()
+                        val procs = if (kotlin.math.abs(clip.gain - 1f) > 0.01f) {
+                            listOf<AudioProcessor>(GainAudioProcessor(clip.gain))
+                        } else {
+                            emptyList()
+                        }
+                        speechBuilder.addItem(
+                            EditedMediaItem.Builder(item)
+                                .setRemoveVideo(true)
+                                .apply {
+                                    if (procs.isNotEmpty()) {
+                                        setEffects(Effects(procs, emptyList()))
+                                    }
+                                }
+                                .build()
+                        )
+                        cursorMs = startMs + (clippedSrcEnd - srcStart)
+                        speechItemsAdded++
+                    }
+                    if (speechItemsAdded > 0) {
+                        sequences.add(speechBuilder.build())
+                    }
+                }
+            }
+
+            // 4) Background Music Sequence (looping + smooth cosine fade-in / auto-duck / fade-out envelope)
+            if (bgAssetId != null) {
+                val bgUri = assetUris[bgAssetId]
+                val bgHasAudio = bgUri != null && audioTrackCache.getOrPut(bgAssetId) { hasAudioTrack(bgUri) }
+                if (bgUri != null && bgHasAudio) {
+                    val bgProbe = probeCache.getOrPut(bgAssetId) { probeVideoSource(bgUri) }
+                    val bgBuilder = EditedMediaItemSequence.Builder()
+                    bgBuilder.experimentalSetForceAudioTrack(true)
+
+                    val mediaItemBuilder = MediaItem.Builder().setUri(bgUri)
+                    if (!bgLoop && bgProbe.durationMs > totalDurationMs) {
+                        mediaItemBuilder.setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(0L)
+                                .setEndPositionMs(totalDurationMs)
+                                .build()
+                        )
+                    } else if (bgLoop && bgProbe.durationMs > totalDurationMs) {
+                        mediaItemBuilder.setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(0L)
+                                .setEndPositionMs(totalDurationMs)
+                                .build()
+                        )
+                    }
+
+                    val bgAudioProcs = if (bgEnvelope.isNotEmpty()) {
+                        listOf<AudioProcessor>(EnvelopeGainAudioProcessor(bgEnvelope))
+                    } else {
+                        emptyList()
+                    }
+                    val editedBg = EditedMediaItem.Builder(mediaItemBuilder.build())
+                        .setRemoveVideo(true)
+                        .apply {
+                            if (bgAudioProcs.isNotEmpty()) {
+                                setEffects(Effects(bgAudioProcs, emptyList()))
+                            }
+                        }
+                        .build()
+                    bgBuilder.addItem(editedBg)
+                    if (bgLoop && (bgProbe.durationMs <= 0L || bgProbe.durationMs < totalDurationMs)) {
+                        bgBuilder.setIsLooping(true)
+                    }
+                    sequences.add(bgBuilder.build())
+                }
+            }
+
+            val composition = Composition.Builder(sequences).build()
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setEnableFallback(true)
+                .build()
+
+            lateinit var jobRef: ActiveExportJob
+            val progressHolder = ProgressHolder()
+            var progressSupported = true
+
+            val progressRunnable = object : Runnable {
+                override fun run() {
+                    if (jobRef.finished.get()) return
+                    try {
+                        val state = jobRef.transformer.getProgress(progressHolder)
+                        val elapsedNow = SystemClock.elapsedRealtime() - startedElapsedMs
+                        when (state) {
+                            Transformer.PROGRESS_STATE_AVAILABLE -> {
+                                emitProgressEvent(progressHolder.progress, "available", elapsedNow)
+                                mainHandler.postDelayed(this, 200L)
+                            }
+                            Transformer.PROGRESS_STATE_WAITING_FOR_AVAILABILITY -> {
+                                emitProgressEvent(0, "waiting", elapsedNow)
+                                mainHandler.postDelayed(this, 250L)
+                            }
+                            Transformer.PROGRESS_STATE_UNAVAILABLE -> {
+                                progressSupported = false
+                                emitProgressEvent(-1, "unavailable", elapsedNow)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            val transformer = Transformer.Builder(context)
+                .setEncoderFactory(encoderFactory)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(comp: Composition, exportResult: ExportResult) {
+                        if (!jobRef.finished.compareAndSet(false, true)) return
+                        mainHandler.removeCallbacks(progressRunnable)
+                        activeExportJob = null
+                        val elapsedMs = (SystemClock.elapsedRealtime() - startedElapsedMs).coerceAtLeast(1L)
+                        emitProgressEvent(100, "completed", elapsedMs)
+
+                        executor.execute {
+                            try {
+                                val outProbe = probeVideoSource(Uri.fromFile(outputFile))
+                                val fileSizeBytes = if (outputFile.exists()) outputFile.length() else 0L
+                                if (fileSizeBytes <= 0L) {
+                                    throw IllegalStateException("Media3 tam proje çıktı dosyası boş oluştu.")
+                                }
+
+                                val integrity = verifyMp4Integrity(outputFile, totalDurationMs)
+                                if (!integrity.valid) {
+                                    throw IllegalStateException(integrity.message)
+                                }
+
+                                var savedNativeUri: String? = null
+                                var savedLocation: String? = null
+                                if (saveToGallery) {
+                                    val galleryInfo = copyMp4ToGallery(outputFile, requestedFileName)
+                                    savedNativeUri = galleryInfo.first
+                                    savedLocation = galleryInfo.second
+                                }
+
+                                var previewUri: String? = null
+                                if (keepPreviewCopy) {
+                                    val previewFile = copyMp4ToPreviewCache(outputFile, requestedFileName)
+                                    if (previewFile != null) {
+                                        previewUri = Uri.fromFile(previewFile).toString()
+                                    }
+                                }
+
+                                val videoEncName = exportResult.videoEncoderName ?: ""
+                                val audioEncName = exportResult.audioEncoderName ?: ""
+                                val isHardwareEncoder = isEncoderNameHardware(videoEncName)
+                                val usedFallback = videoEncName.isNotEmpty() && !isHardwareEncoder
+                                val finalWidth = if (integrity.width > 0) integrity.width else if (outProbe.width > 0) outProbe.width else evenW
+                                val finalHeight = if (integrity.height > 0) integrity.height else if (outProbe.height > 0) outProbe.height else evenH
+                                val finalDurationMs = if (integrity.durationMs > 0L) integrity.durationMs else outProbe.durationMs
+                                val durationDiffMs = kotlin.math.abs(finalDurationMs - totalDurationMs)
+                                val resolutionDowngraded = initialRequestedWidth > 0 && initialRequestedHeight > 0 &&
+                                    (finalWidth + 2 < initialRequestedWidth || finalHeight + 2 < initialRequestedHeight)
+                                val fpsDowngraded = initialRequestedFps > 0f && outProbe.fps > 0f &&
+                                    outProbe.fps + 2f < initialRequestedFps
+
+                                val payload = JSObject().apply {
+                                    put("elapsedMs", elapsedMs)
+                                    put("requestedDurationMs", totalDurationMs)
+                                    put("outputDurationMs", finalDurationMs)
+                                    put("durationDiffMs", durationDiffMs)
+                                    put("fileSizeBytes", fileSizeBytes)
+                                    put("outputWidth", finalWidth)
+                                    put("outputHeight", finalHeight)
+                                    put("actualFps", outProbe.fps.toDouble())
+                                    put("resolutionDowngraded", resolutionDowngraded)
+                                    put("fpsDowngraded", fpsDowngraded)
+                                    put("videoEncoderName", videoEncName)
+                                    put("audioEncoderName", audioEncName)
+                                    put("isHardwareEncoder", isHardwareEncoder)
+                                    put("usedFallback", usedFallback)
+                                    put("savedToGallery", saveToGallery && savedNativeUri != null)
+                                    put("nativeUri", savedNativeUri)
+                                    put("savedLocation", savedLocation)
+                                    put("previewUri", previewUri)
+                                    put("progressSupported", progressSupported)
+                                    put("overlayMode", true)
+                                    put("overlayCount", overlayFiles.size)
+                                    put("overlayLanes", 1)
+                                    put("overlayPathsCleaned", true)
+                                    put("integrityValid", integrity.valid)
+                                    put("integrityReasonCode", integrity.reasonCode)
+                                    put("integrityMessage", integrity.message)
+                                    put("timestampsMonotonic", integrity.timestampsMonotonic)
+                                    put("playable", integrity.playable)
+                                    put("videoSamplesChecked", integrity.videoSamplesChecked)
+                                }
+                                call.resolve(payload)
+                            } catch (e: Exception) {
+                                call.reject("Native tam proje sonucu doğrulanamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}")
+                            } finally {
+                                cleanupAllTempResources()
+                            }
+                        }
+                    }
+
+                    override fun onError(
+                        comp: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        if (!jobRef.finished.compareAndSet(false, true)) return
+                        mainHandler.removeCallbacks(progressRunnable)
+                        activeExportJob = null
+
+                        val canRetrySafe720p = !isRetryAttempt &&
+                            (kotlin.math.min(evenW, evenH) > 720 || attemptFps > 30.5f) &&
+                            isRetryableEncoderOrMemoryException(exportException)
+
+                        if (canRetrySafe720p) {
+                            executor.execute {
+                                deleteFileQuietly(outputFile)
+                                val safePortrait = initialRequestedHeight > initialRequestedWidth
+                                val safeW = if (safePortrait) 720 else 1280
+                                val safeH = if (safePortrait) 1280 else 720
+                                mainHandler.post {
+                                    startFullProjectTransformerJob(
+                                        call = call,
+                                        outDir = outDir,
+                                        requestedFileName = requestedFileName,
+                                        assetUris = assetUris,
+                                        segments = segments,
+                                        speechClips = speechClips,
+                                        bgAssetId = bgAssetId,
+                                        bgLoop = bgLoop,
+                                        bgEnvelope = bgEnvelope,
+                                        totalDurationMs = totalDurationMs,
+                                        initialRequestedWidth = initialRequestedWidth,
+                                        initialRequestedHeight = initialRequestedHeight,
+                                        initialRequestedFps = initialRequestedFps,
+                                        attemptWidth = safeW,
+                                        attemptHeight = safeH,
+                                        attemptFps = 30f,
+                                        isRetryAttempt = true,
+                                        saveToGallery = saveToGallery,
+                                        keepPreviewCopy = keepPreviewCopy,
+                                        stagedFiles = stagedFiles,
+                                        overlaySessionId = overlaySessionId,
+                                        overlayFiles = overlayFiles
+                                    )
+                                }
+                            }
+                            return
+                        }
+
+                        executor.execute {
+                            try {
+                                call.reject(formatExportExceptionMessage(exportException))
+                            } finally {
+                                cleanupAllTempResources()
+                            }
+                        }
+                    }
+                })
+                .build()
+
+            jobRef = ActiveExportJob(
+                id = jobId,
+                transformer = transformer,
+                progressRunnable = progressRunnable,
+                outputFile = outputFile,
+                stagedInputFile = null,
+                deleteInputAfter = true,
+                stagedFiles = stagedFiles,
+                overlaySessionId = overlaySessionId,
+                overlayFiles = overlayFiles
+            )
+            activeExportJob = jobRef
+
+            emitProgressEvent(0, "started", 0L)
+            transformer.start(composition, outputFile.absolutePath)
+            mainHandler.post(progressRunnable)
+        } catch (oom: OutOfMemoryError) {
+            activeExportJob = null
+            val canRetrySafe720p = !isRetryAttempt &&
+                (kotlin.math.min(attemptWidth, attemptHeight) > 720 || attemptFps > 30.5f)
+            if (canRetrySafe720p) {
+                deleteFileQuietly(outputFile)
+                val safePortrait = initialRequestedHeight > initialRequestedWidth
+                val safeW = if (safePortrait) 720 else 1280
+                val safeH = if (safePortrait) 1280 else 720
+                startFullProjectTransformerJob(
+                    call = call,
+                    outDir = outDir,
+                    requestedFileName = requestedFileName,
+                    assetUris = assetUris,
+                    segments = segments,
+                    speechClips = speechClips,
+                    bgAssetId = bgAssetId,
+                    bgLoop = bgLoop,
+                    bgEnvelope = bgEnvelope,
+                    totalDurationMs = totalDurationMs,
+                    initialRequestedWidth = initialRequestedWidth,
+                    initialRequestedHeight = initialRequestedHeight,
+                    initialRequestedFps = initialRequestedFps,
+                    attemptWidth = safeW,
+                    attemptHeight = safeH,
+                    attemptFps = 30f,
+                    isRetryAttempt = true,
+                    saveToGallery = saveToGallery,
+                    keepPreviewCopy = keepPreviewCopy,
+                    stagedFiles = stagedFiles,
+                    overlaySessionId = overlaySessionId,
+                    overlayFiles = overlayFiles
+                )
+                return
+            }
+            executor.execute { cleanupAllTempResources() }
+            call.reject("Native tam proje dışa aktarma sırasında bellek doldu (OOM). 720p deneyin.")
+        } catch (e: Exception) {
+            activeExportJob = null
+            executor.execute { cleanupAllTempResources() }
+            call.reject("Media3 Composition başlatılamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}")
+        }
+    }
+
+    private fun isRetryableEncoderOrMemoryException(ex: ExportException): Boolean {
+        return when (ex.errorCode) {
+            ExportException.ERROR_CODE_ENCODER_INIT_FAILED,
+            ExportException.ERROR_CODE_ENCODING_FAILED,
+            ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED -> true
+            else -> false
+        }
+    }
+
+    private fun hasAudioTrack(uri: Uri): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+                extractor.setDataSource(uri.path!!)
+            } else {
+                extractor.setDataSource(context, uri, null)
+            }
+            var found = false
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    found = true
+                    break
+                }
+            }
+            found
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun copyMp4ToPreviewCache(sourceFile: File, safeName: String): File? {
+        return try {
+            val previewDir = File(context.cacheDir, "native_export_preview")
+            if (!ensureWritableDir(previewDir)) return null
+            cleanupOldFiles(previewDir, maxAgeMs = 2L * 60L * 60L * 1000L)
+            val destFile = resolveUniqueFile(previewDir, safeName)
+            BufferedInputStream(FileInputStream(sourceFile), 64 * 1024).use { src ->
+                BufferedOutputStream(FileOutputStream(destFile, false), 64 * 1024).use { dst ->
+                    src.copyTo(dst, 64 * 1024)
+                }
+            }
+            destFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private class GainAudioProcessor(
+        private val gain: Float
+    ) : BaseAudioProcessor() {
+
+        private var encoding: Int = C.ENCODING_PCM_16BIT
+
+        @Throws(AudioProcessor.UnhandledAudioFormatException::class)
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+                inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+            ) {
+                throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+            }
+            encoding = inputAudioFormat.encoding
+            return inputAudioFormat
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val remaining = inputBuffer.remaining()
+            if (remaining <= 0) return
+
+            val outBuffer = replaceOutputBuffer(remaining)
+            outBuffer.order(inputBuffer.order())
+
+            if (encoding == C.ENCODING_PCM_FLOAT) {
+                val sampleCount = remaining / 4
+                for (i in 0 until sampleCount) {
+                    val sample = inputBuffer.getFloat()
+                    outBuffer.putFloat((sample * gain).coerceIn(-1f, 1f))
+                }
+                while (inputBuffer.hasRemaining()) {
+                    outBuffer.put(inputBuffer.get())
+                }
+            } else {
+                val sampleCount = remaining / 2
+                for (i in 0 until sampleCount) {
+                    val sample = inputBuffer.getShort()
+                    val scaled = (sample.toFloat() * gain).roundToInt().coerceIn(-32768, 32767)
+                    outBuffer.putShort(scaled.toShort())
+                }
+                while (inputBuffer.hasRemaining()) {
+                    outBuffer.put(inputBuffer.get())
+                }
+            }
+
+            outBuffer.flip()
+        }
+    }
+
+    private class EnvelopeGainAudioProcessor(
+        private val points: List<GainEnvelopePoint>
+    ) : BaseAudioProcessor() {
+
+        private var encoding: Int = C.ENCODING_PCM_16BIT
+        private var sampleRate: Int = 44100
+        private var channelCount: Int = 2
+        private var bytesPerFrame: Int = 4
+        private var processedFrames: Long = 0L
+        private var pointIdx: Int = 0
+
+        @Throws(AudioProcessor.UnhandledAudioFormatException::class)
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+                inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+            ) {
+                throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+            }
+            encoding = inputAudioFormat.encoding
+            sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+            channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+            bytesPerFrame = if (encoding == C.ENCODING_PCM_FLOAT) channelCount * 4 else channelCount * 2
+            processedFrames = 0L
+            pointIdx = 0
+            return inputAudioFormat
+        }
+
+        override fun onFlush() {
+            processedFrames = 0L
+            pointIdx = 0
+        }
+
+        override fun onReset() {
+            processedFrames = 0L
+            pointIdx = 0
+        }
+
+        private fun resolveGainAtTimeMs(tMs: Long): Float {
+            if (points.isEmpty()) return 1f
+            if (tMs <= points[0].timeMs) return points[0].gain
+            while (pointIdx + 1 < points.size && points[pointIdx + 1].timeMs <= tMs) {
+                pointIdx++
+            }
+            if (pointIdx + 1 >= points.size) return points.last().gain
+            val a = points[pointIdx]
+            val b = points[pointIdx + 1]
+            val span = (b.timeMs - a.timeMs).coerceAtLeast(1L)
+            val u = ((tMs - a.timeMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+            return a.gain + (b.gain - a.gain) * u
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val remaining = inputBuffer.remaining()
+            if (remaining <= 0) return
+
+            val outBuffer = replaceOutputBuffer(remaining)
+            outBuffer.order(inputBuffer.order())
+            val frameCount = remaining / bytesPerFrame
+
+            if (encoding == C.ENCODING_PCM_FLOAT) {
+                for (f in 0 until frameCount) {
+                    val tMs = (processedFrames * 1000L) / sampleRate.toLong()
+                    val g = resolveGainAtTimeMs(tMs)
+                    for (c in 0 until channelCount) {
+                        val s = inputBuffer.getFloat()
+                        outBuffer.putFloat((s * g).coerceIn(-1f, 1f))
+                    }
+                    processedFrames++
+                }
+            } else {
+                for (f in 0 until frameCount) {
+                    val tMs = (processedFrames * 1000L) / sampleRate.toLong()
+                    val g = resolveGainAtTimeMs(tMs)
+                    for (c in 0 until channelCount) {
+                        val s = inputBuffer.getShort()
+                        val scaled = (s.toFloat() * g).roundToInt().coerceIn(-32768, 32767)
+                        outBuffer.putShort(scaled.toShort())
+                    }
+                    processedFrames++
+                }
+            }
+            while (inputBuffer.hasRemaining()) {
+                outBuffer.put(inputBuffer.get())
+            }
+            outBuffer.flip()
+        }
+    }
+
     override fun handleOnDestroy() {
         val job = activeExportJob
         if (job != null && job.finished.compareAndSet(false, true)) {
@@ -2241,6 +3289,9 @@ class NativeExportPlugin : Plugin() {
             deleteFileQuietly(job.outputFile)
             if (job.deleteInputAfter && job.stagedInputFile != null) {
                 deleteIfInsideStageDir(job.stagedInputFile)
+            }
+            for (staged in job.stagedFiles) {
+                deleteIfInsideStageDir(staged)
             }
             cleanupJobOverlayFiles(job.overlaySessionId, job.overlayFiles)
             activeExportJob = null

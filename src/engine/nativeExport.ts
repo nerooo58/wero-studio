@@ -199,6 +199,43 @@ interface MediaGalleryPluginInterface {
   abortImageStream(options: { sessionId: string }): Promise<{ aborted: boolean }>;
 }
 
+export interface NativeFullProjectAssetInput {
+  inputUri?: string;
+  inputPath?: string;
+  deleteAfter?: boolean;
+}
+
+export interface NativeFullProjectSegmentInput {
+  kind: 'image' | 'video';
+  durationMs: number;
+  imagePath?: string;
+  assetId?: string;
+  sourceStartMs?: number;
+  sourceEndMs?: number;
+  muteAudio?: boolean;
+  videoVolume?: number;
+  overlays?: NativeOverlayBridgePayload[];
+}
+
+export interface NativeFullProjectSpeechClipInput {
+  assetId: string;
+  sourceStartMs: number;
+  sourceEndMs: number;
+  timelineStartMs: number;
+  durationMs: number;
+  gain: number;
+}
+
+export interface NativeFullProjectBgMusicInput {
+  assetId: string;
+  loop: boolean;
+  envelopePoints: Array<{ timeSec: number; gain: number }>;
+}
+
+export interface NativeFullProjectExportResult extends NativeTrimExportResult {
+  previewUri?: string | null;
+}
+
 interface NativeExportPluginInterface {
   getDeviceCapabilities(): Promise<DeviceCapabilitiesReport>;
   openTempInputStream(options: { fileName: string }): Promise<{
@@ -273,6 +310,20 @@ interface NativeExportPluginInterface {
     fileName?: string;
     segments?: NativeSmartTransmuxSegmentInput[];
   }): Promise<NativeSmartTransmuxResult>;
+  exportFullProject(options: {
+    width: number;
+    height: number;
+    fps: number;
+    totalDurationMs: number;
+    saveToGallery: boolean;
+    keepPreviewCopy?: boolean;
+    fileName: string;
+    overlaySessionId: string;
+    assets: Record<string, NativeFullProjectAssetInput>;
+    segments: NativeFullProjectSegmentInput[];
+    speechClips: NativeFullProjectSpeechClipInput[];
+    bgMusic?: NativeFullProjectBgMusicInput | null;
+  }): Promise<NativeFullProjectExportResult>;
   addListener(
     eventName: 'nativeExportProgress',
     listenerFunc: (event: NativeExportProgressEvent) => void
@@ -327,11 +378,11 @@ export async function cancelNativeTrimmedClipTest(): Promise<boolean> {
   return Boolean(res?.cancelled);
 }
 
-function isDirectAndroidUri(url: string): boolean {
+export function isDirectAndroidUri(url: string): boolean {
   return url.startsWith('file://') || url.startsWith('content://');
 }
 
-async function stageBlobForNativeExport(blob: Blob, fileName: string): Promise<{
+export async function stageBlobForNativeExport(blob: Blob, fileName: string): Promise<{
   inputId: string;
   inputPath: string;
 }> {
@@ -366,6 +417,10 @@ async function stageBlobForNativeExport(blob: Blob, fileName: string): Promise<{
       await NativeExportPlugin.cleanupTempInput({ inputId }).catch(() => {});
     }
   }
+}
+
+export function getNativeExportPluginBridge(): NativeExportPluginInterface {
+  return NativeExportPlugin;
 }
 
 export async function runNativeTrimmedClipTest(

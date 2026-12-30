@@ -80,7 +80,7 @@ export function MyVideosModal({
     if (!open) {
       setEditingProjectId(null);
       setPlayingVideo((prev) => {
-        if (prev) URL.revokeObjectURL(prev.url);
+        if (prev?.url.startsWith('blob:')) URL.revokeObjectURL(prev.url);
         return null;
       });
       return;
@@ -97,7 +97,9 @@ export function MyVideosModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (playingVideo) {
-          URL.revokeObjectURL(playingVideo.url);
+          if (playingVideo.url.startsWith('blob:')) {
+            URL.revokeObjectURL(playingVideo.url);
+          }
           setPlayingVideo(null);
         } else {
           onClose();
@@ -114,11 +116,22 @@ export function MyVideosModal({
     setBusyVideoId(meta.id);
     try {
       const rec = await loadExportedVideoRecord(meta.id);
-      if (!rec?.blob) return;
-      const url = URL.createObjectURL(rec.blob);
+      const diskUri = meta.previewUri || rec?.previewUri || null;
+      let playUrl: string | null = null;
+      if (diskUri) {
+        playUrl = Capacitor.convertFileSrc(diskUri);
+      } else if (rec?.blob) {
+        playUrl = URL.createObjectURL(rec.blob);
+      } else if (meta.nativeUri || rec?.nativeUri) {
+        const uri = meta.nativeUri || rec?.nativeUri;
+        if (uri) playUrl = Capacitor.convertFileSrc(uri);
+      }
+      if (!playUrl) return;
+
+      const resolvedUrl = playUrl;
       setPlayingVideo((prev) => {
-        if (prev) URL.revokeObjectURL(prev.url);
-        return { meta, url };
+        if (prev?.url.startsWith('blob:')) URL.revokeObjectURL(prev.url);
+        return { meta, url: resolvedUrl };
       });
     } finally {
       setBusyVideoId(null);
@@ -136,7 +149,9 @@ export function MyVideosModal({
 
   const closePlayer = () => {
     if (playingVideo) {
-      URL.revokeObjectURL(playingVideo.url);
+      if (playingVideo.url.startsWith('blob:')) {
+        URL.revokeObjectURL(playingVideo.url);
+      }
       setPlayingVideo(null);
     }
   };

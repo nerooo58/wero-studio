@@ -35,6 +35,7 @@ import {
   YouTubeUploadProgress,
   YouTubeUploadResult,
 } from '../youtube/types';
+import type { ExportRouteId } from '../engine/exportReliability';
 import { STALE_VIDEO_NOTICE, YouTubeSessionStatus } from '../youtube/session';
 import { isNativeYouTubeSupported } from '../youtube/youtubeService';
 import { YouTubeVisibilityPicker } from './YouTubeVisibilityPicker';
@@ -63,6 +64,9 @@ interface YouTubeReviewModalProps {
   integrityMessage?: string | null;
   safetyBrakeReason?: string | null;
   encoderBlockedNotice?: string | null;
+  exportRoute?: ExportRouteId;
+  exportRouteLabel?: string | null;
+  downgradeNotice?: string | null;
   authStatus: YouTubeAuthStatus | null;
   onOpenYouTubeSettings: () => void;
   uploadProgress: YouTubeUploadProgress;
@@ -106,6 +110,9 @@ export function YouTubeReviewModal({
   integrityMessage,
   safetyBrakeReason,
   encoderBlockedNotice,
+  exportRoute,
+  exportRouteLabel,
+  downgradeNotice,
   authStatus,
   onOpenYouTubeSettings,
   uploadProgress,
@@ -247,10 +254,21 @@ export function YouTubeReviewModal({
             <span className="w-8 h-8 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/35 text-[#F87171] inline-flex items-center justify-center shrink-0">
               <Tv className="w-4 h-4" />
             </span>
-            <div className="min-w-0">
+            <div className="min-w-0 flex items-center gap-2 flex-wrap">
               <h2 className="font-display text-sm sm:text-base font-bold text-[#F2F4F7] truncate">
                 İncele ve Onayla — YouTube Paketi
               </h2>
+              {(exportRouteLabel || exportRoute) && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#1E222B] bg-[#11141A] text-[10px] font-mono text-[#22D3EE] shrink-0">
+                  Yol:{' '}
+                  {exportRouteLabel ||
+                    (exportRoute === 'media3_native'
+                      ? 'Media3 Native'
+                      : exportRoute === 'transmux'
+                        ? 'Transmux'
+                        : 'JS Yedek')}
+                </span>
+              )}
             </div>
           </div>
 
@@ -328,6 +346,17 @@ export function YouTubeReviewModal({
             >
               <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
               <p className="text-xs text-[#FDE68A] leading-snug">{encoderBlockedNotice}</p>
+            </div>
+          )}
+
+          {/* Non-silent Quality Downgrade / Route Fallback Notice */}
+          {downgradeNotice && (
+            <div
+              role="status"
+              className="rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3.5 py-2.5 flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
+              <p className="text-xs text-[#FDE68A] leading-snug">{downgradeNotice}</p>
             </div>
           )}
 

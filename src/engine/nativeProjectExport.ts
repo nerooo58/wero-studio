@@ -1,0 +1,874 @@
+import type { PluginListenerHandle } from '@capacitor/core';
+import {
+  ExportFps,
+  ExportResolution,
+  MediaItem,
+  MediaScene,
+  ProjectSettings,
+  SceneTiming,
+  VideoFormat,
+  getExportOutputResolution,
+} from '../types';
+import { MediaAssetEntry } from '../scenes/common';
+import { getActiveMediaPlaybackMap } from '../scenes/mediaSlots';
+import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
+import { computeBgMusicEnvelopePoints } from './bgMusicMix';
+import {
+  QualityDowngradeInfo,
+  detectQualityDowngrade,
+  formatActualExportFileName,
+} from './exportReliability';
+import { validateExportTimelineSources } from './exporter';
+import {
+  NativeOverlayItemSpec,
+  collectSimpleTimelineOverlays,
+  prepareOverlayBitmapsSequential,
+} from './nativeOverlayPrep';
+import {
+  DeviceCapabilitiesReport,
+  NativeFullProjectAssetInput,
+  NativeFullProjectBgMusicInput,
+  NativeFullProjectExportResult,
+  NativeFullProjectSegmentInput,
+  NativeFullProjectSpeechClipInput,
+  NativeOverlayBridgePayload,
+  cancelNativeTrimmedClipTest,
+  getNativeDeviceCapabilities,
+  getNativeExportPluginBridge,
+  isDirectAndroidUri,
+  isNativeExportSupported,
+  stageBlobForNativeExport,
+} from './nativeExport';
+import { releaseRendererScratchBuffers, renderFrame } from './renderer';
+
+export interface NativeTargetProfile {
+  width: number;
+  height: number;
+  requestedResolution: ExportResolution;
+  requestedFps: ExportFps;
+  actualResolution: ExportResolution;
+  actualFps: ExportFps;
+  downgrade: QualityDowngradeInfo;
+  lowRamCapped: boolean;
+  fileName: string;
+}
+
+export interface NativeProjectAudioPlan {
+  speechClips: NativeFullProjectSpeechClipInput[];
+  bgMusic: NativeFullProjectBgMusicInput | null;
+  requiredAudioMediaIds: string[];
+  usedOfflineAudioContext: false;
+}
+
+export interface NativeProjectExportOptions {
+  timings: SceneTiming[];
+  settings: ProjectSettings;
+  totalDuration: number;
+  mediaMap: Map<string, MediaAssetEntry>;
+  masterAudioEl: HTMLAudioElement | null;
+  subtitles?: SubtitleSegment[];
+  subtitleStyle?: SubtitleStyle;
+  speechClips?: SpeechClip[];
+  mediaItems: MediaItem[];
+  fileNamePrefix?: string;
+  saveToGallery?: boolean;
+  keepPreviewCopy?: boolean;
+  signal: AbortSignal;
+  onProgress?: (info: {
+    progress: number;
+    currentTime: number;
+    mimeType: string;
+    extension: string;
+    notice?: string;
+  }) => void;
+}
+
+export interface NativeProjectExportOutcome {
+  nativeResult: NativeFullProjectExportResult;
+  fileName: string;
+  mimeType: 'video/mp4';
+  extension: 'mp4';
+  sizeBytes: number;
+  durationSec: number;
+  nativeUri: string | null;
+  savedLocation: string | null;
+  previewUri: string | null;
+  requestedResolution: ExportResolution;
+  requestedFps: ExportFps;
+  actualResolution: ExportResolution;
+  actualFps: ExportFps;
+  downgradeNotice: string | null;
+  wasDowngraded: boolean;
+}
+
+const LOW_RAM_DEVICE_MB_THRESHOLD = 2560;
+
+/**
+ * Resolves safe output resolution & FPS for Native Media3 on Android.
+ * On 2 GB RAM devices (lowMemory || totalRamMb <= 2560), proactively caps at 720p / 30fps
+ * and attaches an explicit non-silent downgrade notice + `_720p30` filename suffix.
+ */
+export function resolveNativeTargetProfile(params: {
+  format: VideoFormat;
+  requestedResolution?: ExportResolution;
+  requestedFps?: ExportFps;
+  deviceCaps?: Pick<DeviceCapabilitiesReport, 'lowMemory' | 'totalRamMb'> | null;
+  stamp?: string;
+}): NativeTargetProfile {
+  const requestedResolution: ExportResolution = params.requestedResolution ?? '1080p';
+  const requestedFps: ExportFps = params.requestedFps ?? 30;
+  const lowRamCapped = Boolean(
+    params.deviceCaps &&
+      (params.deviceCaps.lowMemory ||
+        (params.deviceCaps.totalRamMb > 0 &&
+          params.deviceCaps.totalRamMb <= LOW_RAM_DEVICE_MB_THRESHOLD))
+  );
+
+  const actualResolution: ExportResolution = lowRamCapped ? '720p' : requestedResolution;
+  const actualFps: ExportFps = lowRamCapped
+    ? ((requestedFps > 30 ? 30 : requestedFps) as ExportFps)
+    : requestedFps;
+
+  const res = getExportOutputResolution(params.format, actualResolution);
+  const width = Math.max(320, res.width - (res.width % 2));
+  const height = Math.max(320, res.height - (res.height % 2));
+
+  const downgrade = detectQualityDowngrade({
+    requestedResolution,
+    requestedFps,
+    actualResolution,
+    actualFps,
+    reason: lowRamCapped
+      ? '2 GB RAM cihaz koruması nedeniyle'
+      : 'Cihaz sınırları nedeniyle',
+  });
+
+  const formatSlug = params.format === '16:9' ? '16x9' : '9x16';
+  const stamp =
+    params.stamp || new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  const baseFileName = `wero-video-${formatSlug}-${actualResolution}-${actualFps}fps-${stamp}.mp4`;
+
+  return {
+    width,
+    height,
+    requestedResolution,
+    requestedFps,
+    actualResolution,
+    actualFps,
+    downgrade,
+    lowRamCapped,
+    fileName: formatActualExportFileName(baseFileName, downgrade),
+  };
+}
+
+/**
+ * Computes native audio track specs directly from project speech clips, master audio,
+ * and background music envelope — ZERO OfflineAudioContext or JS Float32 PCM mixdown.
+ */
+export function buildNativeProjectAudioPlan(params: {
+  settings: ProjectSettings;
+  speechClips?: SpeechClip[];
+  mediaItems: MediaItem[];
+  totalDurationSec: number;
+}): NativeProjectAudioPlan {
+  const { settings, speechClips = [], mediaItems, totalDurationSec } = params;
+  const itemById = new Map<string, MediaItem>();
+  mediaItems.forEach((m) => itemById.set(m.id, m));
+
+  const requiredSet = new Set<string>();
+  const nativeSpeechClips: NativeFullProjectSpeechClipInput[] = [];
+  const masterVol = settings.masterAudioMuted
+    ? 0
+    : Math.max(0, Math.min(1, settings.masterAudioVolume));
+
+  if (masterVol > 0.001) {
+    if (Array.isArray(speechClips) && speechClips.length > 0) {
+      for (const clip of speechClips) {
+        if (clip.muted || clip.volume <= 0.001) continue;
+        if (clip.timelineStartSec >= totalDurationSec) continue;
+        const item = itemById.get(clip.mediaId);
+        if (!item || !item.url) continue;
+
+        const srcStartSec = Math.max(0, clip.sourceStartSec);
+        const maxRemainingSec = Math.max(0, totalDurationSec - clip.timelineStartSec);
+        const durSec = Math.min(Math.max(0, clip.durationSec), maxRemainingSec);
+        if (durSec <= 0.02) continue;
+
+        const gain = Math.max(0, Math.min(3.0, clip.volume * masterVol));
+        if (gain <= 0.001) continue;
+
+        requiredSet.add(item.id);
+        nativeSpeechClips.push({
+          assetId: item.id,
+          sourceStartMs: Math.round(srcStartSec * 1000),
+          sourceEndMs: Math.round((srcStartSec + durSec) * 1000),
+          timelineStartMs: Math.max(0, Math.round(clip.timelineStartSec * 1000)),
+          durationMs: Math.round(durSec * 1000),
+          gain,
+        });
+      }
+    } else if (settings.masterAudioId) {
+      const masterItem = itemById.get(settings.masterAudioId);
+      if (masterItem && masterItem.url && totalDurationSec > 0.02) {
+        const masterDurSec =
+          masterItem.duration && masterItem.duration > 0
+            ? Math.min(masterItem.duration, totalDurationSec)
+            : totalDurationSec;
+        if (masterDurSec > 0.02) {
+          requiredSet.add(masterItem.id);
+          nativeSpeechClips.push({
+            assetId: masterItem.id,
+            sourceStartMs: 0,
+            sourceEndMs: Math.round(masterDurSec * 1000),
+            timelineStartMs: 0,
+            durationMs: Math.round(masterDurSec * 1000),
+            gain: masterVol,
+          });
+        }
+      }
+    }
+  }
+
+  let bgMusic: NativeFullProjectBgMusicInput | null = null;
+  const bgVol = settings.bgMusicMuted
+    ? 0
+    : Math.max(0, Math.min(1, settings.bgMusicVolume ?? 0.35));
+
+  if (settings.bgMusicMediaId && !settings.bgMusicMuted && bgVol > 0.001 && totalDurationSec > 0.05) {
+    const bgItem = itemById.get(settings.bgMusicMediaId);
+    if (bgItem && bgItem.url) {
+      const envelopePoints = computeBgMusicEnvelopePoints(
+        {
+          durationSec: totalDurationSec,
+          baseVolume: bgVol,
+          muted: Boolean(settings.bgMusicMuted),
+          autoDuck: settings.bgMusicAutoDuck !== false,
+          fadeInOut: settings.bgMusicFadeInOut !== false,
+          speechClips,
+        },
+        0
+      );
+      requiredSet.add(bgItem.id);
+      bgMusic = {
+        assetId: bgItem.id,
+        loop: settings.bgMusicLoop !== false,
+        envelopePoints,
+      };
+    }
+  }
+
+  return {
+    speechClips: nativeSpeechClips,
+    bgMusic,
+    requiredAudioMediaIds: Array.from(requiredSet),
+    usedOfflineAudioContext: false,
+  };
+}
+
+function sliceSceneIntervalBySubtitles(
+  startMs: number,
+  endMs: number,
+  subtitles: SubtitleSegment[],
+  subtitleStyle?: SubtitleStyle,
+  maxSlicesPerScene = 8
+): Array<{ sliceStartMs: number; sliceEndMs: number }> {
+  const durationMs = endMs - startMs;
+  if (durationMs <= 0) return [];
+  if (!subtitleStyle?.enabled || subtitles.length === 0) {
+    return [{ sliceStartMs: startMs, sliceEndMs: endMs }];
+  }
+
+  const offsetMs = Math.round((subtitleStyle.offsetSec || 0) * 1000);
+  const cuts = new Set<number>([startMs, endMs]);
+  for (const seg of subtitles) {
+    const s = Math.round(seg.startSec * 1000) + offsetMs;
+    const e = Math.round(seg.endSec * 1000) + offsetMs;
+    if (e <= startMs || s >= endMs) continue;
+    if (s > startMs && s < endMs) cuts.add(s);
+    if (e > startMs && e < endMs) cuts.add(e);
+  }
+
+  const sorted = Array.from(cuts).sort((a, b) => a - b);
+  const rawSlices: Array<{ sliceStartMs: number; sliceEndMs: number }> = [];
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (b - a < 220 && rawSlices.length > 0) {
+      rawSlices[rawSlices.length - 1].sliceEndMs = b;
+    } else if (b > a) {
+      rawSlices.push({ sliceStartMs: a, sliceEndMs: b });
+    }
+  }
+
+  if (rawSlices.length <= maxSlicesPerScene) {
+    return rawSlices;
+  }
+
+  // Uniformly merge neighbor slices if a scene has excessive word boundaries
+  const step = Math.ceil(rawSlices.length / maxSlicesPerScene);
+  const merged: Array<{ sliceStartMs: number; sliceEndMs: number }> = [];
+  for (let i = 0; i < rawSlices.length; i += step) {
+    const chunk = rawSlices.slice(i, i + step);
+    merged.push({
+      sliceStartMs: chunk[0].sliceStartMs,
+      sliceEndMs: chunk[chunk.length - 1].sliceEndMs,
+    });
+  }
+  return merged;
+}
+
+function blobToBase64NoPrefix(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Sahne karesi PNG kodlanamadı.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function renderSingleCanvasSliceToBase64(params: {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  targetWidth: number;
+  targetHeight: number;
+  timings: SceneTiming[];
+  settings: ProjectSettings;
+  sampleTimeSec: number;
+  mediaMap: Map<string, MediaAssetEntry>;
+  subtitles?: SubtitleSegment[];
+  subtitleStyle?: SubtitleStyle;
+}): Promise<string> {
+  const {
+    canvas,
+    ctx,
+    targetWidth,
+    targetHeight,
+    timings,
+    settings,
+    sampleTimeSec,
+    mediaMap,
+    subtitles,
+    subtitleStyle,
+  } = params;
+
+  const refRes =
+    settings.format === '9:16'
+      ? { width: 1080, height: 1920 }
+      : { width: 1920, height: 1080 };
+  const scaleX = targetWidth / refRes.width;
+  const scaleY = targetHeight / refRes.height;
+
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+
+  ctx.save();
+  ctx.filter = 'none';
+  ctx.clearRect(0, 0, targetWidth, targetHeight);
+  ctx.scale(scaleX, scaleY);
+  renderFrame({
+    ctx,
+    timings,
+    settings,
+    time: sampleTimeSec,
+    mediaMap,
+    frequencyData: new Uint8Array(64),
+    hasAudioSource: false,
+    isPlaying: false,
+    subtitles,
+    subtitleStyle,
+  });
+  ctx.restore();
+
+  return new Promise<string>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        // Release GPU/RAM backing store immediately right after capture
+        canvas.width = 0;
+        canvas.height = 0;
+        if (!blob) {
+          reject(new Error('Sahne PNG karesi oluşturulamadı.'));
+          return;
+        }
+        blobToBase64NoPrefix(blob).then(resolve).catch(reject);
+      },
+      'image/png'
+    );
+  });
+}
+
+/**
+ * Primary Android hardware-accelerated full-project export engine via AndroidX Media3 Composition.
+ * - Supports all 240 templates across all 6 categories without touching user media files.
+ * - Uses native Media3 Composition for multi-track audio mixing & ducking (zero OfflineAudioContext).
+ * - Renders graphic/image scenes sequentially onto ONE recycled canvas with immediate 0x0 reset.
+ * - Streams MP4 straight to Movies/Wero Studio + lightweight disk preview URI (no 50 MB RAM Blob).
+ */
+export async function exportProjectWithNativeMedia3(
+  options: NativeProjectExportOptions
+): Promise<NativeProjectExportOutcome> {
+  if (!isNativeExportSupported()) {
+    throw new Error('Native Media3 dışa aktarma yalnızca Android cihazda kullanılabilir.');
+  }
+
+  const {
+    timings,
+    settings,
+    totalDuration,
+    mediaMap,
+    masterAudioEl,
+    subtitles = [],
+    subtitleStyle,
+    speechClips = [],
+    mediaItems,
+    saveToGallery = true,
+    keepPreviewCopy = true,
+    signal,
+    onProgress,
+  } = options;
+
+  const throwIfAborted = () => {
+    if (signal.aborted) {
+      throw new Error('Dışa aktarma iptal edildi.');
+    }
+  };
+
+  throwIfAborted();
+
+  // Work from a safe shallow snapshot so live preview DOM elements remain untouched
+  const safeMediaMap = new Map<string, MediaAssetEntry>(mediaMap);
+  const startValidation = validateExportTimelineSources({
+    timings,
+    settings,
+    mediaMap: safeMediaMap,
+    mediaItems,
+    masterAudioEl,
+    speechClips,
+  });
+
+  console.info('[WeroExport] Native Media3 başlangıç', {
+    sourceCount: startValidation.sources.length,
+    valid: startValidation.valid,
+    sceneCount: timings.length,
+    totalDurationSec: totalDuration,
+  });
+
+  if (!startValidation.valid) {
+    throw new Error(
+      startValidation.errorMessage ||
+        'Dışa aktarma için gereken medya kaynakları açılamadı.'
+    );
+  }
+
+  const plugin = getNativeExportPluginBridge();
+  const deviceCaps = await getNativeDeviceCapabilities().catch(() => null);
+  throwIfAborted();
+
+  const targetProfile = resolveNativeTargetProfile({
+    format: settings.format,
+    requestedResolution: settings.exportResolution,
+    requestedFps: settings.exportFps,
+    deviceCaps,
+  });
+
+  const emitProgress = (progress: number, currentTime: number, notice?: string) => {
+    onProgress?.({
+      progress: Math.max(0, Math.min(100, progress)),
+      currentTime,
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+      notice,
+    });
+  };
+
+  emitProgress(
+    2,
+    0,
+    targetProfile.downgrade.notice ?? undefined
+  );
+
+  const audioPlan = buildNativeProjectAudioPlan({
+    settings,
+    speechClips,
+    mediaItems,
+    totalDurationSec: totalDuration,
+  });
+
+  const itemById = new Map<string, MediaItem>();
+  mediaItems.forEach((m) => itemById.set(m.id, m));
+
+  // Pre-classify scenes & gather required video/audio asset IDs
+  const requiredAssetIds = new Set<string>(audioPlan.requiredAudioMediaIds);
+  const scenePlan: Array<
+    | {
+        kind: 'video';
+        timing: SceneTiming;
+        mediaScene: MediaScene;
+        assetId: string;
+        sourceStartMs: number;
+        muteAudio: boolean;
+      }
+    | {
+        kind: 'graphic';
+        timing: SceneTiming;
+      }
+  > = [];
+
+  for (const timing of timings) {
+    const scene = timing.scene;
+    if (scene.type === 'media') {
+      const playbackMap = getActiveMediaPlaybackMap(scene);
+      let primaryVideoId: string | null = null;
+      let primaryVideoDirective: { muteVideo: boolean; startOffset: number } | null = null;
+
+      playbackMap.forEach((directive, mediaId) => {
+        if (primaryVideoId) return;
+        const item = itemById.get(mediaId);
+        if (item?.kind === 'video' && item.url) {
+          primaryVideoId = mediaId;
+          primaryVideoDirective = directive;
+        }
+      });
+
+      if (primaryVideoId && primaryVideoDirective) {
+        requiredAssetIds.add(primaryVideoId);
+        scenePlan.push({
+          kind: 'video',
+          timing,
+          mediaScene: scene,
+          assetId: primaryVideoId,
+          sourceStartMs: Math.max(0, Math.round((primaryVideoDirective.startOffset || 0) * 1000)),
+          muteAudio: Boolean(primaryVideoDirective.muteVideo),
+        });
+        continue;
+      }
+    }
+
+    scenePlan.push({ kind: 'graphic', timing });
+  }
+
+  const overlaySessionId = `full_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const stagedInputs: Array<{ inputId: string; inputPath: string }> = [];
+  const uploadedOverlayPaths: string[] = [];
+  let listenerHandle: PluginListenerHandle | null = null;
+  let exportSubmittedToNative = false;
+  let singleCanvas: HTMLCanvasElement | null = null;
+
+  const abortListener = () => {
+    void cancelNativeTrimmedClipTest().catch(() => {});
+  };
+  signal.addEventListener('abort', abortListener, { once: true });
+
+  try {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await Promise.race([
+        document.fonts.ready.catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 250)),
+      ]);
+    }
+    throwIfAborted();
+
+    // 1) Stage all referenced video & audio assets in memory-safe 256 KB slices (zero copy if direct file:// / content://)
+    const assetsPayload: Record<string, NativeFullProjectAssetInput> = {};
+    const requiredIdsList = Array.from(requiredAssetIds);
+    for (let idx = 0; idx < requiredIdsList.length; idx++) {
+      throwIfAborted();
+      const assetId = requiredIdsList[idx];
+      const item = itemById.get(assetId);
+      if (!item || !item.url) continue;
+
+      if (isDirectAndroidUri(item.url)) {
+        assetsPayload[assetId] = {
+          inputUri: item.url,
+          deleteAfter: false,
+        };
+      } else {
+        const res = await fetch(item.url);
+        if (!res.ok) {
+          throw new Error(`Medya kaynağı okunamadı: ${item.name}`);
+        }
+        const blob = await res.blob();
+        const staged = await stageBlobForNativeExport(blob, item.name || `${assetId}.bin`);
+        stagedInputs.push(staged);
+        assetsPayload[assetId] = {
+          inputPath: staged.inputPath,
+          deleteAfter: true,
+        };
+      }
+
+      const stagePct = 2 + Math.round(((idx + 1) / Math.max(1, requiredIdsList.length)) * 10);
+      emitProgress(stagePct, 0, targetProfile.downgrade.notice ?? undefined);
+    }
+
+    // 2) Sequentially prepare PNG frames for graphic/image scenes and transparent PNG overlays for live video segments
+    if (typeof document === 'undefined') {
+      throw new Error('Sahne hazırlığı WebView/tarayıcı ortamında çalışır.');
+    }
+    singleCanvas = document.createElement('canvas');
+    const ctx = singleCanvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('2D Canvas bağlamı oluşturulamadı.');
+    }
+
+    const segmentsPayload: NativeFullProjectSegmentInput[] = [];
+    let pngCounter = 0;
+
+    for (let sIdx = 0; sIdx < scenePlan.length; sIdx++) {
+      throwIfAborted();
+      const entry = scenePlan[sIdx];
+      const segStartMs = Math.max(0, Math.round(entry.timing.start * 1000));
+      const segEndMs = Math.max(segStartMs + 100, Math.round(entry.timing.end * 1000));
+      const segDurMs = segEndMs - segStartMs;
+
+      if (entry.kind === 'video') {
+        const segOverlaysPayload: NativeOverlayBridgePayload[] = [];
+        const specs: NativeOverlayItemSpec[] = [];
+        const vScene = entry.mediaScene;
+
+        if (subtitleStyle) {
+          specs.push(
+            ...collectSimpleTimelineOverlays({
+              scenes: vScene.showCaption || vScene.templateId !== 1
+                ? [
+                    {
+                      ...vScene,
+                      duration: segDurMs / 1000,
+                    },
+                  ]
+                : [],
+              subtitles,
+              subtitleStyle,
+              clipStartMs: segStartMs,
+              clipEndMs: segEndMs,
+              hasBottomWaveform: settings.showWaveform,
+              maxOverlays: 32,
+            })
+          );
+        } else if (vScene.showCaption || vScene.title.trim()) {
+          const capText = (vScene.title || vScene.subtitle || '').trim();
+          if (capText) {
+            specs.push({
+              id: `vcap_${sIdx}`,
+              text: capText,
+              startMs: 0,
+              endMs: segDurMs,
+              centerX: 0.5,
+              centerY: vScene.templateId === 1 ? 0.85 : 0.13,
+              fontSize: settings.format === '9:16' ? 44 : 40,
+              textColor: '#FFFFFF',
+              boxColor: '#0B1220',
+              boxOpacity: 0.78,
+              strokeColor: '#05070A',
+              positionPreset: vScene.templateId === 1 ? 'bottom' : 'top',
+              kind: 'text',
+            });
+          }
+        }
+
+        if (specs.length > 0) {
+          await prepareOverlayBitmapsSequential({
+            overlays: specs,
+            outputWidth: targetProfile.width,
+            outputHeight: targetProfile.height,
+            hasBottomWaveform: settings.showWaveform,
+            signal,
+            onOverlayEncoded: async (meta, pngBase64) => {
+              const ovId = `vov_${pngCounter++}_${meta.id}`;
+              const saved = await plugin.saveTempOverlayPng({
+                jobSessionId: overlaySessionId,
+                overlayId: ovId,
+                data: pngBase64,
+              });
+              uploadedOverlayPaths.push(saved.overlayPath);
+              segOverlaysPayload.push({
+                overlayId: ovId,
+                overlayPath: saved.overlayPath,
+                startMs: meta.startMs,
+                endMs: meta.endMs,
+                centerX: meta.centerX,
+                centerY: meta.centerY,
+                widthRatio: meta.widthRatio,
+                heightRatio: meta.heightRatio,
+              });
+            },
+          });
+        }
+
+        segmentsPayload.push({
+          kind: 'video',
+          durationMs: segDurMs,
+          assetId: entry.assetId,
+          sourceStartMs: entry.sourceStartMs,
+          sourceEndMs: entry.sourceStartMs + segDurMs,
+          muteAudio: entry.muteAudio,
+          videoVolume: entry.muteAudio ? 0 : 1,
+          overlays: segOverlaysPayload,
+        });
+      } else {
+        // Graphic / still-image scene: slice across active subtitle cues using 1 recycled canvas
+        const slices = sliceSceneIntervalBySubtitles(
+          segStartMs,
+          segEndMs,
+          subtitles,
+          subtitleStyle
+        );
+
+        for (let k = 0; k < slices.length; k++) {
+          throwIfAborted();
+          const sl = slices[k];
+          const slDurMs = Math.max(100, sl.sliceEndMs - sl.sliceStartMs);
+          // Pick settled hold moment inside the scene while sampling inside [sliceStart, sliceEnd]
+          const sliceMidSec = (sl.sliceStartMs + sl.sliceEndMs) / 2000;
+          const sceneHoldSec = entry.timing.start + entry.timing.scene.duration * 0.55;
+          const sampleTimeSec =
+            slices.length === 1
+              ? Math.max(entry.timing.start + 0.05, Math.min(entry.timing.end - 0.05, sceneHoldSec))
+              : sliceMidSec;
+
+          const base64Png = await renderSingleCanvasSliceToBase64({
+            canvas: singleCanvas,
+            ctx,
+            targetWidth: targetProfile.width,
+            targetHeight: targetProfile.height,
+            timings,
+            settings,
+            sampleTimeSec,
+            mediaMap: safeMediaMap,
+            subtitles,
+            subtitleStyle,
+          });
+
+          const segImgId = `seg_${sIdx}_${k}_${pngCounter++}`;
+          const saved = await plugin.saveTempOverlayPng({
+            jobSessionId: overlaySessionId,
+            overlayId: segImgId,
+            data: base64Png,
+          });
+          uploadedOverlayPaths.push(saved.overlayPath);
+
+          segmentsPayload.push({
+            kind: 'image',
+            durationMs: slDurMs,
+            imagePath: saved.overlayPath,
+          });
+        }
+      }
+
+      const prepPct = 12 + Math.round(((sIdx + 1) / Math.max(1, scenePlan.length)) * 16);
+      emitProgress(
+        prepPct,
+        entry.timing.end * 0.25,
+        targetProfile.downgrade.notice ?? undefined
+      );
+    }
+
+    // Release JS canvas & renderer scratch buffers BEFORE starting native Media3 encode
+    singleCanvas.width = 0;
+    singleCanvas.height = 0;
+    releaseRendererScratchBuffers();
+
+    throwIfAborted();
+
+    listenerHandle = await plugin.addListener('nativeExportProgress', (ev) => {
+      if (ev.progress >= 0) {
+        const mapped = 28 + Math.round((ev.progress / 100) * 70);
+        emitProgress(
+          Math.min(99, mapped),
+          (ev.progress / 100) * totalDuration,
+          targetProfile.downgrade.notice ?? undefined
+        );
+      }
+    });
+
+    const totalDurationMs = Math.max(500, Math.round(totalDuration * 1000));
+    exportSubmittedToNative = true;
+
+    const nativeResult = await plugin.exportFullProject({
+      width: targetProfile.width,
+      height: targetProfile.height,
+      fps: targetProfile.actualFps,
+      totalDurationMs,
+      saveToGallery,
+      keepPreviewCopy,
+      fileName: targetProfile.fileName,
+      overlaySessionId,
+      assets: assetsPayload,
+      segments: segmentsPayload,
+      speechClips: audioPlan.speechClips,
+      bgMusic: audioPlan.bgMusic,
+    });
+
+    // Reflect any runtime hardware downgrade returned by Media3 retry
+    const runtimeActualRes: ExportResolution =
+      Math.min(nativeResult.outputWidth, nativeResult.outputHeight) <= 720 &&
+      Math.max(nativeResult.outputWidth, nativeResult.outputHeight) <= 1280
+        ? '720p'
+        : targetProfile.actualResolution;
+    const runtimeActualFps: ExportFps =
+      nativeResult.fpsDowngraded || (nativeResult.actualFps && nativeResult.actualFps < 28 && targetProfile.actualFps > 30)
+        ? 30
+        : targetProfile.actualFps;
+
+    const finalDowngrade = detectQualityDowngrade({
+      requestedResolution: targetProfile.requestedResolution,
+      requestedFps: targetProfile.requestedFps,
+      actualResolution: runtimeActualRes,
+      actualFps: runtimeActualFps,
+      reason: targetProfile.lowRamCapped
+        ? '2 GB RAM cihaz koruması nedeniyle'
+        : 'Cihaz donanım kodlayıcı sınırları nedeniyle',
+    });
+
+    const finalFileName = formatActualExportFileName(targetProfile.fileName, finalDowngrade);
+    emitProgress(100, totalDuration, finalDowngrade.notice ?? undefined);
+
+    return {
+      nativeResult,
+      fileName: finalFileName,
+      mimeType: 'video/mp4',
+      extension: 'mp4',
+      sizeBytes: nativeResult.fileSizeBytes,
+      durationSec: nativeResult.outputDurationMs > 0 ? nativeResult.outputDurationMs / 1000 : totalDuration,
+      nativeUri: nativeResult.nativeUri,
+      savedLocation: nativeResult.savedLocation,
+      previewUri: nativeResult.previewUri ?? null,
+      requestedResolution: targetProfile.requestedResolution,
+      requestedFps: targetProfile.requestedFps,
+      actualResolution: runtimeActualRes,
+      actualFps: runtimeActualFps,
+      downgradeNotice: finalDowngrade.notice,
+      wasDowngraded: finalDowngrade.downgraded,
+    };
+  } finally {
+    signal.removeEventListener('abort', abortListener);
+    if (singleCanvas) {
+      singleCanvas.width = 0;
+      singleCanvas.height = 0;
+    }
+    releaseRendererScratchBuffers();
+    if (listenerHandle) {
+      await listenerHandle.remove().catch(() => {});
+    }
+    if (!exportSubmittedToNative) {
+      for (const staged of stagedInputs) {
+        await plugin
+          .cleanupTempInput({
+            inputId: staged.inputId,
+            inputPath: staged.inputPath,
+          })
+          .catch(() => {});
+      }
+      if (uploadedOverlayPaths.length > 0 || overlaySessionId) {
+        await plugin
+          .cleanupTempOverlays({
+            jobSessionId: overlaySessionId,
+            overlayPaths: uploadedOverlayPaths,
+          })
+          .catch(() => {});
+      }
+    }
+  }
+}

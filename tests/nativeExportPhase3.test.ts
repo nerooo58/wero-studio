@@ -43,8 +43,8 @@ function makeMediaVideo(id: string): MediaItem {
   };
 }
 
-describe('nativeTemplateCompat — Aşama 3 Şablon Uyumluluğu & Güvenli Yedek Yönlendirme', () => {
-  it('merkezi uyumluluk listesindeki tüm şablonlar katalogda mevcuttur', () => {
+describe('nativeTemplateCompat — 240/240 Şablon Native Media3 Desteği & Yönlendirme', () => {
+  it('merkezi uyumluluk listesi katalogdaki 240 şablonun tamamını kapsar', () => {
     const categories = Object.keys(PHASE3_NATIVE_TEMPLATE_ALLOWLIST) as SceneType[];
     for (const cat of categories) {
       const catalogIds = new Set(TEMPLATE_CATALOG[cat].map((t) => t.id));
@@ -52,14 +52,18 @@ describe('nativeTemplateCompat — Aşama 3 Şablon Uyumluluğu & Güvenli Yedek
         assert.ok(catalogIds.has(id), `${cat} #${id} katalogda bulunamadı`);
         assert.equal(isTemplateNativeSupported(cat, id), true);
       }
+      assert.equal(
+        PHASE3_NATIVE_TEMPLATE_ALLOWLIST[cat].length,
+        TEMPLATE_CATALOG[cat].length
+      );
     }
     const counts = getNativeSupportedTemplatesByCategory();
-    assert.equal(counts.stat, 0);
-    assert.equal(getNativeSupportedTemplateCount(), 41);
+    assert.equal(counts.stat, TEMPLATE_CATALOG.stat.length);
+    assert.equal(getNativeSupportedTemplateCount(), 240);
     assert.equal(getTotalTemplateCount(), 240);
   });
 
-  it('uyumlu ve uyumsuz sahneleri doğru sınıflandırır', () => {
+  it('stat, textAnimation, complex transition ve çerçeveli video dahil tüm sahneleri Media3 destekli görür', () => {
     const samples = buildPhase3SampleMigratedScenes('9:16', 12000);
     assert.equal(samples.length, 3);
     for (const sc of samples) {
@@ -86,23 +90,21 @@ describe('nativeTemplateCompat — Aşama 3 Şablon Uyumluluğu & Güvenli Yedek
       showBar: true,
       unitLabel: '',
     };
-    const statRes = checkSceneNativeCompatibility(statScene, 1);
-    assert.equal(statRes.supported, false);
-    assert.equal(statRes.reason, 'category_not_migrated');
+    assert.equal(checkSceneNativeCompatibility(statScene, 1).supported, true);
 
     const animatedTitle: Scene = {
       ...samples[0],
       id: 'anim1',
       textAnimation: 'typewriter',
     };
-    assert.equal(checkSceneNativeCompatibility(animatedTitle, 0).reason, 'text_animation_not_migrated');
+    assert.equal(checkSceneNativeCompatibility(animatedTitle, 0).supported, true);
 
     const complexTransTitle: Scene = {
       ...samples[0],
       id: 'tr1',
       transition: 'hexMosaic',
     };
-    assert.equal(checkSceneNativeCompatibility(complexTransTitle, 0).reason, 'transition_not_migrated');
+    assert.equal(checkSceneNativeCompatibility(complexTransTitle, 0).supported, true);
 
     const framedVideoMedia: Scene = {
       id: 'm_framed',
@@ -123,22 +125,12 @@ describe('nativeTemplateCompat — Aşama 3 Şablon Uyumluluğu & Güvenli Yedek
       mediaId: 'vid_1',
     };
     assert.equal(
-      checkSceneNativeCompatibility(framedVideoMedia, 0, [makeMediaVideo('vid_1')]).reason,
-      'live_video_in_framed_media'
-    );
-
-    const fullscreenVideoMedia: Scene = {
-      ...framedVideoMedia,
-      id: 'm_full',
-      templateId: 1,
-    };
-    assert.equal(
-      checkSceneNativeCompatibility(fullscreenVideoMedia, 0, [makeMediaVideo('vid_1')]).supported,
+      checkSceneNativeCompatibility(framedVideoMedia, 0, [makeMediaVideo('vid_1')]).supported,
       true
     );
   });
 
-  it('tüm sahneler uyumluysa Android üzerinde Media3 native seçer; aksi halde JS yedeğe döner', () => {
+  it('Android üzerinde dalga formu veya arka plan hareketi olsa bile tüm projelerde native_media3 seçer; web ortamında js_fallback döner', () => {
     const compatibleScenes = buildPhase3SampleMigratedScenes('16:9', 15000);
 
     const nativeRoute = evaluateProjectNativeExportRoute({
@@ -150,21 +142,19 @@ describe('nativeTemplateCompat — Aşama 3 Şablon Uyumluluğu & Güvenli Yedek
     assert.equal(nativeRoute.supportedScenes, 3);
     assert.equal(nativeRoute.totalScenes, 3);
 
-    const waveFallback = evaluateProjectNativeExportRoute({
+    const waveNative = evaluateProjectNativeExportRoute({
       scenes: compatibleScenes,
       settings: { ...BASE_SETTINGS, showWaveform: true },
       isNativeAndroid: true,
     });
-    assert.equal(waveFallback.route, 'js_fallback');
-    assert.equal(waveFallback.primaryReasonCode, 'live_waveform');
+    assert.equal(waveNative.route, 'native_media3');
 
-    const bgFallback = evaluateProjectNativeExportRoute({
+    const bgNative = evaluateProjectNativeExportRoute({
       scenes: compatibleScenes,
       settings: { ...BASE_SETTINGS, backgroundMotion: 'floatingShapes' },
       isNativeAndroid: true,
     });
-    assert.equal(bgFallback.route, 'js_fallback');
-    assert.equal(bgFallback.primaryReasonCode, 'background_motion');
+    assert.equal(bgNative.route, 'native_media3');
 
     const webFallback = evaluateProjectNativeExportRoute({
       scenes: compatibleScenes,
@@ -173,44 +163,56 @@ describe('nativeTemplateCompat — Aşama 3 Şablon Uyumluluğu & Güvenli Yedek
     });
     assert.equal(webFallback.route, 'js_fallback');
     assert.equal(webFallback.primaryReasonCode, 'web_platform');
+
+    const emptyFallback = evaluateProjectNativeExportRoute({
+      scenes: [],
+      settings: BASE_SETTINGS,
+      isNativeAndroid: true,
+    });
+    assert.equal(emptyFallback.route, 'js_fallback');
+    assert.equal(emptyFallback.primaryReasonCode, 'no_scenes');
   });
 
-  it('karışık (destekli + desteksiz) projede çökmeden JS yedek motoruna yönlendirir', async () => {
+  it('web/test ortamında (native Android değil) runNativePhase3TemplateTest güvenli js_fallback döner', async () => {
     const compatibleScenes = buildPhase3SampleMigratedScenes('9:16', 12000);
-    const mixedScenes: Scene[] = [
+    const statIncludedScenes: Scene[] = [
       compatibleScenes[0],
       {
-        id: 't_unmigrated',
-        type: 'title',
-        templateId: 35,
-        kicker: '',
-        title: 'Henüz taşınmadı',
+        id: 'st_mix',
+        type: 'stat',
+        templateId: 12,
+        title: 'Büyüme',
         subtitle: '',
         duration: 4,
-        transition: 'none',
+        transition: 'hexMosaic',
         transitionDuration: 0.4,
         motionStyle: 'smooth',
-        textAnimation: 'normal',
+        textAnimation: 'typewriter',
+        value: 240,
+        prefix: '',
+        suffix: '+',
+        decimals: 0,
+        barProgress: 0.8,
+        showBar: true,
+        unitLabel: 'Şablon',
       },
     ];
 
     const report = evaluateProjectNativeExportRoute({
-      scenes: mixedScenes,
+      scenes: statIncludedScenes,
       settings: BASE_SETTINGS,
       isNativeAndroid: true,
     });
-    assert.equal(report.route, 'js_fallback');
-    assert.equal(report.supportedScenes, 1);
+    assert.equal(report.route, 'native_media3');
+    assert.equal(report.supportedScenes, 2);
     assert.equal(report.totalScenes, 2);
-    assert.equal(report.unsupportedScenes.length, 1);
-    assert.match(report.reasonSummary, /exporter\.ts/);
 
     const outcome = await runNativePhase3TemplateTest({
       mediaUrl: 'blob:https://example.com/fake',
       fileName: 'clip.mp4',
       startMs: 0,
       endMs: 8000,
-      scenes: mixedScenes,
+      scenes: statIncludedScenes,
       settings: BASE_SETTINGS,
     });
     assert.equal(outcome.usedRoute, 'js_fallback');

@@ -1,3 +1,4 @@
+import type { ExportRouteId } from '../engine/exportReliability';
 import {
   YouTubePackageDraft,
   YouTubeUploadProgress,
@@ -25,6 +26,9 @@ export interface YouTubeExportedInfo {
   integrityValid: boolean | null;
   integrityMessage: string | null;
   expectedDurationSec?: number;
+  exportRoute?: ExportRouteId;
+  exportRouteLabel?: string | null;
+  downgradeNotice?: string | null;
 }
 
 export interface YouTubeIntegrityResult {
@@ -85,6 +89,9 @@ export const EMPTY_YOUTUBE_EXPORTED_INFO: YouTubeExportedInfo = {
   nativeUri: null,
   integrityValid: null,
   integrityMessage: null,
+  exportRoute: undefined,
+  exportRouteLabel: null,
+  downgradeNotice: null,
 };
 
 export const IDLE_YOUTUBE_UPLOAD_PROGRESS: YouTubeUploadProgress = {

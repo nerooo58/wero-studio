@@ -256,9 +256,10 @@ export interface SavedExportedVideoRecord {
   duration: number;
   size: number;
   nativeUri?: string | null;
+  previewUri?: string | null;
   savedLocation?: string | null;
   createdAt: number;
-  blob: Blob;
+  blob?: Blob | null;
 }
 
 export interface ExportedVideoMeta {
@@ -272,6 +273,7 @@ export interface ExportedVideoMeta {
   duration: number;
   size: number;
   nativeUri?: string | null;
+  previewUri?: string | null;
   savedLocation?: string | null;
   createdAt: number;
 }
@@ -627,6 +629,7 @@ export async function loadAllExportedVideoMetas(): Promise<ExportedVideoMeta[]> 
         duration: r.duration,
         size: r.size,
         nativeUri: r.nativeUri,
+        previewUri: r.previewUri ?? null,
         savedLocation: r.savedLocation,
         createdAt: r.createdAt,
       }))
@@ -697,7 +700,7 @@ export interface EncoderSettingsStoreAdapter {
 export function getCurrentAppVersion(): string {
   return typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
     ? __APP_VERSION__
-    : '1.0.57';
+    : '1.0.58';
 }
 
 export function normalizeAppEncoderSettings(
