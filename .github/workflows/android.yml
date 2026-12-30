@@ -75,6 +75,24 @@ jobs:
         run: |
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
 
+      - name: Print keystore public SHA-1 fingerprint
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.ANDROID_KEYSTORE_ALIAS }}
+        run: |
+          set -euo pipefail
+          SHA1_FP="$(keytool -list -v -noprompt -J-Duser.language=en \
+            -keystore android/app/release.keystore \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD 2>/dev/null \
+            | awk -F'SHA1:[[:space:]]*' '!found && /^[[:space:]]*SHA1:[[:space:]]*/ { found=1; print toupper($2) }' \
+            | tr -d '[:space:]')"
+          if ! [[ "$SHA1_FP" =~ ^([0-9A-F]{2}:){19}[0-9A-F]{2}$ ]]; then
+            echo "::error::Could not extract a valid public SHA-1 fingerprint from keystore."
+            exit 1
+          fi
+          echo "$SHA1_FP"
+
       - name: Build signed release APK
         env:
           ANDROID_KEYSTORE_PATH: release.keystore
