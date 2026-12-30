@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.57",
-  "versionCode": 58,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.57+58/wero-studio-1.0.57-58.apk",
-  "sha256": "1025d8f278378ef9c444e2612f79ef3d29a45272e847f8904e69357836ed6dc0",
-  "releaseNotes": "feat: add hardware encoder fallback and version bump to 1.0.57"
+  "version": "1.0.58",
+  "versionCode": 59,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.58+59/wero-studio-1.0.58-59.apk",
+  "sha256": "e74725692df4c1ee384d9b48a4ede94ad952dc878bf9d437afacde9d02ed0e94",
+  "releaseNotes": "fix(export): handle silent wav and audio track generation in native exporter"
 }
