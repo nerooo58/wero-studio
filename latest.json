@@ -3,6 +3,6 @@
   "version": "1.0.63",
   "versionCode": 64,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.63+64/wero-studio-1.0.63-64.apk",
-  "sha256": "3c7b7e8ff5e91e5b6011d4053a959f912c00ecbac5dcd845620c7ba457873fda",
-  "releaseNotes": "feat(export): replace Media3 and GLSL shaders with pure Android CleanExportEngine"
+  "sha256": "4bef4a3f469fa9d60193b9f70c7e9025f6a14d4ea79683e1fa96f7cb76fbf94e",
+  "releaseNotes": "refactor(android): clean up unused imports and add safe release helpers"
 }
