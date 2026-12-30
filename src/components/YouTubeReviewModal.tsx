@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Loader2,
+  Plus,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -14,10 +15,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { MediaItem } from '../types';
 import {
   formatFullPackageCopyText,
+  isLowResolutionThumbnailImage,
+  mergeYouTubeTitleOptions,
   parseAndValidateScheduleUtc,
   sanitizeYouTubeTags,
+  sortLibraryImagesForThumbnail,
+  validateYouTubeTitle,
 } from '../youtube/packager';
 import {
   YOUTUBE_MAX_DESCRIPTION_LENGTH,
@@ -29,6 +35,7 @@ import {
   YouTubeUploadProgress,
   YouTubeUploadResult,
 } from '../youtube/types';
+import { STALE_VIDEO_NOTICE, YouTubeSessionStatus } from '../youtube/session';
 import { isNativeYouTubeSupported } from '../youtube/youtubeService';
 import { YouTubeVisibilityPicker } from './YouTubeVisibilityPicker';
 
@@ -37,7 +44,14 @@ interface YouTubeReviewModalProps {
   onClose: () => void;
   pkg: YouTubePackageDraft;
   onPackageChange: (next: YouTubePackageDraft) => void;
+  customTitles?: string[];
+  onAddCustomTitle?: (title: string) => void;
+  mediaItems?: MediaItem[];
   thumbnail: YouTubeThumbnailBundle | null;
+  thumbnailMode?: 'template' | 'library';
+  onSelectThumbnailMode?: (mode: 'template' | 'library') => void;
+  selectedThumbnailMediaId?: string | null;
+  onSelectLibraryThumbnail?: (mediaItem: MediaItem) => void;
   onRegenerateThumbnail: () => void;
   onEditThumbnail: () => void;
   isRegeneratingThumbnail?: boolean;
@@ -53,6 +67,10 @@ interface YouTubeReviewModalProps {
   uploadProgress: YouTubeUploadProgress;
   uploadResult: YouTubeUploadResult | null;
   uploadError?: string | null;
+  sessionStatus?: YouTubeSessionStatus;
+  staleNotice?: string | null;
+  suppressEscape?: boolean;
+  onPrepareExport?: () => void;
   onConfirmUpload: () => void;
   onCancelUpload: () => void;
 }
@@ -68,7 +86,14 @@ export function YouTubeReviewModal({
   onClose,
   pkg,
   onPackageChange,
+  customTitles = [],
+  onAddCustomTitle,
+  mediaItems = [],
   thumbnail,
+  thumbnailMode = 'template',
+  onSelectThumbnailMode,
+  selectedThumbnailMediaId = null,
+  onSelectLibraryThumbnail,
   onRegenerateThumbnail,
   onEditThumbnail,
   isRegeneratingThumbnail = false,
@@ -84,30 +109,72 @@ export function YouTubeReviewModal({
   uploadProgress,
   uploadResult,
   uploadError,
+  sessionStatus,
+  staleNotice,
+  suppressEscape = false,
+  onPrepareExport,
   onConfirmUpload,
   onCancelUpload,
 }: YouTubeReviewModalProps) {
   const [tagsDraft, setTagsDraft] = useState(pkg.tags.join(', '));
+  const [customTitleDraft, setCustomTitleDraft] = useState('');
+  const [customTitleError, setCustomTitleError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setTagsDraft(pkg.tags.join(', '));
   }, [pkg.tags, open]);
 
+  useEffect(() => {
+    if (!open) {
+      setCustomTitleDraft('');
+      setCustomTitleError(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || suppressEscape) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, suppressEscape, onClose]);
+
   const isNative = isNativeYouTubeSupported();
-  const isWorking =
-    uploadProgress.phase === 'exporting' ||
-    uploadProgress.phase === 'verifying' ||
-    uploadProgress.phase === 'thumbnail' ||
-    uploadProgress.phase === 'copywriting' ||
+  const isUploading =
+    sessionStatus === 'uploading' ||
     uploadProgress.phase === 'initializing' ||
     uploadProgress.phase === 'uploading_video' ||
     uploadProgress.phase === 'uploading_thumbnail';
+  const isExporting =
+    sessionStatus === 'exporting' ||
+    uploadProgress.phase === 'exporting' ||
+    uploadProgress.phase === 'verifying';
+  const isWorking =
+    isExporting ||
+    isUploading ||
+    uploadProgress.phase === 'thumbnail' ||
+    uploadProgress.phase === 'copywriting';
 
   const scheduleInvalid = useMemo(() => {
     if (pkg.visibility !== 'scheduled') return false;
     return !parseAndValidateScheduleUtc(pkg.scheduledLocalIso).valid;
   }, [pkg.visibility, pkg.scheduledLocalIso]);
+
+  const titleValidation = useMemo(() => validateYouTubeTitle(pkg.title), [pkg.title]);
+
+  const unifiedTitleOptions = useMemo(
+    () => mergeYouTubeTitleOptions(pkg.titleSuggestions, customTitles.length > 0 ? customTitles : pkg.customTitles || [], pkg.title),
+    [pkg.titleSuggestions, pkg.customTitles, pkg.title, customTitles]
+  );
+
+  const sortedLibraryImages = useMemo(
+    () => sortLibraryImagesForThumbnail(mediaItems.filter((m) => m.kind === 'image')),
+    [mediaItems]
+  );
 
   const tagsCharLen = useMemo(() => pkg.tags.join(',').length, [pkg.tags]);
 
@@ -124,6 +191,22 @@ export function YouTubeReviewModal({
     onPackageChange({ ...pkg, tags: parsed });
   };
 
+  const handleAddCustomTitle = () => {
+    const check = validateYouTubeTitle(customTitleDraft);
+    if (!check.valid) {
+      setCustomTitleError(check.error || 'Geçersiz başlık.');
+      return;
+    }
+    setCustomTitleError(null);
+    setCustomTitleDraft('');
+    if (onAddCustomTitle) {
+      onAddCustomTitle(check.value);
+    } else {
+      const nextCustom = Array.from(new Set([...(pkg.customTitles || []), check.value]));
+      onPackageChange({ ...pkg, title: check.value, customTitles: nextCustom });
+    }
+  };
+
   const handleCopyAll = () => {
     const text = formatFullPackageCopyText(pkg);
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -132,9 +215,12 @@ export function YouTubeReviewModal({
   };
 
   const canUploadNow =
+    sessionStatus === 'exported' &&
+    integrityValid === true &&
+    Boolean(videoNativeUri) &&
     !isWorking &&
     !scheduleInvalid &&
-    pkg.title.trim().length >= 2 &&
+    titleValidation.valid &&
     (!isNative || Boolean(authStatus?.connected && !authStatus.reauthRequired));
 
   return (
@@ -143,8 +229,16 @@ export function YouTubeReviewModal({
       role="dialog"
       aria-modal="true"
       aria-label="YouTube İncele ve Onayla"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
-      <div className="w-full max-w-5xl max-h-[94dvh] rounded-2xl bg-[#0D0F13] border border-[#262B36] shadow-[0_32px_96px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden">
+      <div
+        className="w-full max-w-5xl max-h-[94dvh] rounded-2xl bg-[#0D0F13] border border-[#262B36] shadow-[0_32px_96px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <header className="shrink-0 h-14 px-4 sm:px-5 border-b border-[#1E222B] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -180,6 +274,37 @@ export function YouTubeReviewModal({
 
         {/* Scrollable Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* Stale Export Warning Banner */}
+          {sessionStatus === 'export_stale' && (
+            <div
+              role="status"
+              className="rounded-xl border border-[#F59E0B]/50 bg-[#F59E0B]/12 px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <AlertTriangle className="w-5 h-5 text-[#FBBF24] shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-bold text-[#FDE68A]">
+                    {staleNotice || STALE_VIDEO_NOTICE}
+                  </div>
+                  <p className="text-xs text-[#FDE68A]/85 leading-snug">
+                    Düzenlemeleriniz bitince videoyu yeniden hazırlayın; yükleme yalnızca yeniden hazırlandıktan sonra açılır.
+                  </p>
+                </div>
+              </div>
+              {onPrepareExport && (
+                <button
+                  type="button"
+                  disabled={isWorking}
+                  onClick={onPrepareExport}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[#F59E0B] hover:bg-[#FBBF24] disabled:opacity-50 text-[#08090B] text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Yeniden Hazırla</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Ultra Automation Safety Brake Banner */}
           {safetyBrakeReason && (
             <div className="rounded-xl border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-3.5 py-3 flex items-start gap-2.5">
@@ -312,6 +437,33 @@ export function YouTubeReviewModal({
                   )}
                 </div>
 
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-[#0D0F13] p-1 border border-[#1E222B]">
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => onSelectThumbnailMode?.('template')}
+                    className={`min-h-[32px] rounded-md text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                      thumbnailMode === 'template'
+                        ? 'bg-[#1F2531] text-[#F2F4F7]'
+                        : 'text-[#8A92A2] hover:text-white'
+                    }`}
+                  >
+                    Şablon
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => onSelectThumbnailMode?.('library')}
+                    className={`min-h-[32px] rounded-md text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                      thumbnailMode === 'library'
+                        ? 'bg-[#1F2531] text-[#22D3EE]'
+                        : 'text-[#8A92A2] hover:text-white'
+                    }`}
+                  >
+                    Kütüphaneden Seç ({sortedLibraryImages.length})
+                  </button>
+                </div>
+
                 <div className="aspect-video rounded-lg overflow-hidden bg-[#13161C] border border-[#1E222B] flex items-center justify-center">
                   {thumbnail?.objectUrl ? (
                     <img
@@ -327,32 +479,84 @@ export function YouTubeReviewModal({
                   )}
                 </div>
 
-                {thumbnail?.templateName && (
-                  <div className="text-[11px] text-[#8A92A2] truncate">
-                    Şablon: <span className="text-[#E5E7EB]">{thumbnail.templateName}</span>
+                {thumbnailMode === 'template' ? (
+                  <>
+                    {thumbnail?.templateName && (
+                      <div className="text-[11px] text-[#8A92A2] truncate">
+                        Şablon: <span className="text-[#E5E7EB]">{thumbnail.templateName}</span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isRegeneratingThumbnail || isUploading}
+                        onClick={onRegenerateThumbnail}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[36px] rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#E5E7EB] cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isRegeneratingThumbnail ? 'animate-spin' : ''}`} />
+                        <span>Yeniden Üret</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onEditThumbnail}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[36px] rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#22D3EE] cursor-pointer"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>Kapağı Düzenle</span>
+                      </button>
+                    </div>
+                  </>
+                ) : sortedLibraryImages.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-[#2A2F3B] bg-[#0D0F13] px-3 py-4 text-center text-[11px] text-[#98A0AF]">
+                    Kütüphanede henüz görsel yok. Projeye fotoğraf ekledikten sonra buradan seçebilirsiniz.
+                  </div>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto grid grid-cols-2 gap-2 pr-0.5">
+                    {sortedLibraryImages.map((item) => {
+                      const active = selectedThumbnailMediaId === item.id;
+                      const lowRes = isLowResolutionThumbnailImage(item.width, item.height);
+                      const isPrioritized = item.name.toLowerCase().includes('thumbnail');
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={isUploading || isRegeneratingThumbnail}
+                          onClick={() => onSelectLibraryThumbnail?.(item)}
+                          className={`group rounded-lg overflow-hidden border text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                            active
+                              ? 'border-[#06B6D4] bg-[#06B6D4]/12'
+                              : 'border-[#1E222B] bg-[#0D0F13] hover:border-[#343B4A]'
+                          }`}
+                        >
+                          <div className="relative aspect-video bg-[#13161C] overflow-hidden">
+                            <img
+                              src={item.url}
+                              alt={item.name}
+                              className="w-full h-full object-cover"
+                            />
+                            {isPrioritized && (
+                              <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#06B6D4]/90 text-[#051014] text-[9px] font-bold">
+                                Öne Çıkan
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-1.5 space-y-0.5">
+                            <div className="text-[10px] font-medium text-[#E5E7EB] truncate">
+                              {item.name}
+                            </div>
+                            {lowRes && (
+                              <div className="flex items-center gap-1 text-[9px] text-[#FBBF24]">
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                <span>Düşük çözünürlük (&lt;720p)</span>
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={isRegeneratingThumbnail || isWorking}
-                    onClick={onRegenerateThumbnail}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[36px] rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#E5E7EB] cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isRegeneratingThumbnail ? 'animate-spin' : ''}`} />
-                    <span>Yeniden Üret</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isWorking}
-                    onClick={onEditThumbnail}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[36px] rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#22D3EE] cursor-pointer disabled:opacity-50"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5" />
-                    <span>Kapağı Düzenle</span>
-                  </button>
-                </div>
               </div>
 
               {/* Exported Video Preview & Integrity */}
@@ -361,19 +565,42 @@ export function YouTubeReviewModal({
                   <span className="text-[11px] font-semibold text-[#98A0AF] uppercase tracking-wider">
                     Video Dosyası
                   </span>
-                  {integrityValid === true && (
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#10B981]/15 text-[#6EE7B7]">
-                      Doğrulandı
+                  {sessionStatus === 'export_stale' && (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#F59E0B]/20 text-[#FDE68A]">
+                      Yeniden Hazırlanacak
                     </span>
                   )}
-                  {integrityValid === false && (
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#EF4444]/15 text-[#FCA5A5]">
-                      Kontrol Başarısız
+                  {sessionStatus === 'exporting' && (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#06B6D4]/15 text-[#22D3EE]">
+                      Hazırlanıyor
                     </span>
                   )}
+                  {sessionStatus !== 'export_stale' &&
+                    sessionStatus !== 'exporting' &&
+                    integrityValid === true && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#10B981]/15 text-[#6EE7B7]">
+                        Doğrulandı
+                      </span>
+                    )}
+                  {sessionStatus !== 'export_stale' &&
+                    sessionStatus !== 'exporting' &&
+                    integrityValid === false && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#EF4444]/15 text-[#FCA5A5]">
+                        Kontrol Başarısız
+                      </span>
+                    )}
+                  {sessionStatus !== 'export_stale' &&
+                    sessionStatus !== 'exporting' &&
+                    integrityValid == null &&
+                    !videoPreviewUrl &&
+                    !videoNativeUri && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[#F59E0B]/15 text-[#FDE68A]">
+                        Hazır Değil
+                      </span>
+                    )}
                 </div>
 
-                {videoPreviewUrl ? (
+                {videoPreviewUrl && sessionStatus !== 'export_stale' ? (
                   <video
                     src={videoPreviewUrl}
                     controls
@@ -381,10 +608,33 @@ export function YouTubeReviewModal({
                     className="w-full aspect-video rounded-lg bg-black border border-[#1E222B]"
                   />
                 ) : (
-                  <div className="rounded-lg border border-dashed border-[#2A2F3B] bg-[#0D0F13] px-3 py-5 text-center text-[11px] text-[#98A0AF] leading-relaxed">
-                    {videoNativeUri
-                      ? 'Video dışa aktarıldı ve yüklemeye hazır.'
-                      : '“Onayla ve YouTube’a Yükle” dediğinizde önce MP4 oluşturulup bütünlük kontrolü yapılır, ardından yüklenir.'}
+                  <div className="rounded-lg border border-dashed border-[#2A2F3B] bg-[#0D0F13] px-3 py-5 text-center text-[11px] text-[#98A0AF] leading-relaxed space-y-2.5">
+                    <p>
+                      {sessionStatus === 'exporting' || isExporting
+                        ? 'Video arka planda hazırlanıyor. Export ve bütünlük doğrulaması bittiğinde buradan izleyebileceksiniz.'
+                        : sessionStatus === 'export_stale'
+                          ? 'Video içeriği değiştiği için önceki çıktı geçersiz oldu. Devam etmek için “Yeniden Hazırla”ya basın.'
+                          : sessionStatus === 'cancelled' || sessionStatus === 'error'
+                            ? 'Video henüz hazır değil. “Yeniden Hazırla” ile videoyu dışa aktarabilirsiniz.'
+                            : videoNativeUri
+                              ? 'Video dışa aktarıldı ve yüklemeye hazır.'
+                              : 'Video dışa aktarıldığında burada izleyebilir, ardından onaylayıp YouTube’a yükleyebilirsiniz.'}
+                    </p>
+                    {onPrepareExport &&
+                      !isWorking &&
+                      (sessionStatus === 'export_stale' ||
+                        sessionStatus === 'cancelled' ||
+                        sessionStatus === 'error' ||
+                        sessionStatus === 'idle') && (
+                        <button
+                          type="button"
+                          onClick={onPrepareExport}
+                          className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[#1B1F27] hover:bg-[#262C38] border border-[#2E3543] text-xs font-semibold text-[#22D3EE] cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Yeniden Hazırla</span>
+                        </button>
+                      )}
                   </div>
                 )}
 
@@ -416,23 +666,30 @@ export function YouTubeReviewModal({
                   </span>
                 </div>
 
-                {pkg.titleSuggestions.length > 0 && (
+                {unifiedTitleOptions.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
-                    {pkg.titleSuggestions.map((s, idx) => {
-                      const active = s === pkg.title;
+                    {unifiedTitleOptions.map((opt, idx) => {
+                      const active = opt.title === pkg.title;
                       return (
                         <button
-                          key={`${idx}-${s}`}
+                          key={`${opt.origin}-${idx}-${opt.title}`}
                           type="button"
-                          disabled={isWorking}
-                          onClick={() => onPackageChange({ ...pkg, title: s })}
-                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                          disabled={isUploading}
+                          onClick={() => onPackageChange({ ...pkg, title: opt.title })}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium text-left transition-colors cursor-pointer disabled:opacity-50 ${
                             active
                               ? 'border-[#06B6D4] bg-[#06B6D4]/15 text-[#E0F2FE]'
                               : 'border-[#1E222B] bg-[#08090B] text-[#98A0AF] hover:border-[#343B4A] hover:text-white'
                           }`}
                         >
-                          {s}
+                          <span
+                            className={`text-[9px] font-bold uppercase ${
+                              opt.origin === 'ai' ? 'text-[#22D3EE]' : 'text-[#FBBF24]'
+                            }`}
+                          >
+                            {opt.origin === 'ai' ? 'AI' : 'Sen'}
+                          </span>
+                          <span>{opt.title}</span>
                         </button>
                       );
                     })}
@@ -441,13 +698,51 @@ export function YouTubeReviewModal({
 
                 <input
                   type="text"
-                  disabled={isWorking}
-                  maxLength={YOUTUBE_MAX_TITLE_LENGTH}
+                  disabled={isUploading}
                   value={pkg.title}
                   onChange={(e) => onPackageChange({ ...pkg, title: e.target.value })}
                   placeholder="YouTube video başlığı"
-                  className="w-full min-h-[42px] rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#06B6D4] px-3 text-sm font-semibold text-[#F2F4F7] focus:outline-none disabled:opacity-50"
+                  className={`w-full min-h-[42px] rounded-lg bg-[#08090B] border px-3 text-sm font-semibold text-[#F2F4F7] focus:outline-none disabled:opacity-50 ${
+                    titleValidation.valid
+                      ? 'border-[#252A34] focus:border-[#06B6D4]'
+                      : 'border-[#EF4444]/70 focus:border-[#EF4444]'
+                  }`}
                 />
+                {!titleValidation.valid && (
+                  <p className="text-[11px] text-[#FCA5A5]">{titleValidation.error}</p>
+                )}
+
+                <div className="flex items-center gap-2 pt-0.5">
+                  <input
+                    type="text"
+                    disabled={isUploading}
+                    value={customTitleDraft}
+                    onChange={(e) => {
+                      setCustomTitleDraft(e.target.value);
+                      if (customTitleError) setCustomTitleError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomTitle();
+                      }
+                    }}
+                    placeholder="Listeye kendi başlığını ekle…"
+                    className="flex-1 min-w-0 min-h-[36px] rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#06B6D4] px-3 text-xs text-[#E5E7EB] focus:outline-none disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={handleAddCustomTitle}
+                    className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-lg bg-[#1B1F27] hover:bg-[#262C38] border border-[#2E3543] text-xs font-semibold text-[#E5E7EB] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Ekle</span>
+                  </button>
+                </div>
+                {customTitleError && (
+                  <p className="text-[11px] text-[#FCA5A5]">{customTitleError}</p>
+                )}
                 {pkg.aiNote && <p className="text-[10px] text-[#7E8799]">{pkg.aiNote}</p>}
               </div>
 
@@ -463,7 +758,7 @@ export function YouTubeReviewModal({
                 </div>
                 <textarea
                   rows={6}
-                  disabled={isWorking}
+                  disabled={isUploading}
                   maxLength={YOUTUBE_MAX_DESCRIPTION_LENGTH}
                   value={pkg.description}
                   onChange={(e) => onPackageChange({ ...pkg, description: e.target.value })}
@@ -483,7 +778,7 @@ export function YouTubeReviewModal({
                 </div>
                 <input
                   type="text"
-                  disabled={isWorking}
+                  disabled={isUploading}
                   value={tagsDraft}
                   onChange={(e) => commitTags(e.target.value)}
                   placeholder="ör. türkçe, oyun, rehber"
@@ -499,7 +794,7 @@ export function YouTubeReviewModal({
                 onScheduledChange={(scheduledLocalIso) =>
                   onPackageChange({ ...pkg, scheduledLocalIso })
                 }
-                disabled={isWorking}
+                disabled={isUploading}
               />
             </div>
           </div>
@@ -509,14 +804,28 @@ export function YouTubeReviewModal({
         <footer className="shrink-0 px-4 sm:px-5 py-3 border-t border-[#1E222B] bg-[#0D0F13] flex flex-wrap items-center justify-between gap-2.5">
           <button
             type="button"
-            disabled={isWorking}
             onClick={onClose}
-            className="min-h-[42px] px-4 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#C8CDD6] cursor-pointer disabled:opacity-50"
+            className="min-h-[42px] px-4 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#C8CDD6] cursor-pointer"
           >
             Stüdyoda Düzenle
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onPrepareExport &&
+              !isWorking &&
+              (sessionStatus === 'export_stale' ||
+                sessionStatus === 'cancelled' ||
+                sessionStatus === 'error' ||
+                sessionStatus === 'idle') && (
+                <button
+                  type="button"
+                  onClick={onPrepareExport}
+                  className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-lg bg-[#1B1F27] hover:bg-[#262C38] border border-[#2E3543] text-xs font-bold text-[#22D3EE] cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Yeniden Hazırla</span>
+                </button>
+              )}
             {isNative && (!authStatus?.connected || authStatus.reauthRequired) ? (
               <button
                 type="button"

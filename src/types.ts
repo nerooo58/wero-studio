@@ -123,6 +123,8 @@ export interface SceneBase {
   textAnimation: TextAnimation;
   mediaId?: string;
   speechClipId?: string;
+  source?: 'ai' | 'local' | 'fallback';
+  warnings?: string[];
 }
 
 export interface TitleScene extends SceneBase {

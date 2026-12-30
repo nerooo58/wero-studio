@@ -14,6 +14,7 @@ import {
   sanitizeThumbnailText,
   splitHeadlineForDualColor,
 } from '../thumbnail/templates';
+import { SubtitleSegment } from '../subtitles/types';
 import { MediaItem, Scene, VideoFormat } from '../types';
 import {
   UltraAutomationGateInput,
@@ -233,6 +234,110 @@ export function sanitizeYouTubeTitle(raw: string, fallback = 'Yeni Video'): stri
   return clean.slice(0, YOUTUBE_MAX_TITLE_LENGTH).trim();
 }
 
+export interface YouTubeTitleValidationResult {
+  valid: boolean;
+  value: string;
+  error?: string;
+}
+
+/**
+ * Validates a user-entered YouTube title without silently truncating.
+ * Rejects empty strings, titles shorter than 2 characters, or longer than 100 characters.
+ */
+export function validateYouTubeTitle(raw: string): YouTubeTitleValidationResult {
+  const cleaned = (raw || '')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) {
+    return { valid: false, value: '', error: 'Başlık boş bırakılamaz.' };
+  }
+  if (cleaned.length < 2) {
+    return { valid: false, value: cleaned, error: 'Başlık en az 2 karakter olmalıdır.' };
+  }
+  if (cleaned.length > YOUTUBE_MAX_TITLE_LENGTH) {
+    return {
+      valid: false,
+      value: cleaned,
+      error: `Başlık en fazla ${YOUTUBE_MAX_TITLE_LENGTH} karakter olabilir (${cleaned.length}/${YOUTUBE_MAX_TITLE_LENGTH}).`,
+    };
+  }
+  return { valid: true, value: cleaned };
+}
+
+export interface YouTubeTitleOption {
+  title: string;
+  origin: 'ai' | 'custom';
+}
+
+/**
+ * Combines AI-suggested titles and user-entered custom titles into a single deduplicated list.
+ */
+export function mergeYouTubeTitleOptions(
+  aiSuggestions: string[],
+  customTitles: string[],
+  currentTitle?: string
+): YouTubeTitleOption[] {
+  const out: YouTubeTitleOption[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (raw: string, origin: 'ai' | 'custom') => {
+    const check = validateYouTubeTitle(raw);
+    if (!check.valid) return;
+    const key = check.value.toLocaleLowerCase('tr-TR');
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ title: check.value, origin });
+  };
+
+  for (const s of aiSuggestions || []) {
+    pushUnique(s, 'ai');
+  }
+  for (const c of customTitles || []) {
+    pushUnique(c, 'custom');
+  }
+  if (currentTitle) {
+    pushUnique(currentTitle, 'custom');
+  }
+  return out;
+}
+
+/**
+ * Non-mutating sort that places images whose file name contains "thumbnail"
+ * (case-insensitive) at the top while keeping original relative order.
+ * Never renames or modifies media files.
+ */
+export function sortLibraryImagesForThumbnail<T extends { name: string }>(items: T[]): T[] {
+  const prioritized: T[] = [];
+  const rest: T[] = [];
+  for (const item of items || []) {
+    if ((item?.name || '').toLowerCase().includes('thumbnail')) {
+      prioritized.push(item);
+    } else {
+      rest.push(item);
+    }
+  }
+  return [...prioritized, ...rest];
+}
+
+/**
+ * Returns true when known image dimensions have a short edge below 720 px.
+ * Used purely for non-blocking warnings in the review modal.
+ */
+export function isLowResolutionThumbnailImage(width?: number, height?: number): boolean {
+  if (
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return false;
+  }
+  return Math.min(width, height) < 720;
+}
+
 export function sanitizeYouTubeDescription(raw: string): string {
   const clean = (raw || '')
     .replace(/[<>]/g, '')
@@ -325,10 +430,41 @@ function extractTopicKeywords(text: string): string[] {
 }
 
 /**
- * Pure offline/local clean YouTube package generator (zero network calls).
+ * Extracts a concise clean transcript summary from subtitle segments or raw text
+ * so YouTube metadata can be built strictly from scene plan + transcript without exporting video.
+ */
+export function extractTranscriptSummaryForYouTube(
+  subtitles?: SubtitleSegment[],
+  transcriptText?: string,
+  maxLen = 320
+): string {
+  const fromSubs =
+    Array.isArray(subtitles) && subtitles.length > 0
+      ? subtitles
+          .map((seg) =>
+            Array.isArray(seg.words) ? seg.words.map((w) => w.text).join(' ').trim() : ''
+          )
+          .filter(Boolean)
+          .join(' ')
+      : '';
+  const combined = (fromSubs || transcriptText || '').replace(/\s+/g, ' ').trim();
+  if (!combined) return '';
+  if (combined.length <= maxLen) return combined;
+  const slice = combined.slice(0, maxLen).trim();
+  const lastSpace = slice.lastIndexOf(' ');
+  return (lastSpace >= Math.floor(maxLen * 0.6) ? slice.slice(0, lastSpace) : slice)
+    .replace(/[,:;\-]+$/, '')
+    .trim();
+}
+
+/**
+ * Pure offline/local clean YouTube package generator (zero network calls, no video export required).
+ * Builds title, description, tags, and chapters strictly from scene plan and transcript/prompt.
  */
 export function buildLocalYouTubePackageDraft(params: {
   scenes: Scene[];
+  subtitles?: SubtitleSegment[];
+  transcriptText?: string;
   prompt?: string;
   projectName?: string;
   format?: VideoFormat;
@@ -337,6 +473,11 @@ export function buildLocalYouTubePackageDraft(params: {
   rulebook?: PromptRulebook;
 }): YouTubePackageDraft {
   const chapters = computeTimelineChapters(params.scenes, params.rulebook);
+  const transcriptSummary = extractTranscriptSummaryForYouTube(
+    params.subtitles,
+    params.transcriptText,
+    260
+  );
   const firstSceneTitle = params.scenes.find((s) => s.title.trim())?.title.trim() || '';
   const baseTopic =
     sanitizeWithRulebookDeep(
@@ -355,20 +496,20 @@ export function buildLocalYouTubePackageDraft(params: {
     sanitizeYouTubeTitle(`${shortTopic} — Bilmen Gerekenler`),
   ];
 
-  const introLine = (params.prompt || '').trim()
-    ? sanitizeWithRulebookDeep(params.prompt!.trim(), params.rulebook).slice(0, 260)
-    : `${shortTopic} hakkında hazırlanan video.`;
+  const rawIntro =
+    transcriptSummary ||
+    (params.prompt || '').trim() ||
+    `${shortTopic} hakkında hazırlanan video.`;
+  const introLine = sanitizeWithRulebookDeep(rawIntro, params.rulebook).slice(0, 260);
 
   const chapterBlock = formatChaptersBlock(chapters);
   const descParts = [introLine];
-  if (chapterBlock && chapters.length >= 2) {
-    descParts.push(`Bölümler:\n${chapterBlock}`);
-  } else if (chapterBlock) {
+  if (chapterBlock) {
     descParts.push(`Bölümler:\n${chapterBlock}`);
   }
 
   const rawKeywords = [
-    ...extractTopicKeywords(`${shortTopic} ${params.prompt || ''}`),
+    ...extractTopicKeywords(`${shortTopic} ${transcriptSummary} ${params.prompt || ''}`),
     ...(params.rulebook?.domainTerms || []),
     ...(isShorts ? ['shorts', 'kısa video'] : ['türkçe', 'yeni video']),
   ];
@@ -386,6 +527,57 @@ export function buildLocalYouTubePackageDraft(params: {
     },
     params.rulebook
   );
+}
+
+export interface YouTubeApprovedFlowDeps<
+  TExport,
+  TIntegrity extends { valid: boolean; message: string },
+  TUpload,
+> {
+  approved: boolean;
+  preExported?: TExport;
+  onExport?: () => Promise<TExport>;
+  onVerify: (exported: TExport) => Promise<TIntegrity>;
+  onUpload: (exported: TExport, integrity: TIntegrity) => Promise<TUpload>;
+}
+
+export type YouTubeApprovedFlowResult<TExport, TIntegrity, TUpload> =
+  | { status: 'cancelled' }
+  | { status: 'integrity_failed'; exported: TExport; integrity: TIntegrity }
+  | { status: 'uploaded'; exported: TExport; integrity: TIntegrity; upload: TUpload };
+
+/**
+ * Enforces explicit user approval before any YouTube upload starts:
+ * - Without `approved === true`, neither pre-export reuse, export, verification, nor upload runs.
+ * - Supports pre-exported assets (exported during review prep) by always running fresh integrity
+ *   verification (`onVerify`) right before `onUpload`.
+ * - Preserves full `onExport -> onVerify -> onUpload` sequence when `preExported` is omitted.
+ */
+export async function runApprovedYouTubeFlow<
+  TExport,
+  TIntegrity extends { valid: boolean; message: string },
+  TUpload,
+>(
+  deps: YouTubeApprovedFlowDeps<TExport, TIntegrity, TUpload>
+): Promise<YouTubeApprovedFlowResult<TExport, TIntegrity, TUpload>> {
+  if (!deps.approved) {
+    return { status: 'cancelled' };
+  }
+  const exported =
+    deps.preExported !== undefined
+      ? deps.preExported
+      : deps.onExport
+        ? await deps.onExport()
+        : undefined;
+  if (exported === undefined) {
+    return { status: 'cancelled' };
+  }
+  const integrity = await deps.onVerify(exported);
+  if (!integrity.valid) {
+    return { status: 'integrity_failed', exported, integrity };
+  }
+  const upload = await deps.onUpload(exported, integrity);
+  return { status: 'uploaded', exported, integrity, upload };
 }
 
 /**

@@ -37,6 +37,7 @@ import { sanitizeForbiddenWords } from './localCopywriter';
 import {
   applyMinorInPlacePolishes,
   auditAssembledProjectPlan,
+  extractPromptKeyPhrase,
   isIssueCriticalBlocking,
   isRawCameraFileName,
   isSuspiciousBoilerplateText,
@@ -835,6 +836,7 @@ export interface FallbackClipContext {
   transcriptText?: string;
   hasSpeech?: boolean;
   subtitles?: SubtitleSegment[];
+  userPrompt?: string;
 }
 
 export function summarizeVideoFallbackReason(
@@ -1057,6 +1059,18 @@ function extractClipTranscriptSnippet(
   return tryUnique(sliceWords.join(' '));
 }
 
+function resolveCleanFallbackTitle(displayName: string, note?: string): string {
+  const cleanDisplay = compactDisplayText(displayName || '', 56);
+  if (cleanDisplay && !isRawCameraFileName(cleanDisplay) && !isSuspiciousBoilerplateText(cleanDisplay)) {
+    return cleanDisplay;
+  }
+  const cleanNote = compactDisplayText(note || '', 56);
+  if (cleanNote && !isRawCameraFileName(cleanNote) && !isSuspiciousBoilerplateText(cleanNote)) {
+    return cleanNote;
+  }
+  return '';
+}
+
 export function buildFallbackVirtualClipsForVideo(
   item: MediaItem,
   displayName: string,
@@ -1066,6 +1080,8 @@ export function buildFallbackVirtualClipsForVideo(
   const ctx: FallbackClipContext =
     typeof noteOrContext === 'string' ? { note: noteOrContext } : noteOrContext ?? {};
   const trimmedNote = ctx.note?.trim() || '';
+  const promptPhrase = extractPromptKeyPhrase(ctx.userPrompt, 56);
+  const cleanTitle = resolveCleanFallbackTitle(displayName, trimmedNote);
   const safeDur = Math.max(2, durationSec);
   const usedSnippets = new Set<string>();
 
@@ -1076,13 +1092,16 @@ export function buildFallbackVirtualClipsForVideo(
     const energy = classifyWindowEnergy(start, end, ctx.energyInfo);
     const energyLabel = getVariedFallbackEnergyLabel(energy, 0);
     const snippet = extractClipTranscriptSnippet(start, end, 0, 1, ctx, usedSnippets);
+    // Strict priority: 1) transcript snippet -> 2) prompt key phrase -> 3) clean title. Skip if none exist.
+    const primaryText = snippet || promptPhrase || cleanTitle;
+    if (!primaryText) {
+      return [];
+    }
     const descParts = [
       `Tam kayıt (${formatSecTimestamp(start)}–${formatSecTimestamp(end)}, ${dur.toFixed(1)} sn)`,
       energyLabel,
+      snippet ? `"${snippet}"` : primaryText,
     ];
-    if (snippet) descParts.push(`"${snippet}"`);
-    else if (trimmedNote) descParts.push(compactDisplayText(trimmedNote, 56));
-    else descParts.push(displayName);
 
     return [
       {
@@ -1098,6 +1117,7 @@ export function buildFallbackVirtualClipsForVideo(
         hasSpeech: snippet ? true : ctx.hasSpeech,
         energyLevel: energy.level,
         emotion: energy.emotion,
+        source: 'fallback',
       },
     ];
   }
@@ -1119,19 +1139,25 @@ export function buildFallbackVirtualClipsForVideo(
     const snippet = extractClipTranscriptSnippet(start, end, i, desiredCount, ctx, usedSnippets);
     const pct = Math.max(1, Math.min(99, Math.round((start / safeDur) * 100)));
 
+    // Strict priority: 1) transcript snippet -> 2) prompt key phrase -> 3) clean title. Skip if none exist.
+    const primaryText = snippet || promptPhrase || cleanTitle;
+    if (!primaryText) {
+      continue;
+    }
+
     const descParts = [
       `${positionLabel} (${i + 1}/${desiredCount}) · ${rangeLabel} (${dur.toFixed(1)} sn)`,
       energyLabel,
     ];
     if (snippet) {
       descParts.push(`"${snippet}"`);
-    } else if (trimmedNote && i === 0) {
-      descParts.push(`Not: ${compactDisplayText(trimmedNote, 52)}`);
+    } else if (promptPhrase) {
+      descParts.push(promptPhrase);
     } else if (i === desiredCount - 1) {
-      descParts.push(`${displayName} final dilimi (%${pct})`);
+      descParts.push(`${primaryText} final dilimi (%${pct})`);
     } else {
       const angle = FALLBACK_UNTRANSCRIBED_ANGLES[i % FALLBACK_UNTRANSCRIBED_ANGLES.length];
-      descParts.push(`${displayName} — ${angle} (%${pct})`);
+      descParts.push(`${primaryText} — ${angle} (%${pct})`);
     }
 
     const reasonBase = FALLBACK_REASON_TEMPLATES[i % FALLBACK_REASON_TEMPLATES.length](
@@ -1156,6 +1182,7 @@ export function buildFallbackVirtualClipsForVideo(
       hasSpeech: snippet ? true : ctx.hasSpeech,
       energyLevel: energy.level,
       emotion: energy.emotion,
+      source: 'fallback',
     });
   }
   return out;
@@ -1523,6 +1550,7 @@ export async function runClipExtractorAgent(params: {
           energyInfo,
           hasSpeech: Boolean(speechInfo.hasSpeech),
           transcriptText: perVideoTranscript,
+          userPrompt: params.userPrompt,
         }
       ).map((vc) => {
         const tag = inferFallbackContentTag(`${dispName} ${meta?.note ?? ''} ${vc.description}`, 'video');

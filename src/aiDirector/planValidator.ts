@@ -1359,6 +1359,12 @@ export function auditDirectorDraftPlan(params: AuditDraftParams): string[] {
       }
     }
 
+    if (!hasVisibleSceneText(sc)) {
+      issues.push(
+        `Sahne ${idx + 1} (${rawType || 'unknown'}): Görünür metin yok — sahne boş kalmış. Transkriptten, istemden veya sahne başlığından en az bir görünür metin ekle.`
+      );
+    }
+
     const dur = clampDuration(sc.duration, computeSmartFallbackDuration(sc, rawType));
     plannedDurations.push(dur);
     totalPlannedDur += dur;
@@ -1742,6 +1748,17 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
     scene.textAnimation = textAnimation;
     if (rawBoundSpeechId) {
       scene.speechClipId = rawBoundSpeechId;
+    }
+    if (rawScene.source) {
+      scene.source = rawScene.source;
+    }
+    if (Array.isArray(rawScene.warnings) && rawScene.warnings.length > 0) {
+      const cleanWarnings = rawScene.warnings.filter(
+        (w): w is string => typeof w === 'string' && Boolean(w.trim())
+      );
+      if (cleanWarnings.length > 0) {
+        scene.warnings = cleanWarnings;
+      }
     }
 
     const resolvedSubtitle =
@@ -2283,6 +2300,198 @@ function collectSceneAllText(sc: DirectorPlanSceneRaw): string {
   return parts.join(' ').trim();
 }
 
+function isCleanVisibleTextCandidate(value: unknown, maxLen = 120): string {
+  const cleaned = safeStr(value, maxLen);
+  if (!cleaned) return '';
+  if (isSuspiciousBoilerplateText(cleaned) || isRawCameraFileName(cleaned)) return '';
+  return cleaned;
+}
+
+/**
+ * Returns true when a scene has at least one non-empty, non-boilerplate, non-raw-filename
+ * visible text field to render on screen.
+ */
+export function hasVisibleSceneText(sc: DirectorPlanSceneRaw): boolean {
+  if (!sc || typeof sc !== 'object') return false;
+  const directCandidates: unknown[] = [
+    sc.title,
+    sc.subtitle,
+    sc.kicker,
+    sc.unitLabel,
+    sc.channelName,
+    sc.handle,
+    sc.buttonText,
+  ];
+  for (const val of directCandidates) {
+    if (isCleanVisibleTextCandidate(val, 260)) return true;
+  }
+  if (sc.extraFields && typeof sc.extraFields === 'object') {
+    for (const val of Object.values(sc.extraFields)) {
+      if (isCleanVisibleTextCandidate(val, 200)) return true;
+    }
+  }
+  if (Array.isArray(sc.cards)) {
+    for (const c of sc.cards) {
+      if (isCleanVisibleTextCandidate(c?.title, 120) || isCleanVisibleTextCandidate(c?.description, 200)) {
+        return true;
+      }
+    }
+  }
+  if (Array.isArray(sc.items)) {
+    for (const it of sc.items) {
+      if (isCleanVisibleTextCandidate(it?.title, 120) || isCleanVisibleTextCandidate(it?.value, 120)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function trimToWordBoundary(text: string, maxLen: number): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized || normalized.length <= maxLen) return normalized;
+  const slice = normalized.slice(0, maxLen).trim();
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace >= Math.floor(maxLen * 0.5)) {
+    return slice.slice(0, lastSpace).replace(/[,:;\-]+$/, '').trim();
+  }
+  return slice.replace(/[,:;\-]+$/, '').trim();
+}
+
+export function extractShortTranscriptSentence(params: {
+  subtitles?: SubtitleSegment[];
+  windowStartSec?: number;
+  windowEndSec?: number;
+  transcriptText?: string;
+  maxLen?: number;
+}): string {
+  const maxLen = params.maxLen ?? 72;
+  const pickSentence = (raw: string): string => {
+    const cleanRaw = raw.replace(/\s+/g, ' ').trim();
+    if (!cleanRaw) return '';
+    const clauses = cleanRaw
+      .split(/[.!?…\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const clause of clauses) {
+      const candidate = trimToWordBoundary(clause, maxLen);
+      if (
+        candidate.length >= 3 &&
+        !isSuspiciousBoilerplateText(candidate) &&
+        !isRawCameraFileName(candidate)
+      ) {
+        return candidate;
+      }
+    }
+    return '';
+  };
+
+  if (Array.isArray(params.subtitles) && params.subtitles.length > 0) {
+    const hasWindow =
+      typeof params.windowStartSec === 'number' &&
+      Number.isFinite(params.windowStartSec) &&
+      typeof params.windowEndSec === 'number' &&
+      Number.isFinite(params.windowEndSec) &&
+      params.windowEndSec > params.windowStartSec;
+    const pool = hasWindow
+      ? params.subtitles.filter(
+          (s) => s.endSec > params.windowStartSec! + 0.05 && s.startSec < params.windowEndSec! - 0.05
+        )
+      : params.subtitles;
+    const sourceSegs = pool.length > 0 ? pool : params.subtitles;
+    const joined = sourceSegs
+      .map((s) => (Array.isArray(s.words) ? s.words.map((w) => w.text).join(' ') : ''))
+      .join(' ');
+    const picked = pickSentence(joined);
+    if (picked) return picked;
+  }
+
+  if (params.transcriptText) {
+    return pickSentence(params.transcriptText);
+  }
+  return '';
+}
+
+export function extractPromptKeyPhrase(userPrompt?: string, maxLen = 60): string {
+  const raw = (userPrompt || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return '';
+  const clauses = raw
+    .split(/[.!?;\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  for (const clause of clauses) {
+    const lower = clause.toLocaleLowerCase('tr-TR');
+    // Skip negative/directive clauses so forbidden words are never echoed back as scene text
+    if (/(?:geçmesin|olmasın|kullanma|yasak|hariç|ekleme|koyma|yazma)/.test(lower)) {
+      continue;
+    }
+    const stripped = clause
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/["'“”‘’]+/g, ' ')
+      .replace(
+        /^(?:lütfen\s+|bana\s+|kısa\s+|hızlı\s+|bir\s+)+(?:video\s+|shorts?\s+|reels?\s+|kurgu\s+)?/i,
+        ''
+      )
+      .replace(
+        /\s*(?:hakkında\s+)?(?:video(?:yu)?\s+)?(?:hazırla|oluştur|yap|üret|kurgula)\.?$/i,
+        ''
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    const candidate = trimToWordBoundary(stripped, maxLen);
+    if (
+      candidate.length >= 2 &&
+      !isSuspiciousBoilerplateText(candidate) &&
+      !isRawCameraFileName(candidate)
+    ) {
+      return candidate;
+    }
+  }
+  return '';
+}
+
+/**
+ * Resolves fallback scene copy using the strict priority order:
+ * 1) Short sentence from transcript
+ * 2) Key phrase from user prompt
+ * 3) Clean scene title (no raw filenames, no boilerplate)
+ * Returns null if none of these sources contain usable text.
+ */
+export function resolveOrderedFallbackText(params: {
+  transcriptText?: string;
+  subtitles?: SubtitleSegment[];
+  windowStartSec?: number;
+  windowEndSec?: number;
+  userPrompt?: string;
+  sceneTitle?: string;
+  maxLen?: number;
+}): { text: string; origin: 'transcript' | 'prompt' | 'title' } | null {
+  const maxLen = params.maxLen ?? 72;
+  const fromTranscript = extractShortTranscriptSentence({
+    subtitles: params.subtitles,
+    windowStartSec: params.windowStartSec,
+    windowEndSec: params.windowEndSec,
+    transcriptText: params.transcriptText,
+    maxLen,
+  });
+  if (fromTranscript) {
+    return { text: fromTranscript, origin: 'transcript' };
+  }
+
+  const fromPrompt = extractPromptKeyPhrase(params.userPrompt, Math.min(maxLen, 60));
+  if (fromPrompt) {
+    return { text: fromPrompt, origin: 'prompt' };
+  }
+
+  const fromTitle = isCleanVisibleTextCandidate(params.sceneTitle, maxLen);
+  if (fromTitle) {
+    return { text: trimToWordBoundary(fromTitle, maxLen), origin: 'title' };
+  }
+
+  return null;
+}
+
 /**
  * Strips any explicit forbidden words from scene overlay copy as a final safety net
  * without modifying user media, durations, scene order, or audio placements.
@@ -2335,6 +2544,7 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
       lower.includes('cards') ||
       lower.includes('items') ||
       lower.includes('boş kalmış') ||
+      lower.includes('görünür metin yok') ||
       lower.includes('geçerli bir nesne değil')
     ) {
       category = 'empty_field';
@@ -2505,11 +2715,28 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
       });
     }
 
-    // Check empty title on non-media scenes
-    if (rawType !== 'media' && !safeStr(sc.title, 120)) {
+    // Check visible text on EVERY scene (including media scenes)
+    const hasExistingEmptyTextIssue = issues.some(
+      (it) =>
+        it.category === 'empty_field' &&
+        it.sceneIndex === idx &&
+        it.message.toLocaleLowerCase('tr-TR').includes('görünür metin yok')
+    );
+    if (!hasVisibleSceneText(sc) && !hasExistingEmptyTextIssue) {
       issues.push({
         category: 'empty_field',
         severity: 'high',
+        isCritical: true,
+        sceneIndex: idx,
+        timeRangeLabel,
+        message: `Sahne ${idx + 1} (${rawType}): Görünür metin yok — sahne boş kalmış.`,
+        fixInstruction: 'Transkriptten kısa bir cümle, istemden bir anahtar ifade veya sahne başlığı ekle; hiçbiri yoksa sahneyi atla.',
+      });
+    } else if (rawType !== 'media' && !safeStr(sc.title, 120)) {
+      issues.push({
+        category: 'empty_field',
+        severity: 'high',
+        isCritical: true,
         sceneIndex: idx,
         timeRangeLabel,
         message: `Sahne ${idx + 1} (${rawType}): Başlık alanı boş kalmış.`,
@@ -3208,13 +3435,20 @@ export function applyDeterministicCriticalRepairs(params: {
   const matchVisual = buildVisualMediaMatcher(params.visualItems, params.mediaNotes);
   const usedVisualIds = new Set<string>();
 
-  // 1. Repair invalid media/title scenes, video offsets, empty slots, and empty titles
-  nextDraft.scenes = nextDraft.scenes.map((sc, idx) => {
+  // 1. Repair invalid media/title scenes, video offsets, empty slots, and empty visible text
+  let repairCursorSec = 0;
+  const repairedScenes: DirectorPlanSceneRaw[] = [];
+  nextDraft.scenes.forEach((sc, idx) => {
     const next = { ...sc };
     if (!VALID_SCENE_TYPES.includes(next.type as SceneType)) {
       next.type = 'title';
       fixesApplied.push(`Sahne ${idx + 1} geçersiz türü düzeltildi.`);
     }
+
+    const sceneDur = clampDuration(next.duration, computeSmartFallbackDuration(next, next.type as SceneType));
+    const windowStartSec = repairCursorSec;
+    const windowEndSec = windowStartSec + sceneDur;
+    repairCursorSec = windowEndSec;
 
     if ((params.rulebook?.skipAllVisuals || params.visualItems.length === 0) && next.type === 'media') {
       next.type = 'title';
@@ -3270,25 +3504,67 @@ export function applyDeterministicCriticalRepairs(params: {
       next.mediaSlots = fixedSlots;
     }
 
-    if (next.type !== 'media' && !safeStr(next.title, 120)) {
-      next.title =
-        safeStr(next.topicTag, 60) ||
-        safeStr(next.subtitle, 60) ||
-        (idx === 0 ? 'Öne Çıkan Detay' : `Bölüm ${idx + 1}`);
-      fixesApplied.push(`Sahne ${idx + 1} boş başlığı dolduruldu.`);
+    const hadNoVisibleText = !hasVisibleSceneText(next);
+    if (hadNoVisibleText || (next.type !== 'media' && !isCleanVisibleTextCandidate(next.title, 120))) {
+      const candidateTitle =
+        isCleanVisibleTextCandidate(next.title, 120) ||
+        isCleanVisibleTextCandidate(next.subtitle, 72) ||
+        isCleanVisibleTextCandidate(next.topicTag, 60);
+      const fallback = resolveOrderedFallbackText({
+        subtitles: params.subtitles,
+        windowStartSec,
+        windowEndSec,
+        userPrompt: params.userPrompt,
+        sceneTitle: candidateTitle || undefined,
+      });
+
+      if (fallback) {
+        next.title = fallback.text;
+        next.source = 'fallback';
+        const originLabel =
+          fallback.origin === 'transcript'
+            ? 'transkriptten'
+            : fallback.origin === 'prompt'
+              ? 'istemden'
+              : 'sahne başlığından';
+        next.warnings = [
+          ...(Array.isArray(next.warnings) ? next.warnings : []),
+          `Sahne metni boş geldiği için ${originLabel} tamamlandı.`,
+        ];
+        fixesApplied.push(`Sahne ${idx + 1} boş metni ${originLabel} dolduruldu.`);
+      } else if (hadNoVisibleText) {
+        next.duration = 0;
+        next.warnings = [
+          ...(Array.isArray(next.warnings) ? next.warnings : []),
+          'Transkript, istem ve sahne başlığı boş olduğu için sahne kısaltılıp atlandı.',
+        ];
+        fixesApplied.push(
+          `Sahne ${idx + 1} (${next.type}): Transkript, istem veya sahne başlığı bulunamadığı için boş sahne kısaltılıp atlandı.`
+        );
+        return;
+      }
     }
 
     if (next.type === 'cards' && (!Array.isArray(next.cards) || next.cards.length === 0)) {
-      next.cards = deriveCardsFromRawScene(next, next.title || 'Öne Çıkanlar', next.subtitle || 'Ana noktalar');
-      fixesApplied.push(`Sahne ${idx + 1} boş kart dizisi dolduruldu.`);
+      const cardsTitle = isCleanVisibleTextCandidate(next.title, 120);
+      const cardsSub = isCleanVisibleTextCandidate(next.subtitle, 200);
+      if (cardsTitle || cardsSub) {
+        next.cards = deriveCardsFromRawScene(next, cardsTitle, cardsSub);
+        fixesApplied.push(`Sahne ${idx + 1} boş kart dizisi dolduruldu.`);
+      }
     }
     if (next.type === 'list' && (!Array.isArray(next.items) || next.items.length === 0)) {
-      next.items = deriveListItemsFromRawScene(next, next.title || 'Adımlar', next.subtitle || 'Sıralı özet');
-      fixesApplied.push(`Sahne ${idx + 1} boş liste maddeleri dolduruldu.`);
+      const listTitle = isCleanVisibleTextCandidate(next.title, 120);
+      const listSub = isCleanVisibleTextCandidate(next.subtitle, 200);
+      if (listTitle || listSub) {
+        next.items = deriveListItemsFromRawScene(next, listTitle, listSub);
+        fixesApplied.push(`Sahne ${idx + 1} boş liste maddeleri dolduruldu.`);
+      }
     }
 
-    return next;
+    repairedScenes.push(next);
   });
+  nextDraft.scenes = repairedScenes;
 
   // 2. Recover visuals ONLY if zero media scenes exist at all (never dump unrelated gameplay onto curated scenes)
   const hasAnyMediaSceneInDraft = nextDraft.scenes.some((s) => s.type === 'media');

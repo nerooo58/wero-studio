@@ -68,6 +68,7 @@ export interface YouTubeThumbnailBundle {
 export interface YouTubePackageDraft {
   title: string;
   titleSuggestions: string[];
+  customTitles?: string[];
   description: string;
   tags: string[];
   chapters: YouTubeChapterEntry[];

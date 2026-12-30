@@ -165,6 +165,18 @@ export interface FittedTextLayout {
   font: string;
 }
 
+const loggedEmptyCtaWarnings = new Set<string>();
+const MAX_LOGGED_EMPTY_CTA_WARNINGS = 128;
+
+function warnEmptyCtaText(key: string, message: string): void {
+  if (loggedEmptyCtaWarnings.has(key)) return;
+  if (loggedEmptyCtaWarnings.size >= MAX_LOGGED_EMPTY_CTA_WARNINGS) {
+    loggedEmptyCtaWarnings.clear();
+  }
+  loggedEmptyCtaWarnings.add(key);
+  console.warn(`[WeroPlan] ${message}`);
+}
+
 export function fitTextLayout(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -177,6 +189,7 @@ export function fitTextLayout(
     maxLines?: number;
     lineHeightRatio?: number;
     maxHeight?: number;
+    warningContext?: string;
   } = {}
 ): FittedTextLayout {
   const weight = options.weight ?? 800;
@@ -187,6 +200,10 @@ export function fitTextLayout(
   const cleanText = (text || '').trim();
 
   if (!cleanText) {
+    warnEmptyCtaText(
+      `${options.warningContext || 'cta:fitTextLayout'}:empty`,
+      `CTA şablon metni boş (${options.warningContext || 'fitTextLayout'}).`
+    );
     return {
       lines: [],
       fontSize: minFontSize,
@@ -884,8 +901,35 @@ export function drawSparkle(
  *  DISPATCHER — All 40 CTA Templates (Classic 1-10, Gaming 11-20, Pro 21-30, Studio 31-40)
  * ========================================================================== */
 
+function hasAnyCtaText(scene: CtaScene): boolean {
+  if (
+    (scene.title || '').trim() ||
+    (scene.subtitle || '').trim() ||
+    (scene.channelName || '').trim() ||
+    (scene.handle || '').trim() ||
+    (scene.buttonText || '').trim()
+  ) {
+    return true;
+  }
+  if (scene.extraFields && typeof scene.extraFields === 'object') {
+    for (const v of Object.values(scene.extraFields)) {
+      if (typeof v === 'string' && v.trim()) return true;
+    }
+  }
+  return false;
+}
+
 export function renderCtaTemplate(scene: CtaScene, sctx: SceneRenderContext): void {
   const id = Math.max(1, Math.min(40, scene.templateId || 1));
+  if (!hasAnyCtaText(scene)) {
+    const msg = `CTA sahnesi (#${id}, id=${scene.id}) görünür metin içermiyor.`;
+    if (!Array.isArray(scene.warnings)) {
+      scene.warnings = [msg];
+    } else if (!scene.warnings.includes(msg)) {
+      scene.warnings.push(msg);
+    }
+    warnEmptyCtaText(`cta:${scene.id}:${id}:all-empty`, msg);
+  }
   if (id >= 21 && id <= 30) {
     renderCtaProTemplate(scene, sctx, id);
     return;

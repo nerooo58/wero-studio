@@ -4,16 +4,26 @@ import { loadApiPool } from '../aiDirector/settings';
 import { PromptRulebook } from '../aiDirector/types';
 import { validateExportOutputIntegrity } from '../engine/exportReliability';
 import {
+  THUMBNAIL_TEMPLATES,
+  ThumbnailDraftState,
+  createInitialThumbnailDraft,
+  getThumbnailTemplateById,
+  sanitizeThumbnailText,
+  splitHeadlineForDualColor,
+} from '../thumbnail/templates';
+import {
   LoadedThumbnailMediaMap,
   captureVideoFrameBlobUrl,
   exportThumbnailBlob,
   loadImageElement,
 } from '../thumbnail/renderer';
+import { SubtitleSegment } from '../subtitles/types';
 import { MediaItem, Scene, VideoFormat } from '../types';
 import {
   buildLocalYouTubePackageDraft,
   buildYouTubeVisibilityPayload,
   computeTimelineChapters,
+  extractTranscriptSummaryForYouTube,
   formatChaptersBlock,
   formatYouTubeErrorMessage,
   pickBestThumbnailTemplateForVideo,
@@ -372,6 +382,8 @@ export async function cancelYouTubeUpload(): Promise<void> {
  */
 export async function generateYouTubePackageWithAI(params: {
   scenes: Scene[];
+  subtitles?: SubtitleSegment[];
+  transcriptText?: string;
   prompt?: string;
   projectName?: string;
   format: VideoFormat;
@@ -399,6 +411,11 @@ export async function generateYouTubePackageWithAI(params: {
 
   const chapters = computeTimelineChapters(params.scenes, params.rulebook);
   const chaptersBlock = formatChaptersBlock(chapters);
+  const transcriptExcerpt = extractTranscriptSummaryForYouTube(
+    params.subtitles,
+    params.transcriptText,
+    600
+  );
   const sceneLines = params.scenes
     .slice(0, 12)
     .map((s, idx) => `${idx + 1}. ${s.title || s.type}`)
@@ -410,7 +427,7 @@ export async function generateYouTubePackageWithAI(params: {
 
   const userPrompt = `Video Formatı: ${params.format === '9:16' ? 'Dikey Shorts (9:16)' : 'Yatay YouTube (16:9)'}
 Konu / Kullanıcı İsteği: ${params.prompt?.trim() || params.projectName || 'Genel video'}
-Sahneler:
+${transcriptExcerpt ? `Transkript Özeti:\n${transcriptExcerpt}\n` : ''}Sahneler:
 ${sceneLines || 'Genel akış'}
 Bölüm Saatleri:
 ${chaptersBlock}${forbiddenNote}
@@ -557,4 +574,63 @@ export async function generateAutoThumbnailForPackage(params: {
       }
     }
   }
+}
+
+/**
+ * Generates a 1280×720 thumbnail using a user-selected library image as the background
+ * and draws the chosen headline text using the existing `renderThumbnailToCanvas` /
+ * `exportThumbnailBlob` pipeline (zero new encoder path, original file untouched).
+ */
+export async function generateThumbnailFromLibraryImage(params: {
+  imageItem: MediaItem;
+  titleText: string;
+  baseDraft?: ThumbnailDraftState | null;
+}): Promise<YouTubeThumbnailBundle> {
+  const fallbackTpl = THUMBNAIL_TEMPLATES[0];
+  const candidateTpl = params.baseDraft
+    ? getThumbnailTemplateById(params.baseDraft.templateId)
+    : fallbackTpl;
+  // Use single-slot template so the selected library photo fills the entire 1280×720 background cleanly
+  const template =
+    candidateTpl && candidateTpl.slots.length === 1 && candidateTpl.slots[0].id === 'bg'
+      ? candidateTpl
+      : fallbackTpl;
+
+  const draft = createInitialThumbnailDraft({
+    templateId: template.id,
+    firstImageMediaId: params.imageItem.id,
+    firstImageUrl: params.imageItem.url,
+    firstImageName: params.imageItem.name,
+  });
+
+  const compactWords = (params.titleText || '')
+    .replace(/[^\p{L}\p{N}\s?!#]+/gu, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2)
+    .slice(0, 3)
+    .join(' ');
+  const split = splitHeadlineForDualColor(sanitizeThumbnailText(compactWords, 26));
+  draft.title = split.primary;
+  draft.accentText = split.accent;
+
+  const mediaMap: LoadedThumbnailMediaMap = {};
+  if (params.imageItem.url) {
+    mediaMap.bg = await loadImageElement(params.imageItem.url);
+  }
+
+  const exported = await exportThumbnailBlob(draft, mediaMap, 'jpeg');
+  const objectUrl = URL.createObjectURL(exported.blob);
+  const mimeType: 'image/jpeg' | 'image/png' =
+    exported.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+
+  return {
+    blob: exported.blob,
+    objectUrl,
+    mimeType,
+    extension: exported.extension,
+    byteSize: exported.byteSize,
+    templateId: template.id,
+    templateName: template.name,
+    draft,
+  };
 }

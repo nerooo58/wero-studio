@@ -45,6 +45,7 @@ export interface SavedProjectRecord {
   selectedSceneId: string;
   editorPrefs?: ProjectEditorPrefs;
   aiDiagnosticSummary?: AIDiagnosticSummary;
+  youtubeCustomTitles?: string[];
   createdAt: number;
   updatedAt: number;
 }

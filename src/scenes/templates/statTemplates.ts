@@ -160,6 +160,18 @@ interface FittedTextLayout {
   font: string;
 }
 
+const loggedEmptyStatWarnings = new Set<string>();
+const MAX_LOGGED_EMPTY_STAT_WARNINGS = 128;
+
+function warnEmptyStatText(key: string, message: string): void {
+  if (loggedEmptyStatWarnings.has(key)) return;
+  if (loggedEmptyStatWarnings.size >= MAX_LOGGED_EMPTY_STAT_WARNINGS) {
+    loggedEmptyStatWarnings.clear();
+  }
+  loggedEmptyStatWarnings.add(key);
+  console.warn(`[WeroPlan] ${message}`);
+}
+
 function fitTextLayout(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -172,6 +184,7 @@ function fitTextLayout(
     maxLines?: number;
     lineHeightRatio?: number;
     maxHeight?: number;
+    warningContext?: string;
   } = {}
 ): FittedTextLayout {
   const weight = options.weight ?? 800;
@@ -182,6 +195,10 @@ function fitTextLayout(
   const cleanText = (text || '').trim();
 
   if (!cleanText) {
+    warnEmptyStatText(
+      `${options.warningContext || 'stat:fitTextLayout'}:empty`,
+      `Stat şablon metni boş (${options.warningContext || 'fitTextLayout'}).`
+    );
     return {
       lines: [],
       fontSize: minFontSize,
@@ -669,8 +686,35 @@ function drawCornerTicks(
  *  DISPATCHER — All 40 Stat Templates (1–20 Classic/Gaming, 21–30 Pro, 31–40 Studio)
  * ========================================================================== */
 
+function hasAnyStatText(scene: StatScene): boolean {
+  if (
+    (scene.title || '').trim() ||
+    (scene.subtitle || '').trim() ||
+    (scene.unitLabel || '').trim() ||
+    (scene.prefix || '').trim() ||
+    (scene.suffix || '').trim()
+  ) {
+    return true;
+  }
+  if (scene.extraFields && typeof scene.extraFields === 'object') {
+    for (const v of Object.values(scene.extraFields)) {
+      if (typeof v === 'string' && v.trim()) return true;
+    }
+  }
+  return false;
+}
+
 export function renderStatTemplate(scene: StatScene, sctx: SceneRenderContext): void {
   const id = Math.max(1, Math.min(40, scene.templateId || 1));
+  if (!hasAnyStatText(scene)) {
+    const msg = `Stat sahnesi (#${id}, id=${scene.id}) görünür metin içermiyor.`;
+    if (!Array.isArray(scene.warnings)) {
+      scene.warnings = [msg];
+    } else if (!scene.warnings.includes(msg)) {
+      scene.warnings.push(msg);
+    }
+    warnEmptyStatText(`stat:${scene.id}:${id}:all-empty`, msg);
+  }
   if (id >= 31) {
     renderStatStudioTemplate(id, scene, sctx);
     return;

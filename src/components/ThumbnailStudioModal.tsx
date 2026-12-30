@@ -50,6 +50,7 @@ interface ThumbnailStudioModalProps {
   onClose: () => void;
   mediaItems: MediaItem[];
   projectName?: string;
+  onContentChange?: (kind: 'video' | 'thumbnail') => void;
 }
 
 const FG_SLOT_KEY = '__fg';
@@ -209,6 +210,7 @@ export function ThumbnailStudioModal({
   onClose,
   mediaItems,
   projectName,
+  onContentChange,
 }: ThumbnailStudioModalProps) {
   const imageItems = useMemo(() => mediaItems.filter((m) => m.kind === 'image'), [mediaItems]);
   const videoItems = useMemo(() => mediaItems.filter((m) => m.kind === 'video'), [mediaItems]);
@@ -372,7 +374,8 @@ export function ThumbnailStudioModal({
       };
     });
     setStatusNotice(null);
-  }, []);
+    onContentChange?.('thumbnail');
+  }, [onContentChange]);
 
   const assignSlotMedia = useCallback(
     (slotId: string, media: { mediaId?: string; sourceUrl: string; sourceName: string; isTempObjectUrl: boolean }) => {
@@ -407,8 +410,9 @@ export function ThumbnailStudioModal({
         };
       });
       setStatusNotice(null);
+      onContentChange?.('thumbnail');
     },
-    []
+    [onContentChange]
   );
 
   const clearSlotMedia = useCallback((slotId: string) => {
@@ -438,7 +442,8 @@ export function ThumbnailStudioModal({
       delete nextSlots[slotId];
       return { ...prev, slots: nextSlots };
     });
-  }, []);
+    onContentChange?.('thumbnail');
+  }, [onContentChange]);
 
   const handleUploadLocalImage = useCallback(
     (file: File | null, slotId: string) => {
@@ -506,7 +511,8 @@ export function ThumbnailStudioModal({
       title: split.primary,
       accentText: split.accent,
     }));
-  }, []);
+    onContentChange?.('thumbnail');
+  }, [onContentChange]);
 
   const handleExport = useCallback(
     async (formatOverride?: ThumbnailExportFormat) => {
@@ -570,7 +576,7 @@ export function ThumbnailStudioModal({
       role="dialog"
       aria-modal="true"
       aria-label="Kapak Fotosu Stüdyosu"
-      className="fixed inset-0 z-[85] bg-[#08090B] text-[#F2F4F7] flex flex-col overflow-hidden"
+      className="fixed inset-0 z-[90] bg-[#08090B] text-[#F2F4F7] flex flex-col overflow-hidden"
     >
       <input
         ref={fileInputRef}
@@ -611,7 +617,10 @@ export function ThumbnailStudioModal({
                 <button
                   key={fmt}
                   type="button"
-                  onClick={() => setDraft((prev) => ({ ...prev, exportFormat: fmt }))}
+                  onClick={() => {
+                    setDraft((prev) => ({ ...prev, exportFormat: fmt }));
+                    onContentChange?.('thumbnail');
+                  }}
                   className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
                     active ? 'bg-[#1D222C] text-[#22D3EE]' : 'text-[#8A92A2] hover:text-white'
                   }`}
@@ -843,7 +852,11 @@ export function ThumbnailStudioModal({
                     type="text"
                     maxLength={48}
                     value={draft.title}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
+                    onChange={(e) => {
+                      const nextTitle = e.target.value;
+                      setDraft((prev) => ({ ...prev, title: nextTitle }));
+                      onContentChange?.('thumbnail');
+                    }}
                     placeholder={activeTemplate.titlePlaceholder}
                     className="w-full min-h-[42px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-extrabold text-[#FFFFFF] placeholder:text-[#4E5666]"
                   />
@@ -876,7 +889,11 @@ export function ThumbnailStudioModal({
                     type="text"
                     maxLength={36}
                     value={draft.accentText}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, accentText: e.target.value }))}
+                    onChange={(e) => {
+                      const nextAccent = e.target.value;
+                      setDraft((prev) => ({ ...prev, accentText: nextAccent }));
+                      onContentChange?.('thumbnail');
+                    }}
                     placeholder={activeTemplate.accentPlaceholder || 'Tek vurgu kelimesi'}
                     className="w-full min-h-[42px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-extrabold placeholder:text-[#4E5666]"
                     style={{ color: draft.accentColor }}
@@ -893,7 +910,10 @@ export function ThumbnailStudioModal({
                         <button
                           key={swatch.id}
                           type="button"
-                          onClick={() => setDraft((prev) => ({ ...prev, accentColor: swatch.hex }))}
+                          onClick={() => {
+                            setDraft((prev) => ({ ...prev, accentColor: swatch.hex }));
+                            onContentChange?.('thumbnail');
+                          }}
                           className={`min-h-[36px] px-2 rounded-lg border flex items-center gap-2 text-[11px] font-semibold transition-colors cursor-pointer ${
                             active
                               ? 'border-white bg-[#1B1F27] text-white'
@@ -922,7 +942,11 @@ export function ThumbnailStudioModal({
                       type="text"
                       maxLength={16}
                       value={draft.tag}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, tag: e.target.value }))}
+                      onChange={(e) => {
+                        const nextTag = e.target.value;
+                        setDraft((prev) => ({ ...prev, tag: nextTag }));
+                        onContentChange?.('thumbnail');
+                      }}
                       placeholder={activeTemplate.tagPlaceholder || 'PART 2'}
                       className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-xs font-bold text-[#F2F4F7] placeholder:text-[#4E5666]"
                     />
@@ -931,7 +955,10 @@ export function ThumbnailStudioModal({
                         <button
                           key={t}
                           type="button"
-                          onClick={() => setDraft((prev) => ({ ...prev, tag: t }))}
+                          onClick={() => {
+                            setDraft((prev) => ({ ...prev, tag: t }));
+                            onContentChange?.('thumbnail');
+                          }}
                           className="px-2 py-0.5 rounded bg-[#1B1F27] hover:bg-[#262C38] border border-[#2A303E] text-[10px] font-bold text-[#CBD5E1] cursor-pointer"
                         >
                           {t}
@@ -951,7 +978,11 @@ export function ThumbnailStudioModal({
                       type="text"
                       maxLength={6}
                       value={draft.bigNumber}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, bigNumber: e.target.value }))}
+                      onChange={(e) => {
+                        const nextNum = e.target.value;
+                        setDraft((prev) => ({ ...prev, bigNumber: nextNum }));
+                        onContentChange?.('thumbnail');
+                      }}
                       placeholder={activeTemplate.numberPlaceholder || '2'}
                       className="w-full min-h-[38px] rounded-lg border border-[#252A34] bg-[#13161C] px-3 text-sm font-mono font-extrabold text-[#FACC15] placeholder:text-[#4E5666]"
                     />
@@ -969,7 +1000,11 @@ export function ThumbnailStudioModal({
                         type="text"
                         maxLength={14}
                         value={draft.choiceLeft}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, choiceLeft: e.target.value }))}
+                        onChange={(e) => {
+                          const nextLeft = e.target.value;
+                          setDraft((prev) => ({ ...prev, choiceLeft: nextLeft }));
+                          onContentChange?.('thumbnail');
+                        }}
                         className="w-full min-h-[36px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-xs font-bold text-[#F2F4F7]"
                       />
                     </div>
@@ -982,7 +1017,11 @@ export function ThumbnailStudioModal({
                         type="text"
                         maxLength={14}
                         value={draft.choiceRight}
-                        onChange={(e) => setDraft((prev) => ({ ...prev, choiceRight: e.target.value }))}
+                        onChange={(e) => {
+                          const nextRight = e.target.value;
+                          setDraft((prev) => ({ ...prev, choiceRight: nextRight }));
+                          onContentChange?.('thumbnail');
+                        }}
                         className="w-full min-h-[36px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-xs font-bold text-[#F2F4F7]"
                       />
                     </div>

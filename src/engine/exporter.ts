@@ -1596,51 +1596,311 @@ async function exportWithMediaRecorderFallback(
   });
 }
 
-export async function exportVideoRealTime(options: ExportJobOptions): Promise<ExportJobResult> {
-  const requestedRes = options.settings.exportResolution ?? '1080p';
-  const requestedFps = options.settings.exportFps ?? 30;
+export interface ExportSourceStatus {
+  id: string;
+  kind: 'video' | 'audio' | 'image';
+  name: string;
+  open: boolean;
+  reason?: string;
+}
 
-  // Pass 1: Hardware / auto WebCodecs MP4 prioritizing H.264 High profile + faststart moov
-  try {
-    const primary = await tryWebCodecsExport(options, { preferSoftwareOnly: false });
-    if (primary) return primary;
-  } catch (err) {
-    if (options.signal.aborted) throw err;
+export interface ExportSourceValidationResult {
+  valid: boolean;
+  sources: ExportSourceStatus[];
+  missing: ExportSourceStatus[];
+  errorMessage: string | null;
+}
+
+function isVideoElementReadable(element: unknown): { ok: boolean; reason?: string } {
+  if (typeof HTMLVideoElement !== 'undefined' && element instanceof HTMLVideoElement) {
+    if (element.error) {
+      return { ok: false, reason: 'Video kaynağı hata durumunda ve okunamıyor.' };
+    }
+    const src = (element.currentSrc || element.getAttribute('src') || element.src || '').trim();
+    if (!src) {
+      return { ok: false, reason: 'Video kaynağı kapatılmış veya adresi boş.' };
+    }
+    return { ok: true };
   }
+  return { ok: false, reason: 'Video öğesi geçersiz veya kapatılmış.' };
+}
 
-  // Pass 1.5: Hardware Baseline H.264 fallback (zero B-frames) in case hardware High threw on older SoCs
-  try {
-    const baselineHw = await tryWebCodecsExport(options, {
-      preferSoftwareOnly: false,
-      forceBaselineOnly: true,
-    });
-    if (baselineHw) return baselineHw;
-  } catch (hwBaseErr) {
-    if (options.signal.aborted) throw hwBaseErr;
+function isAudioElementReadable(element: HTMLAudioElement | null | undefined): {
+  ok: boolean;
+  reason?: string;
+} {
+  if (!element) {
+    return { ok: true };
   }
-
-  // Pass 2: Software H.264 WebCodecs fallback whenever hardware passes threw OR returned null
-  try {
-    const softwareResult = await tryWebCodecsExport(options, { preferSoftwareOnly: true });
-    if (softwareResult) return softwareResult;
-  } catch (swErr) {
-    if (options.signal.aborted) throw swErr;
+  if (element.error) {
+    return { ok: false, reason: 'Ses kaynağı hata durumunda ve okunamıyor.' };
   }
+  return { ok: true };
+}
 
-  // Pass 3: Safe tablet downgrade (720p / 30fps) via WebCodecs before falling back to MediaRecorder
-  if (requestedRes !== '720p' || requestedFps > 30) {
-    try {
-      const safeResult = await tryWebCodecsExport(options, {
-        preferSoftwareOnly: true,
-        resolutionOverride: '720p',
-        fpsOverride: 30,
-      });
-      if (safeResult) return safeResult;
-    } catch (safeErr) {
-      if (options.signal.aborted) throw safeErr;
+/**
+ * Validates that every video and audio source referenced by the timeline is present and readable
+ * before export starts, without modifying or deleting user media files.
+ */
+export function validateExportTimelineSources(params: {
+  timings: SceneTiming[];
+  settings: ProjectSettings;
+  mediaMap: Map<string, MediaAssetEntry>;
+  mediaItems: MediaItem[];
+  masterAudioEl?: HTMLAudioElement | null;
+  speechClips?: SpeechClip[];
+}): ExportSourceValidationResult {
+  const { timings, settings, mediaMap, mediaItems, masterAudioEl, speechClips } = params;
+  const itemById = new Map<string, MediaItem>();
+  mediaItems.forEach((m) => itemById.set(m.id, m));
+
+  const checked = new Map<string, ExportSourceStatus>();
+
+  // 1. Timeline visual/video sources
+  for (const timing of timings) {
+    if (timing.scene.type !== 'media') continue;
+    const playbackMap = getActiveMediaPlaybackMap(timing.scene);
+    for (const mediaId of playbackMap.keys()) {
+      if (checked.has(mediaId)) continue;
+      const item = itemById.get(mediaId);
+      const mapEntry = mediaMap.get(mediaId);
+      const resolvedKind = item?.kind ?? mapEntry?.kind ?? 'video';
+
+      if (resolvedKind === 'image') {
+        const hasUrl = Boolean(item?.url && item.url.trim().length > 0);
+        const open = Boolean(mapEntry || hasUrl);
+        checked.set(mediaId, {
+          id: mediaId,
+          kind: 'image',
+          name: item?.name || mediaId,
+          open,
+          reason: open ? undefined : 'Görsel kaynağı bulunamadı.',
+        });
+        continue;
+      }
+
+      if (resolvedKind === 'audio') {
+        const hasUrl = Boolean(item?.url && item.url.trim().length > 0);
+        checked.set(mediaId, {
+          id: mediaId,
+          kind: 'audio',
+          name: item?.name || mediaId,
+          open: hasUrl,
+          reason: hasUrl ? undefined : 'Ses dosyası bulunamadı veya adresi boş.',
+        });
+        continue;
+      }
+
+      // Video source validation (never block lazily-unloaded videos that still have a valid mediaItem URL)
+      const hasUrl = Boolean(item?.url && item.url.trim().length > 0);
+      if (mapEntry) {
+        const elCheck = isVideoElementReadable(mapEntry.element);
+        const open = elCheck.ok && (item ? hasUrl : true);
+        checked.set(mediaId, {
+          id: mediaId,
+          kind: 'video',
+          name: item?.name || mediaId,
+          open,
+          reason: open
+            ? undefined
+            : !hasUrl && item
+              ? 'Video dosyası adresi boş veya silinmiş.'
+              : elCheck.reason || 'Video kaynağı okunamıyor.',
+        });
+      } else {
+        checked.set(mediaId, {
+          id: mediaId,
+          kind: 'video',
+          name: item?.name || mediaId,
+          open: hasUrl,
+          reason: hasUrl ? undefined : 'Video dosyası bulunamadı veya okunamıyor.',
+        });
+      }
     }
   }
 
-  // Pass 4: Hardened MediaRecorder continuous stream fallback
-  return exportWithMediaRecorderFallback(options);
+  // 2. Master audio source
+  if (settings.masterAudioId) {
+    const mid = settings.masterAudioId;
+    const item = itemById.get(mid);
+    const hasUrl = Boolean(item?.url && item.url.trim().length > 0);
+    const elCheck = isAudioElementReadable(masterAudioEl);
+    const open = hasUrl && elCheck.ok;
+    checked.set(mid, {
+      id: mid,
+      kind: 'audio',
+      name: item?.name || mid,
+      open,
+      reason: open
+        ? undefined
+        : !hasUrl
+          ? 'Ana ses dosyası bulunamadı veya adresi boş.'
+          : elCheck.reason,
+    });
+  }
+
+  // 3. Background music source (only when active)
+  if (settings.bgMusicMediaId && !settings.bgMusicMuted) {
+    const bgId = settings.bgMusicMediaId;
+    if (!checked.has(bgId)) {
+      const item = itemById.get(bgId);
+      const hasUrl = Boolean(item?.url && item.url.trim().length > 0);
+      checked.set(bgId, {
+        id: bgId,
+        kind: 'audio',
+        name: item?.name || bgId,
+        open: hasUrl,
+        reason: hasUrl ? undefined : 'Arka plan müziği bulunamadı veya adresi boş.',
+      });
+    }
+  }
+
+  // 4. Speech clip audio sources
+  if (Array.isArray(speechClips)) {
+    for (const clip of speechClips) {
+      if (!clip.mediaId || checked.has(clip.mediaId)) continue;
+      const item = itemById.get(clip.mediaId);
+      const hasUrl = Boolean(item?.url && item.url.trim().length > 0);
+      checked.set(clip.mediaId, {
+        id: clip.mediaId,
+        kind: 'audio',
+        name: item?.name || clip.mediaId,
+        open: hasUrl,
+        reason: hasUrl ? undefined : 'Konuşma ses dosyası bulunamadı veya adresi boş.',
+      });
+    }
+  }
+
+  const sources = Array.from(checked.values());
+  const missing = sources.filter((s) => (s.kind === 'video' || s.kind === 'audio') && !s.open);
+
+  if (missing.length > 0) {
+    const names = missing
+      .slice(0, 4)
+      .map((s) => `${s.name} (${s.kind === 'video' ? 'video' : 'ses'})`)
+      .join(', ');
+    const extra = missing.length > 4 ? ` ve ${missing.length - 4} kaynak daha` : '';
+    return {
+      valid: false,
+      sources,
+      missing,
+      errorMessage: `Dışa aktarma başlatılamadı: Eksik veya okunamayan medya kaynağı bulundu (${names}${extra}). Lütfen dosyaları kontrol edip tekrar deneyin.`,
+    };
+  }
+
+  return {
+    valid: true,
+    sources,
+    missing: [],
+    errorMessage: null,
+  };
+}
+
+function summarizeSourcesForLog(sources: ExportSourceStatus[]) {
+  return sources.map((s) => ({
+    id: s.id,
+    kind: s.kind,
+    open: s.open,
+  }));
+}
+
+export async function exportVideoRealTime(options: ExportJobOptions): Promise<ExportJobResult> {
+  // Always work from a dedicated shallow snapshot so callers' live preview map is preserved intact
+  const safeMediaMap = new Map<string, MediaAssetEntry>(options.mediaMap);
+  const safeOptions: ExportJobOptions = {
+    ...options,
+    mediaMap: safeMediaMap,
+  };
+
+  const startCheck = validateExportTimelineSources({
+    timings: safeOptions.timings,
+    settings: safeOptions.settings,
+    mediaMap: safeMediaMap,
+    mediaItems: safeOptions.mediaItems ?? [],
+    masterAudioEl: safeOptions.masterAudioEl,
+    speechClips: safeOptions.speechClips,
+  });
+
+  console.info('[WeroExport] exportVideoRealTime başlangıç', {
+    sourceCount: startCheck.sources.length,
+    valid: startCheck.valid,
+    sources: summarizeSourcesForLog(startCheck.sources),
+  });
+
+  if (!startCheck.valid) {
+    const errMsg =
+      startCheck.errorMessage || 'Dışa aktarma için gereken medya kaynakları açılamadı.';
+    console.info('[WeroExport] exportVideoRealTime bitiş', {
+      status: 'validation_failed',
+      sources: summarizeSourcesForLog(startCheck.sources),
+    });
+    throw new Error(errMsg);
+  }
+
+  let outcomeStatus = 'ok';
+  try {
+    const requestedRes = safeOptions.settings.exportResolution ?? '1080p';
+    const requestedFps = safeOptions.settings.exportFps ?? 30;
+
+    // Pass 1: Hardware / auto WebCodecs MP4 prioritizing H.264 High profile + faststart moov
+    try {
+      const primary = await tryWebCodecsExport(safeOptions, { preferSoftwareOnly: false });
+      if (primary) return primary;
+    } catch (err) {
+      if (safeOptions.signal.aborted) throw err;
+    }
+
+    // Pass 1.5: Hardware Baseline H.264 fallback (zero B-frames) in case hardware High threw on older SoCs
+    try {
+      const baselineHw = await tryWebCodecsExport(safeOptions, {
+        preferSoftwareOnly: false,
+        forceBaselineOnly: true,
+      });
+      if (baselineHw) return baselineHw;
+    } catch (hwBaseErr) {
+      if (safeOptions.signal.aborted) throw hwBaseErr;
+    }
+
+    // Pass 2: Software H.264 WebCodecs fallback whenever hardware passes threw OR returned null
+    try {
+      const softwareResult = await tryWebCodecsExport(safeOptions, { preferSoftwareOnly: true });
+      if (softwareResult) return softwareResult;
+    } catch (swErr) {
+      if (safeOptions.signal.aborted) throw swErr;
+    }
+
+    // Pass 3: Safe tablet downgrade (720p / 30fps) via WebCodecs before falling back to MediaRecorder
+    if (requestedRes !== '720p' || requestedFps > 30) {
+      try {
+        const safeResult = await tryWebCodecsExport(safeOptions, {
+          preferSoftwareOnly: true,
+          resolutionOverride: '720p',
+          fpsOverride: 30,
+        });
+        if (safeResult) return safeResult;
+      } catch (safeErr) {
+        if (safeOptions.signal.aborted) throw safeErr;
+      }
+    }
+
+    // Pass 4: Hardened MediaRecorder continuous stream fallback
+    return await exportWithMediaRecorderFallback(safeOptions);
+  } catch (err) {
+    outcomeStatus = 'error';
+    throw err;
+  } finally {
+    const endCheck = validateExportTimelineSources({
+      timings: safeOptions.timings,
+      settings: safeOptions.settings,
+      mediaMap: safeMediaMap,
+      mediaItems: safeOptions.mediaItems ?? [],
+      masterAudioEl: safeOptions.masterAudioEl,
+      speechClips: safeOptions.speechClips,
+    });
+    console.info('[WeroExport] exportVideoRealTime bitiş', {
+      status: outcomeStatus,
+      sourceCount: endCheck.sources.length,
+      sources: summarizeSourcesForLog(endCheck.sources),
+    });
+  }
 }

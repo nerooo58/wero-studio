@@ -287,6 +287,7 @@ export interface VirtualVideoClip {
   peakTimeSec?: number;
   visualKindHint?: 'action' | 'static_screen' | 'balanced';
   sceneBoundaryAligned?: boolean;
+  source?: 'ai' | 'local' | 'fallback';
 }
 
 export type QAIssueSeverity = 'high' | 'medium' | 'low';
@@ -407,6 +408,8 @@ export interface DirectorPlanSceneRaw {
   speechSegmentId?: string;
   visualSelectionReason?: string;
   isSilentGameplay?: boolean;
+  source?: 'ai' | 'local' | 'fallback';
+  warnings?: string[];
   layout?: string;
   fit?: string;
   showCaption?: boolean;
