@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.82",
-  "versionCode": 83,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.82+83/wero-studio-1.0.82-83.apk",
-  "sha256": "5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d",
-  "releaseNotes": "feat(ai-director): enhance zero-mode and vision pipeline"
+  "version": "1.0.83",
+  "versionCode": 84,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.83+84/wero-studio-1.0.83-84.apk",
+  "sha256": "4f0682390be58f4f3a7c0f06422fc3774ac29c1d30d4f228c60f1737b03da337",
+  "releaseNotes": "refactor(ai): sanitize media filenames in AI director and update version"
 }
