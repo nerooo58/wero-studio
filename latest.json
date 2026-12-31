@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.77",
-  "versionCode": 78,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.77+78/wero-studio-1.0.77-78.apk",
-  "sha256": "731cb582b90001700bd4a67ace167bf51a29d6ecf44d6e96faeb0fbc2dfc6f9c",
-  "releaseNotes": "feat(export): add media readiness gate and update app version to 1.0.77"
+  "version": "1.0.78",
+  "versionCode": 79,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.78+79/wero-studio-1.0.78-79.apk",
+  "sha256": "3ba71f03005096e5527c1cf647bbaab2efc4dcc9ab9c52eb8aeb07c2b6c79eea",
+  "releaseNotes": "fix(ai): enhance AI director safeguards and media handling"
 }
