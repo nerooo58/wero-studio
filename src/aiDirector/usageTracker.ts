@@ -208,7 +208,8 @@ export function recordDailyUsage(run: RunUsageSummary, dateKey = getLocalDateKey
 
   // Keep only the latest 7 days
   const keys = Object.keys(store.days).sort();
-  while (keys.length > MAX_DAILY_DAYS) {
+  let pruneGuard = 0;
+  while (keys.length > MAX_DAILY_DAYS && pruneGuard++ < 365) {
     const oldest = keys.shift();
     if (oldest) delete store.days[oldest];
   }

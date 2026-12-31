@@ -226,7 +226,8 @@ export function computeMidRollMarkers(params: {
   });
 
   // 2) Greedily pick subsequent markers with min 02:00 spacing near ~02:25 step
-  while (selected.length < 8) {
+  let midRollGuard = 0;
+  while (selected.length < 8 && midRollGuard++ < 32) {
     const lastSec = selected[selected.length - 1].timeSec;
     const minNext = lastSec + MID_ROLL_MIN_GAP_SEC;
     if (minNext > totalDurationSec - MID_ROLL_END_BUFFER_SEC) break;
@@ -239,6 +240,7 @@ export function computeMidRollMarkers(params: {
       const anyLater = candidates.filter((c) => c.timeSec >= minNext);
       if (anyLater.length === 0) break;
       const pick = anyLater[0];
+      if (!(pick.timeSec > lastSec)) break;
       selected.push({
         timeSec: pick.timeSec,
         timestamp: formatMmSs(pick.timeSec),
@@ -256,6 +258,7 @@ export function computeMidRollMarkers(params: {
           a.score * 0.5 -
           (Math.abs(b.timeSec - idealNext) - b.score * 0.5)
       )[0];
+    if (!best || !(best.timeSec > lastSec)) break;
 
     selected.push({
       timeSec: best.timeSec,

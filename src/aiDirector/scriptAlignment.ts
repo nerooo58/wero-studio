@@ -335,14 +335,71 @@ export function alignPromptToTranscript(params: {
     };
   }
 
+  // Build inverted index over pre-stemmed transcript words ONCE (O(W)) so matching
+  // each prompt clause skips non-matching windows immediately instead of running
+  // O(C * W * winLen) regex/stem/DP LCS loops (which froze 10:11+ videos on tablets).
+  const stemToPositions = new Map<string, number[]>();
+  const prefix4ToPositions = new Map<string, number[]>();
+  for (let i = 0; i < flatWords.length; i++) {
+    const st = flatWords[i].stem;
+    if (st && st.length >= 2) {
+      let arr = stemToPositions.get(st);
+      if (!arr) {
+        arr = [];
+        stemToPositions.set(st, arr);
+      }
+      if (arr.length < 240) arr.push(i);
+      if (st.length >= 4) {
+        const p4 = st.slice(0, 4);
+        let pArr = prefix4ToPositions.get(p4);
+        if (!pArr) {
+          pArr = [];
+          prefix4ToPositions.set(p4, pArr);
+        }
+        if (pArr.length < 240) pArr.push(i);
+      }
+    }
+  }
+
+  const MAX_CANDIDATE_STARTS_PER_CLAUSE = 96;
   const results: ScriptClauseAlignment[] = [];
   const matchedClauses: ScriptClauseAlignment[] = [];
   const unmatchedClauses: string[] = [];
   let lastMatchedWordIdx = -1;
 
+  const computeFastTokenLcs = (stemsA: string[], stemsB: string[]): { f1: number; recallA: number } => {
+    const m = stemsA.length;
+    const n = stemsB.length;
+    if (m === 0 || n === 0) return { f1: 0, recallA: 0 };
+    const prev = new Int32Array(n + 1);
+    const curr = new Int32Array(n + 1);
+    for (let i = 1; i <= m; i++) {
+      const sa = stemsA[i - 1];
+      curr.fill(0);
+      for (let j = 1; j <= n; j++) {
+        const sb = stemsB[j - 1];
+        const match =
+          sa === sb ||
+          (sa.length >= 4 && sb.length >= 4 && (sa.startsWith(sb) || sb.startsWith(sa)));
+        if (match) {
+          curr[j] = prev[j - 1] + 1;
+        } else {
+          curr[j] = prev[j] >= curr[j - 1] ? prev[j] : curr[j - 1];
+        }
+      }
+      prev.set(curr);
+    }
+    const lcsLen = prev[n];
+    return {
+      f1: (2 * lcsLen) / (m + n),
+      recallA: lcsLen / m,
+    };
+  };
+
   for (const clause of clausesText) {
+    const clauseNorm = normalizeTurkishForAlignment(clause);
     const clauseStems = tokenizeFoldedStems(clause);
-    if (clauseStems.length === 0) {
+    if (clauseStems.length === 0 || !clauseNorm) {
       results.push({ clause, matched: false, similarity: 0 });
       unmatchedClauses.push(clause);
       continue;
@@ -352,25 +409,90 @@ export function alignPromptToTranscript(params: {
     const maxWin = Math.min(flatWords.length, clauseStems.length + 4);
     const threshold = clauseStems.length <= 1 ? 0.58 : (params.minSimilarity ?? 0.45);
 
+    // Gather candidate start positions using the inverted index
+    const startVotes = new Map<number, number>();
+    const uniqueClauseStems = Array.from(new Set(clauseStems));
+    for (const cStem of uniqueClauseStems) {
+      const exactHits = stemToPositions.get(cStem);
+      if (exactHits) {
+        for (const pos of exactHits) {
+          startVotes.set(pos, (startVotes.get(pos) ?? 0) + 2);
+        }
+      } else if (cStem.length >= 4) {
+        const pHits = prefix4ToPositions.get(cStem.slice(0, 4));
+        if (pHits) {
+          for (const pos of pHits) {
+            startVotes.set(pos, (startVotes.get(pos) ?? 0) + 1);
+          }
+        }
+      }
+    }
+
+    if (startVotes.size === 0) {
+      results.push({ clause, matched: false, similarity: 0 });
+      unmatchedClauses.push(clause);
+      continue;
+    }
+
+    // Expand anchor positions into candidate window starts (bounded & ranked by stem hit density)
+    const candidateStartScores = new Map<number, number>();
+    const backSpan = Math.min(maxWin - 1, 6);
+    for (const [pos, vote] of startVotes.entries()) {
+      const winFrom = Math.max(0, pos - backSpan);
+      // Record anchor itself plus earliest window start covering it
+      candidateStartScores.set(pos, Math.max(candidateStartScores.get(pos) ?? 0, vote));
+      if (winFrom !== pos) {
+        candidateStartScores.set(winFrom, (candidateStartScores.get(winFrom) ?? 0) + vote);
+      }
+    }
+
+    const rankedStarts = Array.from(candidateStartScores.entries())
+      .sort((a, b) => {
+        if (b[1] !== a[1]) return b[1] - a[1];
+        const aAfter = a[0] > lastMatchedWordIdx ? 1 : 0;
+        const bAfter = b[0] > lastMatchedWordIdx ? 1 : 0;
+        if (bAfter !== aAfter) return bAfter - aAfter;
+        return a[0] - b[0];
+      })
+      .slice(0, MAX_CANDIDATE_STARTS_PER_CLAUSE)
+      .map((entry) => entry[0]);
+
     let bestScore = 0;
     let bestStartIdx = -1;
     let bestEndIdx = -1;
 
-    for (let start = 0; start < flatWords.length; start++) {
+    for (const start of rankedStarts) {
+      const startClip = flatWords[start].clipId;
       for (let len = minWin; len <= maxWin && start + len <= flatWords.length; len++) {
         const end = start + len - 1;
-        // Prefer windows contained within a single SpeechClip
-        const startClip = flatWords[start].clipId;
         const endClip = flatWords[end].clipId;
         if (startClip && endClip && startClip !== endClip) {
-          continue;
+          break;
         }
 
-        const winWords = flatWords.slice(start, end + 1);
-        const winText = winWords.map((w) => w.text).join(' ');
-        const sim = computeTurkishAlignmentSimilarity(clause, winText);
-        // Gentle chronological tie-breaker when prompt lines follow speech order
+        // Fast pre-computed stem + normToken reuse (zero re-stemming, zero regex)
+        const winStems: string[] = [];
+        const winNormParts: string[] = [];
+        for (let k = start; k <= end; k++) {
+          const fw = flatWords[k];
+          if (fw.normToken) {
+            winNormParts.push(fw.normToken);
+            if (fw.normToken.length >= 2 && !ALIGN_STOP_WORDS.has(fw.normToken) && fw.stem.length >= 2) {
+              winStems.push(fw.stem);
+            }
+          }
+        }
+        if (winNormParts.length === 0) continue;
+        const winNorm = winNormParts.join(' ');
+        const lcs = computeFastTokenLcs(clauseStems, winStems);
+        const tokenScore = lcs.f1 * 0.7 + lcs.recallA * 0.3;
+        // Skip bigram Dice entirely when token score cannot reach threshold even with dice=1
         const chronoBonus = start > lastMatchedWordIdx ? 0.02 : 0;
+        if (tokenScore * 0.62 + 0.38 + chronoBonus < Math.max(threshold, bestScore)) {
+          continue;
+        }
+        const dice = computeCharDiceSimilarity(clauseNorm, winNorm);
+        const sim = Math.max(0, Math.min(1, tokenScore * 0.62 + dice * 0.38));
         const adjusted = sim + chronoBonus;
 
         if (adjusted > bestScore) {
@@ -462,6 +584,33 @@ export interface SafeSpeechCutPoint {
  * Enumerates safe non-word-splitting timeline cut candidates ordered by priority:
  * 4 = sentence end / speech clip edge, 3 = segment end, 2 = pause gap (>= 0.20s), 1 = inter-word gap.
  */
+function findWordCoveringTime(
+  sortedWords: TranscriptWordAnchor[],
+  boundarySec: number
+): TranscriptWordAnchor | undefined {
+  let lo = 0;
+  let hi = sortedWords.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const w = sortedWords[mid];
+    if (boundarySec <= w.startSec) {
+      hi = mid - 1;
+    } else if (boundarySec >= w.endSec) {
+      lo = mid + 1;
+    } else {
+      if (isBoundaryInsideWord(boundarySec, w)) return w;
+      break;
+    }
+  }
+  // Check immediate neighbors in case of slight overlapping timestamps
+  const startCheck = Math.max(0, lo - 2);
+  const endCheck = Math.min(sortedWords.length - 1, lo + 2);
+  for (let i = startCheck; i <= endCheck; i++) {
+    if (isBoundaryInsideWord(boundarySec, sortedWords[i])) return sortedWords[i];
+  }
+  return undefined;
+}
+
 export function collectSafeSpeechCutPoints(
   subtitles: SubtitleSegment[],
   speechClips: SpeechClip[] = []
@@ -473,10 +622,10 @@ export function collectSafeSpeechCutPoints(
     if (clip.muted || clip.volume <= 0.001) continue;
     const cs = round3(Math.max(0, clip.timelineStartSec));
     const ce = round3(cs + Math.max(0.1, clip.durationSec));
-    if (!flatWords.some((w) => isBoundaryInsideWord(cs, w))) {
+    if (!findWordCoveringTime(flatWords, cs)) {
       points.push({ timeSec: cs, kind: 'clip_edge', priority: 4 });
     }
-    if (!flatWords.some((w) => isBoundaryInsideWord(ce, w))) {
+    if (!findWordCoveringTime(flatWords, ce)) {
       points.push({ timeSec: ce, kind: 'clip_edge', priority: 4 });
     }
   }
@@ -491,8 +640,8 @@ export function collectSafeSpeechCutPoints(
         : round3((curr.endSec + next.startSec) * 0.5)
       : round3(curr.endSec + 0.08);
 
-    // Verify candidate does not collide with another word
-    if (flatWords.some((w) => isBoundaryInsideWord(safeAt, w))) continue;
+    // Binary search check so candidate does not collide with another word (O(log W))
+    if (findWordCoveringTime(flatWords, safeAt)) continue;
 
     if (curr.endsSentence) {
       points.push({ timeSec: safeAt, kind: 'sentence_end', priority: 4 });
@@ -675,7 +824,9 @@ export function buildSpeechBoundSceneWindows(params: {
   const cuts: number[] = [];
   let windowStart = 0;
 
-  while (requiredSpan - windowStart > maxBeatSec && cuts.length < 18) {
+  const maxCutGuard = 95;
+  let cutGuard = 0;
+  while (requiredSpan - windowStart > maxBeatSec && cuts.length < 18 && cutGuard++ < maxCutGuard) {
     const remainingAfterMin = requiredSpan - minSceneDur;
     if (remainingAfterMin <= windowStart + minSceneDur * 0.9) break;
     const eligibleSentenceOrSeg = relCandidates.filter(
@@ -709,6 +860,7 @@ export function buildSpeechBoundSceneWindows(params: {
     });
 
     const picked = pool[0];
+    if (!picked || !(picked.relSec > windowStart + 0.05)) break;
     cuts.push(picked.relSec);
     windowStart = picked.relSec;
   }

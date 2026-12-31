@@ -533,7 +533,8 @@ export function runCoherenceSelfAuditPass(params: {
       );
       const pickedCuts: number[] = [];
       let winStart = scStart;
-      while (scEnd - winStart > maxVisualSpan && pickedCuts.length < 2) {
+      let splitGuard = 0;
+      while (scEnd - winStart > maxVisualSpan && pickedCuts.length < 2 && splitGuard++ < 8) {
         const sentenceSegPool = innerCandidates.filter(
           (sp) =>
             sp.priority >= 3 &&
@@ -555,6 +556,7 @@ export function runCoherenceSelfAuditPass(params: {
           if (b.priority !== a.priority) return b.priority - a.priority;
           return Math.abs(a.timeSec - ideal) - Math.abs(b.timeSec - ideal);
         });
+        if (!(pausePool[0].timeSec > winStart)) break;
         pickedCuts.push(pausePool[0].timeSec);
         winStart = pausePool[0].timeSec;
       }

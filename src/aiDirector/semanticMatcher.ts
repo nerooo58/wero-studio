@@ -103,23 +103,36 @@ export function normalizeTrToken(raw: string): string {
     .replace(/û/g, 'u');
 }
 
-export function stemTurkishWord(raw: string): string {
-  let w = normalizeTrToken(raw);
-  if (w.length <= 3) return w;
+const STEM_CACHE = new Map<string, string>();
 
-  for (let pass = 0; pass < 2; pass++) {
-    let stripped = false;
-    for (const suf of TR_SUFFIXES) {
-      if (w.endsWith(suf) && w.length - suf.length >= 3) {
-        w = w.slice(0, w.length - suf.length);
-        stripped = true;
-        break;
+export function stemTurkishWord(raw: string): string {
+  const cached = STEM_CACHE.get(raw);
+  if (cached !== undefined) return cached;
+  let w = normalizeTrToken(raw);
+  if (w.length > 3) {
+    for (let pass = 0; pass < 2; pass++) {
+      let stripped = false;
+      for (const suf of TR_SUFFIXES) {
+        if (w.endsWith(suf) && w.length - suf.length >= 3) {
+          w = w.slice(0, w.length - suf.length);
+          stripped = true;
+          break;
+        }
       }
+      if (!stripped) break;
     }
-    if (!stripped) break;
+  }
+  if (STEM_CACHE.size < 4096) {
+    STEM_CACHE.set(raw, w);
   }
   return w;
 }
+
+const NORMALIZED_SYNONYM_CLUSTERS: ReadonlyArray<{ cluster: string; stems: string[] }> =
+  Object.entries(SYNONYM_CLUSTERS).map(([cluster, words]) => ({
+    cluster,
+    stems: words.map(stemTurkishWord),
+  }));
 
 export function tokenizeAndStemTurkish(text: string): {
   tokens: string[];
@@ -138,13 +151,9 @@ export function tokenizeAndStemTurkish(text: string): {
   const stems = Array.from(new Set(tokens.map(stemTurkishWord).filter((s) => s.length >= 2)));
 
   const clusters = new Set<string>();
-  const normalizedClusters = Object.entries(SYNONYM_CLUSTERS).map(([cluster, words]) => ({
-    cluster,
-    stems: words.map(stemTurkishWord),
-  }));
-
   for (const st of stems) {
-    for (const entry of normalizedClusters) {
+    for (let ci = 0; ci < NORMALIZED_SYNONYM_CLUSTERS.length; ci++) {
+      const entry = NORMALIZED_SYNONYM_CLUSTERS[ci];
       if (
         entry.stems.some(
           (cs) => cs === st || (cs.length >= 4 && st.length >= 4 && (cs.startsWith(st) || st.startsWith(cs)))

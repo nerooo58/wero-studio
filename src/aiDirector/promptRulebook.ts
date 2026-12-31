@@ -263,19 +263,25 @@ export function extractDomainVocabularyHints(
 
   const quoteRe = /["“'‘]([^"”'’]{2,36})["”'’]/g;
   let qm: RegExpExecArray | null;
-  while ((qm = quoteRe.exec(combined)) !== null) {
+  let qGuard = 0;
+  while ((qm = quoteRe.exec(combined)) !== null && qGuard++ < 64) {
+    if (qm.index === quoteRe.lastIndex) quoteRe.lastIndex += 1;
     terms.push(qm[1]);
   }
 
   const handleRe = /@[a-zA-Z0-9._-]{2,28}/g;
   let hm: RegExpExecArray | null;
-  while ((hm = handleRe.exec(combined)) !== null) {
+  let hGuard = 0;
+  while ((hm = handleRe.exec(combined)) !== null && hGuard++ < 64) {
+    if (hm.index === handleRe.lastIndex) handleRe.lastIndex += 1;
     terms.push(hm[0]);
   }
 
   const techRe = /\b(?:[A-Z][a-z]+[A-Z][a-zA-Z0-9]*|[A-ZÇĞİÖŞÜ]{2,8}|[A-Za-z]+\d+[A-Za-z0-9]*)\b/g;
   let tm: RegExpExecArray | null;
-  while ((tm = techRe.exec(combined)) !== null) {
+  let tGuard = 0;
+  while ((tm = techRe.exec(combined)) !== null && tGuard++ < 64) {
+    if (tm.index === techRe.lastIndex) techRe.lastIndex += 1;
     if (!/^(MP4|MP3|WAV|M4A|PNG|JPG|JPEG|WEBM|IMG|VID|DSC)$/i.test(tm[0])) {
       terms.push(tm[0]);
     }
@@ -347,13 +353,17 @@ export function buildPromptRulebook(params: {
   // 1. Explicit quoted bans: "X" kullanma / olmasın / geçmesin / ekleme / kaldır
   const quotedBeforeBanRe = /["“'‘]([^"”'’]{2,40})["”'’]\s*(?:kelime(?:si|sini|leri|lerini)?|ifade(?:si|sini)?|söz(?:ü|ünü)?|yazı(?:sı|sını)?)?\s*(?:kullanma|yazma|olmasın|geçmesin|ekleme|koyma|kaldır|çıkar(?:t)?|istemiyorum|yasak)/gi;
   let m: RegExpExecArray | null;
-  while ((m = quotedBeforeBanRe.exec(raw)) !== null) {
+  let qbGuard = 0;
+  while ((m = quotedBeforeBanRe.exec(raw)) !== null && qbGuard++ < 64) {
+    if (m.index === quotedBeforeBanRe.lastIndex) quotedBeforeBanRe.lastIndex += 1;
     forbiddenRaw.push(m[1]);
   }
 
   // 2. Colon lists: yasaklı: x, y / kullanma: a, b
   const afterBanRe = /(?:yasaklı?(?:\s+kelimeler)?|kullanma|yazma|geçirme|olmasın|ekleme|kaldır)\s*[:=-]\s*([^\n.!?]{2,120})/gi;
-  while ((m = afterBanRe.exec(raw)) !== null) {
+  let abGuard = 0;
+  while ((m = afterBanRe.exec(raw)) !== null && abGuard++ < 64) {
+    if (m.index === afterBanRe.lastIndex) afterBanRe.lastIndex += 1;
     forbiddenRaw.push(...splitCandidateTerms(m[1]));
   }
 
@@ -445,7 +455,9 @@ export function buildPromptRulebook(params: {
 
   // Fallback legacy unquoted word-ban scan across full raw prompt
   const wordBanRe = /([a-zA-ZçğıöşüÇĞİÖŞÜ0-9_-]{3,28})\s+kelime(?:si|sini)\s+(?:kullanma|yazma|geçmesin|olmasın|ekleme|kaldır|yasak)/gi;
-  while ((m = wordBanRe.exec(raw)) !== null) {
+  let wbGuard = 0;
+  while ((m = wordBanRe.exec(raw)) !== null && wbGuard++ < 64) {
+    if (m.index === wordBanRe.lastIndex) wordBanRe.lastIndex += 1;
     forbiddenRaw.push(m[1]);
   }
   const forbiddenWords = uniqueCleanList(forbiddenRaw, 12);
@@ -453,15 +465,21 @@ export function buildPromptRulebook(params: {
   // Required phrases
   const requiredRaw: string[] = [];
   const quotedReqRe = /["“'‘]([^"”'’]{2,40})["”'’]\s*(?:kelime(?:si|sini|leri|lerini)?|ifade(?:si|sini)?|söz(?:ü|ünü)?|başlık(?:ı|ını)?)?\s*(?:mutlaka|kesinlikle|geçsin|olsun|ekle|kullan|vurgula|içersin)/gi;
-  while ((m = quotedReqRe.exec(raw)) !== null) {
+  let qrGuard = 0;
+  while ((m = quotedReqRe.exec(raw)) !== null && qrGuard++ < 64) {
+    if (m.index === quotedReqRe.lastIndex) quotedReqRe.lastIndex += 1;
     requiredRaw.push(m[1]);
   }
   const afterReqRe = /(?:mutlaka\s+(?:kullan|ekle|geçsin|olsun|yaz)|zorunlu(?:\s+kelimeler)?)\s*[:=-]\s*([^\n.!?]{2,120})/gi;
-  while ((m = afterReqRe.exec(raw)) !== null) {
+  let arGuard = 0;
+  while ((m = afterReqRe.exec(raw)) !== null && arGuard++ < 64) {
+    if (m.index === afterReqRe.lastIndex) afterReqRe.lastIndex += 1;
     requiredRaw.push(...splitCandidateTerms(m[1]));
   }
   const mustIncludeRe = /(?:mutlaka|kesinlikle)\s+["“'‘]?([a-zA-ZçğıöşüÇĞİÖŞÜ0-9\s_-]{2,32})["”'’]?\s+(?:geçsin|vurgula|olsun|ekle|kullan)/gi;
-  while ((m = mustIncludeRe.exec(raw)) !== null) {
+  let miGuard = 0;
+  while ((m = mustIncludeRe.exec(raw)) !== null && miGuard++ < 64) {
+    if (m.index === mustIncludeRe.lastIndex) mustIncludeRe.lastIndex += 1;
     requiredRaw.push(m[1]);
   }
   const requiredWords = uniqueCleanList(

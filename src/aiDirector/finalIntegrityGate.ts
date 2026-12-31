@@ -387,7 +387,9 @@ export function buildDistinctCopyPair(params: {
   }
 
   // 1. Prefer unused researchFact sentence
-  while (factCursor.value < factSentences.length) {
+  let factLoopGuard = 0;
+  const maxFactLoops = factSentences.length + 1;
+  while (factCursor.value < factSentences.length && factLoopGuard++ < maxFactLoops) {
     const sentence = factSentences[factCursor.value];
     factCursor.value += 1;
     const words = sentence.split(/\s+/);

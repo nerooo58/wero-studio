@@ -113,10 +113,12 @@ export function extractNumericStats(
 ): Array<{ value: number; suffix: string; label: string }> {
   const isEn = outputLanguage === 'en';
   const found: Array<{ value: number; suffix: string; label: string }> = [];
-  const joined = texts.join(' • ');
+  const joined = texts.join(' • ').slice(0, 6000);
   const regex = /(\d{1,4}(?:[.,]\d+)?)\s*(%|fps|sn|saniye|dk|dakika|kat|x|kez|seviye|saat|adet|kişi|puan)?\s*([\p{L}]{0,16})/giu;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(joined)) !== null) {
+  let statLoopGuard = 0;
+  while ((match = regex.exec(joined)) !== null && statLoopGuard++ < 64) {
+    if (match.index === regex.lastIndex) regex.lastIndex += 1;
     const val = Number(match[1].replace(',', '.'));
     if (!Number.isFinite(val) || val <= 0 || val > 9999) continue;
     const rawUnit = (match[2] || '').toLocaleLowerCase('tr-TR');
@@ -175,6 +177,7 @@ export function buildLocalCopyInsights(params: {
   rulebook: PromptRulebook;
   isShort: boolean;
   outputLanguage?: OutputLanguage;
+  scriptAlignment?: ReturnType<typeof alignPromptToTranscript>;
 }): LocalCopyInsights {
   const { userPrompt, subtitles, contentCards, virtualClips, videoStyle, rulebook, isShort } = params;
   const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
@@ -183,9 +186,11 @@ export function buildLocalCopyInsights(params: {
   const subtitleLines = subtitles.map((s) => s.words.map((w) => w.text).join(' ').trim()).filter(Boolean);
   const tagTexts = contentCards.map((c) => `${c.contentTag} ${c.summary}`).filter(Boolean);
   const scriptAlignment =
-    subtitles.length > 0
-      ? alignPromptToTranscript({ userPrompt, subtitles })
-      : null;
+    params.scriptAlignment !== undefined
+      ? params.scriptAlignment
+      : subtitles.length > 0
+        ? alignPromptToTranscript({ userPrompt, subtitles })
+        : null;
 
   // When a spoken transcript exists, align prompt clauses first and NEVER treat unmatched
   // prompt fragments or meta directives as spoken screen text.

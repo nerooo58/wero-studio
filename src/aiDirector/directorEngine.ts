@@ -62,7 +62,7 @@ import {
 } from './catalogSummary';
 import {
   analyzeLocalMediaCardsAndClips,
-  buildLocalDirectorPlan,
+  buildLocalDirectorPlanAsync,
   prepareLocalAudioClips,
   runLocalQAAuditAndRepair,
 } from './localDirectorEngine';
@@ -155,6 +155,54 @@ import { createRunUsageTracker, recordDailyUsage } from './usageTracker';
 
 const MAX_QA_REPAIR_ROUNDS = 2;
 const QA_PHASE_TIMEOUT_MS = 180_000; // 3 dakika toplam Tasarımcı ⇄ Kalite Kontrol süre sınırı
+export const STAGE_03_06_AI_TIMEOUT_MS = 35_000; // v1.0.80: 03–06 aşamalarındaki her AI çağrısı için sert 35 sn üst sınır
+
+export async function runStageWithTimeout<T>(params: {
+  stageTag: 'Stage03' | 'Stage04' | 'Stage05' | 'Stage06';
+  label: string;
+  timeoutMs?: number;
+  parentSignal?: AbortSignal;
+  task: (signal: AbortSignal) => Promise<T>;
+}): Promise<T> {
+  const timeoutMs = params.timeoutMs ?? STAGE_03_06_AI_TIMEOUT_MS;
+  const t0 = Date.now();
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  params.parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const result = await Promise.race<T>([
+      params.task(controller.signal),
+      new Promise<T>((_, reject) => {
+        timer = globalThis.setTimeout(() => {
+          controller.abort();
+          const err = new Error(
+            `${params.label} süre sınırını (${Math.round(timeoutMs / 1000)} sn) aştı.`
+          );
+          err.name = 'StageTimeoutError';
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+    pushDiagnosticLog(
+      'INFO',
+      'AIDirector',
+      `[${params.stageTag}] ${params.label} ok (${Date.now() - t0}ms)`
+    );
+    return result;
+  } catch (err) {
+    pushDiagnosticLog(
+      'WARN',
+      'AIDirector',
+      `[${params.stageTag}] ${params.label} failed (${Date.now() - t0}ms): ${err instanceof Error ? err.message : String(err)}`
+    );
+    throw err;
+  } finally {
+    if (timer !== null) globalThis.clearTimeout(timer);
+    params.parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+}
 
 function formatSecShort(sec: number): string {
   const s = Math.max(0, sec);
@@ -814,6 +862,19 @@ export async function runAIDirectorPipeline(
     lastProgressSnapshot = payload;
     options.onProgress?.(payload);
   };
+
+  // v1.0.80: Throttle rapid progress updates in Stages 03–06 to ~2x/sec (450ms) so UI never stalls
+  const throttledStageEmit = createThrottledCallback(
+    (
+      patch: Omit<
+        Parameters<NonNullable<DirectorGenerateOptions['onProgress']>>[0],
+        'agentStatuses' | 'agentNotes' | 'handoffNotes' | 'elapsedSec'
+      >
+    ) => {
+      emit(patch);
+    },
+    450
+  );
 
   // Pre-validate API Pool ONLY for Full AI / Hybrid (Local-Only starts with ZERO keys!)
   const directorPool = isLocalOnly
@@ -1629,9 +1690,9 @@ export async function runAIDirectorPipeline(
     Boolean(directorCred) &&
     directorPool.some((c) => !isKeyExhaustedInSession(session, c.provider, c.apiKey));
 
-  // Build local-first baseline plan immediately for Local-Only or Hybrid fallback safety
-  const buildBaselineLocalDraft = () =>
-    buildLocalDirectorPlan({
+  // Build local-first baseline plan asynchronously with 16ms UI yields (never locks Android WebView scroll/cancel)
+  const buildBaselineLocalDraftAsync = () =>
+    buildLocalDirectorPlanAsync({
       visualItems,
       speechClips,
       virtualClips,
@@ -1646,11 +1707,12 @@ export async function runAIDirectorPipeline(
       beatTimesSec: bgMusicBeatsSec,
       existingSubtitles: allSubtitles,
       outputLanguage: pipelineOutputLanguage,
+      signal: options.signal,
     });
 
   if (isLocalOnly || !hasHealthyPoolForPlanning) {
     agentStatuses.designer = 'active';
-    emit({
+    throttledStageEmit.call({
       phase: 'designing',
       activeAgent: 'designer',
       message: isLocalOnly
@@ -1660,7 +1722,13 @@ export async function runAIDirectorPipeline(
       localWorkNote: 'Yerel: Hikâye akışı, nefes boşlukları, şablon/geçiş çeşitliliği ve müzik dengesi kuruluyor',
       percent: 52,
     });
-    parsedRaw = buildBaselineLocalDraft();
+    const tLocal0 = Date.now();
+    parsedRaw = await buildBaselineLocalDraftAsync();
+    pushDiagnosticLog(
+      'INFO',
+      'AIDirector',
+      `[Stage03] local_only_plan (${Date.now() - tLocal0}ms, scenes=${parsedRaw.scenes?.length ?? 0})`
+    );
     providerUsed = 'gemini';
     modelUsed = 'local-engine';
     designerPlanSummary = parsedRaw.summary;
@@ -1670,7 +1738,7 @@ export async function runAIDirectorPipeline(
     // HYBRID PARTNERSHIP: Local Designer creates the full rhythm/pauses/templates/music skeleton (0 API),
     // then AI performs ONE lightweight topic-to-visual sync refinement pass via surgical scenePatches!
     agentStatuses.designer = designerEnabled ? 'active' : 'delegated';
-    emit({
+    throttledStageEmit.call({
       phase: 'designing',
       activeAgent: 'designer',
       message: 'Hibrit Kurgu Tasarımcısı iskeleti kuruyor',
@@ -1682,7 +1750,13 @@ export async function runAIDirectorPipeline(
     await yieldToMain();
     throwIfAborted(options.signal);
 
-    const localBaselinePlan = buildBaselineLocalDraft();
+    const tHyb0 = Date.now();
+    const localBaselinePlan = await buildBaselineLocalDraftAsync();
+    pushDiagnosticLog(
+      'INFO',
+      'AIDirector',
+      `[Stage03] hybrid_baseline_done (${Date.now() - tHyb0}ms, scenes=${localBaselinePlan.scenes?.length ?? 0})`
+    );
     parsedRaw = localBaselinePlan;
     providerUsed = directorCred?.provider ?? 'gemini';
     modelUsed = 'local-engine';
@@ -1693,58 +1767,83 @@ export async function runAIDirectorPipeline(
     throwIfAborted(options.signal);
 
     if (designerEnabled) {
-      emit({
+      throttledStageEmit.call({
         phase: 'designing',
         activeAgent: 'designer',
         message: 'AI Destek konu-görüntü senkronunu inceliyor (Hibrit)',
         detail: `${localBaselinePlan.scenes?.length ?? 0} sahneli yerel iskelet üzerine yalnızca gerekli konu eşleşmesi yamaları isteniyor`,
         localWorkNote: `Yerel: ${localBaselinePlan.scenes?.length ?? 0} sahneli tempo & şablon planı hazır`,
-        aiSupportNote: 'AI Destek: Konuşma cümleleriyle görsel eşleşmesi keskinleştiriliyor',
+        aiSupportNote: 'AI Destek: Konuşma cümleleriyle görsel eşleşmesi keskinleştiriliyor (maks. 35 sn)',
         percent: 52,
       });
 
-      const hybDesignRes = await runHybridDesignerRefinerAgent({
-        localPlan: localBaselinePlan,
-        contentCards,
-        transcripts,
-        speechClips,
-        visualItems,
-        mediaNotes: options.mediaNotes,
-        userPrompt: options.prompt,
-        format: authoritativeFormat,
-        outputLanguage: pipelineOutputLanguage,
-        rulebook,
-        evidenceGraph,
-        configs,
-        allowFallback: options.allowFallback,
-        legacyKeys,
-        apiPool,
-        session,
-        signal: options.signal,
-      });
-      parsedRaw = hybDesignRes.plan;
-      providerUsed = hybDesignRes.providerUsed ?? providerUsed;
-      modelUsed = hybDesignRes.modelUsed ?? 'local-hybrid';
-      designerPlanSummary = hybDesignRes.summaryText;
-      agentsSummary.designer = hybDesignRes.summaryText;
-      agentStatuses.designer = 'done';
-      if (hybDesignRes.fallbackNote) {
+      try {
+        const hybDesignRes = await runStageWithTimeout<
+          Awaited<ReturnType<typeof runHybridDesignerRefinerAgent>>
+        >({
+          stageTag: 'Stage03',
+          label: 'hybrid_designer_refiner',
+          timeoutMs: STAGE_03_06_AI_TIMEOUT_MS,
+          parentSignal: options.signal,
+          task: (stageSignal) =>
+            runHybridDesignerRefinerAgent({
+              localPlan: localBaselinePlan,
+              contentCards,
+              transcripts,
+              speechClips,
+              visualItems,
+              mediaNotes: options.mediaNotes,
+              userPrompt: options.prompt,
+              format: authoritativeFormat,
+              outputLanguage: pipelineOutputLanguage,
+              rulebook,
+              evidenceGraph,
+              configs,
+              allowFallback: options.allowFallback,
+              legacyKeys,
+              apiPool,
+              session,
+              signal: stageSignal,
+            }),
+        });
+        parsedRaw = hybDesignRes.plan;
+        providerUsed = hybDesignRes.providerUsed ?? providerUsed;
+        modelUsed = hybDesignRes.modelUsed ?? 'local-hybrid';
+        designerPlanSummary = hybDesignRes.summaryText;
+        agentsSummary.designer = hybDesignRes.summaryText;
+        agentStatuses.designer = 'done';
+        if (hybDesignRes.fallbackNote) {
+          pushFallbackNotice({
+            agentId: 'designer',
+            stageLabel: 'Kurgu Tasarımcısı',
+            kind: 'local_fallback',
+            reason: hybDesignRes.fallbackNote,
+          });
+        }
+        if (hybDesignRes.borrowedNote) {
+          agentNotes.designer = hybDesignRes.borrowedNote;
+          pushHandoffNote(`Kurgu Tasarımcısı: ${hybDesignRes.borrowedNote}`);
+          pushModelSwitchIfAny('designer', 'Kurgu Tasarımcısı', hybDesignRes.borrowedNote);
+        } else if (hybDesignRes.fallbackNote) {
+          agentNotes.designer = hybDesignRes.fallbackNote;
+          pushHandoffNote(`Kurgu Tasarımcısı: ${hybDesignRes.fallbackNote}`);
+        } else if (hybDesignRes.patchedCount > 0) {
+          agentNotes.designer = `Yerel iskelet korundu; ${hybDesignRes.patchedCount} sahnede AI senkron ince ayarı yapıldı.`;
+        }
+      } catch (hybErr) {
+        if (options.signal?.aborted) {
+          throw new Error('İşlem iptal edildi.');
+        }
+        const msg = summarizeVideoFallbackReason(hybErr, session);
+        agentStatuses.designer = 'done';
+        agentNotes.designer = msg;
+        pushHandoffNote(`Kurgu Tasarımcısı (AI süre/hata koruması): ${msg}`);
         pushFallbackNotice({
           agentId: 'designer',
           stageLabel: 'Kurgu Tasarımcısı',
           kind: 'local_fallback',
-          reason: hybDesignRes.fallbackNote,
+          reason: msg,
         });
-      }
-      if (hybDesignRes.borrowedNote) {
-        agentNotes.designer = hybDesignRes.borrowedNote;
-        pushHandoffNote(`Kurgu Tasarımcısı: ${hybDesignRes.borrowedNote}`);
-        pushModelSwitchIfAny('designer', 'Kurgu Tasarımcısı', hybDesignRes.borrowedNote);
-      } else if (hybDesignRes.fallbackNote) {
-        agentNotes.designer = hybDesignRes.fallbackNote;
-        pushHandoffNote(`Kurgu Tasarımcısı: ${hybDesignRes.fallbackNote}`);
-      } else if (hybDesignRes.patchedCount > 0) {
-        agentNotes.designer = `Yerel iskelet korundu; ${hybDesignRes.patchedCount} sahnede AI senkron ince ayarı yapıldı.`;
       }
     }
   } else if (designerEnabled) {
@@ -1759,27 +1858,36 @@ export async function runAIDirectorPipeline(
     });
 
     try {
-      const designRes = await runDesignerAgent({
-        contentCards,
-        visualItems,
-        transcripts,
-        speechClips,
-        mediaNotes: options.mediaNotes,
-        userPrompt: options.prompt,
-        videoStyle: options.videoStyle,
-        format: authoritativeFormat,
-        outputLanguage: pipelineOutputLanguage,
-        bgMusicName: bgMusicItem?.name,
-        rulebook,
-        evidenceGraph,
-        intentSpec,
-        catalogTier: 'compact',
-        configs,
-        allowFallback: options.allowFallback,
-        legacyKeys,
-        apiPool,
-        session,
-        signal: options.signal,
+      const designRes = await runStageWithTimeout<
+        Awaited<ReturnType<typeof runDesignerAgent>>
+      >({
+        stageTag: 'Stage03',
+        label: 'full_designer_agent',
+        timeoutMs: STAGE_03_06_AI_TIMEOUT_MS,
+        parentSignal: options.signal,
+        task: (stageSignal) =>
+          runDesignerAgent({
+            contentCards,
+            visualItems,
+            transcripts,
+            speechClips,
+            mediaNotes: options.mediaNotes,
+            userPrompt: options.prompt,
+            videoStyle: options.videoStyle,
+            format: authoritativeFormat,
+            outputLanguage: pipelineOutputLanguage,
+            bgMusicName: bgMusicItem?.name,
+            rulebook,
+            evidenceGraph,
+            intentSpec,
+            catalogTier: 'compact',
+            configs,
+            allowFallback: options.allowFallback,
+            legacyKeys,
+            apiPool,
+            session,
+            signal: stageSignal,
+          }),
       });
       parsedRaw = designRes.plan;
       providerUsed = designRes.providerUsed;
@@ -1851,23 +1959,32 @@ export async function runAIDirectorPipeline(
     });
 
     try {
-      const dirRes = await invokeAgentLLM({
-        agentId: 'director',
-        configs,
-        allowFallback: options.allowFallback,
-        legacyKeys,
-        apiPool,
-        rotationKey: 'director:plan',
-        systemInstruction: fullDirectorPrompts.systemInstruction,
-        userPrompt: fullDirectorPrompts.userPrompt,
-        compactUserPrompt: compactDirectorPrompts.userPrompt,
-        frames: staticImageFrames,
-        frameIntro:
-          'Aşağıda yüklenen görsel önizlemeleri verilmiştir. Her görseli içeriğine uygun sahneye yerleştir, UI/ekran görüntülerini kesme (fit: "contain").',
-        modelTier: AGENT_CONTRACTS.director.modelTier,
-        temperature: 0.45,
-        session,
-        signal: options.signal,
+      const dirRes = await runStageWithTimeout<
+        Awaited<ReturnType<typeof invokeAgentLLM>>
+      >({
+        stageTag: 'Stage03',
+        label: 'director_fallback_llm',
+        timeoutMs: STAGE_03_06_AI_TIMEOUT_MS,
+        parentSignal: options.signal,
+        task: (stageSignal) =>
+          invokeAgentLLM({
+            agentId: 'director',
+            configs,
+            allowFallback: options.allowFallback,
+            legacyKeys,
+            apiPool,
+            rotationKey: 'director:plan',
+            systemInstruction: fullDirectorPrompts.systemInstruction,
+            userPrompt: fullDirectorPrompts.userPrompt,
+            compactUserPrompt: compactDirectorPrompts.userPrompt,
+            frames: staticImageFrames,
+            frameIntro:
+              'Aşağıda yüklenen görsel önizlemeleri verilmiştir. Her görseli içeriğine uygun sahneye yerleştir, UI/ekran görüntülerini kesme (fit: "contain").',
+            modelTier: AGENT_CONTRACTS.director.modelTier,
+            temperature: 0.45,
+            session,
+            signal: stageSignal,
+          }),
       });
       providerUsed = dirRes.providerUsed;
       modelUsed = dirRes.modelUsed;
@@ -1889,7 +2006,7 @@ export async function runAIDirectorPipeline(
     } catch (err) {
       if (isHybrid) {
         const msg = summarizeVideoFallbackReason(err, session);
-        parsedRaw = buildBaselineLocalDraft();
+        parsedRaw = await buildBaselineLocalDraftAsync();
         modelUsed = 'local-hybrid-fallback';
         pushHandoffNote(msg);
         pushFallbackNotice({
@@ -1905,7 +2022,7 @@ export async function runAIDirectorPipeline(
       }
     }
   } else if (!parsedRaw) {
-    parsedRaw = buildBaselineLocalDraft();
+    parsedRaw = await buildBaselineLocalDraftAsync();
     modelUsed = 'local-engine';
   }
 
@@ -2124,6 +2241,7 @@ export async function runAIDirectorPipeline(
         percent: qaPercent,
       });
 
+      const tQaStart = Date.now();
       const qaStepRes = await runCancellableQAStep(
         (stepSignal) =>
           runQAInspectorAgent({
@@ -2150,7 +2268,12 @@ export async function runAIDirectorPipeline(
             session,
             signal: stepSignal,
           }),
-        remainingPhaseMs
+        Math.min(remainingPhaseMs, STAGE_03_06_AI_TIMEOUT_MS)
+      );
+      pushDiagnosticLog(
+        'INFO',
+        'AIDirector',
+        `[Stage04] qa_round_${round} (${Date.now() - tQaStart}ms, status=${qaStepRes.status})`
       );
 
       if (qaStepRes.status === 'early') {
@@ -2388,7 +2511,7 @@ export async function runAIDirectorPipeline(
               return { plan: merged, summaryText: undefined };
             }
           },
-          remainingBeforeRepairMs
+          Math.min(remainingBeforeRepairMs, STAGE_03_06_AI_TIMEOUT_MS)
         );
 
         if (repairStepRes.status === 'early') {
@@ -2487,24 +2610,33 @@ export async function runAIDirectorPipeline(
         allSubtitles,
         parsedRaw.audioPlacements
       );
-      const copyRes = await runCopywriterAgent({
-        draft: parsedRaw,
-        format: authoritativeFormat,
-        outputLanguage: pipelineOutputLanguage,
-        videoStyle: options.videoStyle,
-        userPrompt: options.prompt,
-        transcripts,
-        virtualClips,
-        speechClips: preCopyPlaced.speechClips,
-        subtitles: preCopyPlaced.subtitles,
-        rulebook,
-        evidenceGraph,
-        configs,
-        allowFallback: options.allowFallback,
-        legacyKeys,
-        apiPool,
-        session,
-        signal: options.signal,
+      const copyRes = await runStageWithTimeout<
+        Awaited<ReturnType<typeof runCopywriterAgent>>
+      >({
+        stageTag: 'Stage05',
+        label: 'copywriter_agent',
+        timeoutMs: STAGE_03_06_AI_TIMEOUT_MS,
+        parentSignal: options.signal,
+        task: (stageSignal) =>
+          runCopywriterAgent({
+            draft: parsedRaw!,
+            format: authoritativeFormat,
+            outputLanguage: pipelineOutputLanguage,
+            videoStyle: options.videoStyle,
+            userPrompt: options.prompt,
+            transcripts,
+            virtualClips,
+            speechClips: preCopyPlaced.speechClips,
+            subtitles: preCopyPlaced.subtitles,
+            rulebook,
+            evidenceGraph,
+            configs,
+            allowFallback: options.allowFallback,
+            legacyKeys,
+            apiPool,
+            session,
+            signal: stageSignal,
+          }),
       });
       // Faithfully lock Designer's approved scene order, durations, transitions, templates, media slots, and audio placements
       // Copy ONLY validated editable text fields + locked speechSegmentId (never spread arbitrary AI keys or timestamps)
@@ -2839,7 +2971,7 @@ export async function runAIDirectorPipeline(
   pushDiagnosticLog(
     'INFO',
     'AIDirector',
-    `integrity_gate (${Date.now() - integrityStartMs}ms, scenes=${integrityRes.scenes.length})`
+    `[Stage06] integrity_gate (${Date.now() - integrityStartMs}ms, scenes=${integrityRes.scenes.length})`
   );
   result.scenes = integrityRes.scenes;
   const integrityAudit = integrityRes.audit;
@@ -2890,6 +3022,7 @@ export async function runAIDirectorPipeline(
     options.wizardConfig?.customEndScreenBridgeText ?? options.customEndScreenBridgeText;
 
   // Apply shared HorizontalYouTubeProfile across ALL 4 modes for 16:9 projects
+  const tHoriz0 = Date.now();
   const horizontalRes = applyHorizontalYouTubeProfile({
     format: authoritativeFormat,
     outputLanguage: pipelineOutputLanguage,
@@ -2902,6 +3035,11 @@ export async function runAIDirectorPipeline(
     endScreenSafeZoneEnabled: finalEndScreenSafeZoneEnabled,
     customEndScreenBridgeText: finalCustomEndScreenBridge,
   });
+  pushDiagnosticLog(
+    'INFO',
+    'AIDirector',
+    `[Stage06] horizontal_profile (${Date.now() - tHoriz0}ms, applied=${horizontalRes.report.applied}, midRolls=${horizontalRes.report.midRollMarkers.length})`
+  );
   result.scenes = horizontalRes.scenes;
   result.subtitles = horizontalRes.subtitles;
   const horizontalProfile = horizontalRes.report;
@@ -3135,6 +3273,12 @@ export async function runAIDirectorPipeline(
     diagnosticSummary,
   };
 
+  throttledStageEmit.cancel();
+  pushDiagnosticLog(
+    'INFO',
+    'AIDirector',
+    `[Stage06] pipeline_ready (${Date.now() - pipelineStartMs}ms, scenes=${finalResult.stats.sceneCount}, dur=${finalResult.stats.totalDurationSec}s)`
+  );
   emit({
     phase: 'ready',
     activeAgent: 'director',

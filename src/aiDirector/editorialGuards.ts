@@ -367,9 +367,13 @@ export function extractForbiddenReplacementsFromPrompt(
   const patterns = [
     /["“”']?([\p{L}\p{N}\s]{2,28}?)["“”']?\s+(?:yerine|değil)\s+["“”']?([\p{L}\p{N}]{2,24})["“”']?(?:\s+(?:kullan|yaz|de|olsun))?/giu,
   ];
+  const boundedPrompt = prompt.slice(0, 4000);
   for (const re of patterns) {
+    re.lastIndex = 0;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(prompt)) !== null) {
+    let regexGuard = 0;
+    while ((m = re.exec(boundedPrompt)) !== null && regexGuard++ < 64) {
+      if (m.index === re.lastIndex) re.lastIndex += 1;
       const bad = m[1].trim().toLocaleLowerCase('tr-TR');
       const good = m[2].trim();
       if (!bad || !good || bad === good.toLocaleLowerCase('tr-TR')) continue;

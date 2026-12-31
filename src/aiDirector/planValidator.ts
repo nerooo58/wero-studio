@@ -2125,8 +2125,10 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       const extraMediaScenes: Scene[] = [];
       const cycleTransitions: TransitionType[] = ['fade', 'slideLeft', 'zoomIn', 'diagonalWipe', 'lightLeak'];
       let cursor = 0;
+      let unusedLoopGuard = 0;
+      const maxUnusedLoops = unusedVisuals.length + 2;
 
-      while (cursor < unusedVisuals.length) {
+      while (cursor < unusedVisuals.length && unusedLoopGuard++ < maxUnusedLoops) {
         const first = unusedVisuals[cursor];
         const second = unusedVisuals[cursor + 1];
         const pairTwoImages =

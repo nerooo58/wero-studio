@@ -46,7 +46,9 @@ export function extractGroundedNumbersFromText(text?: string): SceneEvidenceNumb
   // Percentage before or after number (%45 or 45%)
   const pctRe = /(?:%\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*%)/g;
   let m: RegExpExecArray | null;
-  while ((m = pctRe.exec(clean)) !== null) {
+  let pctGuard = 0;
+  while ((m = pctRe.exec(clean)) !== null && pctGuard++ < 64) {
+    if (m.index === pctRe.lastIndex) pctRe.lastIndex += 1;
     const rawNum = m[1] || m[2];
     const value = Number.parseFloat(rawNum.replace(',', '.'));
     if (!Number.isFinite(value)) continue;
@@ -60,7 +62,9 @@ export function extractGroundedNumbersFromText(text?: string): SceneEvidenceNumb
   // Numbers followed by meaningful metrics/units or rating slash (e.g. 60 FPS, 100 TL, 8/10, 3 adım, 2 kat)
   const unitRe =
     /\b(\d+(?:[.,]\d+)?)\s*(fps|ms|sn|saniye|dk|dakika|saat|gb|mb|hz|kat|kez|defa|adet|kişi|tl|dolar|euro|puan|bölüm|gün|ay|yıl|milyon|bin|k|m|\/\s*10|\/\s*100)\b/gi;
-  while ((m = unitRe.exec(clean)) !== null) {
+  let unitGuard = 0;
+  while ((m = unitRe.exec(clean)) !== null && unitGuard++ < 64) {
+    if (m.index === unitRe.lastIndex) unitRe.lastIndex += 1;
     const numStr = m[1];
     const unit = m[2].replace(/\s+/g, '');
     const value = Number.parseFloat(numStr.replace(',', '.'));

@@ -3,7 +3,8 @@ import { enforceTransitionFamilyOnDraftScenes, selectTransitionFamily } from '..
 import { CTA_MULTI_FIELD_SCHEMAS } from '../scenes/ctaTemplateFields';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, OutputLanguage, TransitionType, VideoFormat } from '../types';
-import { resolveAudioDurationSafe, round3, throwIfAborted } from './agentProviders';
+import { resolveAudioDurationSafe, round3, throwIfAborted, yieldWithPaint } from './agentProviders';
+import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 import {
   buildSpokenMediaReservationMap,
   isMediaReservedForLaterScene,
@@ -836,19 +837,33 @@ export function buildLocalDirectorPlan(params: {
     params.rulebook.targetDurationMaxSec && params.speechClips.length === 0
       ? Math.min(rawEstimatedDurationForBudget, params.rulebook.targetDurationMaxSec)
       : rawEstimatedDurationForBudget;
-  const sceneBudget = computeTargetSceneCountBounds({
+  const rawSceneBudget = computeTargetSceneCountBounds({
     targetDurationSec: estimatedDurationForBudget,
     format: effectiveFormat,
     videoStyle: params.videoStyle,
     tempo: params.rulebook.tempo,
     speechClipCount: params.speechClips.length,
   });
+  const sceneBudget = isShort
+    ? rawSceneBudget
+    : {
+        ...rawSceneBudget,
+        maxScenes: Math.min(95, rawSceneBudget.maxScenes),
+        targetScenes: Math.min(95, rawSceneBudget.targetScenes),
+      };
   const subtitles = params.existingSubtitles ?? [];
   const transitionFamily = selectTransitionFamily({
     videoStyle: params.videoStyle,
     format: params.format,
     tempo: params.rulebook.tempo,
     prompt: params.userPrompt,
+  });
+
+  // Compute scriptAlignment ONCE and pass into buildLocalCopyInsights (eliminates duplicate heavy pass!)
+  const scriptAlignment = alignPromptToTranscript({
+    userPrompt: params.userPrompt,
+    subtitles,
+    speechClips: params.speechClips,
   });
 
   const copyInsights = buildLocalCopyInsights({
@@ -860,12 +875,7 @@ export function buildLocalDirectorPlan(params: {
     rulebook: params.rulebook,
     isShort,
     outputLanguage,
-  });
-
-  const scriptAlignment = alignPromptToTranscript({
-    userPrompt: params.userPrompt,
-    subtitles,
-    speechClips: params.speechClips,
+    scriptAlignment,
   });
 
   const allowSilentBreaks =
@@ -875,6 +885,25 @@ export function buildLocalDirectorPlan(params: {
     params.rulebook.tempo === 'fast' ||
     /(?:durmadan|peş\s*peşe|sürekli\s+konuşma)/i.test(params.userPrompt || '');
 
+  // Pre-index sorted subtitles once + contentCards by mediaId (avoids O(windows * subtitles) scans on 10:11+ videos)
+  const sortedSubtitles = [...subtitles].sort((a, b) => a.startSec - b.startSec);
+  const subtitlesByClipId = new Map<string, SubtitleSegment[]>();
+  for (const s of sortedSubtitles) {
+    if (!s.clipId) continue;
+    let bucket = subtitlesByClipId.get(s.clipId);
+    if (!bucket) {
+      bucket = [];
+      subtitlesByClipId.set(s.clipId, bucket);
+    }
+    bucket.push(s);
+  }
+  const contentCardByMediaId = new Map<string, MediaContentCard>();
+  for (const c of params.contentCards) {
+    if (!contentCardByMediaId.has(c.mediaId)) {
+      contentCardByMediaId.set(c.mediaId, c);
+    }
+  }
+
   // Helper: extract spoken text for a specific SpeechClip (and optionally a time sub-window inside it)
   const getClipSpeechText = (clip: SpeechClip, winOffsetStart = 0, winOffsetEnd?: number): string => {
     const absStart = clip.timelineStartSec + winOffsetStart;
@@ -883,14 +912,19 @@ export function buildLocalDirectorPlan(params: {
         ? clip.timelineStartSec + winOffsetEnd
         : clip.timelineStartSec + clip.durationSec;
 
-    const clipSegs = subtitles
-      .filter(
-        (s) =>
-          (s.clipId === clip.id || (s.endSec > clip.timelineStartSec && s.startSec < clip.timelineStartSec + clip.durationSec)) &&
-          s.endSec > absStart - 0.15 &&
-          s.startSec < absEnd + 0.15
-      )
-      .sort((a, b) => a.startSec - b.startSec);
+    const candidateSegs = subtitlesByClipId.get(clip.id) ?? sortedSubtitles;
+    const clipSegs: SubtitleSegment[] = [];
+    for (let i = 0; i < candidateSegs.length; i++) {
+      const s = candidateSegs[i];
+      if (s.startSec >= absEnd + 0.15) break;
+      if (s.endSec <= absStart - 0.15) continue;
+      if (
+        s.clipId === clip.id ||
+        (s.endSec > clip.timelineStartSec && s.startSec < clip.timelineStartSec + clip.durationSec)
+      ) {
+        clipSegs.push(s);
+      }
+    }
 
     if (clipSegs.length > 0) {
       return clipSegs
@@ -899,9 +933,7 @@ export function buildLocalDirectorPlan(params: {
         .trim();
     }
 
-    const fallbackClipSegs = subtitles
-      .filter((s) => s.clipId === clip.id)
-      .sort((a, b) => a.startSec - b.startSec);
+    const fallbackClipSegs = subtitlesByClipId.get(clip.id) ?? [];
     return (
       fallbackClipSegs
         .map((s) => s.words.map((w) => w.text).join(' '))
@@ -1433,7 +1465,7 @@ export function buildLocalDirectorPlan(params: {
             if (usedImageIds.has(img.id)) continue;
             if (usedPickSignaturesThisClip.has(`img:${img.id}`)) continue;
             if (isMediaReservedForLaterScene(img.id, currentWindowIdx, spokenReservations)) continue;
-            const card = params.contentCards.find((c) => c.mediaId === img.id);
+            const card = contentCardByMediaId.get(img.id);
             const res = scoreVisualFourSignals({
               topicText: subTopicText,
               subtopics: params.rulebook.subtopics,
@@ -2432,6 +2464,33 @@ export function buildLocalDirectorPlan(params: {
     audioPlacements: prioritized.draft.audioPlacements ?? audioPlacements,
     scenes: prioritized.draft.scenes ?? tightened.scenes,
   };
+}
+
+/**
+ * Async wrapper for Stage 03 local skeleton construction.
+ * Yields back to the browser paint/scroll loop (16ms) before and after skeleton assembly
+ * and records elapsed duration under `[Stage03]` diagnostics.
+ */
+export async function buildLocalDirectorPlanAsync(
+  params: Parameters<typeof buildLocalDirectorPlan>[0] & { signal?: AbortSignal }
+): Promise<DirectorPlanRaw> {
+  const t0 = Date.now();
+  throwIfAborted(params.signal);
+  await yieldWithPaint(16);
+  throwIfAborted(params.signal);
+
+  const plan = buildLocalDirectorPlan(params);
+  const elapsedMs = Date.now() - t0;
+  pushDiagnosticLog(
+    'INFO',
+    'AIDirector',
+    `[Stage03] local_skeleton_done (${elapsedMs}ms, scenes=${plan.scenes?.length ?? 0}, audio=${plan.audioPlacements?.length ?? 0})`
+  );
+
+  // Yield so Android WebView can paint updated progress & handle scroll/cancel immediately
+  await yieldWithPaint(16);
+  throwIfAborted(params.signal);
+  return plan;
 }
 
 /**

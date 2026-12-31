@@ -877,8 +877,10 @@ export async function runTranscriberAgent(params: {
     }
   } else {
     let nextJobIdx = 0;
+    const maxWorkerLoops = preparedItems.length + 1;
     const workers = Array.from({ length: concurrency }, async () => {
-      while (nextJobIdx < preparedItems.length) {
+      let workerGuard = 0;
+      while (nextJobIdx < preparedItems.length && workerGuard++ < maxWorkerLoops) {
         const current = nextJobIdx++;
         await processSingleAudio(preparedItems[current]);
       }
