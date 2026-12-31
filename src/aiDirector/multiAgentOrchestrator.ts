@@ -1811,15 +1811,15 @@ export async function runClipExtractorAgent(params: {
       const cached = getCachedVisionTag(fp);
       if (cached) {
         const meta = params.mediaNotes[img.id];
-        const dName = meta?.displayName?.trim() || img.name;
+        const dName = meta?.displayName?.trim() || '';
         taggedIds.add(img.id);
         fullVisionCacheHits += 1;
-        fullCachedLabels.push(`${dName} (Vision)`);
+        fullCachedLabels.push(`${dName || cached.contentTag || 'Görsel'} (Vision)`);
         params.session?.usageTracker?.recordCacheHit(1);
         const safeSummary =
-          cached.summary && !containsMediaFilenameLeak(cached.summary, [img.name, dName])
+          cached.summary && !containsMediaFilenameLeak(cached.summary, [img.name, dName].filter(Boolean))
             ? cached.summary
-            : meta?.note?.trim() && !containsMediaFilenameLeak(meta.note, [img.name, dName])
+            : meta?.note?.trim() && !containsMediaFilenameLeak(meta.note, [img.name, dName].filter(Boolean))
               ? meta.note.trim()
               : getSafeVisualFallbackSummary('image', cached.contentTag);
         allContentCards.push({
@@ -1887,9 +1887,11 @@ export async function runClipExtractorAgent(params: {
         try {
           const base64Jpeg = await renderImageUrlToJpegBase64(item.url, 280);
           if (!base64Jpeg) continue;
-          const dispName = params.mediaNotes[item.id]?.displayName?.trim() || item.name;
+          const dispName = params.mediaNotes[item.id]?.displayName?.trim() || '';
           imgFrames.push({
-            label: `[Görsel mediaId="${item.id}" | ipucu="${dispName}"]`,
+            label: dispName
+              ? `[Görsel mediaId="${item.id}" | ipucu="${dispName}"]`
+              : `[Görsel mediaId="${item.id}"]`,
             base64Jpeg,
           });
         } catch {
@@ -1970,7 +1972,7 @@ export async function runClipExtractorAgent(params: {
           if (!target || taggedIds.has(target.id)) continue;
           taggedIds.add(target.id);
           const meta = params.mediaNotes[target.id];
-          const dName = meta?.displayName?.trim() || target.name;
+          const dName = meta?.displayName?.trim() || '';
           const rawTag = sanitizeMediaFilenameLeak(sanitizeVisionField(rt?.contentTag, 40), batchFilenames);
           const tag = rawTag || inferFallbackContentTag(`${meta?.note ?? ''}`, 'image');
           const rawSummary = sanitizeMediaFilenameLeak(sanitizeVisionField(rt?.summary, 140), batchFilenames);
@@ -2050,9 +2052,9 @@ export async function runClipExtractorAgent(params: {
     for (const it of imageItems) {
       if (taggedIds.has(it.id)) continue;
       const meta = params.mediaNotes[it.id];
-      const dName = meta?.displayName?.trim() || it.name;
+      const dName = meta?.displayName?.trim() || '';
       const cleanNote = meta?.note?.trim()
-        ? sanitizeMediaFilenameLeak(meta.note.trim(), [it.name, dName])
+        ? sanitizeMediaFilenameLeak(meta.note.trim(), [it.name, dName].filter(Boolean))
         : '';
       const tag = inferFallbackContentTag(`${cleanNote}`, 'image');
       const summary = cleanNote || getSafeVisualFallbackSummary('image', tag);

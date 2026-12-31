@@ -1,12 +1,13 @@
 import { MediaItem, MediaScene, MediaSlot, OutputLanguage, Scene, SceneType } from '../types';
 import { SubtitleSegment } from '../subtitles/types';
 import { getMediaSlotCount } from '../scenes/mediaSlots';
-import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
+import { TEMPLATE_CATALOG, queryTopTemplatesForScene } from '../scenes/templates/catalog';
 import { compactDisplayText } from './localCopywriter';
 import {
   containsMediaFilenameLeak,
   sanitizeMediaFilenameLeak,
   sanitizePromptLeak,
+  verifyVisibleSceneTextSources,
 } from './promptLeakSanitizer';
 import { PromptRulebook, ResearchFact } from './types';
 
@@ -22,6 +23,8 @@ export interface FinalIntegrityAudit {
   replacedTemplatesCount: number;
   replacedMediaCount: number;
   rewrittenTextsCount: number;
+  controlledReuseCount?: number;
+  filenameLeaksStripped?: number;
 }
 
 export interface RunFinalIntegrityGateParams {
@@ -34,6 +37,8 @@ export interface RunFinalIntegrityGateParams {
   targetTemplatesCount?: number;
   heroMediaId?: string;
   outputLanguage?: OutputLanguage;
+  /** 'repair' (default) repairs last-resort violations; 'audit_only' is strictly read-only. */
+  mode?: 'repair' | 'audit_only';
 }
 
 export interface RunFinalIntegrityGateResult {
@@ -499,7 +504,8 @@ export function pickHardUniqueTemplate(params: {
     preferSingleSlotMedia,
   } = params;
 
-  const recentSet = new Set(recentTemplateKeys.slice(-5));
+  const usedCounts = new Map<string, number>();
+  usedTemplateIds.forEach((k) => usedCounts.set(k, 1));
   const candidateTypes: SceneType[] =
     params.allowedTypes ??
     (preferredType === 'cta'
@@ -514,50 +520,30 @@ export function pickHardUniqueTemplate(params: {
             ? [preferredType === 'stat' ? 'cards' : preferredType, 'media', 'cards', 'list', 'title']
             : [preferredType === 'stat' ? 'cards' : preferredType, 'cards', 'list', 'title']);
 
-  // Pass 1: Strictly unused across the entire video
-  for (const t of candidateTypes) {
-    if (t === 'media' && !hasVisuals) continue;
-    if (t === 'stat' && !hasRealNumbers) continue;
-    const allIds = (TEMPLATE_CATALOG[t] ?? []).map((m) => m.id);
-    const orderedIds =
-      t === 'media'
-        ? [
-            ...allIds.filter((id) => getMediaSlotCount(id) === 1),
-            ...(preferSingleSlotMedia || availableUniqueMediaCount < 2
-              ? []
-              : allIds.filter(
-                  (id) => getMediaSlotCount(id) > 1 && getMediaSlotCount(id) <= availableUniqueMediaCount
-                )),
-            ...allIds.filter((id) => getMediaSlotCount(id) > 1),
-          ]
-        : allIds;
-    const seenOrder = new Set<number>();
-    for (const tid of orderedIds) {
-      if (seenOrder.has(tid)) continue;
-      seenOrder.add(tid);
-      if (t === 'media' && preferSingleSlotMedia && getMediaSlotCount(tid) > 1) continue;
-      const key = getSceneTemplateKey(t, tid);
-      if (!usedTemplateIds.has(key) && !recentSet.has(key)) {
-        return { type: t, templateId: tid };
-      }
-    }
+  // Score only top 5 pre-indexed candidates instead of linearly scanning all 240 templates.
+  const topCandidates = queryTopTemplatesForScene({
+    category: preferredType,
+    allowedCategories: candidateTypes,
+    hasVisuals,
+    hasRealNumbers,
+    maxVisualNeed:
+      preferSingleSlotMedia || availableUniqueMediaCount < 2
+        ? 1
+        : Math.min(4, Math.max(1, availableUniqueMediaCount)),
+    preferredVisualNeed: 1,
+    recentTemplateKeys,
+    cooldownWindow: 3,
+    usedTemplateCounts: usedCounts,
+    limit: 5,
+  });
+
+  if (topCandidates.length > 0) {
+    const unusedTop = topCandidates.find((c) => !usedTemplateIds.has(c.entry.key));
+    const best = unusedTop ?? topCandidates[0];
+    return { type: best.entry.category, templateId: best.entry.id };
   }
 
-  // Pass 2: Pool exhausted — at minimum avoid the last 5 scenes
-  for (const t of candidateTypes) {
-    if (t === 'media' && !hasVisuals) continue;
-    if (t === 'stat' && !hasRealNumbers) continue;
-    const allIds = (TEMPLATE_CATALOG[t] ?? []).map((m) => m.id);
-    for (const tid of allIds) {
-      if (t === 'media' && preferSingleSlotMedia && getMediaSlotCount(tid) > 1) continue;
-      const key = getSceneTemplateKey(t, tid);
-      if (!recentSet.has(key)) {
-        return { type: t, templateId: tid };
-      }
-    }
-  }
-
-  // Pass 3: Safe ultimate fallback — strictly avoid repeating the immediately preceding scene's templateId
+  // Safe ultimate fallback — strictly avoid repeating the immediately preceding scene's templateId
   const prevKey = recentTemplateKeys[recentTemplateKeys.length - 1] ?? '';
   const prevTplIdStr = prevKey.split(':')[1];
   const prevTplId = prevTplIdStr ? Number(prevTplIdStr) : -1;
@@ -696,11 +682,80 @@ export function runFinalIntegrityGate(
   let replacedTemplatesCount = 0;
   let replacedMediaCount = 0;
   let rewrittenTextsCount = 0;
+  let controlledReuseCount = 0;
+  let filenameLeaksStripped = 0;
   let prevSceneMediaIds = new Set<string>();
   let prevTemplateId: number | null = null;
   let firstMediaSceneDone = false;
 
-  const outputScenes: Scene[] = params.scenes.map((origScene, sceneIdx) => {
+  // Read-only audit mode: return input scenes unmodified with exact metrics
+  if (params.mode === 'audit_only') {
+    const auditTemplates = new Set<string>();
+    let repeatedTemplatesCount = 0;
+    let emptyMediaSlots = 0;
+    let adjacentRepeatedMediaCount = 0;
+    let requiredMediaSlots = 0;
+    const auditPrevMedia = new Set<string>();
+    const auditTexts = new Set<string>();
+    let repeatedTextCount = 0;
+    const sourceCheck = verifyVisibleSceneTextSources({ scenes: params.scenes, mediaFilenames });
+
+    for (const sc of params.scenes) {
+      const tk = getSceneTemplateKey(sc.type, sc.templateId);
+      if (auditTemplates.has(tk)) repeatedTemplatesCount += 1;
+      auditTemplates.add(tk);
+
+      const curMediaSet = new Set<string>();
+      if (sc.type === 'media') {
+        const slotCount = Math.max(1, getMediaSlotCount(sc.templateId));
+        requiredMediaSlots += slotCount;
+        const slots = Array.isArray(sc.mediaSlots) ? sc.mediaSlots : [];
+        for (let si = 0; si < slotCount; si += 1) {
+          const mid = slots[si]?.mediaId ?? (si === 0 ? sc.mediaId : undefined);
+          if (!mid || !validVisualMap.has(mid)) emptyMediaSlots += 1;
+          else {
+            curMediaSet.add(mid);
+            if (auditPrevMedia.has(mid)) adjacentRepeatedMediaCount += 1;
+          }
+        }
+      }
+      auditPrevMedia.clear();
+      curMediaSet.forEach((id) => auditPrevMedia.add(id));
+      const tn = normalizeTurkishTextForDedup(sc.title || '');
+      if (tn) {
+        if (isDuplicateNormalizedText(tn, auditTexts, 0.65)) repeatedTextCount += 1;
+        auditTexts.add(tn);
+      }
+    }
+
+    return {
+      scenes: params.scenes,
+      audit: {
+        requiredMediaSlots,
+        emptyMediaSlots,
+        uniqueTemplatesUsed: auditTemplates.size,
+        ...(targetTemplatesCount !== undefined ? { targetTemplatesCount } : {}),
+        repeatedTemplatesCount,
+        adjacentRepeatedMediaCount,
+        repeatedTextCount,
+        hydratedSlotsCount: 0,
+        replacedTemplatesCount: 0,
+        replacedMediaCount: 0,
+        rewrittenTextsCount: 0,
+        controlledReuseCount: 0,
+        filenameLeaksStripped: sourceCheck.strippedCount,
+      },
+    };
+  }
+
+  // Pre-verify visible text sources once before repair pass
+  const verifiedSourceRes = verifyVisibleSceneTextSources({
+    scenes: params.scenes,
+    mediaFilenames,
+  });
+  filenameLeaksStripped = verifiedSourceRes.strippedCount;
+
+  const outputScenes: Scene[] = verifiedSourceRes.scenes.map((origScene, sceneIdx) => {
     let sc: Scene = { ...origScene };
 
     // ---------- GATE A: Template Uniqueness + Multi-Slot Media Budget ----------
@@ -902,6 +957,9 @@ export function runFinalIntegrityGate(
           }
         }
 
+        if (wasReused) {
+          controlledReuseCount += 1;
+        }
         usedMediaIds.add(chosenItem.id);
         thisSceneMediaIds.add(chosenItem.id);
         lastUsedMediaSceneIndex.set(chosenItem.id, sceneIdx);
@@ -1092,6 +1150,8 @@ export function runFinalIntegrityGate(
       replacedTemplatesCount,
       replacedMediaCount,
       rewrittenTextsCount,
+      controlledReuseCount,
+      filenameLeaksStripped,
     },
   };
 }

@@ -580,9 +580,11 @@ async function extractStaticImageFrames(
     imageItems.map(async (item): Promise<MultimodalFrame | null> => {
       const base64Jpeg = await renderImageUrlToJpegBase64(item.url, 360);
       if (!base64Jpeg) return null;
-      const dispName = mediaNotes[item.id]?.displayName?.trim() || item.name;
+      const dispName = mediaNotes[item.id]?.displayName?.trim() || '';
       return {
-        label: `[Görsel Önizleme: mediaId="${item.id}" | fileName="${dispName}"]`,
+        label: dispName
+          ? `[Görsel Önizleme: mediaId="${item.id}" | etiket="${dispName}"]`
+          : `[Görsel Önizleme: mediaId="${item.id}"]`,
         base64Jpeg,
       };
     })
@@ -3100,7 +3102,53 @@ export async function runAIDirectorPipeline(
     outputLanguage: pipelineOutputLanguage,
   });
 
-  // ===== STEP 6.5: Mandatory Final Slot Hydration & Zero-Repeat Integrity Gate =====
+  // Always honor explicit user music auto-duck toggle when bgMusic + speech coexist
+  const explicitAutoDuck =
+    options.wizardConfig?.bgMusicAutoDuck ?? options.bgMusicAutoDuck;
+  const finalRecommendedAutoDuck =
+    explicitAutoDuck !== undefined
+      ? explicitAutoDuck
+      : options.bgMusicMediaId && placementResult.speechClips.length > 0
+        ? true
+        : result.recommendedBgMusicAutoDuck;
+  const finalRecommendedSubtitlesEnabled =
+    options.wizardConfig?.subtitlesEnabled ?? options.subtitlesEnabled ?? true;
+  const finalRecommendedSfxEnabled =
+    options.wizardConfig?.sfxEnabled ?? options.sfxEnabled ?? true;
+
+  const finalEndScreenSafeZoneEnabled =
+    authoritativeFormat === '16:9'
+      ? (options.wizardConfig?.endScreenSafeZoneEnabled ??
+          options.endScreenSafeZoneEnabled ??
+          true)
+      : false;
+  const finalCustomEndScreenBridge =
+    options.wizardConfig?.customEndScreenBridgeText ?? options.customEndScreenBridgeText;
+
+  // Apply shared HorizontalYouTubeProfile BEFORE the single final integrity gate so no stage mutates scenes afterward
+  const tHoriz0 = Date.now();
+  const horizontalRes = applyHorizontalYouTubeProfile({
+    format: authoritativeFormat,
+    outputLanguage: pipelineOutputLanguage,
+    scenes: result.scenes,
+    subtitles: result.subtitles,
+    speechClips: result.speechClips,
+    topicTitle: rulebook.mainTopic || options.prompt,
+    intentSpec,
+    evidenceGraph,
+    endScreenSafeZoneEnabled: finalEndScreenSafeZoneEnabled,
+    customEndScreenBridgeText: finalCustomEndScreenBridge,
+  });
+  pushDiagnosticLog(
+    'INFO',
+    'AIDirector',
+    `[Stage06] horizontal_profile (${Date.now() - tHoriz0}ms, applied=${horizontalRes.report.applied}, midRolls=${horizontalRes.report.midRollMarkers.length})`
+  );
+  result.scenes = horizontalRes.scenes;
+  result.subtitles = horizontalRes.subtitles;
+  const horizontalProfile = horizontalRes.report;
+
+  // ===== STEP 6.5: Single Final Slot Hydration & Zero-Repeat Integrity Gate =====
   await yieldToMain();
   const integrityStartMs = Date.now();
   const finalTargetTemplatesCount =
@@ -3119,7 +3167,7 @@ export async function runAIDirectorPipeline(
   pushDiagnosticLog(
     'INFO',
     'AIDirector',
-    `[Stage06] integrity_gate (${Date.now() - integrityStartMs}ms, scenes=${integrityRes.scenes.length})`
+    `[Stage06] integrity_gate (${Date.now() - integrityStartMs}ms, scenes=${integrityRes.scenes.length}, strippedLeaks=${integrityRes.audit.filenameLeaksStripped ?? 0})`
   );
   result.scenes = integrityRes.scenes;
   const integrityAudit = integrityRes.audit;
@@ -3145,52 +3193,6 @@ export async function runAIDirectorPipeline(
       `Bütünlük Kapısı onarımı: ${integrityAudit.hydratedSlotsCount} boş slot dolduruldu, ${integrityAudit.replacedTemplatesCount} şablon, ${integrityAudit.replacedMediaCount} medya, ${integrityAudit.rewrittenTextsCount} metin benzersizleştirildi.`
     );
   }
-
-  // Always honor explicit user music auto-duck toggle when bgMusic + speech coexist
-  const explicitAutoDuck =
-    options.wizardConfig?.bgMusicAutoDuck ?? options.bgMusicAutoDuck;
-  const finalRecommendedAutoDuck =
-    explicitAutoDuck !== undefined
-      ? explicitAutoDuck
-      : options.bgMusicMediaId && placementResult.speechClips.length > 0
-        ? true
-        : result.recommendedBgMusicAutoDuck;
-  const finalRecommendedSubtitlesEnabled =
-    options.wizardConfig?.subtitlesEnabled ?? options.subtitlesEnabled ?? true;
-  const finalRecommendedSfxEnabled =
-    options.wizardConfig?.sfxEnabled ?? options.sfxEnabled ?? true;
-
-  const finalEndScreenSafeZoneEnabled =
-    authoritativeFormat === '16:9'
-      ? (options.wizardConfig?.endScreenSafeZoneEnabled ??
-          options.endScreenSafeZoneEnabled ??
-          true)
-      : false;
-  const finalCustomEndScreenBridge =
-    options.wizardConfig?.customEndScreenBridgeText ?? options.customEndScreenBridgeText;
-
-  // Apply shared HorizontalYouTubeProfile across ALL 4 modes for 16:9 projects
-  const tHoriz0 = Date.now();
-  const horizontalRes = applyHorizontalYouTubeProfile({
-    format: authoritativeFormat,
-    outputLanguage: pipelineOutputLanguage,
-    scenes: result.scenes,
-    subtitles: result.subtitles,
-    speechClips: result.speechClips,
-    topicTitle: rulebook.mainTopic || options.prompt,
-    intentSpec,
-    evidenceGraph,
-    endScreenSafeZoneEnabled: finalEndScreenSafeZoneEnabled,
-    customEndScreenBridgeText: finalCustomEndScreenBridge,
-  });
-  pushDiagnosticLog(
-    'INFO',
-    'AIDirector',
-    `[Stage06] horizontal_profile (${Date.now() - tHoriz0}ms, applied=${horizontalRes.report.applied}, midRolls=${horizontalRes.report.midRollMarkers.length})`
-  );
-  result.scenes = horizontalRes.scenes;
-  result.subtitles = horizontalRes.subtitles;
-  const horizontalProfile = horizontalRes.report;
 
   // === v1.0.76: Optional Natural AI TTS Narration (gemini-3.8-flash-lite-tts) ===
   // Strictly skips if user uploaded their own audio recording (user audio ALWAYS wins).

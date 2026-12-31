@@ -9,6 +9,19 @@ import {
   sanitizePromptLeak,
   stripPromptCommandSentences,
 } from '../aiDirector/promptLeakSanitizer';
+import {
+  buildAndScoreThumbnailCandidates,
+  scoreTitleOrThumbnailCandidates,
+} from './titleThumbnailScoring';
+export {
+  buildAndScoreThumbnailCandidates,
+  checkCandidateSupport,
+  scoreTitleOrThumbnailCandidates,
+  TITLE_THUMBNAIL_WEIGHTS,
+  type ScoreCandidatesParams,
+  type ScoredTitleOrThumbnailCandidate,
+  type WeightedCandidateBreakdown,
+} from './titleThumbnailScoring';
 import { PromptRulebook } from '../aiDirector/types';
 import { buildSceneTimings } from '../engine/timeline';
 import {
@@ -1404,27 +1417,40 @@ export function buildLocalYouTubePackageDraft(params: {
     YOUTUBE_IDEAL_TITLE_MAX
   );
 
-  const suggestions = Array.from(new Set([curiosityTitle, valueTitle, storyTitle])).slice(0, 3);
+  const rawSuggestions = Array.from(new Set([curiosityTitle, valueTitle, storyTitle])).slice(0, 3);
+  const titleSourceText = `${shortTopic} ${transcriptSummary} ${cleanSceneTitles.join(' ')}`.trim();
+  const scoredTitles = scoreTitleOrThumbnailCandidates({
+    candidates: rawSuggestions,
+    sourceText: titleSourceText,
+    kind: 'title',
+    outputLanguage: params.outputLanguage,
+  });
+  const rankedSuggestions =
+    scoredTitles.accepted.length > 0
+      ? scoredTitles.accepted.map((c) => c.text)
+      : rawSuggestions;
+  const scoreMap = new Map(scoredTitles.accepted.map((c) => [c.text, c.totalScore]));
+  const suggestions = rankedSuggestions.slice(0, 3);
   const titleStrategies: YouTubeTitleStrategyEntry[] = [
     {
       strategy: 'curiosity',
       label: isEn ? 'Curiosity' : 'Merak',
       title: suggestions[0] || curiosityTitle,
-      score: scoreYouTubeTitleLength(suggestions[0] || curiosityTitle).score,
+      score: scoreMap.get(suggestions[0] || curiosityTitle) ?? scoreYouTubeTitleLength(suggestions[0] || curiosityTitle).score,
       lengthStatus: scoreYouTubeTitleLength(suggestions[0] || curiosityTitle).status,
     },
     {
       strategy: 'value',
       label: isEn ? 'Outcome/Value' : 'Sonuç/Fayda',
       title: suggestions[1] || valueTitle,
-      score: scoreYouTubeTitleLength(suggestions[1] || valueTitle).score,
+      score: scoreMap.get(suggestions[1] || valueTitle) ?? scoreYouTubeTitleLength(suggestions[1] || valueTitle).score,
       lengthStatus: scoreYouTubeTitleLength(suggestions[1] || valueTitle).status,
     },
     {
       strategy: 'story',
       label: isEn ? 'Story' : 'Hikâye',
       title: suggestions[2] || storyTitle,
-      score: scoreYouTubeTitleLength(suggestions[2] || storyTitle).score,
+      score: scoreMap.get(suggestions[2] || storyTitle) ?? scoreYouTubeTitleLength(suggestions[2] || storyTitle).score,
       lengthStatus: scoreYouTubeTitleLength(suggestions[2] || storyTitle).status,
     },
   ];
@@ -1640,7 +1666,19 @@ function buildDistinctThumbnailHeadline(params: {
     }
   }
 
-  return sanitizeThumbnailText(picked || (isEn ? 'KEY MOMENT' : 'KİLİT AN'), 26);
+  // Prefer 3 scored complementary 2-4 word candidates built from verified content before fallback
+  const scoredThumb = buildAndScoreThumbnailCandidates({
+    sourceText: `${params.cleanSceneTitles.join(' ')} ${(params.rulebook?.subtopics || []).join(' ')}`,
+    youtubeTitle: params.titleHint,
+    sceneTitles: params.cleanSceneTitles,
+    subtopics: params.rulebook?.subtopics,
+    outputLanguage: params.outputLanguage,
+  });
+  if (scoredThumb.candidates.length > 0 && scoredThumb.bestText.length >= 3) {
+    return sanitizeThumbnailText(scoredThumb.bestText, 28);
+  }
+
+  return sanitizeThumbnailText(picked || (isEn ? 'KEY MOMENT' : 'KİLİT AN'), 28);
 }
 
 /**

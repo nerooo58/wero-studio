@@ -1658,7 +1658,7 @@ function processSpeechWindowStep(args: {
       const card = ctx.contentCardByMediaId.get(img.id);
       const stockSafeName = stockAttr
         ? (stockAttr.description ?? card?.summary ?? card?.contentTag ?? '')
-        : card?.displayName ?? img.name;
+        : card?.displayName ?? '';
       const res = scoreVisualFourSignals({
         topicText: scoringTopicText,
         subtopics: params.rulebook.subtopics,
@@ -1755,9 +1755,9 @@ function processSpeechWindowStep(args: {
       type: 'media',
       templateId: tpl,
       title: cleanDisplayTitle(
-        vc.displayName,
+        vc.displayName || '',
         params.mediaNotes[vc.mediaId]?.note,
-        vc.contentTag || 'Anlatım Kesiti'
+        vc.contentTag || ''
       ),
       subtitle: vc.description,
       duration: winDur,
@@ -1821,7 +1821,11 @@ function processSpeechWindowStep(args: {
     ctx.scenes.push({
       type: 'media',
       templateId: tpl,
-      title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || 'Görsel'),
+      title: cleanDisplayTitle(
+        meta?.displayName || card?.displayName || '',
+        meta?.note || card?.summary,
+        card?.contentTag || (subTopicText ? compactDisplayText(subTopicText, 52) : '')
+      ),
       subtitle: card?.summary || meta?.note || 'Görsel detay',
       duration: winDur,
       transition: transChoice.transition,
@@ -2293,7 +2297,11 @@ function appendNonSpeechScenes(args: {
         ctx.scenes.push({
           type: 'media',
           templateId: twoSlotImgTpl,
-          title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || (ctx.isEn ? 'Visual' : 'Görsel')),
+          title: cleanDisplayTitle(
+            meta?.displayName || card?.displayName || '',
+            meta?.note || card?.summary,
+            card?.contentTag || ''
+          ),
           subtitle: nextMeta?.displayName || nextCard?.summary || meta?.note || (ctx.isEn ? 'Dual visual showcase' : 'Görsel ikili sunum'),
           duration: dur,
           transition: transChoice.transition,
@@ -2347,7 +2355,11 @@ function appendNonSpeechScenes(args: {
       ctx.scenes.push({
         type: 'media',
         templateId: tpl,
-        title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || (ctx.isEn ? 'Visual' : 'Görsel')),
+        title: cleanDisplayTitle(
+          meta?.displayName || card?.displayName || '',
+          meta?.note || card?.summary,
+          card?.contentTag || ''
+        ),
         subtitle: card?.summary || meta?.note || (ctx.isEn ? 'Visual highlight' : 'Görsel sahne'),
         duration: dur,
         transition: transChoice.transition,

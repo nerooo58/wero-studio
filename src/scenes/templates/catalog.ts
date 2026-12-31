@@ -1,4 +1,5 @@
 import { SceneType } from '../../types';
+import { initializeTemplateIndex } from './templateIndex';
 
 export type TemplateGroup = 'classic' | 'gaming' | 'pro' | 'studio';
 
@@ -268,3 +269,21 @@ export function getTemplateMeta(type: SceneType, templateId: number): TemplateMe
   const list = TEMPLATE_CATALOG[type];
   return list.find((t) => t.id === templateId) ?? list[0];
 }
+
+initializeTemplateIndex(TEMPLATE_CATALOG);
+
+export {
+  TEMPLATE_INDEX,
+  TEMPLATE_INDEX_BY_CATEGORY,
+  TEMPLATE_INDEX_BY_MOTION,
+  TEMPLATE_INDEX_BY_TEXT_CAPACITY,
+  TEMPLATE_INDEX_BY_VISUAL_NEED,
+  queryTopTemplatesForScene,
+  type IndexedTemplateEntry,
+  type QueryTopTemplatesParams,
+  type TemplateCandidateScore,
+  type TemplateMotionType,
+  type TemplateTextCapacity,
+  type TemplateVisualNeed,
+} from './templateIndex';
+

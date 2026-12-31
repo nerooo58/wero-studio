@@ -663,7 +663,6 @@ export function sweepPlanPromptLeaks(params: {
         if (card?.summary) slotFallbacks.push(card.summary);
         if (card?.contentTag) slotFallbacks.push(card.contentTag);
       }
-      if (slot.fileName) slotFallbacks.push(getCleanMediaName(slot.fileName));
     }
 
     const defaults = defaultLabelForScene(scene, idx, raw.scenes!.length, outputLanguage);
@@ -855,3 +854,69 @@ export function sweepPlanPromptLeaks(params: {
     scenes: nextScenes,
   };
 }
+
+export interface VisibleTextSourceVerificationResult<T extends Record<string, any>> {
+  scenes: T[];
+  strippedCount: number;
+  flaggedScenes: Array<{ sceneIndex: number; field: string; reason: 'raw_filename' }>;
+}
+
+/**
+ * Pre-export verification gate for visible screen texts (title, subtitle, kicker, cards, items).
+ * Rejects/removes any raw filename or media extension leak so visible text originates strictly
+ * from spokenText, verified content summary, or user text.
+ */
+export function verifyVisibleSceneTextSources<T extends Record<string, any>>(params: {
+  scenes: T[];
+  mediaFilenames: string[];
+}): VisibleTextSourceVerificationResult<T> {
+  const filenames = (params.mediaFilenames ?? []).filter((f) => Boolean(f && f.trim()));
+  let strippedCount = 0;
+  const flaggedScenes: Array<{ sceneIndex: number; field: string; reason: 'raw_filename' }> = [];
+
+  const checkAndClean = (val: unknown, sceneIndex: number, field: string): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    const trimmed = val.trim();
+    if (!trimmed) return '';
+    if (containsMediaFilenameLeak(trimmed, filenames)) {
+      strippedCount += 1;
+      flaggedScenes.push({ sceneIndex, field, reason: 'raw_filename' });
+      const cleaned = sanitizeMediaFilenameLeak(trimmed, filenames, { fallback: '' }).trim();
+      return cleaned && !containsMediaFilenameLeak(cleaned, filenames) ? cleaned : '';
+    }
+    return val;
+  };
+
+  const nextScenes = params.scenes.map((scene, idx) => {
+    const next: Record<string, any> = { ...scene };
+    const cleanedTitle = checkAndClean(scene.title, idx, 'title');
+    if (cleanedTitle !== undefined) next.title = cleanedTitle;
+    const cleanedSubtitle = checkAndClean(scene.subtitle, idx, 'subtitle');
+    if (cleanedSubtitle !== undefined) next.subtitle = cleanedSubtitle;
+    const cleanedKicker = checkAndClean(scene.kicker, idx, 'kicker');
+    if (cleanedKicker !== undefined) next.kicker = cleanedKicker;
+
+    if (Array.isArray(scene.cards)) {
+      next.cards = scene.cards.map((c: any, ci: number) => ({
+        ...c,
+        title: checkAndClean(c?.title, idx, `cards[${ci}].title`) ?? c?.title,
+        description: checkAndClean(c?.description, idx, `cards[${ci}].description`) ?? c?.description,
+      }));
+    }
+    if (Array.isArray(scene.items)) {
+      next.items = scene.items.map((it: any, ii: number) => ({
+        ...it,
+        title: checkAndClean(it?.title, idx, `items[${ii}].title`) ?? it?.title,
+        value: checkAndClean(it?.value, idx, `items[${ii}].value`) ?? it?.value,
+      }));
+    }
+    return next as T;
+  });
+
+  return {
+    scenes: nextScenes,
+    strippedCount,
+    flaggedScenes,
+  };
+}
+

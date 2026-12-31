@@ -381,7 +381,7 @@ export function runCoherenceSelfAuditPass(params: {
           rulebook: params.rulebook,
           candidate: {
             kind: 'image',
-            displayName: c?.displayName ?? img.name,
+            displayName: c?.displayName ?? '',
             contentTag: c?.contentTag,
             keywords: c?.keywords,
             summary: c?.summary ?? params.mediaNotes[img.id]?.note,
@@ -425,7 +425,7 @@ export function runCoherenceSelfAuditPass(params: {
           },
         ];
         sc.topicTag = c?.contentTag;
-        sc.visualSelectionReason = `Mantık denetimi: Konuyla uyumlu "${c?.contentTag || img.name}" görseliyle değiştirildi.`;
+        sc.visualSelectionReason = `Mantık denetimi: Konuyla uyumlu "${c?.contentTag || 'eşleşen görsel'}" görseliyle değiştirildi.`;
         offTopicFixed += 1;
       } else {
         // Strict Uncertainty Rule: convert off-topic gameplay into a clean role-matched typography scene!

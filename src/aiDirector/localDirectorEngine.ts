@@ -152,7 +152,7 @@ function resolveItemAnalysisMetadata(
       stockLowConfidence: Boolean(attr.lowConfidence),
     };
   }
-  const dispName = meta?.displayName?.trim() || item.name;
+  const dispName = meta?.displayName?.trim() || '';
   return {
     displayName: dispName,
     tagSourceText: `${dispName} ${meta?.note ?? ''}`.trim(),
@@ -219,7 +219,7 @@ export async function prepareLocalAudioClips(params: {
   for (const item of params.audioItems) {
     throwIfAborted(params.signal);
     const meta = params.mediaNotes[item.id];
-    const dispName = meta?.displayName?.trim() || item.name;
+    const dispName = meta?.displayName?.trim() || 'Ses Kaydı';
     const durationSec = round3(await resolveAudioDurationSafe(item));
 
     const energyMap = await analyzeMediaAudioEnergySafe(item, durationSec);

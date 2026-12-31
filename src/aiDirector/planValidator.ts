@@ -613,19 +613,20 @@ export function isSuspiciousBoilerplateText(text?: string): boolean {
 function resolveCleanVisualCaption(
   item?: MediaItem,
   noteEntry?: DirectorMediaNote,
-  fallbackIndex = 1,
-  outputLanguage: OutputLanguage = 'tr'
+  _fallbackIndex = 1,
+  _outputLanguage: OutputLanguage = 'tr'
 ): { title: string; subtitle: string } {
-  const isEn = outputLanguage === 'en';
   const note = safeStr(noteEntry?.note, 160);
   const displayName = safeStr(noteEntry?.displayName, 90);
-  const rawBase = item ? safeStr(stripExt(item.name), 90) : undefined;
+  const rawName = item?.name;
 
   let cleanName: string | undefined;
-  if (displayName && !isRawCameraFileName(displayName)) {
+  if (
+    displayName &&
+    !isRawCameraFileName(displayName) &&
+    (!rawName || displayName.trim().toLowerCase() !== rawName.trim().toLowerCase())
+  ) {
     cleanName = displayName;
-  } else if (rawBase && !isRawCameraFileName(rawBase)) {
-    cleanName = rawBase.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
   if (note && cleanName) {
@@ -642,13 +643,7 @@ function resolveCleanVisualCaption(
     return { title: cleanName, subtitle: '' };
   }
   return {
-    title: isEn
-      ? item?.kind === 'video'
-        ? `Featured Clip ${fallbackIndex}`
-        : `Visual Detail ${fallbackIndex}`
-      : item?.kind === 'video'
-        ? `Videodan Öne Çıkan An ${fallbackIndex}`
-        : `Görsel Detay ${fallbackIndex}`,
+    title: '',
     subtitle: '',
   };
 }
