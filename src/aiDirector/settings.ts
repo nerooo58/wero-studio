@@ -931,7 +931,7 @@ export function loadDirectorPrefs(): DirectorSavedPrefs {
       'documentary',
       'tutorial',
     ];
-    const validModes: DirectorRunMode[] = ['hybrid', 'full_ai', 'local_only'];
+    const validModes: DirectorRunMode[] = ['hybrid', 'full_ai', 'local_only', 'zero'];
     return {
       prompt: typeof parsed.prompt === 'string' ? parsed.prompt.slice(0, 4000) : '',
       videoStyle: validStyles.includes(parsed.videoStyle as DirectorVideoStyle)
@@ -976,4 +976,111 @@ export function maskApiKey(key: string): string {
   if (!clean) return 'Girilmedi';
   if (clean.length <= 10) return '••••••••';
   return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+}
+
+// ===== Zero Mod: Local-Only Stock Media API Keys & Prefs (NO hardcoded keys) =====
+const STOCK_MEDIA_KEYS_STORAGE_KEY = 'wero_stock_media_keys_v1';
+const ZERO_MODE_PREFS_STORAGE_KEY = 'wero_zero_mode_prefs_v1';
+
+export interface StockMediaKeys {
+  pexelsApiKey: string;
+  pixabayApiKey: string;
+}
+
+export interface ZeroModePrefs {
+  autoCleanupTempStock: boolean;
+  includeStockAttribution: boolean;
+}
+
+export function loadStockMediaKeys(): StockMediaKeys {
+  const fallback: StockMediaKeys = { pexelsApiKey: '', pixabayApiKey: '' };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(STOCK_MEDIA_KEYS_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<StockMediaKeys>;
+    return {
+      pexelsApiKey: typeof parsed.pexelsApiKey === 'string' ? parsed.pexelsApiKey.trim() : '',
+      pixabayApiKey: typeof parsed.pixabayApiKey === 'string' ? parsed.pixabayApiKey.trim() : '',
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveStockMediaKeys(keys: Partial<StockMediaKeys>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const prev = loadStockMediaKeys();
+    const next: StockMediaKeys = {
+      pexelsApiKey:
+        typeof keys.pexelsApiKey === 'string' ? keys.pexelsApiKey.trim() : prev.pexelsApiKey,
+      pixabayApiKey:
+        typeof keys.pixabayApiKey === 'string' ? keys.pixabayApiKey.trim() : prev.pixabayApiKey,
+    };
+    window.localStorage.setItem(STOCK_MEDIA_KEYS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearStockMediaKeys(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(STOCK_MEDIA_KEYS_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function hasAnyStockMediaKey(keys?: Partial<StockMediaKeys>): boolean {
+  const effective = keys ?? loadStockMediaKeys();
+  return Boolean(effective.pexelsApiKey?.trim() || effective.pixabayApiKey?.trim());
+}
+
+export function loadZeroModePrefs(): ZeroModePrefs {
+  const defaults: ZeroModePrefs = {
+    autoCleanupTempStock: false,
+    includeStockAttribution: true,
+  };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(ZERO_MODE_PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<ZeroModePrefs>;
+    return {
+      autoCleanupTempStock:
+        typeof parsed.autoCleanupTempStock === 'boolean'
+          ? parsed.autoCleanupTempStock
+          : defaults.autoCleanupTempStock,
+      includeStockAttribution:
+        typeof parsed.includeStockAttribution === 'boolean'
+          ? parsed.includeStockAttribution
+          : defaults.includeStockAttribution,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveZeroModePrefs(prefs: Partial<ZeroModePrefs>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const prev = loadZeroModePrefs();
+    window.localStorage.setItem(
+      ZERO_MODE_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        autoCleanupTempStock:
+          typeof prefs.autoCleanupTempStock === 'boolean'
+            ? prefs.autoCleanupTempStock
+            : prev.autoCleanupTempStock,
+        includeStockAttribution:
+          typeof prefs.includeStockAttribution === 'boolean'
+            ? prefs.includeStockAttribution
+            : prev.includeStockAttribution,
+      })
+    );
+  } catch {
+    // Ignore
+  }
 }

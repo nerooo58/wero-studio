@@ -47,6 +47,7 @@ import {
 } from './planValidator';
 import { formatPromptRulebookForAgent } from './promptRulebook';
 import { AGENT_CONTRACTS, formatRulePriorityForPrompt } from './rulePriority';
+import { formatSceneEvidenceGraphForAgent } from './sceneEvidenceGraph';
 import {
   buildAgentCredentialPool,
   getAgentSourceShortName,
@@ -69,10 +70,12 @@ import {
   DirectorPlanSceneRaw,
   DirectorProvider,
   DirectorVideoStyle,
+  EditingIntentSpec,
   MediaContentCard,
   PromptRulebook,
   QAAuditIssue,
   QAAuditReport,
+  SceneEvidenceGraph,
   SpeechPauseMarker,
   VideoFallbackDetail,
   VirtualVideoClip,
@@ -1859,6 +1862,8 @@ export async function runDesignerAgent(params: {
   format: VideoFormat;
   bgMusicName?: string;
   rulebook?: PromptRulebook;
+  evidenceGraph?: SceneEvidenceGraph;
+  intentSpec?: EditingIntentSpec;
   previousPlan?: DirectorPlanRaw;
   qaFeedback?: QAAuditReport;
   catalogTier?: 'full' | 'compact' | 'ultra';
@@ -2079,15 +2084,15 @@ export async function runDesignerAgent(params: {
   const systemInstruction = [
     'Sen Wero Studio Kurgu Tasarımcısı (Profesyonel Kurgu & Dikkat Eğrisi Mimarı) Ajanısın.',
     formatRulePriorityForPrompt(true),
-    'ÖNCE HİKÂYE & DİKKAT EĞRİSİNİ KUR (SESİ 0:00’DAN ZORLA DİZME!): Açılış Kancası (ilk 3–8 sn çok vurucu) → Ritmik Gelişme & Nefes/Oynanış Molaları → Final Öncesi Doruk/Komik An → Sıkı Kapanış CTA.',
+    'ÖNCE HİKÂYE & DİKKAT EĞRİSİNİ KUR (SESİ 0:00’DAN ZORLA DİZME!): Açılış Kancası (0–3 sn içinde en güçlü görsel + merak sorusu/vaat, ASLA boş bekleme ekranı yok) → Konuşma–Görüntü Uyumlu Gelişme → Final Öncesi En Yüksek Enerjili Doruk / Payoff → Kısa, Doğal Kapanış CTA.',
     'PROFESYONEL KURGU KURALLARI:',
     '1. SADECE geçerli JSON nesnesi döndür.',
-    '2. GÖRSEL CANLILIK (SESİ KESMEDEN!): Uzun bir konuşma sırasında ekran ASLA 8–10 saniye donmasın! Yatay 16:9 videoda her ~3–7 sn, dikey 9:16 Shorts’ta her ~1.5–3.5 sn aralığında görsel/kesit/kart/vurgulu şablon değiştir. DİKKAT: `speechClipIds` dizisini SADECE o konuşma bloğunun ilk sahnesine bağla (`audioPlacements` kesintisiz oynar), sonraki görsel değişim sahnelerini aynı konuşmanın üstüne `speechClipIds` eklemeden ardışık diz — konuşma sesini ASLA bölme!',
+    '2. GÖRSEL CANLILIK (SESİ KESMEDEN!): Uzun bir konuşma sırasında ekran ASLA 8–10 saniye donmasın! Yatay 16:9 videoda her ~3.5–6.5 sn, dikey 9:16 Shorts’ta her ~1.8–3.2 sn aralığında görsel/kesit/kart/vurgulu şablon değiştir. DİKKAT: `speechClipIds` dizisini SADECE o konuşma bloğunun ilk sahnesine bağla (`audioPlacements` kesintisiz oynar), sonraki görsel değişim sahnelerini aynı konuşmanın üstüne `speechClipIds` eklemeden ardışık diz — konuşma sesini ASLA bölme!',
     '3. 4 SİNYALLİ KONU–GÖRÜNTÜ + KRONOLOJİ EŞLEŞMESİ: Her sahnede şu 4 sinyali birlikte tart: (a) gerçek görsel etiket/Vision özeti, (b) konuşma kök anlamı/eşanlamı, (c) medya doğası (arayüz/ekran/kod anlatılırken statik ekran/kartlar, aksiyon/komik anda hareketli kesit), (d) yönelim uyumu + hikâye kronolojisi (menü/lobi → geliştirme → oynanış → doruk/kazanma → kapanış).',
-    '4. KATİ BELİRSİZLİK KURALI: Anlatılan konuya gerçekten uyan görsel/kesit yoksa ASLA rastgele alakasız oynanış videosu koyma! Onun yerine rolüne uygun temiz `cards` (karşılaştırma/vurgulu), `list` (adım adım) veya `stat` (sayısal veri) sahnesi üret.',
-    '5. ROL TABANLI ŞABLON & TUTARLI GEÇİŞ AİLESİ (2–3 GEÇİŞ DİSİPLİNİ): Şablonu sahnenin rolüne göre seç (`hook`, `comparison`, `step_list`, `stat_highlight`, `emphasis_card`, `closing_cta`). Video boyunca rastgele 10 farklı efekt karıştırmak yerine tema/tempoya uygun TEK BİR 2–3 geçişlik aile kullan (yüksek enerji/Shorts: `whipPan`/`zoomPunch`/`shutterFlash`; dinamik: `slideLeft`/`zoomPunch`/`whipPan`; sinematik/belgesel: `fade`/`focusShift`/`dipToBlack` veya `fade`/`lightLeak`/`focusShift`) ve aynı geçişi art arda tekrarlama.',
+    '4. KATİ BELİRSİZLİK KURALI: Anlatılan konuya gerçekten uyan görsel/kesit yoksa ASLA rastgele alakasız oynanış videosu koyma! Onun yerine rolüne uygun temiz `cards` (karşılaştırma/vurgulu), `list` (adım adım) veya `stat` (yalnızca gerçek veriden sayısal vurgu) sahnesi üret.',
+    '5. ROL TABANLI ŞABLON & TUTARLI GEÇİŞ AİLESİ (2–3 GEÇİŞ DİSİPLİNİ): Şablonu sahnenin rolüne göre seç (`hook`, `comparison`, `step_list`, `stat_highlight`, `emphasis_card`, `closing_cta`). Ardışık iki sahnede asla aynı şablonu veya aynı geçişi tekrarlama; video boyunca tek bir 2–3 geçişlik aile kullan.',
     '6. `visualSelectionReason` alanına neden bu görseli/şablonu seçtiğini izleyici mantığıyla net 1 cümle Türkçe yaz ("AI Kurgu Özeti" panelinde gösterilecek).',
-    '7. Prompttaki format, hedef süre/aralık, tempo, üslup, bölüm sırası ve yasaklı/zorunlu kelime kurallarının TAMAMINA uy; arka plan müziği için `recommendedBgMusicAutoDuck: true` ayarla.',
+    '7. Prompttaki format, hedef süre/aralık, tempo, üslup, bölüm sırası, zorunlu öğeler ve yasaklı/hariç tutulan unsurların TAMAMINA uy; arka plan müziği için `recommendedBgMusicAutoDuck: true` ayarla.',
     'JSON ŞEMASI:',
     `{
   "summary": "Plan özeti",
@@ -2130,8 +2135,11 @@ export async function runDesignerAgent(params: {
 }`,
   ].join('\n');
 
+  const evidenceBlock = formatSceneEvidenceGraphForAgent(params.evidenceGraph, 16);
+
   const userPrompt = [
     rulebookBlock,
+    evidenceBlock,
     `HEDEF FORMAT: ${params.format} | TARZ: ${styleOption.label} — ${styleOption.promptHint}`,
     `KULLANICI KURGU PROMPTU: ${params.userPrompt.trim() || 'Konu senkronu güçlü, nefes boşluklu ve akıcı Türkçe video planı.'}`,
     totalSpeechOnlySec > 0
@@ -2147,6 +2155,7 @@ export async function runDesignerAgent(params: {
 
   const compactUserPrompt = [
     rulebookBlock,
+    evidenceBlock,
     `FORMAT: ${params.format} | TARZ: ${styleOption.label}`,
     `PROMPT: ${params.userPrompt.trim().slice(0, 500)}`,
     `SESLER:\n${audioLines}`,
@@ -2389,6 +2398,7 @@ export async function runCopywriterAgent(params: {
   speechClips?: SpeechClip[];
   subtitles?: SubtitleSegment[];
   rulebook?: PromptRulebook;
+  evidenceGraph?: SceneEvidenceGraph;
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
@@ -2473,9 +2483,9 @@ export async function runCopywriterAgent(params: {
     '2. Sahne sırasını, sayısını, `type`, `templateId`, `duration`, `mediaSlots` ve geçişleri ASLA değiştirme; `startSec`, `endSec`, `duration`, `timelineStartSec` gibi zaman alanları ASLA üretme.',
     '3. KİMİ/ID KİLİDİ: Bir sahnede `speechSegmentId` verilmişse yanıtında BİREBİR aynı `speechSegmentId` değerini döndür; yeni ID uydurma ve eşleşmeyen sahneye ID yazma.',
     '4. ALTYAZIYI PAPAĞAN GİBİ KOPYALAMA! Verilen `alignedSpeechSnippet` içeriğini birebir tekrarlamak yerine tamamlayıcı vurgu başlıkları ve merak kancaları yaz.',
-    '5. CÜMLELERİ ASLA YARIDA KESME! "kelime1 • kelime2" gibi kopuk etiket dizileri veya sonu "..." ile biten yarım cümleler yazma.',
+    '5. CÜMLELERİ ASLA YARIDA KESME ve KLİŞE YAZMA! "kelime1 • kelime2" gibi kopuk diziler, sonu "..." ile biten yarım cümleler, uydurma puan/yüzde/istatistik veya "harika anlar / şok gelişme / hoş geldiniz" gibi klişe dolgu ifadeleri yazma.',
     '6. Her çoklu alanlı şablonda (`requiredExtraFields`) verilen TÜM anahtarları eksiksiz doldur; boş, yer tutucu veya "Yeni Bölüm / Kendi Medyanız / Kanal Adınız" gibi kalıp metin üretme.',
-    '7. İlk sahnede güçlü bir merak kancası kur. Başlık (`title`), alt başlık (`subtitle`) ve rozet (`kicker`) birbirini tekrar etmesin.',
+    '7. İlk sahnede videonun gerçek konusundan çıkan güçlü bir merak kancası kur; kapanış CTA kısa ve samimi olsun. Başlık (`title`), alt başlık (`subtitle`) ve rozet (`kicker`) birbirini tekrar etmesin.',
     params.format === '9:16'
       ? '8. 9:16 dikey Shorts formatı için başlıkları tam anlamlı, kısa ve vurucu Türkçe cümleler halinde tut.'
       : '8. 16:9 yatay video formatı için net, güçlü ve dengeli Türkçe başlıklar ve açıklamalar yaz.',
@@ -2485,8 +2495,10 @@ export async function runCopywriterAgent(params: {
     '{ "summary": "Kısa Türkçe özet", "scenes": [ { "sceneIndex": 0, "speechSegmentId": "varsa birebir aynı ID", "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "değer" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "..." } ] }',
   ].join('\n');
 
+  const evidenceBlock = formatSceneEvidenceGraphForAgent(params.evidenceGraph, 12);
   const compactCopyPrompt = [
     params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
+    evidenceBlock,
     `FORMAT: ${params.format} | TARZ: ${styleOption.label}`,
     `KULLANICI YÖNERGESİ (BU METNİ EKRANA KOPYALAMA, SADECE TARZ/TON REFERANSI OLARAK KULLAN): ${compactDisplayText(params.userPrompt || 'Akıcı Türkçe video metinleri yaz.', 320)}`,
     fallbackTopicHint ? `KONU ETİKETLERİ: ${fallbackTopicHint}` : '',
@@ -2807,6 +2819,8 @@ export async function runQAInspectorAgent(params: {
   subtitles?: SubtitleSegment[];
   format?: VideoFormat;
   rulebook?: PromptRulebook;
+  evidenceGraph?: SceneEvidenceGraph;
+  intentSpec?: EditingIntentSpec;
   userPrompt: string;
   round: number;
   configs: AgentConfigsMap;
@@ -2829,6 +2843,8 @@ export async function runQAInspectorAgent(params: {
     subtitles: params.subtitles,
     format: params.format,
     rulebook: params.rulebook,
+    evidenceGraph: params.evidenceGraph,
+    intentSpec: params.intentSpec,
     allowSilentGaps: true,
     userPrompt: params.userPrompt,
   });
@@ -2871,16 +2887,17 @@ export async function runQAInspectorAgent(params: {
           : 'Görsel/kesit yok';
 
     const systemInstruction = [
-      'Sen Wero Studio Kalite Kontrol & Senkron Denetçisisin.',
+      'Sen Wero Studio İnsan Gözü Kalite Kontrol & Senkron Denetçisisin.',
       formatRulePriorityForPrompt(true),
-      'Planı prompt kurallarına göre denetle; ancak KRİTİK HATA ile KÜÇÜK/ÖZNEL PÜRÜZÜ kesin olarak ayır.',
+      'Planı aşağıdaki 6 İNSAN GÖZÜ KURALINA ve prompt niyetine göre denetle; KRİTİK HATA ile KÜÇÜK/ÖZNEL PÜRÜZÜ kesin ayır:',
       'KRİTİK HATA (severity: "high", isCritical: true — YALNIZCA BUNLAR DÜZELTME TURU TETİKLER):',
-      '1) Seste anlatılanla ekranda gösterilen görüntünün/etiketin bariz konu uyuşmazlığı.',
-      '2) Konuşma seslerinin 0:00’dan hiç nefes boşluğu bırakmadan uç uca yığılması veya çakışması.',
-      '3) Boş/siyah sahne, eksik medya yuvası, boş şablon alanı.',
-      '4) Altyazı kayması, yanlış sahne süresine taşma.',
-      '5) Prompttaki format, zorunlu veya yasaklı kelime kurallarının çiğnenmesi.',
-      'KÜÇÜK/ÖZNEL NOTLAR (severity: "low"|"medium", isCritical: false): Ufak ifade tercihleri, geçiş önerileri veya stil puan farkları. Bunlar ASLA tüm planı baştan yazdırmaz!',
+      '1) Ses–görüntü konu uyuşmazlığı veya kanıtta gerçek sayı yokken uydurma `stat`/puan kartı kullanımı.',
+      '2) Zayıf açılış: İlk 2.5 sn boş, düşük enerjili veya kancasız başlıyor.',
+      '3) Görsel boğma: Hareketli video karesi devasa/ağır opak metin kutusuyla kapatılıyor veya yatay 16:9 kare dikey telefon çerçevesine sıkıştırılıyor.',
+      '4) Konuşma seslerinin 0:00’dan nefes boşluğu bırakmadan yığılması / çakışması veya boş/siyah sahne.',
+      '5) Okunamayacak metin yoğunluğu (kısa sahneye sığmayacak kadar uzun yazı) veya altyazı taşması.',
+      '6) Prompt sızıntısı (yönerge cümlelerinin ekrana yazılması) veya yasaklı/zorunlu EditingIntentSpec ihlali.',
+      'KÜÇÜK/ÖZNEL NOTLAR (severity: "low"|"medium", isCritical: false): Monoton 3+ ardışık sahne enerjisi veya küçük geçiş/stil önerileri.',
       'Her kritik sorunda tam `sceneIndex` (0-tabanlı), `timeRangeLabel` ("0:04-0:08") ve somut `fixInstruction` ver. Kritik sorun yoksa `passed: true` döndür.',
       'SADECE geçerli JSON nesnesi döndür:',
       '{ "passed": true, "summary": "Kısa Türkçe denetim özeti", "issues": [ { "category": "empty_field|media_mismatch|duration_sync|subtitle_sync|transition|prompt_missing|copy_quality", "severity": "high|medium|low", "isCritical": true, "sceneIndex": 0, "timeRangeLabel": "0:04-0:08", "message": "Somut hata açıklaması", "fixInstruction": "Tam olarak nasıl düzeltilecek" } ] }',
@@ -2891,8 +2908,10 @@ export async function runQAInspectorAgent(params: {
         ? compactDisplayText(params.transcripts.map((t) => t.fullText).join(' '), 480)
         : '';
 
+    const qaEvidenceBlock = formatSceneEvidenceGraphForAgent(params.evidenceGraph, 14);
     const userPrompt = [
       params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
+      qaEvidenceBlock,
       `DENETİM TURU: ${params.round}`,
       `KULLANICI PROMPTU: ${compactDisplayText(params.userPrompt || 'Eksiksiz, konu senkronlu ve akıcı Türkçe kurgu.', 360)}`,
       params.totalAudioSec > 0
@@ -3564,6 +3583,7 @@ export async function runHybridDesignerRefinerAgent(params: {
   userPrompt: string;
   format: VideoFormat;
   rulebook?: PromptRulebook;
+  evidenceGraph?: SceneEvidenceGraph;
   configs: AgentConfigsMap;
   allowFallback: boolean;
   legacyKeys: { groqApiKey: string; geminiApiKey: string };
@@ -3656,8 +3676,10 @@ export async function runHybridDesignerRefinerAgent(params: {
 }`,
   ].join('\n');
 
+  const hybEvidenceBlock = formatSceneEvidenceGraphForAgent(params.evidenceGraph, 14);
   const userPrompt = [
     params.rulebook ? formatPromptRulebookForAgent(params.rulebook) : '',
+    hybEvidenceBlock,
     `FORMAT: ${params.format} | PROMPT: ${params.userPrompt.trim().slice(0, 320) || 'Doğal ve senkronlu kurgu'}`,
     `KONUŞMA & ZAMAN ÇİZELGESİ:\n${speechLines}`,
     `ELDEKİ MEDYA KARTLARI:\n${cardLines}`,

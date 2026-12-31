@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   Check,
   Film,
+  Globe,
   Image as ImageIcon,
   MoreHorizontal,
   Pencil,
@@ -23,6 +24,7 @@ interface HomeScreenProps {
   hasUpdateBadge: boolean;
   onCreateNewVideo: () => void;
   onOpenAIDirector: () => void;
+  onOpenZeroMode?: () => void;
   onOpenThumbnail?: () => void;
   onOpenYouTubeSettings?: () => void;
   onOpenProject: (projectId: string) => void;
@@ -50,6 +52,7 @@ export function HomeScreen({
   hasUpdateBadge,
   onCreateNewVideo,
   onOpenAIDirector,
+  onOpenZeroMode,
   onOpenThumbnail,
   onOpenYouTubeSettings,
   onOpenProject,
@@ -134,7 +137,7 @@ export function HomeScreen({
             </h2>
           </div>
 
-          <div className={`grid grid-cols-1 ${onOpenThumbnail ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4 sm:gap-5`}>
+          <div className={`grid grid-cols-1 ${onOpenThumbnail && onOpenZeroMode ? 'sm:grid-cols-2 lg:grid-cols-4' : onOpenThumbnail || onOpenZeroMode ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4 sm:gap-5`}>
             {/* Primary Card: Yeni Video Oluştur */}
             <button
               type="button"
@@ -180,6 +183,31 @@ export function HomeScreen({
                 </p>
               </div>
             </button>
+
+            {/* Zero Mod Launch Card */}
+            {onOpenZeroMode && (
+              <button
+                type="button"
+                onClick={onOpenZeroMode}
+                className="group relative w-full min-h-[144px] sm:min-h-[168px] rounded-xl bg-[#13161C] hover:bg-[#191D25] active:scale-[0.995] border border-[#262B36] hover:border-[#10B981]/70 text-[#F2F4F7] p-6 sm:p-7 flex flex-col justify-between text-left transition-all duration-150 cursor-pointer"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <span className="w-12 h-12 rounded-lg bg-[#10B981]/12 border border-[#10B981]/30 flex items-center justify-center shrink-0 text-[#34D399]">
+                    <Globe className="w-6 h-6" />
+                  </span>
+                  <ArrowUpRight className="w-5 h-5 text-[#8A92A2] group-hover:text-[#34D399] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
+                </div>
+
+                <div className="mt-5">
+                  <div className="font-display text-xl sm:text-2xl font-extrabold tracking-tight leading-tight">
+                    Zero Mod (Sıfır İş)
+                  </div>
+                  <p className="mt-1.5 text-xs sm:text-sm text-[#98A0AF] leading-snug">
+                    Sadece prompt yaz: araştırma + telifsiz stok medya + hibrit kurgu
+                  </p>
+                </div>
+              </button>
+            )}
 
             {/* Third Card: Kapak Fotosu (Thumbnail) */}
             {onOpenThumbnail && (

@@ -593,13 +593,14 @@ ${chaptersBlock}${forbiddenNote}
 
 Lütfen yalnızca aşağıdaki JSON biçiminde Türkçe YouTube yayın paketi üret:
 {
-  "titles": ["Başlık 1", "Başlık 2", "Başlık 3"],
+  "titles": ["1) Merak uyandıran başlık", "2) Net sonuç/fayda başlığı", "3) Hikâye/olay başlığı"],
   "description": "Kısa ve net 2-3 cümlelik Türkçe açıklama",
   "tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5"]
 }
 Kurallar:
+- Başlıklar 3 FARKLI STRATEJİDE olsun: (1) Merak uyandıran, (2) Net sonuç/fayda odaklı, (3) Hikâye/olay odaklı.
 - Kullanıcının kurgu yönergesini ("bu bir denemedir", "kırmızı arka plan", "hızlı geçiş", "shorts olsun" vb.) BAŞLIK, AÇIKLAMA veya ETİKETLERE ASLA kopyalama! İçeriği videodaki transkript ve sahnelerden üret.
-- Tüm başlıklar 70 karakterin altında, dikkat çekici ama dürüst/temiz olsun.
+- Tüm başlıklar 70 karakterin altında, dikkat çekici ama dürüst/temiz olsun; sahte bilgi veya aldatıcı clickbait yazma.
 - Sahte kanal adı, "@kanal", "TBD", "Lorem" yazma.
 - Türkçe karakterleri doğru kullan.`;
 
@@ -607,7 +608,7 @@ Kurallar:
     const res = await callGeminiMultimodal({
       apiKey: geminiEntry.apiKey,
       systemInstruction:
-        'Sen Wero Studio için YouTube başlık, açıklama ve etiket hazırlayan Türkçe içerik editörüsün. Kullanıcının teknik kurgu komutlarını asla izleyici metnine kopyalama; içeriği videodaki konuşma ve sahnelerden üret. Yalnızca geçerli JSON döndür.',
+        'Sen Wero Studio için YouTube başlık, açıklama ve etiket hazırlayan Türkçe içerik editörüsün. 3 farklı stratejide (merak, sonuç/fayda, hikâye) dürüst başlık üret; kullanıcının teknik kurgu komutlarını asla izleyici metnine kopyalama. Yalnızca geçerli JSON döndür.',
       userPrompt,
       timeoutMs: 18_000,
     });
@@ -643,10 +644,18 @@ Kurallar:
       .filter(Boolean)
       .join('\n\n');
 
+    const chosenSuggestions = titles.length > 0 ? titles.slice(0, 3) : localDraft.titleSuggestions;
+    const titleStrategies: YouTubePackageDraft['titleStrategies'] = [
+      { strategy: 'curiosity', label: 'Merak', title: chosenSuggestions[0] || localDraft.title },
+      { strategy: 'value', label: 'Sonuç/Fayda', title: chosenSuggestions[1] || chosenSuggestions[0] || localDraft.title },
+      { strategy: 'story', label: 'Hikâye', title: chosenSuggestions[2] || chosenSuggestions[0] || localDraft.title },
+    ];
+
     return sanitizeYouTubePackage(
       {
-        title: titles[0] || localDraft.title,
-        titleSuggestions: titles.length > 0 ? titles : localDraft.titleSuggestions,
+        title: chosenSuggestions[0] || localDraft.title,
+        titleSuggestions: chosenSuggestions,
+        titleStrategies,
         description: fullDescription,
         tags: tags.length > 0 ? tags : localDraft.tags,
         chapters,
@@ -666,6 +675,155 @@ Kurallar:
   }
 }
 
+export interface HeroFramePixelScore {
+  score: number; // 0..100
+  brightness: number; // 0..1
+  contrast: number; // 0..1
+  sharpness: number; // 0..1
+  clutterPenalty: number; // 0..1
+  isBlackOrBlank: boolean;
+  isTooBlurry: boolean;
+}
+
+/**
+ * Pure pixel-buffer hero frame scorer (read-only, zero image filters).
+ * Rejects black/dark, blown-out white, and excessively blurry frames while penalizing
+ * heavy text/edge clutter in safe headline and bottom-right badge regions.
+ */
+export function scoreHeroFramePixels(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+): HeroFramePixelScore {
+  const totalPixels = Math.max(1, width * height);
+  if (rgba.length < totalPixels * 4 || width < 4 || height < 4) {
+    return {
+      score: 0,
+      brightness: 0,
+      contrast: 0,
+      sharpness: 0,
+      clutterPenalty: 1,
+      isBlackOrBlank: true,
+      isTooBlurry: true,
+    };
+  }
+
+  const lum = new Float32Array(totalPixels);
+  let sum = 0;
+  for (let i = 0; i < totalPixels; i++) {
+    const o = i * 4;
+    const y = (rgba[o] * 0.299 + rgba[o + 1] * 0.587 + rgba[o + 2] * 0.114) / 255;
+    lum[i] = y;
+    sum += y;
+  }
+  const mean = sum / totalPixels;
+
+  let varSum = 0;
+  for (let i = 0; i < totalPixels; i++) {
+    const d = lum[i] - mean;
+    varSum += d * d;
+  }
+  const stdDev = Math.sqrt(varSum / totalPixels);
+
+  let gradSum = 0;
+  let gradCount = 0;
+  let topLeftClutterSum = 0;
+  let topLeftCount = 0;
+  let centerEnergySum = 0;
+  let centerCount = 0;
+
+  for (let y = 0; y < height - 1; y++) {
+    const ny = y / height;
+    for (let x = 0; x < width - 1; x++) {
+      const nx = x / width;
+      const idx = y * width + x;
+      const g = Math.abs(lum[idx] - lum[idx + 1]) + Math.abs(lum[idx] - lum[idx + width]);
+      gradSum += g;
+      gradCount++;
+
+      // Headline safe area (top-left) prefers calmer backdrop so display typography stays legible
+      if (nx < 0.45 && ny < 0.45) {
+        topLeftClutterSum += g;
+        topLeftCount++;
+      }
+      // Subject focal region (center-ish) benefits from crisp visual detail
+      if (nx >= 0.25 && nx <= 0.85 && ny >= 0.2 && ny <= 0.85) {
+        centerEnergySum += g;
+        centerCount++;
+      }
+    }
+  }
+
+  const sharpness = Math.min(1, gradCount > 0 ? (gradSum / gradCount) * 4.2 : 0);
+  const contrast = Math.min(1, stdDev * 3.8);
+  const isBlackOrBlank = mean < 0.08 || mean > 0.94 || stdDev < 0.035;
+  const isTooBlurry = sharpness < 0.045;
+
+  const topLeftAvg = topLeftCount > 0 ? topLeftClutterSum / topLeftCount : 0;
+  const centerAvg = centerCount > 0 ? centerEnergySum / centerCount : 0;
+  const clutterPenalty = Math.min(
+    1,
+    topLeftAvg > centerAvg * 1.4 && topLeftAvg > 0.14 ? (topLeftAvg - centerAvg) * 2.2 : 0
+  );
+
+  // Sweet-spot brightness around 0.25..0.72
+  const brightnessScore =
+    mean >= 0.2 && mean <= 0.72
+      ? 1
+      : mean < 0.2
+        ? Math.max(0, mean / 0.2)
+        : Math.max(0, (1 - mean) / 0.28);
+
+  if (isBlackOrBlank) {
+    return {
+      score: Math.round(brightnessScore * 12),
+      brightness: mean,
+      contrast,
+      sharpness,
+      clutterPenalty,
+      isBlackOrBlank,
+      isTooBlurry,
+    };
+  }
+
+  const rawScore =
+    (sharpness * 0.42 + contrast * 0.3 + brightnessScore * 0.2 + (centerAvg > 0.05 ? 0.08 : 0)) *
+      100 -
+    clutterPenalty * 14 -
+    (isTooBlurry ? 28 : 0);
+
+  return {
+    score: Math.max(0, Math.min(100, Math.round(rawScore))),
+    brightness: Math.round(mean * 1000) / 1000,
+    contrast: Math.round(contrast * 1000) / 1000,
+    sharpness: Math.round(sharpness * 1000) / 1000,
+    clutterPenalty: Math.round(clutterPenalty * 1000) / 1000,
+    isBlackOrBlank,
+    isTooBlurry,
+  };
+}
+
+function scoreImageElementHero(img: HTMLImageElement): number {
+  if (typeof document === 'undefined') return 60;
+  const w = 96;
+  const h = 54;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return 60;
+    ctx.drawImage(img, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    return scoreHeroFramePixels(data, w, h).score;
+  } catch {
+    return 60;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 /**
  * Generates an edge-to-edge 1280×720 thumbnail using the best matching viral template
  * from the 20 existing templates. Strictly 2 GB RAM safe (single temp canvas reset to 0×0).
@@ -678,37 +836,64 @@ export async function generateAutoThumbnailForPackage(params: {
   titleHint?: string;
   rulebook?: PromptRulebook;
 }): Promise<YouTubeThumbnailBundle> {
-  const { template, draft, videoFramesNeeded } = pickBestThumbnailTemplateForVideo(params);
+  const { template, templateReason, draft, videoFramesNeeded } = pickBestThumbnailTemplateForVideo(params);
   const mediaMap: LoadedThumbnailMediaMap = {};
   const tempObjectUrls: string[] = [];
+  let bestHeroScore = 0;
 
   try {
-    // Load existing image slots directly
+    // Load existing image slots directly and score them read-only
     for (const slot of template.slots) {
       const val = draft.slots[slot.id];
       if (!val?.sourceUrl) continue;
       try {
-        mediaMap[slot.id] = await loadImageElement(val.sourceUrl);
+        const img = await loadImageElement(val.sourceUrl);
+        mediaMap[slot.id] = img;
+        bestHeroScore = Math.max(bestHeroScore, scoreImageElementHero(img));
       } catch {
         // leave slot empty cleanly if image fails to load
       }
     }
 
-    // Single-seek capture for video slots (never modifies original video)
+    // Score up to 3 candidate video timestamps per slot and keep ONLY the sharpest/best-contrasted frame
     for (const req of videoFramesNeeded) {
       if (!req.media.url) continue;
-      try {
-        const frame = await captureVideoFrameBlobUrl(req.media.url, req.seekTimeSec, 6500);
-        tempObjectUrls.push(frame.objectUrl);
+      const candidates =
+        req.candidateSeekTimesSec && req.candidateSeekTimesSec.length > 0
+          ? req.candidateSeekTimesSec.slice(0, 3)
+          : [req.seekTimeSec];
+
+      let bestUrl = '';
+      let bestImg: HTMLImageElement | null = null;
+      let slotBestScore = -1;
+
+      for (const seekSec of candidates) {
+        try {
+          const frame = await captureVideoFrameBlobUrl(req.media.url, seekSec, 6500);
+          tempObjectUrls.push(frame.objectUrl);
+          const img = await loadImageElement(frame.objectUrl);
+          const score = scoreImageElementHero(img);
+          if (score > slotBestScore) {
+            slotBestScore = score;
+            bestUrl = frame.objectUrl;
+            bestImg = img;
+          }
+          // Stop early if we already found an excellent crisp hero frame
+          if (score >= 72) break;
+        } catch {
+          // skip failed candidate seek cleanly
+        }
+      }
+
+      if (bestImg && bestUrl) {
         draft.slots[req.slotId] = {
           mediaId: req.media.id,
-          sourceUrl: frame.objectUrl,
+          sourceUrl: bestUrl,
           sourceName: req.media.name,
           isTempObjectUrl: true,
         };
-        mediaMap[req.slotId] = await loadImageElement(frame.objectUrl);
-      } catch {
-        // skip failed video seek cleanly
+        mediaMap[req.slotId] = bestImg;
+        bestHeroScore = Math.max(bestHeroScore, slotBestScore);
       }
     }
 
@@ -725,6 +910,8 @@ export async function generateAutoThumbnailForPackage(params: {
       byteSize: exported.byteSize,
       templateId: template.id,
       templateName: template.name,
+      templateReason,
+      heroScore: bestHeroScore > 0 ? bestHeroScore : undefined,
       draft,
     };
   } finally {

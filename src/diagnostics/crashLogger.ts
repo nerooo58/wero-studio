@@ -95,10 +95,14 @@ export function redactSensitiveText(raw: string): string {
     /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g,
     '[MASKED_JWT]'
   );
-  // Authorization Bearer / Basic
+  // Authorization Bearer / Basic or raw Pexels Authorization token (no Bearer prefix)
   text = text.replace(
     /\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/=]{6,}/gi,
     '$1 [MASKED]'
+  );
+  text = text.replace(
+    /\b(Authorization\s*[:=]\s*['"]?)([A-Za-z0-9\-._~+/=]{16,})/gi,
+    '$1[MASKED]'
   );
   // Query parameters containing secrets/tokens/keys
   text = text.replace(
@@ -107,7 +111,7 @@ export function redactSensitiveText(raw: string): string {
   );
   // Key-value pairs in headers, JSON, or diagnostic messages
   text = text.replace(
-    /(['"]?(?:api[_-]?key|x-goog-api-key|access[_-]?token|refresh[_-]?token|id[_-]?token|oauth[_-]?token|client[_-]?secret|client[_-]?id|authorization|password|passwd|secret[_-]?key|private[_-]?key)['"]?\s*[:=]\s*['"]?)([^\s"',;}\]]+)/gi,
+    /(['"]?(?:api[_-]?key|x-goog-api-key|pexels[_-]?(?:api[_-]?)?key|pixabay[_-]?(?:api[_-]?)?key|access[_-]?token|refresh[_-]?token|id[_-]?token|oauth[_-]?token|client[_-]?secret|client[_-]?id|authorization|password|passwd|secret[_-]?key|private[_-]?key)['"]?\s*[:=]\s*['"]?)([^\s"',;}\]]+)/gi,
     '$1[MASKED]'
   );
 
@@ -329,8 +333,8 @@ export async function saveDiagnosticsLog(options?: {
   // Web / Desktop browser fallback download
   const now = new Date();
   const fileName = `${prefix}-${formatFileStamp(now)}.txt`;
-  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.65';
-  const appCode = typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 66;
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.68';
+  const appCode = typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 69;
   const reportText = redactSensitiveText(
     [
       '============================================================',

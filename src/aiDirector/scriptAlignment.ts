@@ -1,9 +1,9 @@
 import { buildSceneTimings } from '../engine/timeline';
 import { createId } from '../presets';
 import { SpeechClip, SubtitleSegment, SubtitleWord } from '../subtitles/types';
-import { Scene } from '../types';
+import { Scene, VideoFormat } from '../types';
 import { stemTurkishWord } from './semanticMatcher';
-import { DirectorPlanSceneRaw } from './types';
+import { DirectorPlanSceneRaw, SceneEvidenceGraph } from './types';
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -1146,5 +1146,206 @@ export function enforceSingleTimelineLock(params: {
     subtitles: alignedSubs.subtitles,
     boundaryFixesCount,
     subtitleSplitsCount: alignedSubs.splitCount,
+  };
+}
+
+export interface SilenceTightenResult {
+  scenes: DirectorPlanSceneRaw[];
+  speechClips: SpeechClip[];
+  subtitles: SubtitleSegment[];
+  tightenedGapsCount: number;
+  beatAlignedCutsCount: number;
+  preservedCount: number;
+}
+
+const PRESERVE_SILENCE_RULE_RE =
+  /(sessizlik|durak|nefes|kahkaha|gülüş|tepki|bekleme|yavaş|sakin|koru)/i;
+const LAUGHTER_TEXT_RE = /(kahkaha|gülüş|gülme|haha|hehe|hahaha|😂|🤣)/i;
+
+function isLaughterOrEmotionWindow(
+  startSec: number,
+  endSec: number,
+  subtitles: SubtitleSegment[],
+  evidenceGraph?: SceneEvidenceGraph
+): boolean {
+  if (evidenceGraph) {
+    for (const node of evidenceGraph.nodes) {
+      if (
+        node.hasLaughterOrEmotion &&
+        node.endSec >= startSec - 0.35 &&
+        node.startSec <= endSec + 0.35
+      ) {
+        return true;
+      }
+    }
+  }
+  return subtitles.some(
+    (seg) =>
+      seg.endSec >= startSec - 0.5 &&
+      seg.startSec <= endSec + 0.5 &&
+      LAUGHTER_TEXT_RE.test(seg.words.map((w) => w.text).join(' '))
+  );
+}
+
+/**
+ * Natural Turkish Rhythm & Breath/Silence Cutter:
+ * - Never cuts mid-word, mid-laughter, or inside protected `preserveRules` moments.
+ * - Tightens oversized dead silence gaps (>0.7s in 9:16 Shorts, >1.2s in 16:9 horizontal).
+ * - Aligns non-speech visual scene transitions onto music `beatTimesSec` when available.
+ */
+export function tightenDeadSilenceGaps(params: {
+  scenes: DirectorPlanSceneRaw[];
+  speechClips: SpeechClip[];
+  subtitles: SubtitleSegment[];
+  format: VideoFormat;
+  preserveRules?: string[];
+  evidenceGraph?: SceneEvidenceGraph;
+  beatTimesSec?: number[];
+}): SilenceTightenResult {
+  const maxDeadGapSec = params.format === '9:16' ? 0.7 : 1.2;
+  const targetKeepGapSec = params.format === '9:16' ? 0.45 : 0.75;
+  const preserveSilenceGlobally = (params.preserveRules ?? []).some((r) =>
+    PRESERVE_SILENCE_RULE_RE.test(r)
+  );
+
+  let workingClips = params.speechClips.map((c) => ({ ...c }));
+  let workingSubs = params.subtitles.map((s) => ({
+    ...s,
+    words: s.words.map((w) => ({ ...w })),
+  }));
+  let workingScenes = params.scenes.map((s) => ({ ...s }));
+  let tightenedGapsCount = 0;
+  let beatAlignedCutsCount = 0;
+  let preservedCount = 0;
+
+  // 1. Tighten dead silence gaps between consecutive speech clips (shifting downstream clips & subtitles safely)
+  if (!preserveSilenceGlobally && workingClips.length >= 2) {
+    workingClips.sort((a, b) => a.timelineStartSec - b.timelineStartSec);
+    let cumulativeShift = 0;
+    const clipShifts = new Map<string, number>();
+
+    for (let i = 1; i < workingClips.length; i++) {
+      const prev = workingClips[i - 1];
+      const curr = workingClips[i];
+      const prevOrigEnd = prev.timelineStartSec + prev.durationSec;
+      const gap = curr.timelineStartSec - prevOrigEnd;
+
+      if (gap > maxDeadGapSec + 0.05) {
+        if (isLaughterOrEmotionWindow(prevOrigEnd, curr.timelineStartSec, params.subtitles, params.evidenceGraph)) {
+          preservedCount += 1;
+        } else {
+          const trimSec = round3(gap - targetKeepGapSec);
+          cumulativeShift = round3(cumulativeShift + trimSec);
+          tightenedGapsCount += 1;
+        }
+      }
+      if (cumulativeShift > 0) {
+        clipShifts.set(curr.id, cumulativeShift);
+      }
+    }
+
+    if (tightenedGapsCount > 0) {
+      workingClips = workingClips.map((c) => {
+        const shift = clipShifts.get(c.id) ?? 0;
+        return shift > 0
+          ? { ...c, timelineStartSec: round3(Math.max(0, c.timelineStartSec - shift)) }
+          : c;
+      });
+      workingSubs = workingSubs.map((s) => {
+        const shift = s.clipId ? clipShifts.get(s.clipId) ?? 0 : 0;
+        if (shift <= 0) return s;
+        return {
+          ...s,
+          startSec: round3(Math.max(0, s.startSec - shift)),
+          endSec: round3(Math.max(0.05, s.endSec - shift)),
+          words: s.words.map((w) => ({
+            ...w,
+            startSec: round3(Math.max(0, w.startSec - shift)),
+            endSec: round3(Math.max(0.04, w.endSec - shift)),
+          })),
+        };
+      });
+    }
+  } else if (preserveSilenceGlobally) {
+    preservedCount += 1;
+  }
+
+  // 2. Tighten silent non-speech dead filler scenes & align silent cuts to music beats (never cutting inside speech)
+  const flatWords = flattenTranscriptWords(workingSubs, workingClips);
+  const beats = (params.beatTimesSec ?? params.evidenceGraph?.beatTimesSec ?? []).filter((b) =>
+    Number.isFinite(b) && b > 0
+  );
+
+  let cursor = 0;
+  for (let i = 0; i < workingScenes.length; i++) {
+    const sc = workingScenes[i];
+    const dur = Math.max(2, Math.min(30, Number(sc.duration) || 4));
+    const scStart = round3(cursor);
+    const scEnd = round3(cursor + dur);
+
+    const overlappingSpeech = workingSubs.some(
+      (sub) => sub.endSec > scStart + 0.05 && sub.startSec < scEnd - 0.05
+    );
+    const overlappingClip = workingClips.some(
+      (c) => c.timelineStartSec + c.durationSec > scStart + 0.05 && c.timelineStartSec < scEnd - 0.05
+    );
+    const hasLaughter = isLaughterOrEmotionWindow(scStart, scEnd, workingSubs, params.evidenceGraph);
+
+    // Silent dead-gap tightening (only when NOT a protected pause/laughter/gameplay highlight)
+    if (!preserveSilenceGlobally && !overlappingSpeech && !overlappingClip && !hasLaughter) {
+      const cap = params.format === '9:16' ? 2.4 : 4.2;
+      if (!sc.isSilentGameplay && dur > cap + 0.8 && i > 0 && sc.type !== 'cta') {
+        workingScenes[i] = { ...sc, duration: cap };
+        tightenedGapsCount += 1;
+        cursor = round3(scStart + cap);
+        continue;
+      }
+    }
+
+    // Beat alignment ONLY for silent visual boundaries where no word is active
+    if (beats.length > 0 && i < workingScenes.length - 1 && !overlappingSpeech && !hasLaughter) {
+      const boundary = scEnd;
+      const inWord = flatWords.some((w) => isBoundaryInsideWord(boundary, w));
+      if (!inWord) {
+        let bestBeat: number | undefined;
+        let bestDist = 0.36;
+        for (const bt of beats) {
+          const d = Math.abs(bt - boundary);
+          if (d < bestDist) {
+            bestDist = d;
+            bestBeat = bt;
+          }
+        }
+        if (bestBeat !== undefined && Math.abs(bestBeat - boundary) >= 0.06) {
+          const newDur = round3(Math.max(2.0, Math.min(30, bestBeat - scStart)));
+          const delta = round3(newDur - dur);
+          const nextSc = workingScenes[i + 1];
+          const nextDur = Math.max(2.0, Math.min(30, Number(nextSc.duration) || 4));
+          const candidateNextDur = round3(nextDur - delta);
+          if (
+            candidateNextDur >= 2.0 &&
+            candidateNextDur <= 30 &&
+            !flatWords.some((w) => isBoundaryInsideWord(bestBeat!, w))
+          ) {
+            workingScenes[i] = { ...sc, duration: newDur };
+            workingScenes[i + 1] = { ...nextSc, duration: candidateNextDur };
+            beatAlignedCutsCount += 1;
+            cursor = round3(scStart + newDur);
+            continue;
+          }
+        }
+      }
+    }
+
+    cursor = scEnd;
+  }
+
+  return {
+    scenes: workingScenes,
+    speechClips: workingClips,
+    subtitles: workingSubs,
+    tightenedGapsCount,
+    beatAlignedCutsCount,
+    preservedCount,
   };
 }

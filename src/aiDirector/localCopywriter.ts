@@ -45,6 +45,14 @@ function capitalizeTr(text: string): string {
   return text[0].toLocaleUpperCase('tr-TR') + text.slice(1);
 }
 
+const CLICHE_COPY_RE =
+  /^(?:harika\s+anlar|muhteşem\s+video|inanılmaz\s+şeyler|süper\s+video|yeni\s+video\s+hazır|hoş\s+geldiniz|şok\s+gelişme|bunu\s+kesin\s+izle|herkes\s+bunu\s+bekliyor|inanılmaz\s+anlar)$/i;
+
+export function isClicheTurkishCopy(text: string): boolean {
+  const clean = text.replace(/[!?.…]+$/g, '').replace(/\s+/g, ' ').trim();
+  return clean.length < 3 || CLICHE_COPY_RE.test(clean);
+}
+
 /**
  * Strips any forbidden prompt words from text cleanly without leaving awkward spacing.
  */
@@ -242,21 +250,24 @@ export function buildLocalCopyInsights(params: {
     }
   }
 
-  // Short, punchy opening headline (complete Turkish phrase, never cut mid-word, never prompt leak)
+  // Short, punchy opening headline (complete Turkish phrase, never cliché, never cut mid-word, never prompt leak)
   let shortHeadline = '';
-  if (actionPoints.length > 0) {
-    shortHeadline = compactDisplayText(actionPoints[0], isShort ? 48 : 66);
+  const nonClicheAction = actionPoints.find((ap) => !isClicheTurkishCopy(ap));
+  if (nonClicheAction) {
+    shortHeadline = compactDisplayText(nonClicheAction, isShort ? 48 : 66);
   } else if (keywords.length >= 2) {
     shortHeadline = compactDisplayText(`${capitalizeTr(keywords[0])} ve ${keywords[1].toLocaleLowerCase('tr-TR')}`, isShort ? 44 : 60);
+  } else if (keywords.length === 1) {
+    shortHeadline = compactDisplayText(`${capitalizeTr(keywords[0])} Hikâyesi`, isShort ? 44 : 60);
   } else {
     shortHeadline =
       videoStyle === 'shorts_fast'
-        ? 'Kaçırmaman Gereken An'
+        ? 'Kilit Anı Yakala'
         : videoStyle === 'tutorial'
           ? 'Adım Adım Net Anlatım'
           : videoStyle === 'documentary'
             ? 'Öne Çıkan Dosya'
-            : 'Öne Çıkan Anlar';
+            : 'Dikkat Çeken Ayrıntı';
   }
   shortHeadline = sanitizePromptLeak({
     candidate: sanitizeForbiddenWords(shortHeadline, rulebook),
@@ -265,7 +276,7 @@ export function buildLocalCopyInsights(params: {
     transcriptText: transcriptFull,
     fallbacks: contentCards.map((c) => c.summary || c.contentTag),
     maxLen: isShort ? 52 : 68,
-    defaultFallback: isShort ? 'Kaçırmaman Gereken An' : 'Öne Çıkan Anlar',
+    defaultFallback: isShort ? 'Kilit Anı Yakala' : 'Dikkat Çeken Ayrıntı',
     kind: 'scene_title',
   });
 

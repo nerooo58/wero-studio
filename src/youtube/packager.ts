@@ -20,7 +20,7 @@ import {
   splitHeadlineForDualColor,
 } from '../thumbnail/templates';
 import { SubtitleSegment } from '../subtitles/types';
-import { MediaItem, Scene, VideoFormat } from '../types';
+import { MediaItem, Scene, StockMediaAttribution, VideoFormat } from '../types';
 import {
   UltraAutomationGateInput,
   UltraAutomationGateResult,
@@ -110,6 +110,29 @@ export function computeTimelineChapters(
 export function formatChaptersBlock(chapters: YouTubeChapterEntry[]): string {
   if (!chapters.length) return '';
   return chapters.map((c) => `${c.timestamp} ${c.label}`).join('\n');
+}
+
+/**
+ * Formats a concise royalty-free stock credit block for YouTube descriptions (Zero Mod).
+ */
+export function formatStockAttributionBlock(
+  attributions?: StockMediaAttribution[]
+): string {
+  if (!Array.isArray(attributions) || attributions.length === 0) return '';
+  const unique = new Map<string, StockMediaAttribution>();
+  for (const attr of attributions) {
+    if (!attr || !attr.provider || !attr.id) continue;
+    const key = `${attr.provider}:${attr.id}`;
+    if (!unique.has(key)) unique.set(key, attr);
+  }
+  const lines = Array.from(unique.values())
+    .slice(0, 8)
+    .map((a) => {
+      const providerName = a.provider === 'pexels' ? 'Pexels' : 'Pixabay';
+      const author = (a.author || providerName).replace(/\s+/g, ' ').trim();
+      return `- ${author} (${providerName})`;
+    });
+  return lines.length > 0 ? `Görsel Kaynaklar:\n${lines.join('\n')}` : '';
 }
 
 /**
@@ -540,6 +563,7 @@ export function buildLocalYouTubePackageDraft(params: {
   visibility?: YouTubeVisibility;
   scheduledLocalIso?: string;
   rulebook?: PromptRulebook;
+  stockAttributions?: StockMediaAttribution[];
 }): YouTubePackageDraft {
   const chapters = computeTimelineChapters(params.scenes, params.rulebook);
   const transcriptSummary = extractTranscriptSummaryForYouTube(
@@ -572,15 +596,40 @@ export function buildLocalYouTubePackageDraft(params: {
     kind: 'youtube_title',
   });
 
-  const shortTopic = baseTopic.replace(/\s+/g, ' ').trim().slice(0, 62);
+  const shortTopic = baseTopic.replace(/\s+/g, ' ').trim().slice(0, 56);
   const isShorts = params.format === '9:16';
 
-  const suggestions = [
-    sanitizeYouTubeTitle(shortTopic),
-    sanitizeYouTubeTitle(
-      isShorts ? `${shortTopic} #Shorts` : `${shortTopic} | Tüm Detaylar`
-    ),
-    sanitizeYouTubeTitle(`${shortTopic} — Bilmen Gerekenler`),
+  // Strategy 1: Curiosity-driven (Merak uyandıran)
+  const curiosityTitle = sanitizeYouTubeTitle(
+    /\?$/.test(shortTopic)
+      ? shortTopic
+      : /(?:nasıl|neden|kim|ne\s+oldu|mı|mi|mu|mü)\b/i.test(shortTopic)
+        ? `${shortTopic}?`
+        : `${shortTopic} Nasıl Sonuçlandı?`
+  );
+  // Strategy 2: Clear outcome / value-focused (Net sonuç / fayda)
+  const valueTitle = sanitizeYouTubeTitle(
+    isShorts
+      ? `${shortTopic} — Hızlı Özet #Shorts`
+      : cleanSceneTitles.length >= 2
+        ? `${shortTopic}: Adım Adım Net Sonuç`
+        : `${shortTopic} — Kilit Detaylar ve Sonuç`
+  );
+  // Strategy 3: Story / event-focused (Hikâye / olay)
+  const secondTopic = cleanSceneTitles.find(
+    (t) => t.toLocaleLowerCase('tr-TR') !== shortTopic.toLocaleLowerCase('tr-TR')
+  );
+  const storyTitle = sanitizeYouTubeTitle(
+    secondTopic
+      ? `${shortTopic} ve ${secondTopic.slice(0, 32)}`
+      : `${shortTopic}: Baştan Sona Süreç`
+  );
+
+  const suggestions = Array.from(new Set([curiosityTitle, valueTitle, storyTitle])).slice(0, 3);
+  const titleStrategies: YouTubePackageDraft['titleStrategies'] = [
+    { strategy: 'curiosity', label: 'Merak', title: suggestions[0] || curiosityTitle },
+    { strategy: 'value', label: 'Sonuç/Fayda', title: suggestions[1] || valueTitle },
+    { strategy: 'story', label: 'Hikâye', title: suggestions[2] || storyTitle },
   ];
 
   // CRITICAL: NEVER dump raw params.prompt into YouTube description! Use real transcript or scene summaries.
@@ -595,9 +644,16 @@ export function buildLocalYouTubePackageDraft(params: {
   const introLine = sanitizeWithRulebookDeep(rawIntro, params.rulebook).slice(0, 260);
 
   const chapterBlock = formatChaptersBlock(chapters);
+  const attributionBlock = formatStockAttributionBlock(params.stockAttributions);
   const descParts = [introLine];
   if (chapterBlock) {
     descParts.push(`Bölümler:\n${chapterBlock}`);
+  }
+  if (attributionBlock) {
+    const joined = descParts.join('\n\n');
+    if (joined.length + attributionBlock.length + 2 <= YOUTUBE_MAX_DESCRIPTION_LENGTH) {
+      descParts.push(attributionBlock);
+    }
   }
 
   const rawKeywords = [
@@ -612,6 +668,7 @@ export function buildLocalYouTubePackageDraft(params: {
     {
       title: suggestions[0],
       titleSuggestions: suggestions,
+      titleStrategies,
       description: descParts.join('\n\n'),
       tags: rawKeywords,
       chapters,
@@ -677,6 +734,74 @@ export async function runApprovedYouTubeFlow<
 }
 
 /**
+ * Builds a punchy 2-3 word cover headline that does NOT verbatim-copy the YouTube video title.
+ */
+function buildDistinctThumbnailHeadline(params: {
+  titleHint?: string;
+  cleanSceneTitles: string[];
+  projectName?: string;
+  prompt?: string;
+  rulebook?: PromptRulebook;
+}): string {
+  const youtubeTitleLower = (params.titleHint || '').trim().toLocaleLowerCase('tr-TR');
+  const fillerSet = new Set([
+    ...Array.from(TURKISH_STOPWORDS),
+    'tüm', 'detaylar', 'bilmen', 'gerekenler', 'baştan', 'sona', 'süreç',
+    'adım', 'özet', 'sonuç', 'nasıl', 'sonuçlandı', 'shorts', '#shorts',
+  ]);
+
+  // Prefer crisp scene keywords / subtopics / distinct words from titleHint rather than repeating full title
+  const candidates = [
+    ...(params.rulebook?.requiredWords || []),
+    ...(params.rulebook?.subtopics || []),
+    ...params.cleanSceneTitles,
+    params.projectName || '',
+    params.titleHint || '',
+  ];
+
+  let picked = '';
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const cleaned = sanitizePromptLeak({
+      candidate: sanitizeWithRulebookDeep(raw, params.rulebook),
+      userPrompt: params.prompt,
+      rulebook: params.rulebook,
+      defaultFallback: '',
+      maxLen: 44,
+      kind: 'thumbnail',
+    });
+    if (!cleaned || cleaned.length < 2) continue;
+    const words = cleaned
+      .replace(/[^\p{L}\p{N}\s?!#]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !fillerSet.has(w.toLocaleLowerCase('tr-TR')));
+    if (words.length === 0) continue;
+    const twoOrThree = words.slice(0, 3).join(' ');
+    if (
+      twoOrThree.length >= 3 &&
+      twoOrThree.toLocaleLowerCase('tr-TR') !== youtubeTitleLower
+    ) {
+      picked = twoOrThree;
+      break;
+    }
+  }
+
+  if (!picked && params.titleHint) {
+    const words = params.titleHint
+      .replace(/[^\p{L}\p{N}\s?!#]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !fillerSet.has(w.toLocaleLowerCase('tr-TR')));
+    if (words.length >= 2) {
+      picked = words.slice(0, 2).join(' ');
+    } else if (words.length === 1) {
+      picked = `${words[0]} ANLARI`;
+    }
+  }
+
+  return sanitizeThumbnailText(picked || 'KİLİT AN', 26);
+}
+
+/**
  * Selects the best template from the 20 clean viral full-screen thumbnail templates
  * based on available visual count and narrative context. Never applies filters to media.
  */
@@ -689,88 +814,107 @@ export function pickBestThumbnailTemplateForVideo(params: {
   rulebook?: PromptRulebook;
 }): {
   template: ThumbnailTemplateSpec;
+  templateReason: string;
   draft: ThumbnailDraftState;
-  videoFramesNeeded: Array<{ slotId: string; media: MediaItem; seekTimeSec: number }>;
+  videoFramesNeeded: Array<{
+    slotId: string;
+    media: MediaItem;
+    seekTimeSec: number;
+    candidateSeekTimesSec: number[];
+  }>;
 } {
   const usableVisuals = params.mediaItems.filter(
     (m) => (m.kind === 'image' || m.kind === 'video') && Boolean(m.url)
   );
-  const imageItems = usableVisuals.filter((m) => m.kind === 'image');
+  // Prefer crisp HD images first so thumbnails never pick low-res thumbnails when better photos exist
+  const imageItems = usableVisuals
+    .filter((m) => m.kind === 'image')
+    .sort((a, b) => ((b.width ?? 1280) * (b.height ?? 720)) - ((a.width ?? 1280) * (a.height ?? 720)));
   const videoItems = usableVisuals.filter((m) => m.kind === 'video');
-  const combinedText = `${params.titleHint || ''} ${params.prompt || ''} ${params.scenes
-    .map((s) => s.title)
-    .join(' ')}`.toLocaleLowerCase('tr-TR');
+  const cleanSceneTitles = params.scenes
+    .map((s) => (s.title || '').trim())
+    .filter((t) => t.length >= 2 && !isPromptCommandOrLeak(t, params.prompt));
+  const combinedText = `${params.titleHint || ''} ${params.prompt || ''} ${cleanSceneTitles.join(' ')}`.toLocaleLowerCase('tr-TR');
 
   let chosenId: ThumbnailLayoutId = 'tl_two_line_yellow';
+  let templateReason = 'Temiz okunabilirlik ve sol üst güvenli başlık yerleşimi için Çift Satır Sarı Vurgu seçildi.';
 
   const hasVsIntent = /\bvs\b|karşı|kıyas|fark|hangisi|mı\s+yoksa/i.test(combinedText);
   const hasQuestionIntent = /\?|nasıl|neden|mi\b|mı\b|mu\b|mü\b/i.test(combinedText);
   const hasNumberIntent = /\b\d+\b|top\s+\d+|en\s+iyi/i.test(combinedText);
   const hasPartIntent = /part\s*\d+|bölüm\s*\d+|seri|yeni|güncelleme/i.test(combinedText);
   const hasMysteryIntent = /gizem|sır|şok|inanılmaz|beklemediğim|asla/i.test(combinedText);
+  const hasTechIntent = /kod|devlog|arayüz|uygulama|sistem|yapay\s+zek|ai\b|rehber/i.test(combinedText);
 
   if (usableVisuals.length >= 3 && !hasVsIntent) {
     chosenId = 'collage_triple_clean';
+    templateReason = 'Projede 3 farklı görsel/kesit bulunduğu için hikâyeyi özetleyen Üçlü Kolaj seçildi.';
   } else if (usableVisuals.length >= 2 && hasVsIntent) {
     chosenId = 'top_yellow_banner_vs';
+    templateReason = 'Karşılaştırma/kıyas teması nedeniyle iki görseli ayıran Üst Sarı Bantlı VS seçildi.';
   } else if (usableVisuals.length >= 2) {
     chosenId = 'split_diagonal_glow';
+    templateReason = 'Birden fazla güçlü sahneyi yüksek kontrastla yan yana koymak için Çapraz Bölünmüş seçildi.';
   } else if (hasQuestionIntent) {
     chosenId = 'tl_question_hero';
+    templateReason = 'Başlıkta merak/soru vurgusu bulunduğu için Sol Üst Soru Kahramanı şablonu seçildi.';
   } else if (hasNumberIntent) {
     chosenId = 'tr_logo_tilt_number';
+    templateReason = 'Sayısal veri/sıralama içerdiği için Sağ Üst Büyük Rakam vurgulu şablon seçildi.';
   } else if (hasPartIntent) {
     chosenId = 'bl_title_tilted_tag';
+    templateReason = 'Bölüm/seri devamlılığı için Eğik Etiketli Sol Alt şablonu seçildi.';
   } else if (hasMysteryIntent) {
     chosenId = 'bl_single_word_mystery';
-  } else {
-    chosenId = 'tl_two_line_yellow';
+    templateReason = 'Tek güçlü gizem kelimesiyle merakı artırmak için Tek Kelime Gizem şablonu seçildi.';
+  } else if (hasTechIntent) {
+    chosenId = 'left_char_right_screen';
+    templateReason = 'Arayüz/geliştirme vurgusu için Ekran & Odak düzeni seçildi.';
   }
 
   const template = getThumbnailTemplateById(chosenId) || THUMBNAIL_TEMPLATES[0];
   const draft = createInitialThumbnailDraft({ templateId: template.id });
 
-  // Build crisp 2–3 word viral headline sanitized against forbidden words AND prompt leaks
-  const cleanSceneTitle =
-    params.scenes
-      .map((s) => (s.title || '').trim())
-      .find((t) => t.length >= 2 && !isPromptCommandOrLeak(t, params.prompt)) || '';
-  const rawHeadline = sanitizePromptLeak({
-    candidate: sanitizeWithRulebookDeep(
-      params.titleHint || cleanSceneTitle || params.projectName || 'YENİ VİDEO',
-      params.rulebook
-    ),
-    userPrompt: params.prompt,
+  // Build crisp 2–3 word viral headline distinct from full YouTube title & leak-free
+  const distinctHeadline = buildDistinctThumbnailHeadline({
+    titleHint: params.titleHint,
+    cleanSceneTitles,
+    projectName: params.projectName,
+    prompt: params.prompt,
     rulebook: params.rulebook,
-    fallbacks: [cleanSceneTitle, params.projectName, 'YENİ VİDEO'],
-    maxLen: 36,
-    defaultFallback: 'YENİ VİDEO',
-    kind: 'thumbnail',
   });
-  const compactWords = rawHeadline
-    .replace(/[^\p{L}\p{N}\s?!#]+/gu, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 2)
-    .slice(0, 3)
-    .join(' ');
-  const split = splitHeadlineForDualColor(
-    sanitizeThumbnailText(compactWords || 'YENİ VİDEO', 26)
-  );
-  draft.title = split.primary || 'YENİ';
-  draft.accentText = split.accent || 'VİDEO';
+  const split = splitHeadlineForDualColor(distinctHeadline);
+  draft.title = split.primary || 'KİLİT';
+  draft.accentText = split.accent || 'NOKTA';
+
+  // High-contrast readable accent color tailored to video mood
+  if (hasVsIntent || /aksiyon|bomba|hata|tehlike/.test(combinedText)) {
+    draft.accentColor = '#EF4444';
+  } else if (hasTechIntent) {
+    draft.accentColor = '#22D3EE';
+  } else if (/kazan|başarı|bitti|çözüm|sonuç/.test(combinedText)) {
+    draft.accentColor = '#10B981';
+  } else if (!draft.accentColor) {
+    draft.accentColor = '#FACC15';
+  }
 
   if (template.supportsTag) {
     const partMatch = combinedText.match(/part\s*\d+|bölüm\s*\d+/i);
-    draft.tag = partMatch ? partMatch[0].toLocaleUpperCase('tr-TR').slice(0, 12) : 'YENİ';
+    draft.tag = partMatch ? partMatch[0].toLocaleUpperCase('tr-TR').slice(0, 12) : 'ÖZEL';
   }
   if (template.supportsNumber) {
     const numMatch = combinedText.match(/\b(\d{1,2})\b/);
     draft.bigNumber = numMatch ? numMatch[1] : '#1';
   }
 
-  // Assign real user media: prefer crisp images directly, record video slots for single-seek extraction
+  // Assign real user media: prefer crisp images directly, record video slots for hero frame scoring
   const orderedPool: MediaItem[] = [...imageItems, ...videoItems];
-  const videoFramesNeeded: Array<{ slotId: string; media: MediaItem; seekTimeSec: number }> = [];
+  const videoFramesNeeded: Array<{
+    slotId: string;
+    media: MediaItem;
+    seekTimeSec: number;
+    candidateSeekTimesSec: number[];
+  }> = [];
 
   template.slots.forEach((slot, idx) => {
     const chosenMedia = orderedPool[idx % Math.max(1, orderedPool.length)];
@@ -785,12 +929,38 @@ export function pickBestThumbnailTemplateForVideo(params: {
       const dur = Number.isFinite(chosenMedia.duration) && (chosenMedia.duration ?? 0) > 1
         ? (chosenMedia.duration as number)
         : 2;
-      const seekTimeSec = Math.min(Math.max(0.5, dur * 0.25), Math.max(0.5, dur - 0.3));
-      videoFramesNeeded.push({ slotId: slot.id, media: chosenMedia, seekTimeSec });
+      const clampSeek = (t: number) =>
+        Math.round(Math.min(Math.max(0.35, t), Math.max(0.4, dur - 0.3)) * 100) / 100;
+
+      // Collect scene offsets referencing this video first (important moments!), then balanced percentiles
+      const sceneTimes: number[] = [];
+      for (const sc of params.scenes) {
+        if (sc.type === 'media' && Array.isArray(sc.mediaSlots)) {
+          for (const ms of sc.mediaSlots) {
+            if (ms.mediaId === chosenMedia.id && typeof ms.startOffset === 'number') {
+              sceneTimes.push(clampSeek(ms.startOffset + Math.min(1.0, sc.duration * 0.35)));
+            }
+          }
+        }
+      }
+      const rawCandidates = [
+        ...sceneTimes,
+        clampSeek(dur * 0.22),
+        clampSeek(dur * 0.48),
+        clampSeek(dur * 0.72),
+      ];
+      const candidateSeekTimesSec = Array.from(new Set(rawCandidates)).slice(0, 4);
+      const seekTimeSec = candidateSeekTimesSec[0] ?? clampSeek(dur * 0.25);
+      videoFramesNeeded.push({
+        slotId: slot.id,
+        media: chosenMedia,
+        seekTimeSec,
+        candidateSeekTimesSec,
+      });
     }
   });
 
-  return { template, draft, videoFramesNeeded };
+  return { template, templateReason, draft, videoFramesNeeded };
 }
 
 /**

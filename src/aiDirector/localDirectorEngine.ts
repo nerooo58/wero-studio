@@ -48,18 +48,25 @@ import {
   scoreDirectorPlan,
 } from './planValidator';
 import {
+  buildSceneEvidenceGraph,
+  resolveEvidenceNodeForScene,
+} from './sceneEvidenceGraph';
+import {
   alignPromptToTranscript,
   buildSpeechBoundSceneWindows,
+  tightenDeadSilenceGaps,
 } from './scriptAlignment';
 import {
   DirectorMediaNote,
   DirectorPlanRaw,
   DirectorPlanSceneRaw,
   DirectorVideoStyle,
+  EditingIntentSpec,
   MediaContentCard,
   PlannedAudioPlacement,
   PromptRulebook,
   QAAuditReport,
+  SceneEvidenceGraph,
   VirtualVideoClip,
 } from './types';
 import {
@@ -68,6 +75,7 @@ import {
   getMaxTemplateUsageForSceneCount,
   pickEnergyAlignedTransition,
   pickRoleBasedTemplate,
+  pickSemanticTemplateWithReason,
   scoreVisualFourSignals,
 } from './semanticMatcher';
 
@@ -326,10 +334,10 @@ export async function analyzeLocalMediaCardsAndClips(params: {
         candidateCenters.push(pSec);
       }
     }
-    // Add motion-rich or scene-boundary sample points
+    // Add motion-rich, crisp, non-black sample points
     const rankedSamples = [...analysis.samples]
-      .filter((s) => s.brightness >= 0.045) // reject pure black/blank loading frames
-      .sort((a, b) => b.motionDelta - a.motionDelta);
+      .filter((s) => s.brightness >= 0.045 && (s.detailScore >= 0.065 || s.motionDelta >= 0.08)) // reject pure black/blank or overly blurry frames
+      .sort((a, b) => (b.motionDelta + b.detailScore * 0.25) - (a.motionDelta + a.detailScore * 0.25));
     for (const smp of rankedSamples.slice(0, maxClipsForVideo * 2)) {
       if (candidateCenters.every((c) => Math.abs(c - smp.timeSec) >= Math.max(3, targetSpan * 0.65))) {
         candidateCenters.push(smp.timeSec);
@@ -364,13 +372,17 @@ export async function analyzeLocalMediaCardsAndClips(params: {
       const brightness = nearestSample?.brightness ?? 0.4;
       if (brightness < 0.04) continue; // drop pure black frames
 
+      const detailScore = nearestSample?.detailScore ?? 0.35;
       const motionScore = Math.min(1, nearestSample?.motionDelta ?? analysis.averageMotion);
       const energyVal = getWindowAverageEnergy(analysis.audioEnergy, startSec, endSec);
       const energyScore = energyVal ?? Math.min(1, motionScore * 2.1 + 0.15);
       const silenceRatio = getSilenceOverlapRatio(analysis.audioEnergy, startSec, endSec);
 
-      // Skip windows that are overwhelmingly dead silence / loading screens
-      if (silenceRatio >= 0.78 && motionScore < 0.08 && candidateCenters.length > 1) {
+      // Skip windows that are overwhelmingly dead silence / loading / blurry flat frames
+      if (
+        ((silenceRatio >= 0.78 && motionScore < 0.08) || (detailScore < 0.06 && motionScore < 0.05)) &&
+        candidateCenters.length > 1
+      ) {
         continue;
       }
 
@@ -378,9 +390,10 @@ export async function analyzeLocalMediaCardsAndClips(params: {
         motionScore >= 0.165 ? 'action' : motionScore <= 0.065 ? 'static_screen' : 'balanced';
 
       const combinedScore =
-        energyScore * 0.48 +
-        Math.min(1, motionScore * 3.0) * 0.36 +
-        (1 - silenceRatio) * 0.16;
+        energyScore * 0.44 +
+        Math.min(1, motionScore * 3.0) * 0.32 +
+        (1 - silenceRatio) * 0.14 +
+        Math.min(1, detailScore) * 0.1;
 
       candidates.push({
         startSec,
@@ -790,6 +803,9 @@ export function buildLocalDirectorPlan(params: {
   format: VideoFormat;
   rulebook: PromptRulebook;
   existingSubtitles?: SubtitleSegment[];
+  evidenceGraph?: SceneEvidenceGraph;
+  intentSpec?: EditingIntentSpec;
+  beatTimesSec?: number[];
 }): DirectorPlanRaw {
   const isShort =
     params.format === '9:16' ||
@@ -799,7 +815,7 @@ export function buildLocalDirectorPlan(params: {
   const pacing = getFormatPacingProfile(effectiveFormat, params.videoStyle, params.rulebook.tempo);
   const baseDur = pacing.targetAvgSec;
   const targetBeatSec = pacing.targetAvgSec;
-  const estimatedDurationForBudget =
+  const rawEstimatedDurationForBudget =
     params.rulebook.targetDurationSec ??
     (params.speechClips.length > 0
       ? Math.max(
@@ -813,6 +829,10 @@ export function buildLocalDirectorPlan(params: {
             pacing.openerSec +
             pacing.ctaSec
         ));
+  const estimatedDurationForBudget =
+    params.rulebook.targetDurationMaxSec && params.speechClips.length === 0
+      ? Math.min(rawEstimatedDurationForBudget, params.rulebook.targetDurationMaxSec)
+      : rawEstimatedDurationForBudget;
   const sceneBudget = computeTargetSceneCountBounds({
     targetDurationSec: estimatedDurationForBudget,
     format: effectiveFormat,
@@ -2224,10 +2244,115 @@ export function buildLocalDirectorPlan(params: {
     diversityEnforced.scenes,
     transitionFamily
   ).scenes;
+
+  // Semantic template refinement + Turkish templateReason + evidenceId anchoring across all scenes
+  const resolvedEvidenceGraph =
+    params.evidenceGraph ??
+    buildSceneEvidenceGraph({
+      visualItems: params.visualItems,
+      virtualClips: params.virtualClips,
+      contentCards: params.contentCards,
+      speechClips: params.speechClips,
+      subtitles,
+      mediaNotes: params.mediaNotes,
+      userPrompt: params.userPrompt,
+      format: effectiveFormat,
+      beatTimesSec: params.beatTimesSec,
+    });
+
+  const semanticTracker = createTemplateVarietyTracker(planSeed + 41);
+  const semanticMaxCap = getMaxTemplateUsageForSceneCount(cohesiveScenes.length);
+  for (const sc of cohesiveScenes) {
+    if (sc.manualTemplateLocked && sc.type && sc.templateId) {
+      semanticTracker.recordUsage(sc.type as any, Math.round(sc.templateId), 1);
+    }
+  }
+
+  let semCursorSec = 0;
+  let prevSemType: string | undefined;
+  let prevSemTpl: number | undefined;
+  const semanticallyAnchoredScenes = cohesiveScenes.map((sc, idx) => {
+    const dur = sc.duration ?? baseDur;
+    const scStart = semCursorSec;
+    const scEnd = semCursorSec + dur;
+    semCursorSec = scEnd;
+
+    const ev = resolveEvidenceNodeForScene(resolvedEvidenceGraph, sc, scStart, scEnd);
+    const sType = (sc.type || 'title') as any;
+    const roleGuess =
+      sType === 'cta'
+        ? 'closing_cta'
+        : idx === 0
+          ? 'hook'
+          : sType === 'list'
+            ? 'step_list'
+            : sType === 'stat'
+              ? 'stat_highlight'
+              : sType === 'media'
+                ? 'media_showcase'
+                : 'emphasis_card';
+
+    const semPick = pickSemanticTemplateWithReason({
+      sceneType: sType,
+      role: roleGuess,
+      videoStyle: params.videoStyle,
+      format: effectiveFormat,
+      visualRole: ev?.visualRole,
+      motionLevel: sc.isSilentGameplay ? 'high' : ev?.motionLevel,
+      aspectType: ev?.aspectType,
+      extractedNumbers: ev?.extractedNumbers,
+      speechText: sc.speechMatch || ev?.transcriptText || sc.title,
+      visualKindHint:
+        ev?.motionLevel === 'high' ? 'action' : ev?.motionLevel === 'low' ? 'static_screen' : 'balanced',
+      requiredMediaSlots:
+        sType === 'media' && Array.isArray(sc.mediaSlots) ? sc.mediaSlots.length : 1,
+      manualTemplateLocked: sc.manualTemplateLocked,
+      currentTemplateId: sc.templateId,
+      prevTemplateId: prevSemTpl,
+      prevSceneType: prevSemType as any,
+      cursor: idx,
+      tracker: semanticTracker,
+      maxUsagePerTemplate: semanticMaxCap,
+    });
+
+    prevSemType = sType;
+    prevSemTpl = sc.manualTemplateLocked ? sc.templateId : semPick.templateId;
+
+    const nextMediaSlots =
+      Array.isArray(sc.mediaSlots) && (semPick.recommendedFocusX !== undefined || semPick.recommendedFocusY !== undefined)
+        ? sc.mediaSlots.map((sl) => ({
+            ...sl,
+            focusX: sl.focusX ?? semPick.recommendedFocusX,
+            focusY: sl.focusY ?? semPick.recommendedFocusY,
+          }))
+        : sc.mediaSlots;
+
+    return {
+      ...sc,
+      templateId: sc.manualTemplateLocked ? sc.templateId : semPick.templateId,
+      evidenceId: sc.evidenceId ?? ev?.sceneId,
+      templateReason: sc.templateReason || semPick.templateReason,
+      fit: sc.fit ?? semPick.recommendedFit,
+      layout: sc.layout ?? semPick.recommendedLayout,
+      mediaSlots: nextMediaSlots,
+    };
+  });
+
+  // Natural breath/silence tightening & silent beat alignment (respecting preserveRules & laughter)
+  const tightened = tightenDeadSilenceGaps({
+    scenes: semanticallyAnchoredScenes,
+    speechClips: params.speechClips,
+    subtitles,
+    format: effectiveFormat,
+    preserveRules: params.intentSpec?.preserveRules,
+    evidenceGraph: resolvedEvidenceGraph,
+    beatTimesSec: params.beatTimesSec ?? resolvedEvidenceGraph.beatTimesSec,
+  });
+
   const prioritized = enforceCentralRulePriorities({
     raw: {
       audioPlacements,
-      scenes: cohesiveScenes,
+      scenes: tightened.scenes,
     },
     rulebook: params.rulebook,
     visualItems: params.visualItems,
@@ -2237,7 +2362,7 @@ export function buildLocalDirectorPlan(params: {
   });
 
   return {
-    summary: `Profesyonel kurgu planı (${(prioritized.draft.scenes ?? cohesiveScenes).length} sahne, ${(prioritized.draft.audioPlacements ?? audioPlacements).length} konuşma bölümü).`,
+    summary: `Profesyonel kurgu planı (${(prioritized.draft.scenes ?? tightened.scenes).length} sahne, ${(prioritized.draft.audioPlacements ?? audioPlacements).length} konuşma bölümü).`,
     recommendedPaletteId: pickLocalPaletteId(params.videoStyle, params.userPrompt),
     recommendedBgMotion: params.videoStyle === 'documentary' ? 'lightRings' : 'risingParticles',
     recommendedShowWaveform: params.speechClips.length > 0 && params.visualItems.length === 0,
@@ -2248,7 +2373,7 @@ export function buildLocalDirectorPlan(params: {
     recommendedSubtitleWordsPerLine: isShort ? 3 : 5,
     recommendedSubtitleFontSize: isShort ? 54 : 44,
     audioPlacements: prioritized.draft.audioPlacements ?? audioPlacements,
-    scenes: prioritized.draft.scenes ?? cohesiveScenes,
+    scenes: prioritized.draft.scenes ?? tightened.scenes,
   };
 }
 
@@ -2355,6 +2480,8 @@ export function runLocalQAAuditAndRepair(params: {
   format: VideoFormat;
   videoStyle: DirectorVideoStyle;
   rulebook: PromptRulebook;
+  evidenceGraph?: SceneEvidenceGraph;
+  intentSpec?: EditingIntentSpec;
   userPrompt: string;
 }): {
   draft: DirectorPlanRaw;
@@ -2371,6 +2498,8 @@ export function runLocalQAAuditAndRepair(params: {
     subtitles: params.subtitles,
     virtualClips: params.virtualClips,
     rulebook: params.rulebook,
+    evidenceGraph: params.evidenceGraph,
+    intentSpec: params.intentSpec,
     userPrompt: params.userPrompt,
     format: params.format,
     videoStyle: params.videoStyle,
@@ -2463,6 +2592,8 @@ export function runLocalQAAuditAndRepair(params: {
     subtitles: placed.subtitles,
     format: params.format,
     rulebook: params.rulebook,
+    evidenceGraph: params.evidenceGraph,
+    intentSpec: params.intentSpec,
     allowSilentGaps: true,
     userPrompt: params.userPrompt,
   });

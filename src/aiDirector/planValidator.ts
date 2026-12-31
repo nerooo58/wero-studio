@@ -48,7 +48,9 @@ import {
   sanitizeObjectForbiddenWordsRecursive,
 } from './editorialGuards';
 import { summarizeSubtitleWindowForScene } from './localCopywriter';
+import { isPromptCommandOrLeak, sweepPlanPromptLeaks } from './promptLeakSanitizer';
 import { enforceCentralRulePriorities } from './rulePriority';
+import { extractGroundedNumbersFromText, resolveEvidenceNodeForScene } from './sceneEvidenceGraph';
 import {
   alignPromptToTranscript,
   enforceSingleTimelineLock,
@@ -61,6 +63,8 @@ import {
   createTemplateVarietyTracker,
   getMaxTemplateUsageForSceneCount,
   getRoleTemplatePool,
+  HEAVY_BOX_MEDIA_TEMPLATES,
+  isStatAllowedByEvidence,
   NarrativeRole,
 } from './semanticMatcher';
 import {
@@ -72,10 +76,12 @@ import {
   DirectorPlanSceneRaw,
   DirectorProvider,
   DirectorVideoStyle,
+  EditingIntentSpec,
   MediaContentCard,
   PlannedAudioPlacement,
   PromptRulebook,
   QAAuditIssue,
+  SceneEvidenceGraph,
   VirtualVideoClip,
 } from './types';
 
@@ -144,7 +150,7 @@ function resolveSmartMediaPresentation(params: {
   note?: string;
   format: VideoFormat;
   hasSubtitles: boolean;
-}): { layout: MediaLayout; fit: MediaFit; showCaption: boolean } {
+}): { layout: MediaLayout; fit: MediaFit; showCaption: boolean; focusX?: number; focusY?: number } {
   const hasKnownDims = Boolean(params.visual?.width && params.visual?.height);
   const imgRatio = hasKnownDims
     ? (params.visual!.width as number) / Math.max(1, params.visual!.height as number)
@@ -153,10 +159,13 @@ function resolveSmartMediaPresentation(params: {
   const mediaPortrait = hasKnownDims ? imgRatio < 0.9 : targetPortrait;
   const sameOrientation = !hasKnownDims || targetPortrait === mediaPortrait;
   const isUiDoc = isLikelyUiOrDocumentImage(params.visual, params.note);
+  const isLandscapeInPortrait = targetPortrait && hasKnownDims && imgRatio >= 1.12;
 
   let layout: MediaLayout;
   if (params.rawLayout === 'fullscreen' || params.rawLayout === 'framed') {
     layout = params.rawLayout;
+  } else if (isLandscapeInPortrait && !isUiDoc && params.templateId === 1) {
+    layout = 'fullscreen';
   } else {
     layout = params.templateId === 1 && sameOrientation && !isUiDoc ? 'fullscreen' : 'framed';
   }
@@ -164,6 +173,9 @@ function resolveSmartMediaPresentation(params: {
   let fit: MediaFit;
   if (params.rawFit === 'cover' || params.rawFit === 'contain') {
     fit = params.rawFit;
+  } else if (isLandscapeInPortrait && !isUiDoc && (params.templateId === 1 || params.templateId === 12 || params.templateId === 11)) {
+    // Use smart focal crop for horizontal action footage placed into vertical 9:16 Shorts
+    fit = 'cover';
   } else {
     fit = sameOrientation && !isUiDoc && layout === 'fullscreen' ? 'cover' : 'contain';
   }
@@ -175,7 +187,10 @@ function resolveSmartMediaPresentation(params: {
     showCaption = !(layout === 'fullscreen' && params.templateId === 1 && params.hasSubtitles);
   }
 
-  return { layout, fit, showCaption };
+  const focusX = isLandscapeInPortrait && !isUiDoc ? 0.5 : undefined;
+  const focusY = isLandscapeInPortrait && !isUiDoc ? 0.45 : undefined;
+
+  return { layout, fit, showCaption, focusX, focusY };
 }
 
 function extractPromptHandle(userPrompt?: string): string | undefined {
@@ -1831,10 +1846,20 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
           rs && typeof rs.startOffset === 'number' && Number.isFinite(rs.startOffset)
             ? Math.max(0, Math.min(matched?.duration ? Math.max(0, matched.duration - 0.5) : 3600, rs.startOffset))
             : 0;
+        const slotFocusX =
+          rs && typeof rs.focusX === 'number' && Number.isFinite(rs.focusX)
+            ? Math.max(0, Math.min(1, rs.focusX))
+            : undefined;
+        const slotFocusY =
+          rs && typeof rs.focusY === 'number' && Number.isFinite(rs.focusY)
+            ? Math.max(0, Math.min(1, rs.focusY))
+            : undefined;
         resolvedSlots.push({
           mediaId: matched?.id,
           muteVideo: rs?.muteVideo !== undefined ? Boolean(rs.muteVideo) : true,
           startOffset,
+          ...(slotFocusX !== undefined ? { focusX: slotFocusX } : {}),
+          ...(slotFocusY !== undefined ? { focusY: slotFocusY } : {}),
         });
       }
 
@@ -1857,7 +1882,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       const primaryVisual = firstMatchedMedia ?? params.visualItems.find((v) => v.id === resolvedSlots[0]?.mediaId);
       const primaryNoteEntry = primaryVisual ? params.mediaNotes[primaryVisual.id] : undefined;
       const smartCaption = resolveCleanVisualCaption(primaryVisual, primaryNoteEntry, idx + 1);
-      const { layout, fit, showCaption } = resolveSmartMediaPresentation({
+      const { layout, fit, showCaption, focusX, focusY } = resolveSmartMediaPresentation({
         rawLayout: rawScene.layout,
         rawFit: rawScene.fit,
         rawShowCaption: rawScene.showCaption,
@@ -1867,6 +1892,12 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
         format: params.format,
         hasSubtitles: params.subtitles.length > 0,
       });
+
+      const resolvedSlotsWithFocus = resolvedSlots.map((sl) => ({
+        ...sl,
+        ...(sl.focusX === undefined && focusX !== undefined ? { focusX } : {}),
+        ...(sl.focusY === undefined && focusY !== undefined ? { focusY } : {}),
+      }));
 
       const finalMediaTitle =
         multiResolved.titleOverride || cleanTitle || smartCaption.title;
@@ -1881,10 +1912,12 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
         layout,
         fit,
         showCaption,
-        mediaId: resolvedSlots[0]?.mediaId,
-        muteVideo: resolvedSlots[0]?.muteVideo ?? true,
-        mediaStartOffset: resolvedSlots[0]?.startOffset ?? 0,
-        mediaSlots: resolvedSlots,
+        ...(focusX !== undefined ? { focusX: resolvedSlotsWithFocus[0]?.focusX ?? focusX } : {}),
+        ...(focusY !== undefined ? { focusY: resolvedSlotsWithFocus[0]?.focusY ?? focusY } : {}),
+        mediaId: resolvedSlotsWithFocus[0]?.mediaId,
+        muteVideo: resolvedSlotsWithFocus[0]?.muteVideo ?? true,
+        mediaStartOffset: resolvedSlotsWithFocus[0]?.startOffset ?? 0,
+        mediaSlots: resolvedSlotsWithFocus,
         extraFields: sceneExtraFields,
       };
     } else if (type === 'cards' && scene.type === 'cards') {
@@ -2261,6 +2294,8 @@ export interface AssembledQAAuditParams {
   subtitles?: SubtitleSegment[];
   format?: VideoFormat;
   rulebook?: PromptRulebook;
+  evidenceGraph?: SceneEvidenceGraph;
+  intentSpec?: EditingIntentSpec;
   allowSilentGaps?: boolean;
 }
 
@@ -3042,6 +3077,171 @@ export function auditAssembledProjectPlan(params: AssembledQAAuditParams): QAAud
     }
   }
 
+  // 6 Human-Eye Quality Rules (deadlock-free):
+  // (1) Audio-visual mismatch + stat without real numbers, (2) Weak opening first 2.5s,
+  // (3) Visual smothering on high-motion media, (4) Unreadable text density vs duration,
+  // (5) 3+ consecutive monotonous energy/layout scenes, (6) EditingIntentSpec / prompt-leak violation.
+  if (rawScenes.length > 0) {
+    let auditCursorSec = 0;
+    let consecutiveSamePattern = 1;
+    let prevPatternSig = '';
+    const openingScene = rawScenes[0];
+    const openingDur = clampDuration(openingScene?.duration, computeSmartFallbackDuration(openingScene, openingScene?.type as SceneType));
+    const openingEv = resolveEvidenceNodeForScene(params.evidenceGraph, openingScene, 0, openingDur);
+    const hasHighEnergyAlternative = Boolean(
+      params.evidenceGraph?.nodes.some((n) => n.speechEnergy >= 0.72 || n.motionLevel === 'high') ||
+        params.virtualClips.some((vc) => vc.energyLevel === 'high' || (vc.energyScore ?? 0) >= 0.7)
+    );
+    const openingTitle = safeStr(openingScene?.title, 120) || '';
+    const isWeakOpening =
+      Boolean(openingScene) &&
+      ((openingScene.type === 'media' && openingDur >= 3.2 && !openingTitle && !openingScene.kicker) ||
+        (openingEv &&
+          openingEv.speechEnergy < 0.34 &&
+          openingEv.motionLevel === 'low' &&
+          hasHighEnergyAlternative &&
+          openingScene.type === 'media' &&
+          !openingTitle));
+
+    if (isWeakOpening) {
+      issues.push({
+        category: 'copy_quality',
+        severity: 'high',
+        isCritical: true,
+        sceneIndex: 0,
+        timeRangeLabel: fmtShortRange(0, Math.min(2.5, openingDur)),
+        message: 'İlk 2.5 sn açılış kancası zayıf veya düşük enerjili — izleyici hemen atlayabilir.',
+        fixInstruction: 'İlk sahneye yüksek enerjili kesit veya kısa, merak uyandıran açılış başlığı ekle.',
+      });
+    }
+
+    for (let i = 0; i < rawScenes.length; i++) {
+      const sc = rawScenes[i];
+      const dur = clampDuration(sc?.duration, computeSmartFallbackDuration(sc, sc?.type as SceneType));
+      const scStart = auditCursorSec;
+      const scEnd = auditCursorSec + dur;
+      auditCursorSec = scEnd;
+      const rangeLbl = fmtShortRange(scStart, scEnd);
+
+      const ev = resolveEvidenceNodeForScene(params.evidenceGraph, sc, scStart, scEnd);
+      const sceneType = (sc?.type || 'title') as SceneType;
+      const tid = Math.round(Number(sc?.templateId) || 1);
+
+      // Rule 1b: Forbid `stat` scenes with ZERO real numbers in evidence or scene text
+      if (sceneType === 'stat') {
+        const sceneNumCount =
+          extractGroundedNumbersFromText(collectSceneAllText(sc)).length +
+          (typeof sc.value === 'number' && Number.isFinite(sc.value) ? 1 : 0);
+        const evHasNums = isStatAllowedByEvidence(ev?.extractedNumbers);
+        if (!evHasNums && sceneNumCount === 0) {
+          issues.push({
+            category: 'media_mismatch',
+            severity: 'high',
+            isCritical: true,
+            sceneIndex: i,
+            timeRangeLabel: rangeLbl,
+            message: `Sahne ${i + 1}: Gerçek konuşma/kanıt verisinde sayı olmadan istatistik (stat) kartı kullanılmış.`,
+            fixInstruction: 'Gerçek sayısal veri yoksa `cards` veya `list` şablonuna dönüştür; sayı uydurma.',
+          });
+        }
+      }
+
+      // Rule 3: Visual smothering — high-motion footage covered by heavy opaque box template
+      if (
+        sceneType === 'media' &&
+        !sc.manualTemplateLocked &&
+        (ev?.motionLevel === 'high' || sc.isSilentGameplay) &&
+        HEAVY_BOX_MEDIA_TEMPLATES.has(tid)
+      ) {
+        issues.push({
+          category: 'media_mismatch',
+          severity: 'medium',
+          isCritical: false,
+          sceneIndex: i,
+          timeRangeLabel: rangeLbl,
+          message: `Sahne ${i + 1}: Hareketli video görüntüsü ağır kutulu #${tid} şablonuyla boğuluyor.`,
+          fixInstruction: 'Görüntüyü kapatmayan sade #1, #12 veya #11 medya şablonu kullan.',
+        });
+      }
+
+      // Rule 4: Unreadable text density — too many words crammed into a short scene
+      const visibleWords = collectSceneAllText(sc)
+        .split(/\s+/)
+        .filter((w) => w.length > 0);
+      const maxReadableWords = Math.max(9, Math.round(dur * 4.0));
+      if (visibleWords.length > maxReadableWords && dur < 5.5) {
+        issues.push({
+          category: 'copy_quality',
+          severity: 'medium',
+          isCritical: false,
+          sceneIndex: i,
+          timeRangeLabel: rangeLbl,
+          message: `Sahne ${i + 1} (${dur.toFixed(1)}s) üzerinde ${visibleWords.length} kelime var — kısa sahne için okunması zor yoğunluk.`,
+          fixInstruction: `Ekrandaki yazıyı kelime bütünlüğünü bozmadan en fazla ${maxReadableWords} kelimeye sadeleştir.`,
+        });
+      }
+
+      // Rule 5: Monotony — 3+ consecutive scenes with identical type + layout + energy
+      const energyBucket = sc.isSilentGameplay ? 'high' : ev?.motionLevel ?? 'medium';
+      const patternSig = `${sceneType}:${sc.layout || 'framed'}:${energyBucket}`;
+      if (patternSig === prevPatternSig) {
+        consecutiveSamePattern += 1;
+        if (consecutiveSamePattern === 3) {
+          issues.push({
+            category: 'transition',
+            severity: 'low',
+            isCritical: false,
+            sceneIndex: i,
+            timeRangeLabel: rangeLbl,
+            message: `Sahne ${i - 1}–${i + 1}: 3 ardışık sahnede aynı enerji ve yerleşim (${sceneType}) monotonluk oluşturuyor.`,
+            fixInstruction: 'Aradaki sahnede farklı yerleşim, kart/liste veya enerjik geçiş ile görsel ritmi tazele.',
+          });
+        }
+      } else {
+        consecutiveSamePattern = 1;
+        prevPatternSig = patternSig;
+      }
+
+      // Rule 6: Prompt leak or EditingIntentSpec mustExclude check
+      const titleSub = [sc.title, sc.subtitle, sc.kicker].filter(Boolean).join(' ');
+      if (
+        titleSub &&
+        params.userPrompt &&
+        isPromptCommandOrLeak(titleSub, params.userPrompt, {
+          transcriptText: ev?.transcriptText,
+          allowedRequiredWords: params.rulebook?.requiredWords,
+        })
+      ) {
+        issues.push({
+          category: 'prompt_missing',
+          severity: 'high',
+          isCritical: true,
+          sceneIndex: i,
+          timeRangeLabel: rangeLbl,
+          message: `Sahne ${i + 1} metnine kullanıcının teknik prompt yönergesi sızmış.`,
+          fixInstruction: 'Teknik yönerge cümlesini temizleyip yalnızca video içeriğinden doğal Türkçe başlık üret.',
+        });
+      }
+      if (params.intentSpec && params.intentSpec.mustExclude.length > 0 && titleSub) {
+        const lowerTitleSub = titleSub.toLocaleLowerCase('tr-TR');
+        const hitExclude = params.intentSpec.mustExclude.find((ex) =>
+          ex && lowerTitleSub.includes(ex.toLocaleLowerCase('tr-TR'))
+        );
+        if (hitExclude) {
+          issues.push({
+            category: 'prompt_missing',
+            severity: 'high',
+            isCritical: true,
+            sceneIndex: i,
+            timeRangeLabel: rangeLbl,
+            message: `Sahne ${i + 1}: EditingIntentSpec mustExclude kuralı ("${hitExclude}") ihlal ediliyor.`,
+            fixInstruction: `"${hitExclude}" öğesini sahneden çıkar.`,
+          });
+        }
+      }
+    }
+  }
+
   // Normalize isCritical across all deterministic issues
   const normalized = issues.map((issue) => ({
     ...issue,
@@ -3394,6 +3594,8 @@ export function applyDeterministicCriticalRepairs(params: {
   subtitles?: SubtitleSegment[];
   virtualClips: VirtualVideoClip[];
   rulebook?: PromptRulebook;
+  evidenceGraph?: SceneEvidenceGraph;
+  intentSpec?: EditingIntentSpec;
   userPrompt?: string;
   format?: VideoFormat;
   videoStyle?: DirectorVideoStyle;
@@ -3788,6 +3990,96 @@ export function applyDeterministicCriticalRepairs(params: {
       fixesApplied.push(
         `Video genelinde ${divAfterRepair.replacedCount} tekrar eden şablon %10 sınırı içinde çeşitlendirildi.`
       );
+    }
+  }
+
+  // 5.7 Semantic anti-smothering, zero-fabricated-stat, and readable text density guard
+  if (nextDraft.scenes.length > 0) {
+    let semanticRepairs = 0;
+    let curTime = 0;
+    nextDraft.scenes = nextDraft.scenes.map((sc, idx) => {
+      const dur = clampDuration(sc.duration, computeSmartFallbackDuration(sc, sc.type as SceneType));
+      const ev = resolveEvidenceNodeForScene(params.evidenceGraph, sc, curTime, curTime + dur);
+      curTime += dur;
+      let updated = { ...sc };
+
+      // Replace heavy opaque box on high-motion video unless manually locked
+      if (
+        updated.type === 'media' &&
+        !updated.manualTemplateLocked &&
+        (ev?.motionLevel === 'high' || updated.isSilentGameplay) &&
+        HEAVY_BOX_MEDIA_TEMPLATES.has(Math.round(Number(updated.templateId) || 1))
+      ) {
+        updated.templateId = effectiveFormat === '9:16' ? 12 : 1;
+        updated.showCaption = false;
+        updated.templateReason =
+          'Hareketli aksiyon karesini kapatmaması için QA tarafından sade katman şablonuna çekildi.';
+        semanticRepairs += 1;
+      }
+
+      // Downgrade `stat` without any real numbers to `cards`
+      if (
+        updated.type === 'stat' &&
+        !updated.manualTemplateLocked &&
+        !isStatAllowedByEvidence(ev?.extractedNumbers) &&
+        extractGroundedNumbersFromText(collectSceneAllText(updated)).length === 0 &&
+        !(typeof updated.value === 'number' && Number.isFinite(updated.value))
+      ) {
+        updated.type = 'cards';
+        updated.templateId = 6;
+        updated.cards = deriveCardsFromRawScene(
+          updated,
+          safeStr(updated.title, 70) || 'Öne Çıkan Nokta',
+          safeStr(updated.subtitle, 100) || ''
+        );
+        updated.templateReason =
+          'Gerçek sayısal veri bulunmadığı için uydurma istatistik yerine kart şablonu kullanıldı.';
+        semanticRepairs += 1;
+      }
+
+      // Trim unreadable oversized subtitle text on short scenes cleanly at whole-word boundary
+      const maxWordsSub = Math.max(6, Math.round(dur * 2.8));
+      if (updated.subtitle) {
+        const words = updated.subtitle.trim().split(/\s+/);
+        if (words.length > maxWordsSub && dur < 5.5) {
+          updated.subtitle = words.slice(0, maxWordsSub).join(' ').replace(/[.,;:\-–—]+$/, '');
+          semanticRepairs += 1;
+        }
+      }
+
+      if (idx === 0 && !safeStr(updated.title, 120) && updated.type === 'media') {
+        updated.title = safeStr(ev?.transcriptText || params.rulebook?.mainTopic || 'Öne Çıkan An', 54);
+        updated.showCaption = true;
+        semanticRepairs += 1;
+      }
+
+      return updated;
+    });
+    if (semanticRepairs > 0) {
+      fixesApplied.push(`${semanticRepairs} görsel-kalite/okunabilirlik iyileştirmesi uygulandı.`);
+    }
+  }
+
+  // 5.8 Post-repair zero-prompt-leak sweep on non-empty scene copy
+  if (params.userPrompt && nextDraft.scenes.length > 0) {
+    const sweptRaw = sweepPlanPromptLeaks({
+      raw: nextDraft,
+      userPrompt: params.userPrompt,
+      rulebook: params.rulebook,
+      subtitles: params.subtitles,
+      mediaNotes: params.mediaNotes,
+    });
+    if (Array.isArray(sweptRaw.scenes) && sweptRaw.scenes.length === nextDraft.scenes.length) {
+      nextDraft.scenes = nextDraft.scenes.map((orig, idx) => {
+        const cleaned = sweptRaw.scenes?.[idx];
+        if (!cleaned) return orig;
+        return {
+          ...orig,
+          ...(orig.title ? { title: cleaned.title } : {}),
+          ...(orig.subtitle ? { subtitle: cleaned.subtitle } : {}),
+          ...(orig.kicker ? { kicker: cleaned.kicker } : {}),
+        };
+      });
     }
   }
 

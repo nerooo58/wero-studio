@@ -1,7 +1,14 @@
 import { getMediaSlotCount } from '../scenes/mediaSlots';
-import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
-import { SceneType, TransitionType, VideoFormat } from '../types';
-import { DirectorVideoStyle, PromptRulebook } from './types';
+import { getTemplateMeta, TEMPLATE_CATALOG } from '../scenes/templates/catalog';
+import { MediaFit, MediaLayout, SceneType, TransitionType, VideoFormat } from '../types';
+import {
+  DirectorVideoStyle,
+  PromptRulebook,
+  SceneEvidenceAspectType,
+  SceneEvidenceMotionLevel,
+  SceneEvidenceNumber,
+  SceneEvidenceVisualRole,
+} from './types';
 
 export type NarrativeRole =
   | 'hook'
@@ -860,3 +867,259 @@ export function pickEnergyAlignedTransition(params: {
   }
   return { transition: chosen, durationSec };
 }
+
+export const MINIMAL_OVERLAY_MEDIA_TEMPLATES = new Set<number>([1, 2, 10, 11, 12, 8]);
+export const HEAVY_BOX_MEDIA_TEMPLATES = new Set<number>([13, 26, 29, 30, 34, 37]);
+const PHONE_MOCKUP_SET = new Set<number>([4, 31]);
+const QUOTE_EMPHASIS_TITLE_IDS = new Set<number>([29, 18, 1, 34, 40, 6]);
+const QUOTE_EMPHASIS_CARDS_IDS = new Set<number>([30, 6, 20, 35, 40]);
+const COMPARISON_TIMELINE_CARDS_IDS = new Set<number>([7, 9, 11, 12, 22, 23, 24, 28, 32, 34, 39]);
+const COMPARISON_TIMELINE_LIST_IDS = new Set<number>([10, 16, 17, 24, 26, 30, 33, 38, 39]);
+
+export interface SemanticTemplateSelectionResult {
+  templateId: number;
+  score: number;
+  templateReason: string;
+  recommendedFit?: MediaFit;
+  recommendedLayout?: MediaLayout;
+  recommendedFocusX?: number;
+  recommendedFocusY?: number;
+}
+
+/**
+ * Ground-truth check: `stat` scenes are ONLY allowed when verified real numbers exist
+ * in SceneEvidenceNode.extractedNumbers. Zero fabricated scores or fake numbers!
+ */
+export function isStatAllowedByEvidence(extractedNumbers?: SceneEvidenceNumber[]): boolean {
+  return Array.isArray(extractedNumbers) && extractedNumbers.length > 0;
+}
+
+/**
+ * Scores and selects the strongest semantically-matched template across the 240-template catalog
+ * with an explicit Turkish `templateReason` for AI Kurgu Özeti.
+ */
+export function pickSemanticTemplateWithReason(params: {
+  sceneType: SceneType;
+  role: NarrativeRole;
+  videoStyle: DirectorVideoStyle;
+  format: VideoFormat;
+  visualRole?: SceneEvidenceVisualRole;
+  motionLevel?: SceneEvidenceMotionLevel;
+  aspectType?: SceneEvidenceAspectType;
+  extractedNumbers?: SceneEvidenceNumber[];
+  speechText?: string;
+  visualKindHint?: 'action' | 'static_screen' | 'balanced';
+  requiredMediaSlots?: number;
+  manualTemplateLocked?: boolean;
+  currentTemplateId?: number;
+  prevTemplateId?: number;
+  prevSceneType?: SceneType;
+  cursor: number;
+  tracker?: TemplateVarietyTracker;
+  maxUsagePerTemplate?: number;
+  allowProTemplates?: boolean;
+}): SemanticTemplateSelectionResult {
+  const isShort = params.format === '9:16' || params.videoStyle === 'shorts_fast';
+  const curTid =
+    typeof params.currentTemplateId === 'number' && params.currentTemplateId > 0
+      ? Math.round(params.currentTemplateId)
+      : 1;
+
+  if (params.manualTemplateLocked && curTid > 0) {
+    const meta = getTemplateMeta(params.sceneType, curTid);
+    return {
+      templateId: curTid,
+      score: 100,
+      templateReason: `Kullanıcı tarafından kilitlenen #${curTid} (${meta.name}) şablonu korundu.`,
+    };
+  }
+
+  const avoidId = params.prevSceneType === params.sceneType ? params.prevTemplateId : undefined;
+  const maxCap =
+    typeof params.maxUsagePerTemplate === 'number' && params.maxUsagePerTemplate >= 1
+      ? params.maxUsagePerTemplate
+      : Infinity;
+
+  const isHorizontalMediaInVertical =
+    params.sceneType === 'media' && isShort && params.aspectType === 'horizontal';
+  const isHighMotion =
+    params.motionLevel === 'high' || params.visualKindHint === 'action';
+  const isStaticUi = params.visualKindHint === 'static_screen';
+  const hasRealNumbers = isStatAllowedByEvidence(params.extractedNumbers);
+  const speechLower = (params.speechText ?? '').toLocaleLowerCase('tr-TR');
+  const isQuoteOrTurningPoint =
+    params.visualRole === 'climax' ||
+    params.visualRole === 'reaction' ||
+    /(aslında|meğer|işin sırrı|kritik|dönüm noktası|dikkat|önemli|söz|dedi ki|ancak)/.test(
+      speechLower
+    );
+  const isComparisonOrTimeline =
+    params.role === 'comparison' ||
+    /(karşılaştır|önce|sonra|fark|zamanla|eski|yeni|vs\b|artı|eksi|adım)/.test(speechLower);
+
+  const reqSlots =
+    params.sceneType === 'media'
+      ? Math.max(1, Math.min(4, Math.round(params.requiredMediaSlots ?? 1)))
+      : undefined;
+
+  const { rolePool, categoryPool } = getRoleTemplatePool({
+    role: params.role,
+    sceneType: params.sceneType,
+    videoStyle: params.videoStyle,
+    isShort,
+    isPortraitMedia: params.aspectType === 'vertical',
+    visualKindHint: params.visualKindHint,
+    requiredMediaSlots: reqSlots,
+  });
+
+  // Allow curated Pro/Studio IDs when semantic signal is strong or explicitly enabled
+  const catalogIds = TEMPLATE_CATALOG[params.sceneType]
+    .filter((m) => {
+      if (params.sceneType === 'media' && reqSlots && getMediaSlotCount(m.id) !== reqSlots) {
+        return false;
+      }
+      if (!params.allowProTemplates && m.id > 20) {
+        // Still allow standout semantic specialists (#21..#40) when direct semantic match applies
+        const isSemanticSpecialist =
+          (params.sceneType === 'title' && (m.id === 22 || m.id === 29 || m.id === 30)) ||
+          (params.sceneType === 'cards' && (m.id === 22 || m.id === 23 || m.id === 24 || m.id === 30)) ||
+          (params.sceneType === 'list' && (m.id === 24 || m.id === 26 || m.id === 30 || m.id === 33)) ||
+          (params.sceneType === 'stat' && (m.id === 21 || m.id === 25 || m.id === 30));
+        return isSemanticSpecialist;
+      }
+      return true;
+    })
+    .map((m) => m.id);
+
+  const candidateIds = Array.from(new Set([...rolePool, ...categoryPool, ...catalogIds])).filter(
+    (id) => {
+      if (params.sceneType === 'media' && params.aspectType === 'horizontal' && PHONE_MOCKUP_SET.has(id)) {
+        return false;
+      }
+      return true;
+    }
+  );
+
+  const scoreCandidate = (id: number): number => {
+    let score = 40;
+    const roleIdx = rolePool.indexOf(id);
+    if (roleIdx >= 0) score += Math.max(8, 24 - roleIdx * 3);
+    else if (categoryPool.includes(id)) score += 6;
+
+    // Penalize back-to-back repeat or video-wide >10% cap violation
+    if (avoidId !== undefined && id === avoidId) score -= 90;
+    const usage = params.tracker ? params.tracker.getUsageCount(params.sceneType, id) : 0;
+    if (usage >= maxCap) score -= 85;
+    else score -= usage * 14;
+
+    if (params.sceneType === 'media') {
+      if (isHighMotion) {
+        if (MINIMAL_OVERLAY_MEDIA_TEMPLATES.has(id)) score += 28;
+        if (HEAVY_BOX_MEDIA_TEMPLATES.has(id)) score -= 45;
+      }
+      if (isHorizontalMediaInVertical) {
+        if (id === 1 || id === 12 || id === 2 || id === 11 || id === 10) score += 26;
+        if (PHONE_MOCKUP_SET.has(id)) score -= 120;
+      }
+      if (isStaticUi && (id === 2 || id === 5 || id === 3 || id === 10 || id === 19)) {
+        score += 18;
+      }
+    } else if (params.sceneType === 'stat') {
+      if (!hasRealNumbers) score -= 80;
+      else if (id === 2 || id === 5 || id === 4 || id === 21 || id === 30) score += 20;
+    } else if (params.sceneType === 'title') {
+      if (isQuoteOrTurningPoint && QUOTE_EMPHASIS_TITLE_IDS.has(id)) score += 26;
+      if (params.role === 'hook' && (isShort ? [18, 11, 1, 10, 14] : [1, 10, 6, 18]).includes(id)) {
+        score += 22;
+      }
+      if (isComparisonOrTimeline && (id === 13 || id === 19 || id === 22 || id === 30)) {
+        score += 24;
+      }
+    } else if (params.sceneType === 'cards') {
+      if (isComparisonOrTimeline && COMPARISON_TIMELINE_CARDS_IDS.has(id)) score += 26;
+      if (isQuoteOrTurningPoint && QUOTE_EMPHASIS_CARDS_IDS.has(id)) score += 22;
+    } else if (params.sceneType === 'list') {
+      if (isComparisonOrTimeline && COMPARISON_TIMELINE_LIST_IDS.has(id)) score += 25;
+      if (params.role === 'step_list' && (id === 1 || id === 2 || id === 8 || id === 13)) {
+        score += 20;
+      }
+    }
+
+    // Small deterministic tie-breaker based on cursor so adjacent picks stay lively
+    score += ((id * 7 + params.cursor * 13) % 5) * 0.25;
+    return score;
+  };
+
+  let bestId = candidateIds[0] ?? 1;
+  let bestScore = -Infinity;
+  for (const id of candidateIds) {
+    const s = scoreCandidate(id);
+    if (s > bestScore) {
+      bestScore = s;
+      bestId = id;
+    }
+  }
+
+  if (params.tracker) {
+    params.tracker.recordUsage(params.sceneType, bestId, 1);
+  }
+
+  const meta = getTemplateMeta(params.sceneType, bestId);
+  let templateReason = '';
+  if (params.sceneType === 'media') {
+    if (isHorizontalMediaInVertical && isHighMotion) {
+      templateReason = `Yatay 16:9 aksiyon karesini bozmadan akıllı kadrajla (focal crop) göstermek için #${bestId} (${meta.name}) seçildi.`;
+    } else if (isHorizontalMediaInVertical) {
+      templateReason = `Yatay 16:9 medya 9:16 dikey formatta telefon çerçevesine sıkışmasın diye temiz kadrajlı #${bestId} (${meta.name}) seçildi.`;
+    } else if (isHighMotion && MINIMAL_OVERLAY_MEDIA_TEMPLATES.has(bestId)) {
+      templateReason = `Yüksek hareketli görüntüyü dev kutularla kapatmamak için minimal katmanlı #${bestId} (${meta.name}) seçildi.`;
+    } else if (isStaticUi) {
+      templateReason = `Ekran/arayüz detaylarını net okutmak için çerçeveli #${bestId} (${meta.name}) şablonu seçildi.`;
+    } else {
+      templateReason = `Sahne rolüne (${params.visualRole ?? params.role}) uygun #${bestId} (${meta.name}) medya düzeni seçildi.`;
+    }
+  } else if (params.sceneType === 'stat' && hasRealNumbers) {
+    const nums = (params.extractedNumbers ?? [])
+      .slice(0, 2)
+      .map((n) => n.raw)
+      .join(', ');
+    templateReason = `Konuşmada/kanitta geçen gerçek sayısal veri (${nums}) için #${bestId} (${meta.name}) istatistik şablonu seçildi.`;
+  } else if (isQuoteOrTurningPoint) {
+    templateReason = `Güçlü vurgu / dönüm noktası cümlesini öne çıkarmak için #${bestId} (${meta.name}) seçildi.`;
+  } else if (isComparisonOrTimeline) {
+    templateReason = `Karşılaştırma / zaman akışı anlatımı için #${bestId} (${meta.name}) seçildi.`;
+  } else if (params.role === 'hook') {
+    templateReason = `İlk saniyede dikkat yakalayan açılış kancası için #${bestId} (${meta.name}) seçildi.`;
+  } else if (params.role === 'closing_cta') {
+    templateReason = `Temiz kapanış ve izleyici aksiyonu için #${bestId} (${meta.name}) seçildi.`;
+  } else {
+    templateReason = `${meta.name}: Anlatım ritmi ve %10 şablon çeşitliliği dengesine göre seçildi.`;
+  }
+
+  let recommendedFit: MediaFit | undefined;
+  let recommendedLayout: MediaLayout | undefined;
+  let recommendedFocusX: number | undefined;
+  let recommendedFocusY: number | undefined;
+  if (isHorizontalMediaInVertical && !isStaticUi) {
+    recommendedFocusX = 0.5;
+    recommendedFocusY = 0.45;
+    if (bestId === 1) {
+      recommendedLayout = 'fullscreen';
+      recommendedFit = 'cover';
+    } else if (bestId === 12 || bestId === 11) {
+      recommendedLayout = 'framed';
+      recommendedFit = 'cover';
+    }
+  }
+
+  return {
+    templateId: bestId,
+    score: Math.round(bestScore),
+    templateReason,
+    recommendedFit,
+    recommendedLayout,
+    recommendedFocusX,
+    recommendedFocusY,
+  };
+}
+

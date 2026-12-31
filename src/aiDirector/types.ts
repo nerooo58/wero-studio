@@ -1,8 +1,10 @@
 import {
   BackgroundMotion,
+  MediaItem,
   MotionStyle,
   Scene,
   SceneType,
+  StockMediaAttribution,
   TextAnimation,
   TransitionDirection,
   TransitionType,
@@ -23,6 +25,10 @@ export interface AIWizardConfig {
   keepCurrentTheme: boolean;
   activeAgents: Record<AgentId, boolean>;
   youtubePrep?: YouTubePrepOptions;
+  /** Optional future TTS slot — kept empty/disabled by default in v1.0.68. */
+  voiceoverSource?: 'none' | 'user' | 'tts';
+  includeStockAttribution?: boolean;
+  autoCleanupTempStock?: boolean;
 }
 
 export type DirectorVideoStyle =
@@ -33,7 +39,7 @@ export type DirectorVideoStyle =
 
 export type DirectorProvider = 'gemini' | 'groq';
 
-export type DirectorRunMode = 'hybrid' | 'full_ai' | 'local_only';
+export type DirectorRunMode = 'hybrid' | 'full_ai' | 'local_only' | 'zero';
 
 export interface DirectorRunModeOption {
   id: DirectorRunMode;
@@ -63,6 +69,13 @@ export const DIRECTOR_RUN_MODES: DirectorRunModeOption[] = [
     badge: 'API’siz',
     shortDesc:
       'Sıfır API ve sıfır kota ile internetsiz çalışır; tüm süreci cihaz içi yerel ajanlar yürütür.',
+  },
+  {
+    id: 'zero',
+    label: 'Zero Mod (Sıfır İş)',
+    badge: '0₺ Otomatik',
+    shortDesc:
+      'Sadece prompt yaz: Wikipedia araştırması + telifsiz Pexels/Pixabay stok medya + 6 ajanlı hibrit kurgu otomatik hazırlanır.',
   },
 ];
 
@@ -414,6 +427,8 @@ export interface DirectorPlanSceneRaw {
     muteVideo?: boolean;
     startOffset?: number;
     contentTag?: string;
+    focusX?: number;
+    focusY?: number;
   }>;
   topicTag?: string;
   speechMatch?: string;
@@ -451,6 +466,10 @@ export interface DirectorPlanSceneRaw {
   matchConfidence?: 'high' | 'uncertain';
   matchConfidenceScore?: number;
   aiEnhanceCandidate?: boolean;
+  /** Canonical SceneEvidenceGraph node ID (e.g. "ev_01") anchoring this scene. */
+  evidenceId?: string;
+  /** Concise Turkish explanation of why this templateId fits the scene semantically. */
+  templateReason?: string;
 }
 
 export interface DirectorPlanScenePatchRaw extends DirectorPlanSceneRaw {
@@ -489,6 +508,62 @@ export interface DirectorPlanStats {
   fixesApplied: number;
 }
 
+export type EditingVideoType =
+  | 'devlog'
+  | 'shorts'
+  | 'tutorial'
+  | 'showcase'
+  | 'story'
+  | 'vlog'
+  | 'comparison'
+  | 'documentary'
+  | 'general';
+
+export type EditingIntentPacing = 'hizli' | 'dengeli' | 'sakin';
+
+export type EditingIntentTone = 'enerjik' | 'samimi' | 'ciddi' | 'mizahi';
+
+export interface EditingIntentSpec {
+  videoType: EditingVideoType;
+  aspectRatio: VideoFormat;
+  targetDurationSec: number | null;
+  targetMinDurationSec: number | null;
+  targetMaxDurationSec: number | null;
+  openingHookMaxSec: number | null;
+  pacing: EditingIntentPacing;
+  tone: EditingIntentTone;
+  mustInclude: string[];
+  mustExclude: string[];
+  preserveRules: string[];
+  hookStyle: string;
+  ctaStyle: string;
+  musicMood: string;
+  subtitleDensity: 'yogun' | 'dengeli' | 'az';
+}
+
+export interface IntentComplianceItem {
+  id: string;
+  category:
+    | 'mustInclude'
+    | 'mustExclude'
+    | 'preserveRules'
+    | 'aspectRatio'
+    | 'targetDuration';
+  rule: string;
+  passed: boolean;
+  detail: string;
+  offendingSceneIndices: number[];
+}
+
+export interface IntentComplianceAuditResult {
+  scorePct: number;
+  passed: boolean;
+  roundsUsed: number;
+  items: IntentComplianceItem[];
+  patchedSceneIndices: number[];
+  summaryText: string;
+}
+
 export interface DirectorPlanResult {
   summary: string;
   format: VideoFormat;
@@ -514,6 +589,14 @@ export interface DirectorPlanResult {
   contentCards?: MediaContentCard[];
   designerPlanSummary?: string;
   promptRulebook?: PromptRulebook;
+  intentSpec?: EditingIntentSpec;
+  intentCompliance?: IntentComplianceAuditResult;
+  evidenceGraph?: SceneEvidenceGraph;
+  researchFacts?: ResearchFact[];
+  addedMediaItems?: MediaItem[];
+  stockAttributions?: StockMediaAttribution[];
+  /** Optional future TTS slot — kept empty/disabled by default in v1.0.68. */
+  voiceoverSource?: 'none' | 'user' | 'tts';
   qaReport?: QAAuditReport;
   qaRoundsUsed?: number;
   agentsSummary?: Partial<Record<AgentId, string>>;
@@ -526,6 +609,71 @@ export interface DirectorPlanResult {
     aiEnhanceSceneIndices: number[];
   };
   diagnosticSummary?: AIDiagnosticSummary;
+}
+
+export type SceneEvidenceAspectType = 'horizontal' | 'vertical' | 'square';
+export type SceneEvidenceMotionLevel = 'low' | 'medium' | 'high';
+export type SceneEvidenceVisualRole =
+  | 'hook'
+  | 'setup'
+  | 'proof'
+  | 'reaction'
+  | 'broll'
+  | 'climax'
+  | 'cta';
+
+export interface SceneEvidenceNumber {
+  raw: string;
+  value: number;
+  unit?: string;
+  sourceText?: string;
+}
+
+export interface SceneEvidenceMediaRef {
+  mediaId?: string;
+  fileName?: string;
+  kind: 'video' | 'image' | 'audio' | 'text';
+  startOffset?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface SceneEvidenceNode {
+  sceneId: string;
+  startSec: number;
+  endSec: number;
+  mediaRef: SceneEvidenceMediaRef;
+  aspectType: SceneEvidenceAspectType;
+  transcriptText: string;
+  speechEnergy: number;
+  hasLaughterOrEmotion: boolean;
+  silenceGapMs: number;
+  visionTags: string[];
+  motionLevel: SceneEvidenceMotionLevel;
+  visualRole: SceneEvidenceVisualRole;
+  extractedNumbers: SceneEvidenceNumber[];
+  contentSummary?: string;
+}
+
+export interface ResearchFact {
+  id: string;
+  title: string;
+  summary: string;
+  numbers: SceneEvidenceNumber[];
+  sourceTitle: string;
+  sourceUrl: string;
+  lang: 'tr' | 'en';
+}
+
+export interface SceneEvidenceGraph {
+  version: number;
+  targetFormat: VideoFormat;
+  createdAt: number;
+  nodes: SceneEvidenceNode[];
+  beatTimesSec: number[];
+  groundedNumbersCount: number;
+  researchFacts?: ResearchFact[];
+  summary: string;
 }
 
 export interface AIDiagnosticMediaEntry {
@@ -590,6 +738,8 @@ export interface AIDiagnosticSceneEntry {
   isSilentGameplay?: boolean;
   visualLabel?: string;
   selectionReason: string;
+  evidenceId?: string;
+  templateReason?: string;
 }
 
 export interface AIDiagnosticSummary {
@@ -618,6 +768,8 @@ export interface DirectorGenerateOptions {
   allowFallback: boolean;
   groqApiKey: string;
   geminiApiKey: string;
+  pexelsApiKey?: string;
+  pixabayApiKey?: string;
   agentConfigs?: AgentConfigsMap;
   apiPool?: ApiPoolKeyEntry[];
   selectedAudioIds: string[];
@@ -634,6 +786,8 @@ export interface DirectorGenerateOptions {
 
 export type DirectorPhase =
   | 'idle'
+  | 'researching'
+  | 'fetching_stock'
   | 'transcribing'
   | 'clip_extracting'
   | 'designing'

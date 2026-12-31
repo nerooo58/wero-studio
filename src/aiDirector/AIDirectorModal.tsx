@@ -13,6 +13,7 @@ import {
   EyeOff,
   Film,
   Gauge,
+  Globe,
   Info,
   KeyRound,
   Loader2,
@@ -92,20 +93,26 @@ import { SubtitleSegment } from '../subtitles/types';
 import {
   addOrUpdatePoolKey,
   buildAgentCredentialPool,
+  clearStockMediaKeys,
   detectApiKeyProvider,
   getAgentKeyBadgeInfo,
   hasAnyConfiguredKey,
+  hasAnyStockMediaKey,
   isAgentEnabled,
   loadAgentConfigs,
   loadApiPool,
   loadDirectorMediaNotes,
   loadDirectorPrefs,
+  loadStockMediaKeys,
+  loadZeroModePrefs,
   maskApiKey,
   removePoolKey,
   resolveAgentCredential,
   saveAllAgentConfigs,
   saveDirectorMediaNotes,
   saveDirectorPrefs,
+  saveStockMediaKeys,
+  saveZeroModePrefs,
   setPoolKeyPin,
   togglePoolKeyEnabled,
   updatePoolKeyTestResult,
@@ -130,6 +137,7 @@ import {
 
 interface AIDirectorModalProps {
   open: boolean;
+  initialRunMode?: DirectorRunMode;
   onClose: () => void;
   mediaItems: MediaItem[];
   currentFormat: VideoFormat;
@@ -165,6 +173,7 @@ function formatFileSize(bytes: number): string {
 
 export function AIDirectorModal({
   open,
+  initialRunMode,
   onClose,
   mediaItems,
   currentFormat,
@@ -220,6 +229,20 @@ export function AIDirectorModal({
   const [cacheStats, setCacheStats] = useState<AnalysisCacheStats>(() => getAnalysisCacheStats());
   const [dailyUsage, setDailyUsage] = useState<DailyUsageRecord>(() => loadDailyUsage());
   const [cacheClearedMsg, setCacheClearedMsg] = useState<string>('');
+  // Zero Mod: Local-only Pexels / Pixabay keys & preferences (never hardcoded)
+  const initialStockKeys = useMemo(() => loadStockMediaKeys(), []);
+  const initialZeroPrefs = useMemo(() => loadZeroModePrefs(), []);
+  const [pexelsApiKey, setPexelsApiKey] = useState<string>(initialStockKeys.pexelsApiKey);
+  const [pixabayApiKey, setPixabayApiKey] = useState<string>(initialStockKeys.pixabayApiKey);
+  const [revealPexelsKey, setRevealPexelsKey] = useState<boolean>(false);
+  const [revealPixabayKey, setRevealPixabayKey] = useState<boolean>(false);
+  const [autoCleanupTempStock, setAutoCleanupTempStock] = useState<boolean>(
+    initialZeroPrefs.autoCleanupTempStock
+  );
+  const [includeStockAttribution, setIncludeStockAttribution] = useState<boolean>(
+    initialZeroPrefs.includeStockAttribution
+  );
+  const hasAnyStockKey = hasAnyStockMediaKey({ pexelsApiKey, pixabayApiKey });
 
   // Preferences
   const initialPrefs = useMemo(() => loadDirectorPrefs(), []);
@@ -363,9 +386,18 @@ export function AIDirectorModal({
     wasOpenRef.current = open;
     if (justOpened) {
       setTargetFormat(currentFormat);
+      if (initialRunMode) {
+        setRunMode(initialRunMode);
+      }
       setYtUltraAutomation(loadYouTubeUltraAutomation());
       const loadedPool = loadApiPool();
       setApiPool(loadedPool);
+      const loadedStock = loadStockMediaKeys();
+      setPexelsApiKey(loadedStock.pexelsApiKey);
+      setPixabayApiKey(loadedStock.pixabayApiKey);
+      const loadedZeroPrefs = loadZeroModePrefs();
+      setAutoCleanupTempStock(loadedZeroPrefs.autoCleanupTempStock);
+      setIncludeStockAttribution(loadedZeroPrefs.includeStockAttribution);
       const loadedAgents = loadAgentConfigs();
       setAgentConfigs(loadedAgents);
       setAgentDraftConfigs(loadedAgents);
@@ -378,10 +410,12 @@ export function AIDirectorModal({
         setDisplayPercent(0);
       }
     }
-  }, [open, currentFormat, phase]);
+  }, [open, currentFormat, initialRunMode, phase]);
 
   // Smooth incremental percentage climb while waiting on active specialist agents
   const isBusy =
+    phase === 'researching' ||
+    phase === 'fetching_stock' ||
     phase === 'transcribing' ||
     phase === 'clip_extracting' ||
     phase === 'designing' ||
@@ -402,8 +436,12 @@ export function AIDirectorModal({
     }
 
     const cap =
-      phase === 'transcribing'
-        ? 22
+      phase === 'researching'
+        ? 8
+        : phase === 'fetching_stock'
+          ? 14
+          : phase === 'transcribing'
+            ? 22
         : phase === 'clip_extracting'
           ? 42
           : phase === 'designing'
@@ -542,12 +580,14 @@ export function AIDirectorModal({
 
   const handleSaveApiSettings = () => {
     saveAllAgentConfigs(agentDraftConfigs);
+    saveStockMediaKeys({ pexelsApiKey, pixabayApiKey });
+    saveZeroModePrefs({ autoCleanupTempStock, includeStockAttribution });
     const synced = loadAgentConfigs();
     setAgentConfigs(synced);
     setAgentDraftConfigs(synced);
     setPrimaryProvider(synced.director.provider);
     setSettingsSavedMsg(
-      'API havuzu ve ajan tercihleri yalnızca bu cihaza güvenle kaydedildi.'
+      'API havuzu, stok medya anahtarları ve ajan tercihleri yalnızca bu cihaza güvenle kaydedildi.'
     );
     window.setTimeout(() => setSettingsSavedMsg(''), 3400);
   };
@@ -618,6 +658,15 @@ export function AIDirectorModal({
     ) {
       setErrorMessage('Lütfen en az bir ses/medya dosyası ekleyin veya kısa bir kurgu promptu yazın.');
       setPhase('error');
+      return;
+    }
+
+    if (runMode === 'zero' && !hasAnyStockKey && selectedVisualIds.length === 0) {
+      setView('settings');
+      setSettingsTab('pool');
+      setSettingsSavedMsg(
+        "Zero Mod otomatik medya için Ayarlar'dan ücretsiz Pexels veya Pixabay API anahtarı ekleyin"
+      );
       return;
     }
 
@@ -785,6 +834,9 @@ export function AIDirectorModal({
           director: true,
         },
         youtubePrep: youtubePrepOpt,
+        voiceoverSource: selectedAudioIds.length > 0 ? 'user' : 'none',
+        includeStockAttribution,
+        autoCleanupTempStock,
       };
 
       const result = await runAIDirectorPipeline(mediaItems, {
@@ -800,6 +852,8 @@ export function AIDirectorModal({
         allowFallback,
         groqApiKey: effectiveGroqFallback,
         geminiApiKey: effectiveGeminiFallback,
+        pexelsApiKey,
+        pixabayApiKey,
         agentConfigs,
         apiPool,
         selectedAudioIds,
@@ -1773,6 +1827,155 @@ export function AIDirectorModal({
                   </span>
                 </button>
               </div>
+
+              {/* Zero Mod: Stok Medya Anahtarları (Pexels / Pixabay — cihaz içi, gömülü anahtar yok) */}
+              <div className="space-y-3 pt-4 border-t border-[#1E222B]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-[#34D399]" />
+                    <h3 className="font-display text-sm font-bold text-[#F2F4F7]">
+                      Stok Medya Anahtarları (Zero Mod)
+                    </h3>
+                  </div>
+                  {(pexelsApiKey || pixabayApiKey) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearStockMediaKeys();
+                        setPexelsApiKey('');
+                        setPixabayApiKey('');
+                        setSettingsSavedMsg('Stok medya anahtarları cihazdan temizlendi.');
+                      }}
+                      className="text-[11px] font-semibold text-[#FCA5A5] hover:text-[#F87171] cursor-pointer"
+                    >
+                      Temizle
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-[#98A0AF] leading-relaxed">
+                  Zero Mod ücretsiz ve filigransız stok video/fotoğraf için{' '}
+                  <strong className="text-[#CBD5E1]">Pexels</strong> (birincil) ve{' '}
+                  <strong className="text-[#CBD5E1]">Pixabay</strong> (yedek/çeşitlilik) anahtarlarınızı
+                  yalnızca bu cihazda saklar; loglarda otomatik maskelenir.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="wero-pexels-key" className="text-xs font-semibold text-[#E2E8F0]">
+                        Pexels API Anahtarı
+                      </label>
+                      <span className="text-[10px] font-mono text-[#64748B]">
+                        {pexelsApiKey ? maskApiKey(pexelsApiKey) : 'Girilmedi'}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="wero-pexels-key"
+                        type={revealPexelsKey ? 'text' : 'password'}
+                        value={pexelsApiKey}
+                        onChange={(e) => setPexelsApiKey(e.target.value)}
+                        placeholder="Pexels ücretsiz API anahtarı"
+                        autoComplete="off"
+                        className="w-full min-h-[38px] rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#10B981] outline-none px-3 pr-9 text-xs text-[#F2F4F7] placeholder:text-[#555D6D]"
+                      />
+                      <button
+                        type="button"
+                        aria-label={revealPexelsKey ? 'Anahtarı gizle' : 'Anahtarı göster'}
+                        onClick={() => setRevealPexelsKey((v) => !v)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8A92A2] hover:text-white cursor-pointer"
+                      >
+                        {revealPexelsKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="wero-pixabay-key" className="text-xs font-semibold text-[#E2E8F0]">
+                        Pixabay API Anahtarı
+                      </label>
+                      <span className="text-[10px] font-mono text-[#64748B]">
+                        {pixabayApiKey ? maskApiKey(pixabayApiKey) : 'Girilmedi'}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="wero-pixabay-key"
+                        type={revealPixabayKey ? 'text' : 'password'}
+                        value={pixabayApiKey}
+                        onChange={(e) => setPixabayApiKey(e.target.value)}
+                        placeholder="Pixabay ücretsiz API anahtarı"
+                        autoComplete="off"
+                        className="w-full min-h-[38px] rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#10B981] outline-none px-3 pr-9 text-xs text-[#F2F4F7] placeholder:text-[#555D6D]"
+                      />
+                      <button
+                        type="button"
+                        aria-label={revealPixabayKey ? 'Anahtarı gizle' : 'Anahtarı göster'}
+                        onClick={() => setRevealPixabayKey((v) => !v)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8A92A2] hover:text-white cursor-pointer"
+                      >
+                        {revealPixabayKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={includeStockAttribution}
+                    onClick={() => setIncludeStockAttribution((v) => !v)}
+                    className="rounded-xl bg-[#0D0F13] border border-[#1E222B] hover:border-[#343B4A] p-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <span className="text-[11px] text-[#CBD5E1] leading-snug">
+                      YouTube açıklamasına stok kaynakçası ekle
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={`relative w-10 h-5.5 rounded-full border shrink-0 transition-colors ${
+                        includeStockAttribution
+                          ? 'bg-[#10B981] border-[#34D399]/60'
+                          : 'bg-[#08090B] border-[#3A4252]'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                          includeStockAttribution ? 'left-[19px]' : 'left-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoCleanupTempStock}
+                    onClick={() => setAutoCleanupTempStock((v) => !v)}
+                    className="rounded-xl bg-[#0D0F13] border border-[#1E222B] hover:border-[#343B4A] p-3 flex items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <span className="text-[11px] text-[#CBD5E1] leading-snug">
+                      Geçici stok dosyalarını export sonrası temizle
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={`relative w-10 h-5.5 rounded-full border shrink-0 transition-colors ${
+                        autoCleanupTempStock
+                          ? 'bg-[#10B981] border-[#34D399]/60'
+                          : 'bg-[#08090B] border-[#3A4252]'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                          autoCleanupTempStock ? 'left-[19px]' : 'left-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              </div>
                 </>
               )}
             </div>
@@ -1882,8 +2085,28 @@ export function AIDirectorModal({
                 })}
               </nav>
 
+              {/* Quick missing-key banner for Zero Mod */}
+              {runMode === 'zero' && !hasAnyStockKey && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsTab('pool');
+                    setView('settings');
+                  }}
+                  className="w-full text-left rounded-lg bg-[#10B981]/10 border border-[#10B981]/30 px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#10B981]/15 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Globe className="w-4 h-4 text-[#34D399] shrink-0" />
+                    <span className="text-xs text-[#A7F3D0] leading-relaxed">
+                      Zero Mod otomatik medya için Ayarlar&apos;dan ücretsiz Pexels veya Pixabay API anahtarı ekleyin. (İsteğe bağlı: kendi sesinizi eklerseniz Groq ile çözümlenir; ses yoksa müzik + hareketli ekran metni kullanılır.)
+                    </span>
+                  </div>
+                  <span className="text-xs font-semibold text-[#34D399] shrink-0 whitespace-nowrap">Anahtar Ekle →</span>
+                </button>
+              )}
+
               {/* Quick missing-key banner (hidden in local_only offline mode) */}
-              {runMode !== 'local_only' && (!hasAnyDirectorKey || needsGroqInfo) && (
+              {runMode !== 'local_only' && runMode !== 'zero' && (!hasAnyDirectorKey || needsGroqInfo) && (
                 <button
                   type="button"
                   onClick={() => setView('settings')}
@@ -1916,17 +2139,25 @@ export function AIDirectorModal({
                           API gerekmez · Çevrimdışı
                         </span>
                       )}
+                      {runMode === 'zero' && (
+                        <span className="text-[11px] font-medium text-[#34D399]">
+                          Sadece prompt yeterli · 0₺ stok + Wikipedia
+                        </span>
+                      )}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       {DIRECTOR_RUN_MODES.map((mode) => {
                         const selected = runMode === mode.id;
+                        const isEmerald = mode.id === 'local_only' || mode.id === 'zero';
                         const Icon =
                           mode.id === 'hybrid'
                             ? Cpu
                             : mode.id === 'full_ai'
                               ? Sparkles
-                              : WifiOff;
+                              : mode.id === 'zero'
+                                ? Globe
+                                : WifiOff;
                         return (
                           <button
                             key={mode.id}
@@ -1934,7 +2165,7 @@ export function AIDirectorModal({
                             onClick={() => setRunMode(mode.id)}
                             className={`text-left rounded-xl p-4 border transition-colors cursor-pointer space-y-2.5 min-h-[120px] flex flex-col justify-between ${
                               selected
-                                ? mode.id === 'local_only'
+                                ? isEmerald
                                   ? 'bg-[#0F1E1A] border-[#10B981] text-white'
                                   : 'bg-[#112026] border-[#06B6D4] text-white'
                                 : 'bg-[#0D0F13] border-[#1E222B] text-[#C8CDD6] hover:border-[#343B4A]'
@@ -1944,7 +2175,7 @@ export function AIDirectorModal({
                               <span
                                 className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                                   selected
-                                    ? mode.id === 'local_only'
+                                    ? isEmerald
                                       ? 'bg-[#10B981]/20 text-[#34D399]'
                                       : 'bg-[#06B6D4]/20 text-[#22D3EE]'
                                     : 'bg-[#161920] text-[#8A92A2]'
@@ -1955,7 +2186,7 @@ export function AIDirectorModal({
                               <span
                                 className={`text-[10px] font-semibold ${
                                   selected
-                                    ? mode.id === 'local_only'
+                                    ? isEmerald
                                       ? 'text-[#34D399]'
                                       : 'text-[#22D3EE]'
                                     : 'text-[#7C8596]'
@@ -2559,6 +2790,13 @@ export function AIDirectorModal({
                           Yerel modunda hiçbir ses, görsel veya prompt cihaz dışına çıkmaz. API
                           anahtarlarınız yalnızca bu cihazda saklanır.
                         </>
+                      ) : runMode === 'zero' ? (
+                        <>
+                          <strong className="text-[#A7F3D0]">Zero Mod:</strong> Konu araştırması için
+                          ücretsiz TR/EN Wikipedia REST API, stok medya için kendi Pexels/Pixabay
+                          anahtarınız kullanılır (≤1080p, tekrarsız). Ses yüklemezseniz müzikli +
+                          hareketli ekran metinli video üretilir.
+                        </>
                       ) : (
                         <>
                           <strong className="text-[#F2F4F7]">Gizlilik Bildirimi:</strong> Seçtiğiniz{' '}
@@ -2664,20 +2902,24 @@ export function AIDirectorModal({
                     type="button"
                     onClick={handleStartGenerate}
                     className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-                      runMode === 'local_only'
+                      runMode === 'local_only' || runMode === 'zero'
                         ? 'bg-[#10B981] hover:bg-[#34D399] text-[#05140F]'
                         : 'bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014]'
                     }`}
                   >
                     {runMode === 'local_only' ? (
                       <Cpu className="w-4 h-4" />
+                    ) : runMode === 'zero' ? (
+                      <Globe className="w-4 h-4" />
                     ) : (
                       <Wand2 className="w-4 h-4" />
                     )}
                     <span>
                       {runMode === 'local_only'
                         ? 'Yerel Kurguyu Başlat'
-                        : 'Kurguyu Başlat'}
+                        : runMode === 'zero'
+                          ? 'Zero Modu Başlat'
+                          : 'Kurguyu Başlat'}
                     </span>
                   </button>
                 )}

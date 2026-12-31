@@ -631,8 +631,15 @@ export function YouTubeReviewModal({
                 {thumbnailMode === 'template' ? (
                   <>
                     {thumbnail?.templateName && (
-                      <div className="text-[11px] text-[#8A92A2] truncate">
-                        Şablon: <span className="text-[#E5E7EB]">{thumbnail.templateName}</span>
+                      <div className="space-y-0.5">
+                        <div className="text-[11px] text-[#8A92A2] truncate">
+                          Şablon: <span className="text-[#E5E7EB]">{thumbnail.templateName}</span>
+                        </div>
+                        {thumbnail.templateReason && (
+                          <div className="text-[10px] text-[#7E8799] leading-snug">
+                            {thumbnail.templateReason}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -867,6 +874,10 @@ export function YouTubeReviewModal({
                   <div className="flex flex-wrap gap-1.5">
                     {unifiedTitleOptions.map((opt, idx) => {
                       const active = opt.title === pkg.title;
+                      const matchedStrategy =
+                        opt.origin === 'ai'
+                          ? pkg.titleStrategies?.find((st) => st.title === opt.title)
+                          : undefined;
                       return (
                         <button
                           key={`${opt.origin}-${idx}-${opt.title}`}
@@ -884,7 +895,7 @@ export function YouTubeReviewModal({
                               opt.origin === 'ai' ? 'text-[#22D3EE]' : 'text-[#FBBF24]'
                             }`}
                           >
-                            {opt.origin === 'ai' ? 'AI' : 'Sen'}
+                            {opt.origin === 'ai' ? matchedStrategy?.label || 'AI' : 'Sen'}
                           </span>
                           <span>{opt.title}</span>
                         </button>

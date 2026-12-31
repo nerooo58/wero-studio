@@ -64,6 +64,8 @@ export interface YouTubeThumbnailBundle {
   byteSize: number;
   templateId: ThumbnailLayoutId;
   templateName: string;
+  templateReason?: string;
+  heroScore?: number;
   draft: ThumbnailDraftState;
   isCustom?: boolean;
   source?: YouTubeThumbnailSource;
@@ -73,9 +75,16 @@ export interface YouTubeThumbnailBundle {
   savedGalleryUri?: string | null;
 }
 
+export interface YouTubeTitleStrategyEntry {
+  strategy: 'curiosity' | 'value' | 'story';
+  label: string;
+  title: string;
+}
+
 export interface YouTubePackageDraft {
   title: string;
   titleSuggestions: string[];
+  titleStrategies?: YouTubeTitleStrategyEntry[];
   customTitles?: string[];
   description: string;
   tags: string[];

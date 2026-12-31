@@ -106,6 +106,44 @@ function parseDurationRangeFromPrompt(raw: string): {
     }
   }
 
+  // Upper-bound duration phrases: "1 dk altı", "60 sn altında", "en fazla 45 sn", "maksimum 1 dakika"
+  const maxMinMatch =
+    /(?:en\s+fazla|maksimum|max\.?|en\s+çok)?\s*(\d+(?:[.,]\d+)?)\s*(?:dakika|dk)(?:\s*(?:altı|altında|geçmesin|aşamayacak|ve\s+altı))?/i.exec(
+      lower
+    );
+  const hasExplicitMinUnderCap =
+    maxMinMatch &&
+    /(?:altı|altında|geçmesin|en\s+fazla|maksimum|max\.?|en\s+çok)/.test(lower);
+  if (hasExplicitMinUnderCap && maxMinMatch) {
+    const mins = Number.parseFloat(maxMinMatch[1].replace(',', '.'));
+    if (Number.isFinite(mins) && mins >= 0.2 && mins <= 30) {
+      const capSec = Math.round(mins * 60);
+      return {
+        minSec: Math.max(10, Math.round(capSec * 0.5)),
+        maxSec: capSec,
+        midSec: Math.round(capSec * 0.85),
+      };
+    }
+  }
+
+  const maxSecMatch =
+    /(?:en\s+fazla|maksimum|max\.?|en\s+çok)?\s*(\d+(?:[.,]\d+)?)\s*(?:saniye|sn)(?:\s*(?:altı|altında|geçmesin))?/i.exec(
+      lower
+    );
+  const hasExplicitSecUnderCap =
+    maxSecMatch &&
+    /(?:altı|altında|geçmesin|en\s+fazla|maksimum|max\.?|en\s+çok)/.test(lower);
+  if (hasExplicitSecUnderCap && maxSecMatch) {
+    const capSec = Math.round(Number.parseFloat(maxSecMatch[1].replace(',', '.')));
+    if (Number.isFinite(capSec) && capSec >= 8 && capSec <= 1800) {
+      return {
+        minSec: Math.max(6, Math.round(capSec * 0.55)),
+        maxSec: capSec,
+        midSec: Math.round(capSec * 0.88),
+      };
+    }
+  }
+
   // Larger single duration in minutes (e.g. "8 dk video", "6 dakikalık")
   const singleMin =
     /(?:toplam(?:da)?\s*|yaklaşık\s*)?(\d+(?:[.,]\d+)?)\s*(?:dakika(?:lık)?|dk(?:'lık|'lik)?)/i.exec(
@@ -306,20 +344,20 @@ export function buildPromptRulebook(params: {
   const excludeVisualTags: string[] = [];
   const preferVisualTags: string[] = [];
 
-  // 1. Explicit quoted bans: "X" kullanma / olmasın / geçmesin
-  const quotedBeforeBanRe = /["“'‘]([^"”'’]{2,40})["”'’]\s*(?:kelime(?:si|sini|leri|lerini)?|ifade(?:si|sini)?|söz(?:ü|ünü)?|yazı(?:sı|sını)?)?\s*(?:kullanma|yazma|olmasın|geçmesin|ekleme|koyma|istemiyorum|yasak)/gi;
+  // 1. Explicit quoted bans: "X" kullanma / olmasın / geçmesin / ekleme / kaldır
+  const quotedBeforeBanRe = /["“'‘]([^"”'’]{2,40})["”'’]\s*(?:kelime(?:si|sini|leri|lerini)?|ifade(?:si|sini)?|söz(?:ü|ünü)?|yazı(?:sı|sını)?)?\s*(?:kullanma|yazma|olmasın|geçmesin|ekleme|koyma|kaldır|çıkar(?:t)?|istemiyorum|yasak)/gi;
   let m: RegExpExecArray | null;
   while ((m = quotedBeforeBanRe.exec(raw)) !== null) {
     forbiddenRaw.push(m[1]);
   }
 
   // 2. Colon lists: yasaklı: x, y / kullanma: a, b
-  const afterBanRe = /(?:yasaklı?(?:\s+kelimeler)?|kullanma|yazma|geçirme|olmasın)\s*[:=-]\s*([^\n.!?]{2,120})/gi;
+  const afterBanRe = /(?:yasaklı?(?:\s+kelimeler)?|kullanma|yazma|geçirme|olmasın|ekleme|kaldır)\s*[:=-]\s*([^\n.!?]{2,120})/gi;
   while ((m = afterBanRe.exec(raw)) !== null) {
     forbiddenRaw.push(...splitCandidateTerms(m[1]));
   }
 
-  // 3. Explicit unquoted Turkish word/phrase bans: "X kelimesi olmasın", "asla X yazma", "sakın X kullanma", "X hariç"
+  // 3. Explicit unquoted Turkish word/phrase bans: "X kelimesi olmasın", "asla X yazma", "sakın X kullanma", "X kaldır", "X hariç"
   const clauses = raw
     .split(/[\n.!?;,]+/)
     .map((c) => c.trim())
@@ -366,20 +404,20 @@ export function buildPromptRulebook(params: {
       excludeVisualTags.push('oynanış', 'bomba anı');
       mediaRules.push('Yalnızca arayüz, ekran görüntüsü ve sistem görsellerine öncelik ver.');
     }
-    if (/(?:oynanış|oyun\s+videosu|gameplay).*(?:olmasın|koyma|gösterme|kullanma|hariç)/.test(cl)) {
+    if (/(?:oynanış|oyun\s+videosu|gameplay).*(?:olmasın|koyma|gösterme|kullanma|kaldır|hariç)/.test(cl)) {
       excludeVisualTags.push('oynanış', 'yüksek aksiyon');
     }
 
-    // Detect "X kelimesi/ifadesi/sözü kullanma/olmasın/geçmesin/yazma"
-    const namedWordBan = /([a-zA-ZçğıöşüÇĞİÖŞÜ0-9_-]{2,28})\s+(?:kelime(?:si|sini)?|ifade(?:si|sini)?|söz(?:ü|ünü)?|terim(?:i|ini)?)\s+(?:olmasın|geçmesin|kullanma|yazma|ekleme|hariç|yasak)/i.exec(
+    // Detect "X kelimesi/ifadesi/sözü kullanma/olmasın/geçmesin/yazma/kaldır"
+    const namedWordBan = /([a-zA-ZçğıöşüÇĞİÖŞÜ0-9_-]{2,28})\s+(?:kelime(?:si|sini)?|ifade(?:si|sini)?|söz(?:ü|ünü)?|terim(?:i|ini)?)\s+(?:olmasın|geçmesin|kullanma|yazma|ekleme|kaldır|hariç|yasak)/i.exec(
       clause
     );
     if (namedWordBan) {
       forbiddenRaw.push(namedWordBan[1]);
     }
 
-    // Detect "(asla|sakın)? X (kullanma|yazma|koyma|ekleme|olmasın|geçmesin)"
-    const naturalBan = /^(?:ama\s+|lütfen\s+|kesinlikle\s+|asla\s+|sakın\s+)*([a-zA-ZçğıöşüÇĞİÖŞÜ0-9\s_-]{2,34}?)\s+(?:kullanma|yazma|ekleme|geçmesin|olmasın)$/i.exec(
+    // Detect "(asla|sakın)? X (kullanma|yazma|koyma|ekleme|kaldır|olmasın|geçmesin)"
+    const naturalBan = /^(?:ama\s+|lütfen\s+|kesinlikle\s+|asla\s+|sakın\s+)*([a-zA-ZçğıöşüÇĞİÖŞÜ0-9\s_-]{2,34}?)\s+(?:kullanma|yazma|ekleme|koyma|kaldır|çıkar(?:t)?|geçmesin|olmasın|istemiyorum)$/i.exec(
       clause
     );
     if (naturalBan) {
@@ -406,7 +444,7 @@ export function buildPromptRulebook(params: {
   }
 
   // Fallback legacy unquoted word-ban scan across full raw prompt
-  const wordBanRe = /([a-zA-ZçğıöşüÇĞİÖŞÜ0-9_-]{3,28})\s+kelime(?:si|sini)\s+(?:kullanma|yazma|geçmesin|olmasın|yasak)/gi;
+  const wordBanRe = /([a-zA-ZçğıöşüÇĞİÖŞÜ0-9_-]{3,28})\s+kelime(?:si|sini)\s+(?:kullanma|yazma|geçmesin|olmasın|ekleme|kaldır|yasak)/gi;
   while ((m = wordBanRe.exec(raw)) !== null) {
     forbiddenRaw.push(m[1]);
   }

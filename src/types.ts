@@ -83,6 +83,15 @@ export interface ThemePalette {
   isLight?: boolean;
 }
 
+export interface StockMediaAttribution {
+  provider: 'pexels' | 'pixabay';
+  id: string;
+  author: string;
+  authorUrl?: string;
+  sourceUrl: string;
+  kind: 'image' | 'video';
+}
+
 export interface MediaItem {
   id: string;
   name: string;
@@ -94,6 +103,8 @@ export interface MediaItem {
   width?: number;
   height?: number;
   lastModified?: number;
+  isTemporaryStock?: boolean;
+  stockAttribution?: StockMediaAttribution;
 }
 
 export interface CardItem {

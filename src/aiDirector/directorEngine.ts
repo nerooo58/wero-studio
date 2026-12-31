@@ -4,7 +4,13 @@ import {
 } from '../engine/transitionFamilies';
 import { createId } from '../presets';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
-import { MediaItem, SceneType, VideoFormat } from '../types';
+import { MediaItem, SceneType, StockMediaAttribution, VideoFormat } from '../types';
+import { fetchZeroFactResearch, needsFactualResearch } from '../zero/factResearch';
+import {
+  MISSING_STOCK_KEY_MESSAGE,
+  cleanupTemporaryStockMedia,
+  fetchStockMediaForZeroMode,
+} from '../zero/stockMediaFetcher';
 import {
   AgentSessionContext,
   MultimodalFrame,
@@ -63,6 +69,18 @@ import {
   formatPromptRulebookForAgent,
 } from './promptRulebook';
 import {
+  buildMediaFingerprint,
+  getCachedBeatMap,
+} from './analysisCache';
+import {
+  buildSceneEvidenceGraph,
+  formatSceneEvidenceGraphForAgent,
+} from './sceneEvidenceGraph';
+import {
+  parseEditingIntentSpec,
+  runIntentCompliancePatchLoop,
+} from './intentAudit';
+import {
   AGENT_CONTRACTS,
   enforceCentralRulePriorities,
   formatRulePriorityForPrompt,
@@ -97,6 +115,7 @@ import {
   PromptRulebook,
   QAAuditReport,
   RunUsageSummary,
+  SceneEvidenceGraph,
   StageFallbackNotice,
   VirtualVideoClip,
 } from './types';
@@ -210,6 +229,7 @@ function buildDirectorPrompt(params: {
   bgMusicName?: string;
   directorWritesCopy?: boolean;
   rulebook?: PromptRulebook;
+  evidenceGraph?: SceneEvidenceGraph;
 }): { systemInstruction: string; userPrompt: string } {
   const styleOption =
     DIRECTOR_VIDEO_STYLES.find((s) => s.id === params.options.videoStyle) ??
@@ -287,6 +307,8 @@ function buildDirectorPrompt(params: {
     {
       "type": "title|media|cards|list|stat|cta",
       "templateId": 1,
+      "evidenceId": "ev_01",
+      "templateReason": "Bu sahne için neden bu şablon seçildi (kısa Türkçe gerekçe)",
       "title": "Somut ve vurucu başlık",
       "subtitle": "Başlığı tekrar etmeyen destekleyici kısa bilgi",
       "kicker": "Üst rozet",
@@ -326,6 +348,7 @@ function buildDirectorPrompt(params: {
     '',
     `KULLANICININ KURGU PROMPTU:\n${params.options.prompt.trim() || 'Yüklenen ses, kesit ve görsellere göre profesyonel, akıcı ve dikkat çekici bir Türkçe video kurgusu hazırla.'}`,
     '',
+    params.evidenceGraph ? formatSceneEvidenceGraphForAgent(params.evidenceGraph, 14) : '',
     buildTranscriptSummaryBlock(params.transcripts),
     '',
     buildVisualAssetsBlock(params.visualItems, params.options.mediaNotes, params.virtualClips),
@@ -498,8 +521,9 @@ export async function runAIDirectorPipeline(
   const runMode: DirectorRunMode = options.runMode ?? 'hybrid';
   const runModeLabel =
     DIRECTOR_RUN_MODES.find((m) => m.id === runMode)?.label ?? 'Hibrit (Kod + AI)';
+  const isZeroMode = runMode === 'zero';
   const isLocalOnly = runMode === 'local_only';
-  const isHybrid = runMode === 'hybrid';
+  const isHybrid = runMode === 'hybrid' || isZeroMode;
   const apiPool = isLocalOnly ? [] : options.apiPool ?? loadApiPool();
   const legacyKeys = isLocalOnly
     ? { groqApiKey: '', geminiApiKey: '' }
@@ -518,12 +542,12 @@ export async function runAIDirectorPipeline(
     .map((id) => mediaItems.find((m) => m.id === id && m.kind === 'audio'))
     .filter((m): m is MediaItem => Boolean(m));
 
-  const visualItems = options.selectedVisualIds
+  let visualItems = options.selectedVisualIds
     .map((id) => mediaItems.find((m) => m.id === id && (m.kind === 'image' || m.kind === 'video')))
     .filter((m): m is MediaItem => Boolean(m));
 
-  const videoItems = visualItems.filter((m) => m.kind === 'video');
-  const imageItems = visualItems.filter((m) => m.kind === 'image');
+  let videoItems = visualItems.filter((m) => m.kind === 'video');
+  let imageItems = visualItems.filter((m) => m.kind === 'image');
 
   const authoritativeFormat: VideoFormat = options.wizardConfig?.format ?? options.format;
   const explicitTargetSec =
@@ -549,6 +573,17 @@ export async function runAIDirectorPipeline(
     rulebook.targetDurationMinSec = Math.round(explicitTargetSec * 0.85);
     rulebook.targetDurationMaxSec = Math.round(explicitTargetSec * 1.15);
   }
+
+  const intentSpec = parseEditingIntentSpec({
+    prompt: options.prompt,
+    format: authoritativeFormat,
+    videoStyle: options.videoStyle,
+    rulebook,
+    mediaDisplayNames: [...audioItems, ...visualItems].map(
+      (m) => options.mediaNotes[m.id]?.displayName?.trim() || m.name
+    ),
+    explicitTargetDurationSec: explicitTargetSec,
+  });
 
   const agentStatuses: Record<AgentId, AgentRunStatus> = {
     transcriber:
@@ -762,6 +797,105 @@ export async function runAIDirectorPipeline(
   const bgMusicItem = options.bgMusicMediaId
     ? mediaItems.find((m) => m.id === options.bgMusicMediaId)
     : undefined;
+
+  // ===== STEP 0 (Zero Mod Only): Free Wikipedia Research + Royalty-Free Stock Media =====
+  let researchFacts: import('./types').ResearchFact[] = [];
+  const addedMediaItems: MediaItem[] = [];
+  const stockAttributions: StockMediaAttribution[] = [];
+
+  if (isZeroMode) {
+    const pexelsKey = (options.pexelsApiKey ?? '').trim();
+    const pixabayKey = (options.pixabayApiKey ?? '').trim();
+
+    if (!pexelsKey && !pixabayKey && visualItems.length === 0) {
+      throw new Error(MISSING_STOCK_KEY_MESSAGE);
+    }
+
+    if (needsFactualResearch(options.prompt)) {
+      emit({
+        phase: 'researching',
+        activeAgent: 'designer',
+        message: 'Wikipedia araştırması yapılıyor…',
+        detail: 'Gerçek özet ve doğrulanmış tarih/sayı bilgileri aranıyor (0₺)',
+        localWorkNote: 'Zero Mod: Ücretsiz TR/EN Wikipedia REST API sorgulanıyor',
+        percent: 4,
+      });
+      researchFacts = await fetchZeroFactResearch({
+        prompt: options.prompt,
+        signal: options.signal,
+      });
+      if (researchFacts.length > 0) {
+        pushHandoffNote(
+          `Zero Mod: ${researchFacts.length} Wikipedia özeti ve gerçek veri araştırma panosuna eklendi.`
+        );
+      }
+      throwIfAborted(options.signal);
+    }
+
+    const desiredTotalVisuals = explicitTargetSec
+      ? Math.max(3, Math.min(7, Math.round(explicitTargetSec / 9)))
+      : 4;
+    const stockNeeded = Math.max(0, desiredTotalVisuals - visualItems.length);
+
+    if (stockNeeded > 0) {
+      if (!pexelsKey && !pixabayKey) {
+        pushHandoffNote(`${MISSING_STOCK_KEY_MESSAGE} — mevcut kullanıcı medyalarıyla devam edildi.`);
+      } else {
+        emit({
+          phase: 'fetching_stock',
+          activeAgent: 'clipExtractor',
+          message: 'Telifsiz stok medya aranıyor…',
+          detail: 'Pexels / Pixabay üzerinden en fazla 1080p uygun yönelimli medya seçiliyor',
+          percent: 8,
+        });
+        const geminiKeyForQueries =
+          directorCred?.provider === 'gemini'
+            ? directorCred.apiKey
+            : (options.geminiApiKey ?? '').trim();
+        const stockRes = await fetchStockMediaForZeroMode({
+          prompt: options.prompt,
+          intentSpec,
+          researchFacts,
+          targetFormat: authoritativeFormat,
+          targetCount: stockNeeded,
+          pexelsApiKey: pexelsKey,
+          pixabayApiKey: pixabayKey,
+          geminiApiKey: geminiKeyForQueries,
+          signal: options.signal,
+          onProgress: (info) => {
+            emit({
+              phase: 'fetching_stock',
+              activeAgent: 'clipExtractor',
+              message: info.message,
+              detail: info.detail,
+              currentIndex: info.current,
+              totalCount: info.total,
+              percent: 8 + Math.round((info.current / Math.max(1, info.total)) * 6),
+            });
+          },
+        });
+        if (stockRes.aborted) {
+          cleanupTemporaryStockMedia(stockRes.items);
+          throwIfAborted(options.signal);
+        }
+        if (stockRes.items.length > 0) {
+          addedMediaItems.push(...stockRes.items);
+          stockAttributions.push(...stockRes.attributions);
+          visualItems = [...visualItems, ...stockRes.items];
+          videoItems = visualItems.filter((m) => m.kind === 'video');
+          imageItems = visualItems.filter((m) => m.kind === 'image');
+          if (clipExtractorEnabled && agentStatuses.clipExtractor === 'skipped') {
+            agentStatuses.clipExtractor = 'waiting';
+          }
+          pushHandoffNote(
+            `Zero Mod: ${stockRes.items.length} telifsiz stok medya indirildi (≤1080p, tekrarsız).`
+          );
+        } else if (stockRes.warning && visualItems.length === 0) {
+          pushHandoffNote(stockRes.warning);
+        }
+      }
+    }
+  }
 
   // ===== STEP 1: Ses Çözümleyici (Groq Whisper in AI/Hybrid; local offline regions in Local-Only) =====
   let transcripts: AudioTranscriptEntry[] = [];
@@ -1263,6 +1397,24 @@ export async function runAIDirectorPipeline(
     agentsSummary.clipExtractor = 'Video veya görsel eklenmedi (atlandı).';
   }
 
+  // Build shared canonical SceneEvidenceGraph & load bg music beat timestamps before Stage 3 & 4
+  const bgMusicBeatsSec = bgMusicItem
+    ? getCachedBeatMap(buildMediaFingerprint(bgMusicItem))?.beatsSec
+    : undefined;
+  const evidenceGraph = buildSceneEvidenceGraph({
+    visualItems,
+    virtualClips,
+    contentCards,
+    speechClips,
+    subtitles: allSubtitles,
+    transcripts,
+    mediaNotes: options.mediaNotes,
+    userPrompt: options.prompt,
+    format: authoritativeFormat,
+    beatTimesSec: bgMusicBeatsSec,
+    researchFacts,
+  });
+
   // ===== STEP 3 & 4: Kurgu Tasarımcısı (Designer) ⇄ Kalite Kontrol & Senkron Döngüsü =====
   throwIfAborted(options.signal);
   let parsedRaw: DirectorPlanRaw | null = null;
@@ -1313,6 +1465,9 @@ export async function runAIDirectorPipeline(
       videoStyle: options.videoStyle,
       format: authoritativeFormat,
       rulebook,
+      intentSpec,
+      evidenceGraph,
+      beatTimesSec: bgMusicBeatsSec,
       existingSubtitles: allSubtitles,
     });
 
@@ -1381,6 +1536,7 @@ export async function runAIDirectorPipeline(
         userPrompt: options.prompt,
         format: authoritativeFormat,
         rulebook,
+        evidenceGraph,
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
@@ -1436,6 +1592,8 @@ export async function runAIDirectorPipeline(
         format: authoritativeFormat,
         bgMusicName: bgMusicItem?.name,
         rulebook,
+        evidenceGraph,
+        intentSpec,
         catalogTier: 'compact',
         configs,
         allowFallback: options.allowFallback,
@@ -1499,6 +1657,7 @@ export async function runAIDirectorPipeline(
       bgMusicName: bgMusicItem?.name,
       directorWritesCopy: !copywriterEnabled,
       rulebook,
+      evidenceGraph,
     });
     const compactDirectorPrompts = buildDirectorPrompt({
       options: effectiveOptions,
@@ -1509,6 +1668,7 @@ export async function runAIDirectorPipeline(
       bgMusicName: bgMusicItem?.name,
       directorWritesCopy: !copywriterEnabled,
       rulebook,
+      evidenceGraph,
     });
 
     try {
@@ -1656,6 +1816,8 @@ export async function runAIDirectorPipeline(
       format: authoritativeFormat,
       videoStyle: options.videoStyle,
       rulebook,
+      evidenceGraph,
+      intentSpec,
       userPrompt: options.prompt,
     });
     parsedRaw = preHybridQa.draft;
@@ -1706,6 +1868,8 @@ export async function runAIDirectorPipeline(
       format: authoritativeFormat,
       videoStyle: options.videoStyle,
       rulebook,
+      evidenceGraph,
+      intentSpec,
       userPrompt: options.prompt,
     });
     parsedRaw = localQa.draft;
@@ -1794,6 +1958,8 @@ export async function runAIDirectorPipeline(
             subtitles: previewPlaced.subtitles,
             format: authoritativeFormat,
             rulebook,
+            evidenceGraph,
+            intentSpec,
             userPrompt: options.prompt,
             round,
             configs,
@@ -1893,6 +2059,8 @@ export async function runAIDirectorPipeline(
           subtitles: allSubtitles,
           virtualClips,
           rulebook,
+          evidenceGraph,
+          intentSpec,
           userPrompt: options.prompt,
           format: authoritativeFormat,
           videoStyle: options.videoStyle,
@@ -1911,6 +2079,8 @@ export async function runAIDirectorPipeline(
           subtitles: previewPlaced.subtitles,
           format: authoritativeFormat,
           rulebook,
+          evidenceGraph,
+          intentSpec,
           allowSilentGaps: true,
           userPrompt: options.prompt,
         });
@@ -1989,6 +2159,8 @@ export async function runAIDirectorPipeline(
                 format: authoritativeFormat,
                 bgMusicName: bgMusicItem?.name,
                 rulebook,
+                evidenceGraph,
+                intentSpec,
                 previousPlan: parsedRaw!,
                 qaFeedback: currReport,
                 catalogTier: providerUsed === 'groq' ? 'ultra' : 'compact',
@@ -2090,6 +2262,8 @@ export async function runAIDirectorPipeline(
           subtitles: allSubtitles,
           virtualClips,
           rulebook,
+          evidenceGraph,
+          intentSpec,
           userPrompt: options.prompt,
           format: authoritativeFormat,
           videoStyle: options.videoStyle,
@@ -2139,6 +2313,7 @@ export async function runAIDirectorPipeline(
         speechClips: preCopyPlaced.speechClips,
         subtitles: preCopyPlaced.subtitles,
         rulebook,
+        evidenceGraph,
         configs,
         allowFallback: options.allowFallback,
         legacyKeys,
@@ -2292,6 +2467,32 @@ export async function runAIDirectorPipeline(
     }
   }
 
+  // ===== STEP 5.6: Intent Compliance Audit & Surgical Patch Loop (<= 2 rounds) =====
+  let intentCompliance = undefined;
+  if (parsedRaw) {
+    const complianceRes = runIntentCompliancePatchLoop({
+      draft: parsedRaw,
+      intentSpec,
+      rulebook,
+      format: authoritativeFormat,
+      speechClips,
+      subtitles: allSubtitles,
+      visualItems,
+      mediaNotes: options.mediaNotes,
+      contentCards,
+      virtualClips,
+      userPrompt: options.prompt,
+      maxRounds: 2,
+    });
+    parsedRaw = complianceRes.draft;
+    intentCompliance = complianceRes.audit;
+    coherenceEditorialNotes = [...coherenceEditorialNotes, complianceRes.audit.summaryText];
+    if (complianceRes.audit.patchedSceneIndices.length > 0) {
+      repairPassUsed = true;
+      pushHandoffNote(complianceRes.audit.summaryText);
+    }
+  }
+
   // Final Zero-Prompt-Leak sweep across all scenes & screen copy before building validated plan
   if (parsedRaw) {
     parsedRaw = sweepPlanPromptLeaks({
@@ -2380,6 +2581,7 @@ export async function runAIDirectorPipeline(
     builtScenes: result.scenes,
     rawScenes: plannedScenesList,
     subtitles: result.subtitles,
+    evidenceGraph,
     editorialNotes: coherenceEditorialNotes,
     cacheSummary: hasAnyCacheHit ? cacheSummary : undefined,
     cachedMediaKeySet,
@@ -2398,6 +2600,13 @@ export async function runAIDirectorPipeline(
     contentCards,
     designerPlanSummary,
     promptRulebook: rulebook,
+    intentSpec,
+    intentCompliance,
+    evidenceGraph,
+    researchFacts: researchFacts.length > 0 ? researchFacts : undefined,
+    addedMediaItems: addedMediaItems.length > 0 ? addedMediaItems : undefined,
+    stockAttributions: stockAttributions.length > 0 ? stockAttributions : undefined,
+    voiceoverSource: options.wizardConfig?.voiceoverSource ?? (audioItems.length > 0 ? 'user' : 'none'),
     qaReport,
     qaRoundsUsed,
     agentsSummary,
@@ -2508,6 +2717,7 @@ function buildDiagnosticSummary(params: {
   builtScenes: DirectorPlanResult['scenes'];
   rawScenes: DirectorPlanSceneRaw[];
   subtitles: SubtitleSegment[];
+  evidenceGraph?: SceneEvidenceGraph;
   editorialNotes?: string[];
   cacheSummary?: CacheHitSummary;
   cachedMediaKeySet?: Set<string>;
@@ -2522,6 +2732,7 @@ function buildDiagnosticSummary(params: {
     builtScenes,
     rawScenes,
     subtitles,
+    evidenceGraph,
     editorialNotes,
     cacheSummary,
     cachedMediaKeySet,
@@ -2602,6 +2813,10 @@ function buildDiagnosticSummary(params: {
             ? 'Kapanış ve izleyici yönlendirmesi için CTA şablonu kullanıldı'
             : 'Konuşmaya uygun temiz bilgi/kart şablonu kullanıldı');
 
+    const matchedEvidenceId =
+      raw?.evidenceId ||
+      evidenceGraph?.nodes[idx]?.sceneId;
+
     return {
       sceneIndex: idx,
       title: sc.title || `Sahne ${idx + 1}`,
@@ -2610,6 +2825,8 @@ function buildDiagnosticSummary(params: {
       endSec,
       speechSummary,
       selectionReason,
+      ...(matchedEvidenceId ? { evidenceId: matchedEvidenceId } : {}),
+      ...(raw?.templateReason ? { templateReason: raw.templateReason } : {}),
       topicTag: raw?.topicTag,
       isSilentGameplay: raw?.isSilentGameplay,
     };

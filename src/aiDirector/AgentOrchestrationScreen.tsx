@@ -709,7 +709,7 @@ export function AgentOrchestrationScreen({
             <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-[#94A3B8] font-mono tabular-nums">
               <span
                 className={
-                  isLocalOnly
+                  isLocalOnly || activeRunMode === 'zero'
                     ? 'text-[#6EE7B7] font-semibold'
                     : activeRunMode === 'full_ai'
                       ? 'text-[#DDD6FE] font-semibold'

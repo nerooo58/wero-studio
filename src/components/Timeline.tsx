@@ -300,6 +300,11 @@ export function Timeline({
                     <div className="text-[10px] text-[#8A92A2] mt-0.5 truncate">
                       {sc.speechSummary || 'Konuşmasız'} · {sc.selectionReason}
                     </div>
+                    {sc.templateReason && (
+                      <div className="text-[10px] text-[#67E8F9]/90 mt-0.5 truncate">
+                        Şablon: {sc.templateReason}
+                      </div>
+                    )}
                   </button>
                 );
               })}

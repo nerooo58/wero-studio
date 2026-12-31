@@ -227,7 +227,7 @@ import {
   setCachedBeatMap,
   setCachedFocalPoint,
 } from './aiDirector/analysisCache';
-import { AIDiagnosticSummary, DirectorPlanResult } from './aiDirector/types';
+import { AIDiagnosticSummary, DirectorPlanResult, DirectorRunMode } from './aiDirector/types';
 
 function detectMediaKind(file: File): MediaKind | null {
   const mime = (file.type || '').toLowerCase();
@@ -531,6 +531,7 @@ export default function App() {
   );
   const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
   const [aiDirectorOpen, setAiDirectorOpen] = useState(false);
+  const [aiDirectorInitialMode, setAiDirectorInitialMode] = useState<DirectorRunMode | undefined>(undefined);
   const [manualThemeSelected, setManualThemeSelected] = useState(false);
   const [bufferSyncVersion, setBufferSyncVersion] = useState(0);
   const [activeTab, setActiveTab] = useState<InspectorTab>(
@@ -3928,6 +3929,18 @@ export default function App() {
       setIsPlaying(false);
       isPlayingRef.current = false;
 
+      // Zero Mod: merge newly fetched royalty-free stock MediaItems into the normal project pool
+      if (plan.addedMediaItems && plan.addedMediaItems.length > 0) {
+        const existingIds = new Set(latestRef.current.mediaItems.map((m) => m.id));
+        const newStockItems = plan.addedMediaItems.filter((m) => !existingIds.has(m.id));
+        if (newStockItems.length > 0) {
+          const mergedItems = [...latestRef.current.mediaItems, ...newStockItems];
+          latestRef.current = { ...latestRef.current, mediaItems: mergedItems };
+          setMediaItems(mergedItems);
+          setMediaVersion((v) => v + 1);
+        }
+      }
+
       const defaults = loadRememberedDefaults();
       const baseSettings = normalizeProjectSettings(latestRef.current.settings);
       const clippedMediaIds = new Set(plan.speechClips.map((c) => c.mediaId));
@@ -4069,6 +4082,8 @@ export default function App() {
         });
 
         // Step 1: Prepare initial metadata draft strictly from scene plan + transcript
+        const includeStockAttribution =
+          options.wizardConfig?.includeStockAttribution !== false;
         const initialPkg = buildLocalYouTubePackageDraft({
           scenes: alignedScenes,
           subtitles: plan.subtitles,
@@ -4078,6 +4093,7 @@ export default function App() {
           visibility: ytPrep.visibility,
           scheduledLocalIso: ytPrep.scheduledLocalIso,
           rulebook: plan.promptRulebook,
+          stockAttributions: includeStockAttribution ? plan.stockAttributions : undefined,
         });
         let preparedPkg: YouTubePackageDraft = {
           ...initialPkg,
@@ -4301,7 +4317,14 @@ export default function App() {
           projects={savedProjects}
           hasUpdateBadge={hasUpdateBadge}
           onCreateNewVideo={handleCreateNewProject}
-          onOpenAIDirector={() => setAiDirectorOpen(true)}
+          onOpenAIDirector={() => {
+            setAiDirectorInitialMode(undefined);
+            setAiDirectorOpen(true);
+          }}
+          onOpenZeroMode={() => {
+            setAiDirectorInitialMode('zero');
+            setAiDirectorOpen(true);
+          }}
           onOpenThumbnail={() => setThumbnailOpen(true)}
           onOpenYouTubeSettings={() => setYoutubeSettingsOpen(true)}
           onOpenProject={handleSelectSavedProject}
@@ -4763,7 +4786,11 @@ export default function App() {
 
       <AIDirectorModal
         open={aiDirectorOpen}
-        onClose={() => setAiDirectorOpen(false)}
+        initialRunMode={aiDirectorInitialMode}
+        onClose={() => {
+          setAiDirectorOpen(false);
+          setAiDirectorInitialMode(undefined);
+        }}
         mediaItems={mediaItems}
         currentFormat={settings.format}
         currentPalette={settings.palette}

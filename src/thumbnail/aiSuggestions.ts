@@ -1,4 +1,5 @@
 import { callGeminiMultimodal } from '../aiDirector/agentProviders';
+import { sanitizePromptLeak } from '../aiDirector/promptLeakSanitizer';
 import { loadApiPool } from '../aiDirector/settings';
 import { sanitizeThumbnailText } from './templates';
 
@@ -7,11 +8,25 @@ export interface ThumbnailAiSuggestionResult {
   errorMessage?: string;
 }
 
-function parseSuggestionArray(rawText: string): string[] {
+function parseSuggestionArray(rawText: string, contextHint?: string): string[] {
   const cleaned = (rawText || '')
     .replace(/```json/gi, '')
     .replace(/```/g, '')
     .trim();
+
+  const cleanList = (arr: string[]): string[] =>
+    arr
+      .map((s) =>
+        sanitizePromptLeak({
+          candidate: sanitizeThumbnailText(s, 30),
+          userPrompt: contextHint,
+          defaultFallback: '',
+          maxLen: 30,
+          kind: 'thumbnail',
+        })
+      )
+      .filter((s) => s.length >= 2)
+      .slice(0, 3);
 
   const tryExtractJson = (input: string): string[] => {
     const start = input.indexOf('[');
@@ -19,25 +34,21 @@ function parseSuggestionArray(rawText: string): string[] {
     if (start === -1 || end <= start) return [];
     const parsed = JSON.parse(input.slice(start, end + 1));
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((v): v is string => typeof v === 'string')
-      .map((s) => sanitizeThumbnailText(s, 36))
-      .filter((s) => s.length >= 2);
+    return cleanList(parsed.filter((v): v is string => typeof v === 'string'));
   };
 
   try {
     const jsonArr = tryExtractJson(cleaned);
-    if (jsonArr.length > 0) return jsonArr.slice(0, 3);
+    if (jsonArr.length > 0) return jsonArr;
   } catch {
     // Fallback to line-based parsing
   }
 
-  return cleaned
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^[\d\-*•.)\s]+/, '').replace(/^["'“”]+|["'“”]+$/g, ''))
-    .map((s) => sanitizeThumbnailText(s, 36))
-    .filter((s) => s.length >= 2)
-    .slice(0, 3);
+  return cleanList(
+    cleaned
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^[\d\-*•.)\s]+/, '').replace(/^["'“”]+|["'“”]+$/g, ''))
+  );
 }
 
 /**
@@ -71,21 +82,22 @@ export async function suggestThumbnailHeadlines(params: {
 
   const userPrompt = `${contextLines || 'Genel YouTube videosu'}
 
-Bu video için YouTube kapağında büyük ve net okunacak tam 3 adet kısa (2-4 kelimelik), dikkat çekici ama abartısız/temiz Türkçe kapak yazısı öner.
+Bu video için YouTube kapağında büyük ve net okunacak tam 3 adet en keskin 2-3 kelimelik Türkçe kapak yazısı öner.
 Kurallar:
 - Yalnızca JSON string dizisi döndür: ["...", "...", "..."]
-- Sahte kanal adı, "@kanal", "TBD", "Lorem" veya tıklama tuzağı boş ifadeler yazma.
+- Video başlığını birebir tekrarlama; kapağa uygun 2-3 kelimelik çarpıcı kanca yaz.
+- Kullanıcının teknik komutlarını kopyalama; sahte kanal adı, "@kanal", "TBD", "Lorem" yazma.
 - Türkçe karakterleri (ğ, ş, ı, İ, ö, ü, ç) doğru kullan.`;
 
   try {
     const res = await callGeminiMultimodal({
       apiKey: geminiEntry.apiKey,
       systemInstruction:
-        'Sen Wero Studio için kısa, net, yüksek tıklanabilir Türkçe YouTube kapak başlıkları üreten editörsün. Yalnızca JSON dizi döndür.',
+        'Sen Wero Studio için kısa, net, yüksek tıklanabilir 2-3 kelimelik Türkçe YouTube kapak başlıkları üreten editörsün. Yalnızca JSON dizi döndür.',
       userPrompt,
       timeoutMs: 14000,
     });
-    const parsed = parseSuggestionArray(res.text);
+    const parsed = parseSuggestionArray(res.text, params.userContext);
     if (parsed.length === 0) {
       return {
         suggestions: [],
