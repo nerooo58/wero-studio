@@ -150,6 +150,7 @@ export interface MediaSlot {
   startOffset: number;
   focusX?: number;
   focusY?: number;
+  kenBurns?: boolean;
 }
 
 export interface MediaScene extends SceneBase {
@@ -162,6 +163,7 @@ export interface MediaScene extends SceneBase {
   mediaSlots?: MediaSlot[];
   focusX?: number;
   focusY?: number;
+  kenBurns?: boolean;
   extraFields?: Record<string, string>;
 }
 

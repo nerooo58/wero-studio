@@ -338,18 +338,18 @@ describe('Wero Studio v1.0.66 — Akıllı Prompt Anlama, Uyum Denetimi, Metin v
     );
   });
 
-  it('Sürüm dosyaları güncel sürümle (1.0.68 / versionCode 69) tutarlı güncellenmiş ve sha256 korunmuştur', () => {
+  it('Sürüm dosyaları güncel sürümle (1.0.69 / versionCode 70) tutarlı güncellenmiş ve sha256 korunmuştur', () => {
     const root = process.cwd();
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
     const latest = JSON.parse(fs.readFileSync(path.join(root, 'latest.json'), 'utf-8'));
 
-    assert.equal(pkg.version, '1.0.68');
-    assert.equal(pkg.versionCode, 69);
-    assert.equal(latest.version, '1.0.68');
-    assert.equal(latest.versionCode, 69);
+    assert.equal(pkg.version, '1.0.69');
+    assert.equal(pkg.versionCode, 70);
+    assert.equal(latest.version, '1.0.69');
+    assert.equal(latest.versionCode, 70);
     assert.equal(
       latest.sha256,
-      '3dbec997fb6ee16528deb7278f5958e2d1548d0b5cb01fbf454091fd67848d13'
+      'c198ef2d2cbf5b6b8dfe29f006593ea60be94cec101e0f64197d125b43d878d2'
     );
   });
 });

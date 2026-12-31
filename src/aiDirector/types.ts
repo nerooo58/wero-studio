@@ -429,6 +429,7 @@ export interface DirectorPlanSceneRaw {
     contentTag?: string;
     focusX?: number;
     focusY?: number;
+    kenBurns?: boolean;
   }>;
   topicTag?: string;
   speechMatch?: string;
@@ -443,6 +444,7 @@ export interface DirectorPlanSceneRaw {
   layout?: string;
   fit?: string;
   showCaption?: boolean;
+  kenBurns?: boolean;
   cards?: Array<{
     label?: string;
     title?: string;
@@ -539,6 +541,9 @@ export interface EditingIntentSpec {
   ctaStyle: string;
   musicMood: string;
   subtitleDensity: 'yogun' | 'dengeli' | 'az';
+  minTemplates?: number | null;
+  targetTemplates?: number | null;
+  maxTemplates?: number | null;
 }
 
 export interface IntentComplianceItem {
@@ -548,7 +553,8 @@ export interface IntentComplianceItem {
     | 'mustExclude'
     | 'preserveRules'
     | 'aspectRatio'
-    | 'targetDuration';
+    | 'targetDuration'
+    | 'templateDiversity';
   rule: string;
   passed: boolean;
   detail: string;
@@ -562,6 +568,8 @@ export interface IntentComplianceAuditResult {
   items: IntentComplianceItem[];
   patchedSceneIndices: number[];
   summaryText: string;
+  uniqueTemplatesUsed?: number;
+  targetTemplatesCount?: number;
 }
 
 export interface DirectorPlanResult {
@@ -753,6 +761,8 @@ export interface AIDiagnosticSummary {
   fallbackNotices?: StageFallbackNotice[];
   disabledPoolKeys?: AgentSessionDisabledKeyNote[];
   runUsage?: RunUsageSummary;
+  uniqueTemplatesUsed?: number;
+  targetTemplatesCount?: number;
 }
 
 export interface DirectorGenerateOptions {

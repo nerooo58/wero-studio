@@ -161,6 +161,26 @@ export function Timeline({
       {/* Collapsible Compact AI Kurgu Özeti Drawer */}
       {summaryOpen && aiDiagnosticSummary && (
         <div className="border-b border-[#1E222B] bg-[#08090B] px-3 sm:px-4 py-3 max-h-[240px] overflow-y-auto space-y-2.5">
+          {aiDiagnosticSummary.uniqueTemplatesUsed !== undefined && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <div
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-semibold tabular-nums ${
+                  aiDiagnosticSummary.targetTemplatesCount !== undefined &&
+                  aiDiagnosticSummary.uniqueTemplatesUsed < aiDiagnosticSummary.targetTemplatesCount
+                    ? 'bg-[#F59E0B]/12 border-[#F59E0B]/35 text-[#FDE68A]'
+                    : 'bg-[#10B981]/12 border-[#10B981]/30 text-[#A7F3D0]'
+                }`}
+              >
+                <span>
+                  Kullanılan farklı şablon: {aiDiagnosticSummary.uniqueTemplatesUsed}
+                  {aiDiagnosticSummary.targetTemplatesCount !== undefined
+                    ? ` / Hedef: ${aiDiagnosticSummary.targetTemplatesCount}`
+                    : ''}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Transparent Cache Hit & Usage Row */}
           {(aiDiagnosticSummary.cacheSummary || aiDiagnosticSummary.runUsage) && (() => {
             const cs = aiDiagnosticSummary.cacheSummary;

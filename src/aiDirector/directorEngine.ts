@@ -801,6 +801,7 @@ export async function runAIDirectorPipeline(
   // ===== STEP 0 (Zero Mod Only): Free Wikipedia Research + Royalty-Free Stock Media =====
   let researchFacts: import('./types').ResearchFact[] = [];
   const addedMediaItems: MediaItem[] = [];
+  let zeroHeroMediaId: string | undefined;
   const stockAttributions: StockMediaAttribution[] = [];
 
   if (isZeroMode) {
@@ -884,11 +885,16 @@ export async function runAIDirectorPipeline(
           visualItems = [...visualItems, ...stockRes.items];
           videoItems = visualItems.filter((m) => m.kind === 'video');
           imageItems = visualItems.filter((m) => m.kind === 'image');
+          zeroHeroMediaId = stockRes.heroMediaId ?? stockRes.items[0]?.id;
           if (clipExtractorEnabled && agentStatuses.clipExtractor === 'skipped') {
             agentStatuses.clipExtractor = 'waiting';
           }
+          const filteredCount =
+            stockRes.rejectedByBlacklistCount + stockRes.rejectedByPixelCount;
           pushHandoffNote(
-            `Zero Mod: ${stockRes.items.length} telifsiz stok medya indirildi (≤1080p, tekrarsız).`
+            `Zero Mod: ${stockRes.items.length} temiz telifsiz stok medya indirildi (≤1080p${
+              filteredCount > 0 ? `, ${filteredCount} yeşil-ekran/kalitesiz aday elendi` : ''
+            }).`
           );
         } else if (stockRes.warning && visualItems.length === 0) {
           pushHandoffNote(stockRes.warning);
@@ -2505,6 +2511,97 @@ export async function runAIDirectorPipeline(
     });
   }
 
+  // ===== STEP 5.7: Zero Empty Scenes Guarantee & Zero Mod Hero/Ken Burns =====
+  if (parsedRaw && Array.isArray(parsedRaw.scenes) && visualItems.length > 0) {
+    const validVisualIds = new Set(visualItems.map((v) => v.id));
+    const focalCycle: ReadonlyArray<{ x: number; y: number }> = [
+      { x: 0.5, y: 0.45 },
+      { x: 0.34, y: 0.42 },
+      { x: 0.66, y: 0.54 },
+      { x: 0.5, y: 0.32 },
+      { x: 0.5, y: 0.66 },
+    ];
+    const heroItem =
+      (zeroHeroMediaId ? visualItems.find((v) => v.id === zeroHeroMediaId) : undefined) ??
+      visualItems[0];
+    let firstMediaHandled = false;
+    let emptyFilledCount = 0;
+
+    parsedRaw.scenes = parsedRaw.scenes.map((sc, idx) => {
+      if (sc.type !== 'media') return sc;
+      const existingSlots = Array.isArray(sc.mediaSlots) ? sc.mediaSlots : [];
+      const firstValid =
+        existingSlots.length > 0 &&
+        existingSlots[0]?.mediaId &&
+        validVisualIds.has(existingSlots[0].mediaId);
+
+      let nextSlots = existingSlots.map((sl) => ({ ...sl }));
+
+      if (!firstValid) {
+        const picked =
+          !firstMediaHandled && isZeroMode && heroItem
+            ? heroItem
+            : visualItems[idx % visualItems.length];
+        const focal = focalCycle[idx % focalCycle.length];
+        console.info(
+          `[ZeroMod] Boş sahne (${idx + 1}) odak kırpma ile dolduruldu: ${picked.id} (${focal.x}, ${focal.y})`
+        );
+        emptyFilledCount += 1;
+        nextSlots = [
+          {
+            mediaId: picked.id,
+            fileName: picked.name,
+            startOffset: 0,
+            muteVideo: speechClips.length > 0 && !sc.isSilentGameplay,
+            focusX: focal.x,
+            focusY: focal.y,
+            kenBurns: picked.isTemporaryStock && picked.kind === 'image' ? true : undefined,
+          },
+        ];
+      } else if (!firstMediaHandled && isZeroMode && heroItem) {
+        // Put the highest-contrast clean clip in the opening 3 seconds for dramatic hook
+        nextSlots[0] = {
+          ...nextSlots[0],
+          mediaId: heroItem.id,
+          fileName: heroItem.name,
+          startOffset: 0,
+          kenBurns: heroItem.kind === 'image' ? true : undefined,
+        };
+      }
+
+      firstMediaHandled = true;
+
+      // Enable gentle geometry-only Ken Burns motion on Zero Mod stock photos
+      let hasStockPhoto = false;
+      nextSlots = nextSlots.map((sl, si) => {
+        const vis = sl.mediaId ? visualItems.find((v) => v.id === sl.mediaId) : undefined;
+        if (vis && vis.isTemporaryStock && vis.kind === 'image') {
+          hasStockPhoto = true;
+          const focal = focalCycle[(idx + si) % focalCycle.length];
+          return {
+            ...sl,
+            focusX: sl.focusX ?? focal.x,
+            focusY: sl.focusY ?? focal.y,
+            kenBurns: true,
+          };
+        }
+        return sl;
+      });
+
+      return {
+        ...sc,
+        ...(hasStockPhoto ? { kenBurns: true } : {}),
+        mediaSlots: nextSlots,
+      };
+    });
+
+    if (emptyFilledCount > 0) {
+      pushHandoffNote(
+        `Zero Mod: ${emptyFilledCount} boş medya sahnesi en temiz görsel ve farklı odak kırpmayla dolduruldu.`
+      );
+    }
+  }
+
   const sceneDerivedPlacements = deriveSceneBoundAudioPlacements(
     Array.isArray(parsedRaw.scenes) ? parsedRaw.scenes : [],
     speechClips,
@@ -2574,6 +2671,12 @@ export async function runAIDirectorPipeline(
     0;
 
   const finalDisabledPoolKeys = getSessionDisabledKeyNotes(session);
+  const finalUniqueTemplateKeys = new Set(
+    result.scenes.map((sc) => `${sc.type}:${sc.templateId || 1}`)
+  );
+  const finalTargetTemplatesCount =
+    intentSpec.minTemplates ?? intentSpec.targetTemplates ?? undefined;
+
   const diagnosticSummary = buildDiagnosticSummary({
     mode: options.runMode ?? 'hybrid',
     contentCards,
@@ -2588,6 +2691,8 @@ export async function runAIDirectorPipeline(
     fallbackNotices: fallbackNotices.length > 0 ? fallbackNotices : undefined,
     disabledPoolKeys: finalDisabledPoolKeys.length > 0 ? finalDisabledPoolKeys : undefined,
     runUsage: finalRunUsage,
+    uniqueTemplatesUsed: finalUniqueTemplateKeys.size,
+    targetTemplatesCount: finalTargetTemplatesCount,
   });
 
   const finalResult: DirectorPlanResult = {
@@ -2724,6 +2829,8 @@ function buildDiagnosticSummary(params: {
   fallbackNotices?: StageFallbackNotice[];
   disabledPoolKeys?: AgentSessionDisabledKeyNote[];
   runUsage?: RunUsageSummary;
+  uniqueTemplatesUsed?: number;
+  targetTemplatesCount?: number;
 }): AIDiagnosticSummary {
   const {
     mode,
@@ -2739,6 +2846,8 @@ function buildDiagnosticSummary(params: {
     fallbackNotices,
     disabledPoolKeys,
     runUsage,
+    uniqueTemplatesUsed,
+    targetTemplatesCount,
   } = params;
   const mediaTags: AIDiagnosticMediaEntry[] = [];
   const seenMedia = new Set<string>();
@@ -2845,5 +2954,7 @@ function buildDiagnosticSummary(params: {
     ...(fallbackNotices && fallbackNotices.length > 0 ? { fallbackNotices } : {}),
     ...(disabledPoolKeys && disabledPoolKeys.length > 0 ? { disabledPoolKeys } : {}),
     ...(runUsage ? { runUsage } : {}),
+    ...(uniqueTemplatesUsed !== undefined ? { uniqueTemplatesUsed } : {}),
+    ...(targetTemplatesCount !== undefined ? { targetTemplatesCount } : {}),
   };
 }

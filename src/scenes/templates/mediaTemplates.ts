@@ -376,10 +376,30 @@ function drawRawSlot(
   ctx.shadowOffsetY = 0;
   ctx.filter = 'none';
   ctx.globalAlpha = 1;
-  drawUnmodifiedMedia(ctx, asset.element, asset.width, asset.height, box, forceFit ?? scene.fit, {
-    x: slot?.focusX ?? scene.focusX ?? asset.focalX,
-    y: slot?.focusY ?? scene.focusY ?? asset.focalY,
-  });
+  const useKenBurns = asset.kind === 'image' && Boolean(slot?.kenBurns ?? scene.kenBurns);
+  const kbProgress = useKenBurns ? sctx.localTime / Math.max(0.5, sctx.duration) : 0;
+  const kbDir = (scene.templateId + slotIndex) % 2 === 0 ? 1 : -1;
+  drawUnmodifiedMedia(
+    ctx,
+    asset.element,
+    asset.width,
+    asset.height,
+    box,
+    forceFit ?? scene.fit,
+    {
+      x: slot?.focusX ?? scene.focusX ?? asset.focalX,
+      y: slot?.focusY ?? scene.focusY ?? asset.focalY,
+    },
+    useKenBurns
+      ? {
+          progress: kbProgress,
+          zoomFrom: kbDir > 0 ? 1.02 : 1.11,
+          zoomTo: kbDir > 0 ? 1.11 : 1.02,
+          panX: kbDir * 0.65,
+          panY: slotIndex % 2 === 0 ? -0.35 : 0.35,
+        }
+      : undefined
+  );
   void palette;
   ctx.restore();
 }

@@ -12,6 +12,47 @@ const MIN_DIMENSION_PX = 480;
 const MIN_VIDEO_DURATION_SEC = 2;
 const MAX_VIDEO_DURATION_SEC = 35;
 
+export const THUMB_SAMPLE_WIDTH = 64;
+export const THUMB_SAMPLE_HEIGHT = 36;
+export const MAX_CHROMA_RATIO = 0.28; // >28% green/blue screen pixels => REJECT
+export const MIN_LUMA_STDDEV = 16; // Nearly flat single-color / empty white-black => REJECT
+
+export const STOCK_BLACKLIST_TERMS: readonly string[] = [
+  'green screen',
+  'greenscreen',
+  'chroma',
+  'chroma key',
+  'chromakey',
+  'blue screen',
+  'bluescreen',
+  'isolated',
+  'transparent',
+  'alpha channel',
+  'white background',
+  'solid background',
+  'mockup',
+  'placeholder',
+  'subscribe',
+  'lower third',
+  'countdown',
+  'template',
+  'overlay',
+  'sticker',
+  'emoji',
+  'clipart',
+];
+
+const WATERMARK_HINT_RE =
+  /\b(watermark|shutterstock|gettyimages|istockphoto|adobe\s*stock|alamy|depositphotos|dreamstime|123rf)\b/i;
+
+const CINEMATIC_ATMOSPHERE_TERMS = [
+  'cinematic',
+  'documentary',
+  'realistic',
+  'landscape',
+  'dramatic',
+] as const;
+
 export interface StockCandidate {
   provider: 'pexels' | 'pixabay';
   id: string;
@@ -20,12 +61,24 @@ export interface StockCandidate {
   height: number;
   durationSec?: number;
   downloadUrl: string;
+  thumbnailUrl?: string;
   sourceUrl: string;
   author: string;
   authorUrl?: string;
   mimeType: string;
   tags: string;
   isWatermarked?: boolean;
+  contrastScore?: number;
+}
+
+export interface ThumbnailPixelAnalysis {
+  ok: boolean;
+  reason?: 'green_screen' | 'blue_screen' | 'low_variance' | 'empty_solid';
+  greenRatio: number;
+  blueRatio: number;
+  lumaStdDev: number;
+  meanLuma: number;
+  contrastScore: number;
 }
 
 export interface BuildStockQueriesOptions {
@@ -52,6 +105,7 @@ export interface FetchStockMediaOptions {
   onProgress?: (info: { current: number; total: number; message: string; detail?: string }) => void;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  pixelCheckImpl?: (thumbnailUrl: string, signal?: AbortSignal) => Promise<ThumbnailPixelAnalysis | null>;
 }
 
 export interface FetchStockMediaResult {
@@ -61,34 +115,50 @@ export interface FetchStockMediaResult {
   missingKeys: boolean;
   warning?: string;
   aborted?: boolean;
+  rejectedByBlacklistCount: number;
+  rejectedByPixelCount: number;
+  fallbackReuseCount: number;
+  heroMediaId?: string;
 }
 
 const TR_TO_EN_DICT: Array<[RegExp, string]> = [
-  [/\b(uzay|evren|galaksi|cosmos)\b/gi, 'space galaxy stars'],
-  [/\b(kara\s*delik)\b/gi, 'black hole space'],
-  [/\b(gezegen|mars|dünya|ay)\b/gi, 'planet earth space'],
-  [/\b(bilim|bilimsel|laboratuvar|deney)\b/gi, 'science laboratory experiment'],
-  [/\b(yapay\s*zeka|robot|otomasyon)\b/gi, 'artificial intelligence technology'],
-  [/\b(teknoloji|bilgisayar|yazılım|kod)\b/gi, 'technology computer coding'],
-  [/\b(tarih|tarihi|antik|müze|osmanlı|roma)\b/gi, 'ancient history architecture'],
-  [/\b(doğa|orman|ağaç|dağ|nehir|şelale)\b/gi, 'nature forest mountains'],
-  [/\b(deniz|okyanus|sahil|dalga|su)\b/gi, 'ocean waves sea'],
-  [/\b(şehir|istanbul|sokak|gece|bina)\b/gi, 'city skyline street'],
-  [/\b(yemek|mutfak|kahve|tarif|aşçı)\b/gi, 'food cooking kitchen'],
-  [/\b(spor|fitness|koşu|antrenman|gym)\b/gi, 'fitness workout training'],
-  [/\b(para|finans|ekonomi|borsa|yatırım|kripto)\b/gi, 'finance business chart'],
-  [/\b(kitap|eğitim|ders|okul|öğren)\b/gi, 'education books study'],
-  [/\b(müzik|konser|stüdyo|gitar|piyano)\b/gi, 'music studio concert'],
-  [/\b(araba|otomobil|trafik|yol|seyahat|gezi)\b/gi, 'travel road car'],
-  [/\b(oyun|gamer|e-spor)\b/gi, 'gaming neon setup'],
-  [/\b(sağlık|tıp|doktor|hastane|beyin|kalp)\b/gi, 'medical science health'],
-  [/\b(iklim|küresel|ısınma|enerji|güneş)\b/gi, 'solar energy climate'],
-  [/\b(güneş|gün\s*batımı|gün\s*doğumu|gökyüzü|bulut)\b/gi, 'sunset sky clouds'],
-  [/\b(hayvan|kedi|köpek|kuş|vahşi)\b/gi, 'wildlife animals nature'],
-  [/\b(insan|ekip|çalışma|ofis|toplantı)\b/gi, 'office teamwork workspace'],
+  [/\b(dinozor|jurassic|tarih\s*öncesi|fosil|t-?rex)\b/gi, 'prehistoric volcano forest fog'],
+  [/\b(uzay|evren|galaksi|cosmos)\b/gi, 'deep space galaxy stars'],
+  [/\b(kara\s*delik)\b/gi, 'black hole nebula space'],
+  [/\b(gezegen|mars|dünya|ay)\b/gi, 'planet earth dramatic space'],
+  [/\b(bilim|bilimsel|laboratuvar|deney)\b/gi, 'realistic science laboratory cinematic'],
+  [/\b(yapay\s*zeka|robot|otomasyon)\b/gi, 'futuristic technology servers cinematic'],
+  [/\b(teknoloji|bilgisayar|yazılım|kod)\b/gi, 'modern technology workspace realistic'],
+  [/\b(tarih|tarihi|antik|müze|osmanlı|roma)\b/gi, 'ancient stone ruins documentary'],
+  [/\b(doğa|orman|ağaç|dağ|nehir|şelale)\b/gi, 'dramatic landscape clouds forest'],
+  [/\b(deniz|okyanus|sahil|dalga|su)\b/gi, 'dramatic ocean waves cinematic'],
+  [/\b(şehir|istanbul|sokak|gece|bina)\b/gi, 'city skyline night cinematic'],
+  [/\b(yemek|mutfak|kahve|tarif|aşçı)\b/gi, 'realistic cooking kitchen cinematic'],
+  [/\b(spor|fitness|koşu|antrenman|gym)\b/gi, 'athlete running training dramatic'],
+  [/\b(para|finans|ekonomi|borsa|yatırım|kripto)\b/gi, 'modern finance city skyline'],
+  [/\b(kitap|eğitim|ders|okul|öğren)\b/gi, 'library books warm light documentary'],
+  [/\b(müzik|konser|stüdyo|gitar|piyano)\b/gi, 'music studio stage lights realistic'],
+  [/\b(araba|otomobil|trafik|yol|seyahat|gezi)\b/gi, 'scenic mountain road dramatic'],
+  [/\b(oyun|gamer|e-spor)\b/gi, 'dark desk monitor lights realistic'],
+  [/\b(sağlık|tıp|doktor|hastane|beyin|kalp)\b/gi, 'medical research microscope realistic'],
+  [/\b(iklim|küresel|ısınma|enerji|güneş)\b/gi, 'dramatic sky solar wind landscape'],
+  [/\b(güneş|gün\s*batımı|gün\s*doğumu|gökyüzü|bulut)\b/gi, 'dramatic sunset clouds landscape'],
+  [/\b(hayvan|kedi|köpek|kuş|vahşi)\b/gi, 'wildlife nature documentary realistic'],
+  [/\b(insan|ekip|çalışma|ofis|toplantı)\b/gi, 'office teamwork realistic lighting'],
 ];
 
-const WATERMARK_HINT_RE = /\b(watermark|shutterstock|gettyimages|istockphoto|adobe\s*stock|alamy|depositphotos|dreamstime|123rf)\b/i;
+const MOOD_FALLBACK_QUERIES: Array<[RegExp, string]> = [
+  [/(dinozor|prehistoric|fosil|jurassic|tarih|ancient|antik|osmanlı|roma|volkan|asteroit|meteor)/i, 'prehistoric volcano forest fog'],
+  [/(uzay|space|galaxy|galaksi|planet|gezegen|kara\s*delik|black\s*hole|nebula|yıldız)/i, 'deep space galaxy stars'],
+  [/(doğa|nature|orman|forest|dağ|mountain|deniz|ocean|okyanus|hava|bulut|iklim)/i, 'dramatic landscape clouds'],
+  [/(bilim|science|teknoloji|technology|\bai\b|yapay\s*zeka|robot|kodlama|cyber)/i, 'dark futuristic city lights'],
+  [/(şehir|city|istanbul|sokak|street|ekonomi|finans|finance)/i, 'dramatic city skyline night'],
+];
+
+const DEFAULT_CINEMATIC_FALLBACK = 'dramatic landscape clouds';
+
+// Shared reusable tiny offscreen canvas for 2 GB RAM safety
+let sharedSampleCanvas: HTMLCanvasElement | null = null;
 
 function isSafeHttpsUrl(url: string): boolean {
   try {
@@ -110,13 +180,296 @@ function isAllowedStockHost(url: string, provider: 'pexels' | 'pixabay'): boolea
         parsed.hostname.endsWith('.pexels.net')
       );
     }
-    return (
-      parsed.hostname === 'pixabay.com' ||
-      parsed.hostname.endsWith('.pixabay.com')
-    );
+    return parsed.hostname === 'pixabay.com' || parsed.hostname.endsWith('.pixabay.com');
   } catch {
     return false;
   }
+}
+
+/**
+ * Checks metadata, tags, title, author, and URLs against the strict green-screen / junk blacklist.
+ */
+export function isBlacklistedStockCandidate(candidate: Pick<
+  StockCandidate,
+  'tags' | 'author' | 'sourceUrl' | 'downloadUrl' | 'isWatermarked'
+>): boolean {
+  if (candidate.isWatermarked) return true;
+  const haystack = `${candidate.tags || ''} ${candidate.author || ''} ${candidate.sourceUrl || ''} ${candidate.downloadUrl || ''}`
+    .toLowerCase()
+    .replace(/[-_/+]+/g, ' ');
+  if (WATERMARK_HINT_RE.test(haystack)) return true;
+  for (const term of STOCK_BLACKLIST_TERMS) {
+    if (haystack.includes(term)) return true;
+  }
+  return false;
+}
+
+/**
+ * Analyzes raw RGBA pixel buffer from a tiny thumbnail (e.g. 64x36) to reject:
+ * - Bright green-screen chroma key (> 28%)
+ * - Bright blue-screen chroma key (> 28%)
+ * - Nearly flat single-color / empty solid white or black backgrounds (low luminance variance)
+ */
+export function analyzeThumbnailRgbaPixels(
+  data: Uint8ClampedArray | number[],
+  width = THUMB_SAMPLE_WIDTH,
+  height = THUMB_SAMPLE_HEIGHT
+): ThumbnailPixelAnalysis {
+  const totalPixels = Math.min(Math.floor(data.length / 4), Math.max(1, width * height));
+  if (totalPixels <= 0) {
+    return {
+      ok: false,
+      reason: 'empty_solid',
+      greenRatio: 0,
+      blueRatio: 0,
+      lumaStdDev: 0,
+      meanLuma: 0,
+      contrastScore: 0,
+    };
+  }
+
+  let greenCount = 0;
+  let blueCount = 0;
+  let lumaSum = 0;
+  let lumaSqSum = 0;
+  let minLuma = 255;
+  let maxLuma = 0;
+  let opaqueCount = 0;
+
+  for (let i = 0; i < totalPixels; i += 1) {
+    const off = i * 4;
+    const r = data[off] ?? 0;
+    const g = data[off + 1] ?? 0;
+    const b = data[off + 2] ?? 0;
+    const a = data[off + 3] ?? 255;
+    if (a < 32) continue;
+    opaqueCount += 1;
+
+    if (g > 165 && g > r * 1.35 && g > b * 1.35) {
+      greenCount += 1;
+    }
+    if (b > 165 && b > r * 1.35 && b > g * 1.35) {
+      blueCount += 1;
+    }
+
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    lumaSum += luma;
+    lumaSqSum += luma * luma;
+    if (luma < minLuma) minLuma = luma;
+    if (luma > maxLuma) maxLuma = luma;
+  }
+
+  if (opaqueCount === 0) {
+    return {
+      ok: false,
+      reason: 'empty_solid',
+      greenRatio: 0,
+      blueRatio: 0,
+      lumaStdDev: 0,
+      meanLuma: 0,
+      contrastScore: 0,
+    };
+  }
+
+  const greenRatio = greenCount / opaqueCount;
+  const blueRatio = blueCount / opaqueCount;
+  const meanLuma = lumaSum / opaqueCount;
+  const variance = Math.max(0, lumaSqSum / opaqueCount - meanLuma * meanLuma);
+  const lumaStdDev = Math.sqrt(variance);
+  const dynamicRange = maxLuma - minLuma;
+  const contrastScore = Math.round(Math.min(100, lumaStdDev * 1.1 + dynamicRange * 0.12));
+
+  if (greenRatio > MAX_CHROMA_RATIO) {
+    return {
+      ok: false,
+      reason: 'green_screen',
+      greenRatio,
+      blueRatio,
+      lumaStdDev,
+      meanLuma,
+      contrastScore,
+    };
+  }
+  if (blueRatio > MAX_CHROMA_RATIO) {
+    return {
+      ok: false,
+      reason: 'blue_screen',
+      greenRatio,
+      blueRatio,
+      lumaStdDev,
+      meanLuma,
+      contrastScore,
+    };
+  }
+  if (lumaStdDev < MIN_LUMA_STDDEV || (dynamicRange < 42 && (meanLuma > 235 || meanLuma < 20))) {
+    return {
+      ok: false,
+      reason: dynamicRange < 42 ? 'empty_solid' : 'low_variance',
+      greenRatio,
+      blueRatio,
+      lumaStdDev,
+      meanLuma,
+      contrastScore,
+    };
+  }
+
+  return {
+    ok: true,
+    greenRatio,
+    blueRatio,
+    lumaStdDev,
+    meanLuma,
+    contrastScore,
+  };
+}
+
+/**
+ * Browser-safe thumbnail pixel pre-check using ONE shared tiny 64x36 canvas.
+ * Immediately clears `canvas.width = 0; canvas.height = 0;` after reading pixels for 2 GB RAM safety.
+ */
+export async function inspectCandidateThumbnailPixels(
+  thumbnailUrl: string,
+  signal?: AbortSignal
+): Promise<ThumbnailPixelAnalysis | null> {
+  if (
+    !thumbnailUrl ||
+    !isSafeHttpsUrl(thumbnailUrl) ||
+    signal?.aborted ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined'
+  ) {
+    return null;
+  }
+
+  let img: HTMLImageElement | null = new Image();
+  img.crossOrigin = 'anonymous';
+  img.decoding = 'async';
+
+  try {
+    const loaded = await new Promise<boolean>((resolve) => {
+      if (!img) {
+        resolve(false);
+        return;
+      }
+      const timer = setTimeout(() => resolve(false), 4_000);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      img.onload = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        resolve(true);
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        resolve(false);
+      };
+      img.src = thumbnailUrl;
+    });
+
+    if (!loaded || !img || img.naturalWidth <= 0 || img.naturalHeight <= 0 || signal?.aborted) {
+      return null;
+    }
+
+    if (!sharedSampleCanvas) {
+      sharedSampleCanvas = document.createElement('canvas');
+    }
+    const canvas = sharedSampleCanvas;
+    canvas.width = THUMB_SAMPLE_WIDTH;
+    canvas.height = THUMB_SAMPLE_HEIGHT;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return null;
+    }
+
+    ctx.drawImage(img, 0, 0, THUMB_SAMPLE_WIDTH, THUMB_SAMPLE_HEIGHT);
+    const pixels = ctx.getImageData(0, 0, THUMB_SAMPLE_WIDTH, THUMB_SAMPLE_HEIGHT).data;
+    const analysis = analyzeThumbnailRgbaPixels(pixels, THUMB_SAMPLE_WIDTH, THUMB_SAMPLE_HEIGHT);
+
+    // Immediately free canvas backing store (2 GB RAM protection)
+    canvas.width = 0;
+    canvas.height = 0;
+    return analysis;
+  } catch {
+    // CORS-tainted canvas or offline thumbnail: never crash, return null so metadata rules still guard
+    if (sharedSampleCanvas) {
+      sharedSampleCanvas.width = 0;
+      sharedSampleCanvas.height = 0;
+    }
+    return null;
+  } finally {
+    if (img) {
+      img.onload = null;
+      img.onerror = null;
+      img.src = '';
+      img = null;
+    }
+  }
+}
+
+/**
+ * Enhances an English stock search query with cinematic/realistic atmosphere terms
+ * and strips any accidental green-screen/isolated keywords.
+ */
+export function enhanceStockQueryForCinema(rawQuery: string, seedIdx = 0): string {
+  let clean = (rawQuery || '')
+    .toLowerCase()
+    .replace(/\b(green\s*screen|greenscreen|chroma\s*key|chroma|blue\s*screen|isolated|3d\s*render|transparent|alpha\s*channel|mockup|clipart|sticker|emoji|cartoon|white\s*background|solid\s*background)\b/gi, ' ')
+    .replace(/[^a-zA-Z0-9\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!clean) clean = DEFAULT_CINEMATIC_FALLBACK;
+
+  const hasAtmosphere = CINEMATIC_ATMOSPHERE_TERMS.some((term) => clean.includes(term));
+  const wordCount = clean.split(' ').filter(Boolean).length;
+  if (!hasAtmosphere && wordCount <= 3) {
+    const suffix = CINEMATIC_ATMOSPHERE_TERMS[seedIdx % CINEMATIC_ATMOSPHERE_TERMS.length];
+    clean = `${clean} ${suffix}`;
+  }
+  return clean.slice(0, 56).trim();
+}
+
+/**
+ * Picks a broader 2-word concept query (Tier 2 fallback) from a specific query.
+ */
+export function broadenQueryToTier2(specificQuery: string): string {
+  const stop = new Set([
+    'cinematic',
+    'documentary',
+    'realistic',
+    'dramatic',
+    'dark',
+    'deep',
+    'fog',
+    'night',
+    'modern',
+    'ancient',
+  ]);
+  const words = (specificQuery || '')
+    .toLowerCase()
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !stop.has(w));
+  if (words.length >= 2) return `${words[0]} ${words[1]}`;
+  if (words.length === 1) return `${words[0]} landscape`;
+  return 'nature landscape';
+}
+
+/**
+ * Returns an atmospheric, era-appropriate Tier 3 cinematic fallback query.
+ */
+export function getTier3MoodFallbackQuery(prompt: string, researchFacts?: ResearchFact[]): string {
+  const combined = `${prompt || ''} ${(researchFacts ?? []).map((f) => f.title).join(' ')}`;
+  for (const [pattern, query] of MOOD_FALLBACK_QUERIES) {
+    if (pattern.test(combined)) return query;
+  }
+  return DEFAULT_CINEMATIC_FALLBACK;
 }
 
 /**
@@ -130,14 +483,11 @@ export function buildDeterministicStockQueries(
   const queries: string[] = [];
   const seen = new Set<string>();
   const add = (q: string) => {
-    const clean = q
-      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .toLowerCase();
-    if (clean.length < 3 || seen.has(clean)) return;
-    seen.add(clean);
-    queries.push(clean.slice(0, 48));
+    const enhanced = enhanceStockQueryForCinema(q, queries.length);
+    const key = enhanced.toLowerCase();
+    if (enhanced.length < 3 || seen.has(key)) return;
+    seen.add(key);
+    queries.push(enhanced);
   };
 
   const combined = `${prompt} ${(researchFacts ?? []).map((f) => f.title).join(' ')}`;
@@ -147,7 +497,6 @@ export function buildDeterministicStockQueries(
     }
   }
 
-  // Also grab ASCII English words from prompt or English Wikipedia titles
   const enFactTitles = (researchFacts ?? [])
     .filter((f) => f.lang === 'en')
     .map((f) => f.title);
@@ -158,17 +507,21 @@ export function buildDeterministicStockQueries(
   const asciiWords = prompt
     .replace(/[^a-zA-Z\s]/g, ' ')
     .split(/\s+/)
-    .filter((w) => w.length >= 4 && !/^(shorts|reels|tiktok|video|youtube|wero|studio|format|dakika|saniye)$/i.test(w));
+    .filter(
+      (w) =>
+        w.length >= 4 &&
+        !/^(shorts|reels|tiktok|video|youtube|wero|studio|format|dakika|saniye|green|screen|isolated)$/i.test(w)
+    );
   if (asciiWords.length > 0) {
     add(asciiWords.slice(0, 3).join(' '));
   }
 
   if (queries.length === 0) {
-    add('cinematic abstract light background');
-    add('modern city timelapse');
+    add(getTier3MoodFallbackQuery(prompt, researchFacts));
+    add('dramatic sunset clouds landscape');
   }
 
-  return queries.slice(0, Math.max(2, Math.min(6, targetCount)));
+  return queries.slice(0, Math.max(2, Math.min(8, targetCount)));
 }
 
 /**
@@ -179,7 +532,7 @@ export async function buildStockSearchQueries(
   options: BuildStockQueriesOptions
 ): Promise<string[]> {
   const { prompt, researchFacts, targetCount, geminiApiKey, signal } = options;
-  const maxQueries = Math.max(2, Math.min(6, targetCount));
+  const maxQueries = Math.max(2, Math.min(8, targetCount));
   const fallback = buildDeterministicStockQueries(prompt, researchFacts, maxQueries);
 
   const key = (geminiApiKey ?? '').trim();
@@ -197,7 +550,9 @@ export async function buildStockSearchQueries(
       : 'Yok';
 
   const instruction = [
-    'Sen bir stok medya arama uzmanısın. Aşağıdaki Türkçe video fikri ve varsa araştırma özetine göre Pexels/Pixabay araması için somut, görseli net, telifsiz sahneye uygun İNGİLİZCE arama terimleri üret.',
+    'Sen bir sinematik stok medya arama uzmanısın. Aşağıdaki Türkçe video fikri ve araştırma özetine göre Pexels/Pixabay araması için gerçekçi, atmosferik İNGİLİZCE arama terimleri üret.',
+    'KESİN YASAK: ASLA green screen, chroma key, blue screen, isolated, transparent, 3d render isolated, mockup, white background tarzı terimler kullanma.',
+    'TERCİH: Uygun olduğunda cinematic, documentary, realistic, landscape, dramatic gibi doğal atmosfer kelimelerini kullan.',
     `Tam olarak ${maxQueries} kısa İngilizce arama ifadesi döndür (her biri 2-4 kelime, yalnızca JSON dizisi: ["query 1","query 2"]). Açıklama yazma.`,
     `Video fikri: ${prompt.slice(0, 400)}`,
     `Araştırma özeti:\n${factsText}`,
@@ -220,7 +575,7 @@ export async function buildStockSearchQueries(
         contents: [{ role: 'user', parts: [{ text: instruction }] }],
         generationConfig: {
           temperature: 0.25,
-          maxOutputTokens: 200,
+          maxOutputTokens: 240,
           responseMimeType: 'application/json',
         },
       }),
@@ -238,13 +593,10 @@ export async function buildStockSearchQueries(
 
     const cleanQueries: string[] = [];
     const seen = new Set<string>();
-    for (const item of parsed) {
+    for (let i = 0; i < parsed.length; i += 1) {
+      const item = parsed[i];
       if (typeof item !== 'string') continue;
-      const q = item
-        .replace(/[^a-zA-Z0-9\s-]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 48);
+      const q = enhanceStockQueryForCinema(item, i);
       const lower = q.toLowerCase();
       if (q.length >= 3 && !seen.has(lower)) {
         seen.add(lower);
@@ -283,7 +635,6 @@ export function selectBestCappedPexelsVideoFile(
       const w = Number(f.width || 0);
       const h = Number(f.height || 0);
       if (w < MIN_DIMENSION_PX || h < MIN_DIMENSION_PX) return false;
-      // 2 GB RAM cap: strictly reject > 1080p short side (4K / 1440p)
       const shortSide = Math.min(w, h);
       const longSide = Math.max(w, h);
       if (shortSide > MAX_VIDEO_DIMENSION || longSide > 1920) return false;
@@ -302,7 +653,6 @@ export function selectBestCappedPexelsVideoFile(
             ? 1000
             : 0;
       const shortSide = Math.min(w, h);
-      // Prefer crisp 720p-1080p without exceeding cap
       const resScore = shortSide >= 720 ? shortSide : shortSide * 0.7;
       return {
         link: f.link!,
@@ -331,7 +681,6 @@ export function selectBestCappedPixabayVideoFile(
   videos?: Record<string, { url?: string; width?: number; height?: number }>
 ): { link: string; width: number; height: number } | null {
   if (!videos || typeof videos !== 'object') return null;
-  // Intentionally check `medium` and `small` before `large` so we never accidentally pull 4K
   const order = ['medium', 'large', 'small'];
   const candidates: Array<{ link: string; width: number; height: number; score: number }> = [];
 
@@ -363,7 +712,7 @@ export function selectBestCappedPixabayVideoFile(
 
 /**
  * Metadata-first scoring & filtering:
- * - Filters out watermarked, low-res, overly short/long assets
+ * - Strictly blocks green-screen/chroma-key/isolated/watermark/junk metadata
  * - Strictly rejects > 1080p downloads (2 GB RAM protection)
  * - Strongly prefers matching orientation (`9:16` vertical, `16:9` horizontal)
  * - Deduplicates by `provider:id` and `downloadUrl`
@@ -372,13 +721,15 @@ export function scoreAndFilterStockCandidates(
   candidates: StockCandidate[],
   targetFormat: VideoFormat,
   usedIds: Set<string>,
-  usedUrls: Set<string>
+  usedUrls: Set<string>,
+  onBlacklistReject?: (c: StockCandidate) => void
 ): StockCandidate[] {
   const scored: Array<{ c: StockCandidate; score: number }> = [];
   const seenLocal = new Set<string>();
 
   for (const c of candidates) {
-    if (c.isWatermarked || WATERMARK_HINT_RE.test(`${c.tags} ${c.author} ${c.sourceUrl}`)) {
+    if (isBlacklistedStockCandidate(c)) {
+      onBlacklistReject?.(c);
       continue;
     }
     if (!isSafeHttpsUrl(c.downloadUrl)) continue;
@@ -408,14 +759,17 @@ export function scoreAndFilterStockCandidates(
       score += isLandscape ? 60 : isPortrait ? 12 : 32;
     }
 
-    // Prefer short videos slightly for lively pacing, mix photos nicely
-    score += c.kind === 'video' ? 18 : 10;
+    score += c.kind === 'video' ? 18 : 12;
     if (shortSide >= 720 && shortSide <= MAX_VIDEO_DIMENSION) score += 15;
     if (c.provider === 'pexels') score += 5;
 
     if (c.kind === 'video' && c.durationSec) {
       if (c.durationSec >= 4 && c.durationSec <= 15) score += 12;
       else if (c.durationSec > 20) score -= 5;
+    }
+
+    if (typeof c.contrastScore === 'number') {
+      score += Math.round(c.contrastScore * 0.25);
     }
 
     seenLocal.add(uniqueKey);
@@ -469,13 +823,14 @@ async function searchPexelsCandidates(params: {
 
   const videoUrl = `${PEXELS_API_BASE}/videos/search?query=${encodeURIComponent(
     query
-  )}&orientation=${orient}&size=medium&per_page=5`;
+  )}&orientation=${orient}&size=medium&per_page=6`;
   const vJson = (await fetchJsonSafely(videoUrl, headers, fetchImpl, timeoutMs, signal)) as {
     videos?: Array<{
       id: number;
       width?: number;
       height?: number;
       duration?: number;
+      image?: string;
       url?: string;
       user?: { name?: string; url?: string };
       video_files?: Array<{
@@ -499,6 +854,7 @@ async function searchPexelsCandidates(params: {
       height: chosen.height,
       durationSec: Number(v.duration ?? 0),
       downloadUrl: chosen.link,
+      thumbnailUrl: typeof v.image === 'string' && isSafeHttpsUrl(v.image) ? v.image : undefined,
       sourceUrl: v.url,
       author: v.user?.name || 'Pexels Creator',
       authorUrl: v.user?.url,
@@ -509,7 +865,7 @@ async function searchPexelsCandidates(params: {
 
   const photoUrl = `${PEXELS_API_BASE}/v1/search?query=${encodeURIComponent(
     query
-  )}&orientation=${orient}&per_page=4`;
+  )}&orientation=${orient}&per_page=5`;
   const pJson = (await fetchJsonSafely(photoUrl, headers, fetchImpl, timeoutMs, signal)) as {
     photos?: Array<{
       id: number;
@@ -519,7 +875,7 @@ async function searchPexelsCandidates(params: {
       photographer?: string;
       photographer_url?: string;
       alt?: string;
-      src?: { large2x?: string; large?: string };
+      src?: { large2x?: string; large?: string; medium?: string; tiny?: string };
     }>;
   } | null;
 
@@ -529,6 +885,7 @@ async function searchPexelsCandidates(params: {
     const rawW = Number(p.width || 1280);
     const rawH = Number(p.height || 720);
     const scale = Math.min(1, MAX_VIDEO_DIMENSION / Math.max(1, Math.min(rawW, rawH)));
+    const thumb = p.src?.tiny || p.src?.medium || link;
     out.push({
       provider: 'pexels',
       id: `p_${p.id}`,
@@ -536,6 +893,7 @@ async function searchPexelsCandidates(params: {
       width: Math.round(rawW * scale),
       height: Math.round(rawH * scale),
       downloadUrl: link,
+      thumbnailUrl: isSafeHttpsUrl(thumb) ? thumb : undefined,
       sourceUrl: p.url,
       author: p.photographer || 'Pexels Photographer',
       authorUrl: p.photographer_url,
@@ -560,7 +918,7 @@ async function searchPixabayCandidates(params: {
 
   const videoUrl = `${PIXABAY_API_BASE}/videos/?key=${encodeURIComponent(
     apiKey
-  )}&q=${encodeURIComponent(query)}&per_page=5&safesearch=true`;
+  )}&q=${encodeURIComponent(query)}&per_page=6&safesearch=true`;
   const vJson = (await fetchJsonSafely(videoUrl, {}, fetchImpl, timeoutMs, signal)) as {
     hits?: Array<{
       id: number;
@@ -568,13 +926,19 @@ async function searchPixabayCandidates(params: {
       pageURL?: string;
       tags?: string;
       user?: string;
-      videos?: Record<string, { url?: string; width?: number; height?: number }>;
+      picture_id?: string;
+      videos?: Record<string, { url?: string; width?: number; height?: number; thumbnail?: string }>;
     }>;
   } | null;
 
   for (const h of vJson?.hits ?? []) {
     const chosen = selectBestCappedPixabayVideoFile(h.videos);
     if (!chosen || !h.pageURL) continue;
+    const rawThumb =
+      h.videos?.tiny?.thumbnail ||
+      h.videos?.small?.thumbnail ||
+      h.videos?.medium?.thumbnail ||
+      (h.picture_id ? `https://i.vimeocdn.com/video/${h.picture_id}_295x166.jpg` : undefined);
     out.push({
       provider: 'pixabay',
       id: String(h.id),
@@ -583,6 +947,7 @@ async function searchPixabayCandidates(params: {
       height: chosen.height,
       durationSec: Number(h.duration ?? 0),
       downloadUrl: chosen.link,
+      thumbnailUrl: rawThumb && isSafeHttpsUrl(rawThumb) ? rawThumb : undefined,
       sourceUrl: h.pageURL,
       author: h.user || 'Pixabay Creator',
       mimeType: 'video/mp4',
@@ -593,10 +958,11 @@ async function searchPixabayCandidates(params: {
   const orient = targetFormat === '9:16' ? 'vertical' : 'horizontal';
   const photoUrl = `${PIXABAY_API_BASE}/?key=${encodeURIComponent(
     apiKey
-  )}&q=${encodeURIComponent(query)}&image_type=photo&orientation=${orient}&per_page=4&safesearch=true`;
+  )}&q=${encodeURIComponent(query)}&image_type=photo&orientation=${orient}&per_page=5&safesearch=true`;
   const pJson = (await fetchJsonSafely(photoUrl, {}, fetchImpl, timeoutMs, signal)) as {
     hits?: Array<{
       id: number;
+      previewURL?: string;
       webformatURL?: string;
       largeImageURL?: string;
       imageWidth?: number;
@@ -613,6 +979,7 @@ async function searchPixabayCandidates(params: {
     const rawW = Number(p.imageWidth || 1280);
     const rawH = Number(p.imageHeight || 720);
     const scale = Math.min(1, MAX_VIDEO_DIMENSION / Math.max(1, Math.min(rawW, rawH)));
+    const thumb = p.previewURL || p.webformatURL || link;
     out.push({
       provider: 'pixabay',
       id: `p_${p.id}`,
@@ -620,6 +987,7 @@ async function searchPixabayCandidates(params: {
       width: Math.round(rawW * scale),
       height: Math.round(rawH * scale),
       downloadUrl: link,
+      thumbnailUrl: isSafeHttpsUrl(thumb) ? thumb : undefined,
       sourceUrl: p.pageURL,
       author: p.user || 'Pixabay Contributor',
       mimeType: 'image/jpeg',
@@ -628,6 +996,43 @@ async function searchPixabayCandidates(params: {
   }
 
   return out;
+}
+
+async function queryPoolForBothProviders(params: {
+  query: string;
+  targetFormat: VideoFormat;
+  pexelsKey: string;
+  pixabayKey: string;
+  fetchImpl: typeof fetch;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<StockCandidate[]> {
+  const pool: StockCandidate[] = [];
+  if (params.pexelsKey) {
+    pool.push(
+      ...(await searchPexelsCandidates({
+        query: params.query,
+        targetFormat: params.targetFormat,
+        apiKey: params.pexelsKey,
+        fetchImpl: params.fetchImpl,
+        timeoutMs: params.timeoutMs,
+        signal: params.signal,
+      }))
+    );
+  }
+  if (params.pixabayKey) {
+    pool.push(
+      ...(await searchPixabayCandidates({
+        query: params.query,
+        targetFormat: params.targetFormat,
+        apiKey: params.pixabayKey,
+        fetchImpl: params.fetchImpl,
+        timeoutMs: params.timeoutMs,
+        signal: params.signal,
+      }))
+    );
+  }
+  return pool;
 }
 
 /**
@@ -652,11 +1057,12 @@ export function cleanupTemporaryStockMedia(items: MediaItem[]): number {
 }
 
 /**
- * End-to-end Zero Mod royalty-free stock fetcher:
- * - Requires user-provided Pexels or Pixabay key (returns clear Turkish warning if missing).
- * - Uses `gemini-3.5-flash-lite` ONLY (with deterministic local fallback) for English scene queries.
- * - Metadata scoring first -> downloads <= 1080p clips/photos sequentially one-by-one.
- * - Aborts cleanly and frees partial object URLs on AbortSignal.
+ * End-to-end Zero Mod royalty-free stock fetcher with:
+ * - Strict green-screen / chroma-key / junk metadata blacklist
+ * - Tiny shared 64x36 thumbnail pixel pre-check before video download
+ * - 3-tier search fallback (specific -> broader 2-word -> atmospheric cinematic mood)
+ * - Highest-contrast clean clip flagged as hero opener
+ * - Sequential <=1080p downloads (2 GB RAM safe) + abort cleanup
  */
 export async function fetchStockMediaForZeroMode(
   options: FetchStockMediaOptions
@@ -671,6 +1077,9 @@ export async function fetchStockMediaForZeroMode(
       queriesUsed: [],
       missingKeys: true,
       warning: MISSING_STOCK_KEY_MESSAGE,
+      rejectedByBlacklistCount: 0,
+      rejectedByPixelCount: 0,
+      fallbackReuseCount: 0,
     };
   }
 
@@ -682,12 +1091,16 @@ export async function fetchStockMediaForZeroMode(
       queriesUsed: [],
       missingKeys: false,
       warning: 'Ağ bağlantısı kullanılamıyor.',
+      rejectedByBlacklistCount: 0,
+      rejectedByPixelCount: 0,
+      fallbackReuseCount: 0,
     };
   }
 
-  const targetCount = Math.max(1, Math.min(8, Math.round(options.targetCount || 4)));
+  const targetCount = Math.max(1, Math.min(10, Math.round(options.targetCount || 4)));
   const timeoutMs = options.timeoutMs ?? 12_000;
   const { signal } = options;
+  const pixelCheck = options.pixelCheckImpl ?? inspectCandidateThumbnailPixels;
 
   const queries = await buildStockSearchQueries({
     prompt: options.prompt,
@@ -700,63 +1113,171 @@ export async function fetchStockMediaForZeroMode(
   });
 
   if (signal?.aborted) {
-    return { items: [], attributions: [], queriesUsed: queries, missingKeys: false, aborted: true };
+    return {
+      items: [],
+      attributions: [],
+      queriesUsed: queries,
+      missingKeys: false,
+      aborted: true,
+      rejectedByBlacklistCount: 0,
+      rejectedByPixelCount: 0,
+      fallbackReuseCount: 0,
+    };
   }
 
+  const tier3Query = getTier3MoodFallbackQuery(options.prompt, options.researchFacts);
   const usedIds = new Set<string>();
   const usedUrls = new Set<string>(options.existingMediaUrls ?? []);
   const selectedCandidates: StockCandidate[] = [];
+  const allCleanPoolBackup: StockCandidate[] = [];
+  const queriesActuallyTried: string[] = [];
+  let rejectedByBlacklistCount = 0;
+  let rejectedByPixelCount = 0;
 
-  // Phase 1: Metadata-only search & scoring (2 GB RAM safe — zero video bytes loaded yet)
-  for (const query of queries) {
+  const pickFirstPixelClean = async (ranked: StockCandidate[]): Promise<StockCandidate | null> => {
+    for (const cand of ranked.slice(0, 6)) {
+      if (signal?.aborted) return null;
+      if (cand.thumbnailUrl) {
+        const analysis = await pixelCheck(cand.thumbnailUrl, signal);
+        if (analysis) {
+          if (!analysis.ok) {
+            rejectedByPixelCount += 1;
+            console.info(
+              `[ZeroMod] Aday elendi (piksel: ${analysis.reason}, g=${Math.round(analysis.greenRatio * 100)}%, b=${Math.round(analysis.blueRatio * 100)}%, std=${analysis.lumaStdDev.toFixed(1)}): ${cand.provider}:${cand.id}`
+            );
+            continue;
+          }
+          cand.contrastScore = analysis.contrastScore;
+        }
+      }
+      return cand;
+    }
+    return null;
+  };
+
+  // Phase 1: 3-tier metadata + thumbnail pixel pre-check (2 GB RAM safe — zero video bytes loaded yet)
+  for (let qi = 0; qi < Math.max(targetCount, queries.length); qi += 1) {
     if (signal?.aborted || selectedCandidates.length >= targetCount) break;
-    const pool: StockCandidate[] = [];
+    const baseQuery = queries[qi % queries.length];
+    const tierQueries = [
+      baseQuery,
+      broadenQueryToTier2(baseQuery),
+      tier3Query,
+    ];
 
-    if (pexelsKey) {
-      const px = await searchPexelsCandidates({
-        query,
+    let pickedForSlot: StockCandidate | null = null;
+    for (let tierIdx = 0; tierIdx < tierQueries.length; tierIdx += 1) {
+      if (signal?.aborted) break;
+      const tq = tierQueries[tierIdx];
+      if (!tq) continue;
+      if (!queriesActuallyTried.includes(tq)) queriesActuallyTried.push(tq);
+
+      const pool = await queryPoolForBothProviders({
+        query: tq,
         targetFormat: options.targetFormat,
-        apiKey: pexelsKey,
+        pexelsKey,
+        pixabayKey,
         fetchImpl,
         timeoutMs,
         signal,
       });
-      pool.push(...px);
+
+      const ranked = scoreAndFilterStockCandidates(
+        pool,
+        options.targetFormat,
+        usedIds,
+        usedUrls,
+        () => {
+          rejectedByBlacklistCount += 1;
+        }
+      );
+
+      if (ranked.length === 0) {
+        console.info(`[ZeroMod] Kademe ${tierIdx + 1} sorgusu temiz sonuç vermedi: "${tq}"`);
+        continue;
+      }
+
+      const clean = await pickFirstPixelClean(ranked);
+      if (clean) {
+        pickedForSlot = clean;
+        allCleanPoolBackup.push(...ranked.filter((c) => c.id !== clean.id && !isBlacklistedStockCandidate(c)));
+        if (tierIdx > 0) {
+          console.info(`[ZeroMod] Kademe ${tierIdx + 1} yedek sorgusuyla temiz medya bulundu: "${tq}"`);
+        }
+        break;
+      }
     }
 
-    if (pixabayKey && (pool.length < 2 || !pexelsKey)) {
-      const pb = await searchPixabayCandidates({
-        query,
-        targetFormat: options.targetFormat,
-        apiKey: pixabayKey,
-        fetchImpl,
-        timeoutMs,
-        signal,
-      });
-      pool.push(...pb);
+    if (pickedForSlot) {
+      usedIds.add(`${pickedForSlot.provider}:${pickedForSlot.id}`);
+      usedUrls.add(pickedForSlot.downloadUrl);
+      selectedCandidates.push(pickedForSlot);
     }
+  }
 
-    const ranked = scoreAndFilterStockCandidates(pool, options.targetFormat, usedIds, usedUrls);
-    if (ranked.length > 0) {
-      const chosen = ranked[0];
-      usedIds.add(`${chosen.provider}:${chosen.id}`);
-      usedUrls.add(chosen.downloadUrl);
-      selectedCandidates.push(chosen);
+  // If fewer clean unique candidates than targetCount, pull additional verified items from backup pool
+  if (selectedCandidates.length < targetCount && allCleanPoolBackup.length > 0 && !signal?.aborted) {
+    const extraRanked = scoreAndFilterStockCandidates(
+      allCleanPoolBackup,
+      options.targetFormat,
+      usedIds,
+      usedUrls
+    );
+    for (const cand of extraRanked) {
+      if (selectedCandidates.length >= targetCount || signal?.aborted) break;
+      if (cand.thumbnailUrl) {
+        const analysis = await pixelCheck(cand.thumbnailUrl, signal);
+        if (analysis && !analysis.ok) {
+          rejectedByPixelCount += 1;
+          continue;
+        }
+        if (analysis) cand.contrastScore = analysis.contrastScore;
+      }
+      usedIds.add(`${cand.provider}:${cand.id}`);
+      usedUrls.add(cand.downloadUrl);
+      selectedCandidates.push(cand);
     }
   }
 
   if (signal?.aborted) {
-    return { items: [], attributions: [], queriesUsed: queries, missingKeys: false, aborted: true };
+    return {
+      items: [],
+      attributions: [],
+      queriesUsed: queriesActuallyTried,
+      missingKeys: false,
+      aborted: true,
+      rejectedByBlacklistCount,
+      rejectedByPixelCount,
+      fallbackReuseCount: 0,
+    };
   }
 
   if (selectedCandidates.length === 0) {
     return {
       items: [],
       attributions: [],
-      queriesUsed: queries,
+      queriesUsed: queriesActuallyTried,
       missingKeys: false,
-      warning: 'Konuyla eşleşen telifsiz stok medya bulunamadı.',
+      warning: 'Konuyla eşleşen temiz telifsiz stok medya bulunamadı.',
+      rejectedByBlacklistCount,
+      rejectedByPixelCount,
+      fallbackReuseCount: 0,
     };
+  }
+
+  // Put the highest-contrast clean candidate first for a dramatic 3-second opening hook
+  let heroIdx = 0;
+  let bestHeroScore = -1;
+  for (let i = 0; i < selectedCandidates.length; i += 1) {
+    const s = (selectedCandidates[i].contrastScore ?? 50) + (selectedCandidates[i].kind === 'video' ? 12 : 0);
+    if (s > bestHeroScore) {
+      bestHeroScore = s;
+      heroIdx = i;
+    }
+  }
+  if (heroIdx > 0) {
+    const [hero] = selectedCandidates.splice(heroIdx, 1);
+    selectedCandidates.unshift(hero);
   }
 
   // Phase 2: Sequential one-by-one download (2 GB RAM protection)
@@ -769,9 +1290,12 @@ export async function fetchStockMediaForZeroMode(
       return {
         items: [],
         attributions: [],
-        queriesUsed: queries,
+        queriesUsed: queriesActuallyTried,
         missingKeys: false,
         aborted: true,
+        rejectedByBlacklistCount,
+        rejectedByPixelCount,
+        fallbackReuseCount: 0,
       };
     }
 
@@ -835,23 +1359,37 @@ export async function fetchStockMediaForZeroMode(
         return {
           items: [],
           attributions: [],
-          queriesUsed: queries,
+          queriesUsed: queriesActuallyTried,
           missingKeys: false,
           aborted: true,
+          rejectedByBlacklistCount,
+          rejectedByPixelCount,
+          fallbackReuseCount: 0,
         };
       }
-      // Skip single failed download without crashing the whole run
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onParentAbort);
     }
   }
 
+  const fallbackReuseCount =
+    items.length > 0 && items.length < targetCount ? targetCount - items.length : 0;
+  if (fallbackReuseCount > 0) {
+    console.info(
+      `[ZeroMod] ${items.length}/${targetCount} benzersiz medya bulundu; kalan ${fallbackReuseCount} sahne odak kırpma (crop/zoom) ile doldurulacak.`
+    );
+  }
+
   return {
     items,
     attributions,
-    queriesUsed: queries,
+    queriesUsed: queriesActuallyTried,
     missingKeys: false,
     warning: items.length === 0 ? 'Stok medyalar indirilemedi; ağ bağlantısını kontrol edin.' : undefined,
+    rejectedByBlacklistCount,
+    rejectedByPixelCount,
+    fallbackReuseCount,
+    heroMediaId: items[0]?.id,
   };
 }

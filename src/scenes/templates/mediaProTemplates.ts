@@ -305,10 +305,30 @@ function drawRawMediaSlot(
 
   drawRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
   ctx.clip();
-  drawUnmodifiedMedia(ctx, entry.element, entry.width, entry.height, box, scene.fit || 'cover', {
-    x: slot?.focusX ?? scene.focusX ?? entry.focalX,
-    y: slot?.focusY ?? scene.focusY ?? entry.focalY,
-  });
+  const useKenBurns = entry.kind === 'image' && Boolean(slot?.kenBurns ?? scene.kenBurns);
+  const kbProgress = useKenBurns ? sctx.localTime / Math.max(0.5, sctx.duration) : 0;
+  const kbDir = (scene.templateId + slotIndex) % 2 === 0 ? 1 : -1;
+  drawUnmodifiedMedia(
+    ctx,
+    entry.element,
+    entry.width,
+    entry.height,
+    box,
+    scene.fit || 'cover',
+    {
+      x: slot?.focusX ?? scene.focusX ?? entry.focalX,
+      y: slot?.focusY ?? scene.focusY ?? entry.focalY,
+    },
+    useKenBurns
+      ? {
+          progress: kbProgress,
+          zoomFrom: kbDir > 0 ? 1.02 : 1.11,
+          zoomTo: kbDir > 0 ? 1.11 : 1.02,
+          panX: kbDir * 0.65,
+          panY: slotIndex % 2 === 0 ? -0.35 : 0.35,
+        }
+      : undefined
+  );
   ctx.restore();
 }
 

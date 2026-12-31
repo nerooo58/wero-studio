@@ -222,7 +222,7 @@ function safeStr(val: unknown, maxLen = 240): string | undefined {
 function clampDuration(val: unknown, fallback = 4): number {
   const n = typeof val === 'number' ? val : Number.parseFloat(String(val ?? ''));
   if (!Number.isFinite(n)) return fallback;
-  return Math.round(Math.max(2, Math.min(30, n)) * 10) / 10;
+  return Math.round(Math.max(1.8, Math.min(30, n)) * 10) / 10;
 }
 
 export interface FormatPacingProfile {
@@ -1854,12 +1854,17 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
           rs && typeof rs.focusY === 'number' && Number.isFinite(rs.focusY)
             ? Math.max(0, Math.min(1, rs.focusY))
             : undefined;
+        const slotKenBurns =
+          rs?.kenBurns !== undefined
+            ? Boolean(rs.kenBurns)
+            : Boolean(matched?.isTemporaryStock && matched.kind === 'image');
         resolvedSlots.push({
           mediaId: matched?.id,
           muteVideo: rs?.muteVideo !== undefined ? Boolean(rs.muteVideo) : true,
           startOffset,
           ...(slotFocusX !== undefined ? { focusX: slotFocusX } : {}),
           ...(slotFocusY !== undefined ? { focusY: slotFocusY } : {}),
+          ...(slotKenBurns ? { kenBurns: true } : {}),
         });
       }
 
@@ -1904,6 +1909,11 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       const finalMediaSubtitle =
         multiResolved.subtitleOverride ?? cleanSubtitle ?? smartCaption.subtitle;
 
+      const sceneKenBurns =
+        rawScene.kenBurns !== undefined
+          ? Boolean(rawScene.kenBurns)
+          : resolvedSlotsWithFocus.some((sl) => sl.kenBurns);
+
       scene = {
         ...scene,
         templateId,
@@ -1914,6 +1924,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
         showCaption,
         ...(focusX !== undefined ? { focusX: resolvedSlotsWithFocus[0]?.focusX ?? focusX } : {}),
         ...(focusY !== undefined ? { focusY: resolvedSlotsWithFocus[0]?.focusY ?? focusY } : {}),
+        ...(sceneKenBurns ? { kenBurns: true } : {}),
         mediaId: resolvedSlotsWithFocus[0]?.mediaId,
         muteVideo: resolvedSlotsWithFocus[0]?.muteVideo ?? true,
         mediaStartOffset: resolvedSlotsWithFocus[0]?.startOffset ?? 0,

@@ -281,28 +281,28 @@ describe('Wero Studio v1.0.68 — Zero Mod (Sıfır İş)', () => {
     assert.match(draft.description, /Mehmet Yılmaz \(Pexels\)/);
   });
 
-  it('Sürüm dosyaları v1.0.68 / versionCode 69 ile tutarlıdır ve sha256 korunmuştur', () => {
+  it('Sürüm dosyaları v1.0.69 / versionCode 70 ile tutarlıdır ve sha256 korunmuştur', () => {
     const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
     const latest = JSON.parse(readFileSync(resolve('latest.json'), 'utf8'));
     const gradle = readFileSync(resolve('android/app/build.gradle'), 'utf8');
     const storage = readFileSync(resolve('src/storage/studioStorage.ts'), 'utf8');
     const logger = readFileSync(resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-    assert.equal(pkg.version, '1.0.68');
-    assert.equal(pkg.versionCode, 69);
-    assert.equal(latest.version, '1.0.68');
-    assert.equal(latest.versionCode, 69);
+    assert.equal(pkg.version, '1.0.69');
+    assert.equal(pkg.versionCode, 70);
+    assert.equal(latest.version, '1.0.69');
+    assert.equal(latest.versionCode, 70);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.68+69/wero-studio-1.0.68-69.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.69+70/wero-studio-1.0.69-70.apk'
     );
     assert.equal(
       latest.sha256,
-      '3dbec997fb6ee16528deb7278f5958e2d1548d0b5cb01fbf454091fd67848d13'
+      'c198ef2d2cbf5b6b8dfe29f006593ea60be94cec101e0f64197d125b43d878d2'
     );
-    assert.match(gradle, /version:\s*'1\.0\.68',\s*versionCode:\s*69/);
-    assert.match(storage, /'1\.0\.68'/);
-    assert.match(logger, /'1\.0\.68'/);
-    assert.match(logger, /:\s*69;/);
+    assert.match(gradle, /version:\s*'1\.0\.69',\s*versionCode:\s*70/);
+    assert.match(storage, /'1\.0\.69'/);
+    assert.match(logger, /'1\.0\.69'/);
+    assert.match(logger, /:\s*70;/);
   });
 });

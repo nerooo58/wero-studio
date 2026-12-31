@@ -1,5 +1,6 @@
-import { MediaItem, VideoFormat } from '../types';
+import { MediaItem, SceneType, VideoFormat } from '../types';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
+import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
 import { callGeminiMultimodal } from './agentProviders';
 import { sanitizeWithRulebookDeep } from './editorialGuards';
 import { compactDisplayText } from './localCopywriter';
@@ -147,6 +148,90 @@ function extractExplicitMaxDurationSec(lower: string, rulebook: PromptRulebook):
   return rulebook.targetDurationMaxSec;
 }
 
+function clampTemplateCount(n: number): number | null {
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  if (rounded < 2 || rounded > 60) return null;
+  return rounded;
+}
+
+/**
+ * Extracts explicit Turkish template-count constraints from user prompt:
+ * - "en az 15 farklı şablon" -> minTemplates: 15
+ * - "en fazla 10 şablon" -> maxTemplates: 10
+ * - "12 ayrı şablon" -> targetTemplates: 12
+ */
+export function extractTemplateCountTargets(lower: string): {
+  minTemplates: number | null;
+  targetTemplates: number | null;
+  maxTemplates: number | null;
+} {
+  let minTemplates: number | null = null;
+  let targetTemplates: number | null = null;
+  let maxTemplates: number | null = null;
+
+  const minMatch =
+    /en\s+az\s+(\d{1,2})\s+(?:farklı\s+|ayrı\s+|değişik\s+|çeşit\s+)?(?:şablon|sablon|template)/i.exec(lower);
+  if (minMatch) {
+    minTemplates = clampTemplateCount(Number.parseInt(minMatch[1], 10));
+  }
+
+  const maxMatch =
+    /en\s+fazla\s+(\d{1,2})\s+(?:farklı\s+|ayrı\s+|değişik\s+|çeşit\s+)?(?:şablon|sablon|template)/i.exec(lower);
+  if (maxMatch) {
+    maxTemplates = clampTemplateCount(Number.parseInt(maxMatch[1], 10));
+  }
+
+  const allMatches = Array.from(
+    lower.matchAll(/(\d{1,2})\s+(?:farklı\s+|ayrı\s+|değişik\s+|çeşit\s+)?(?:şablon|sablon|template)/gi)
+  );
+  for (const m of allMatches) {
+    const idx = m.index ?? 0;
+    const prefix = lower.slice(Math.max(0, idx - 12), idx);
+    if (/(?:en\s+az|en\s+fazla)\s*$/i.test(prefix)) continue;
+    const parsed = clampTemplateCount(Number.parseInt(m[1], 10));
+    if (parsed !== null) {
+      targetTemplates = parsed;
+      break;
+    }
+  }
+
+  return { minTemplates, targetTemplates, maxTemplates };
+}
+
+function sceneTemplateKey(sc: DirectorPlanSceneRaw): string {
+  const type = sc.type || 'media';
+  const tid =
+    typeof sc.templateId === 'number' && Number.isFinite(sc.templateId) && sc.templateId >= 1
+      ? Math.round(sc.templateId)
+      : 1;
+  return `${type}:${tid}`;
+}
+
+export function countUniqueTemplates(scenes: DirectorPlanSceneRaw[]): number {
+  const used = new Set<string>();
+  for (const sc of scenes) {
+    used.add(sceneTemplateKey(sc));
+  }
+  return used.size;
+}
+
+const FOCAL_PRESETS: ReadonlyArray<{ x: number; y: number }> = [
+  { x: 0.5, y: 0.45 },
+  { x: 0.34, y: 0.42 },
+  { x: 0.66, y: 0.54 },
+  { x: 0.5, y: 0.32 },
+  { x: 0.5, y: 0.66 },
+];
+
+function getPreferredTemplateIdsForType(type: SceneType): number[] {
+  const catalogList = TEMPLATE_CATALOG[type] ?? [];
+  if (catalogList.length > 0) {
+    return catalogList.map((m) => m.id);
+  }
+  return Array.from({ length: 40 }, (_, i) => i + 1);
+}
+
 /**
  * Parses a raw user editing prompt into a structured, deterministic `EditingIntentSpec`
  * with full Turkish negation, preservation, format, duration cap, hook, pacing, and tone extraction.
@@ -166,6 +251,7 @@ export function parseEditingIntentSpec(params: {
   const pacing = detectPacing(lower, params.format, params.rulebook);
   const tone = detectTone(lower, params.videoStyle);
   const openingHookMaxSec = extractOpeningHookMaxSec(lower, params.format);
+  const { minTemplates, targetTemplates, maxTemplates } = extractTemplateCountTargets(lower);
 
   const targetMaxDurationSec =
     params.explicitTargetDurationSec && params.explicitTargetDurationSec > 0
@@ -299,6 +385,9 @@ export function parseEditingIntentSpec(params: {
     ctaStyle,
     musicMood,
     subtitleDensity,
+    minTemplates,
+    targetTemplates,
+    maxTemplates,
   };
 }
 
@@ -575,19 +664,97 @@ export function auditPlanAgainstIntentSpec(params: {
     });
   }
 
+  // 7. Template Diversity hard constraint (minTemplates / targetTemplates / maxTemplates + no adjacent duplicates)
+  const uniqueTemplatesUsed = countUniqueTemplates(scenes);
+  const requestedTarget =
+    params.intentSpec.minTemplates ?? params.intentSpec.targetTemplates ?? null;
+  const maxFeasibleByDuration = Math.max(1, Math.floor(totalDur / 1.8));
+  const adjacentDupIndices: number[] = [];
+  for (let i = 1; i < scenes.length; i += 1) {
+    if (sceneTemplateKey(scenes[i]) === sceneTemplateKey(scenes[i - 1])) {
+      adjacentDupIndices.push(i);
+    }
+  }
+
+  if (requestedTarget !== null && requestedTarget > 0) {
+    const effectiveRequired = Math.min(requestedTarget, maxFeasibleByDuration);
+    const ok = uniqueTemplatesUsed >= effectiveRequired && adjacentDupIndices.length === 0;
+    const offending = new Set<number>(adjacentDupIndices);
+    if (uniqueTemplatesUsed < effectiveRequired) {
+      // Flag scenes that repeat an already-used template, or longest scenes for splitting
+      const seenTpl = new Set<string>();
+      scenes.forEach((sc, idx) => {
+        const key = sceneTemplateKey(sc);
+        if (seenTpl.has(key)) offending.add(idx);
+        seenTpl.add(key);
+      });
+      if (offending.size === 0 && scenes.length > 0) {
+        const longestIdx = scenes
+          .map((s, idx) => ({ idx, dur: Number(s.duration) || 3 }))
+          .sort((a, b) => b.dur - a.dur)[0].idx;
+        offending.add(longestIdx);
+      }
+    }
+    items.push({
+      id: 'template-diversity-min',
+      category: 'templateDiversity',
+      rule: `En az ${requestedTarget} farklı şablon`,
+      passed: ok,
+      detail: ok
+        ? `Kullanılan farklı şablon: ${uniqueTemplatesUsed} / Hedef: ${requestedTarget}`
+        : `Kullanılan farklı şablon: ${uniqueTemplatesUsed} / Hedef: ${requestedTarget} (süreye göre uygulanabilir min: ${effectiveRequired})`,
+      offendingSceneIndices: Array.from(offending).sort((a, b) => a - b),
+    });
+  } else if (adjacentDupIndices.length > 0) {
+    items.push({
+      id: 'template-diversity-adjacent',
+      category: 'templateDiversity',
+      rule: 'Ardışık sahnelerde aynı şablon tekrarlanmasın',
+      passed: false,
+      detail: `${adjacentDupIndices.map((i) => i + 1).join(', ')}. sahne öncekiyle aynı şablonu kullanıyor.`,
+      offendingSceneIndices: adjacentDupIndices,
+    });
+  }
+
+  if (
+    params.intentSpec.maxTemplates !== null &&
+    params.intentSpec.maxTemplates !== undefined &&
+    params.intentSpec.maxTemplates > 0
+  ) {
+    const capTpl = params.intentSpec.maxTemplates;
+    const ok = uniqueTemplatesUsed <= capTpl;
+    items.push({
+      id: 'template-diversity-max',
+      category: 'templateDiversity',
+      rule: `En fazla ${capTpl} farklı şablon`,
+      passed: ok,
+      detail: ok
+        ? `Kullanılan farklı şablon (${uniqueTemplatesUsed}) üst sınır (${capTpl}) içinde.`
+        : `Kullanılan farklı şablon (${uniqueTemplatesUsed}) üst sınırı (${capTpl}) aşıyor.`,
+      offendingSceneIndices: [],
+    });
+  }
+
   const passedCount = items.filter((it) => it.passed).length;
   const scorePct = items.length > 0 ? Math.round((passedCount / items.length) * 100) : 100;
+  const diversityFailed = items.some((it) => it.category === 'templateDiversity' && !it.passed);
 
   return {
     scorePct,
-    passed: scorePct >= 95,
+    passed: scorePct >= 95 && !diversityFailed,
     roundsUsed: 0,
     items,
     patchedSceneIndices: [],
+    uniqueTemplatesUsed,
+    ...(requestedTarget !== null && requestedTarget > 0
+      ? { targetTemplatesCount: requestedTarget }
+      : {}),
     summaryText:
-      items.length === 0
-        ? 'Niyet uyumu %100'
-        : `Niyet Uyumu: %${scorePct} (${passedCount}/${items.length} kural karşılandı)`,
+      requestedTarget !== null && requestedTarget > 0
+        ? `Niyet Uyumu: %${scorePct} · Kullanılan farklı şablon: ${uniqueTemplatesUsed} / Hedef: ${requestedTarget}`
+        : items.length === 0
+          ? 'Niyet uyumu %100'
+          : `Niyet Uyumu: %${scorePct} (${passedCount}/${items.length} kural karşılandı)`,
   };
 }
 
@@ -630,13 +797,23 @@ export function runIntentCompliancePatchLoop(params: {
     mediaNotes: params.mediaNotes,
   });
 
-  if (latestAudit.scorePct >= 95 || !currentDraft.scenes || currentDraft.scenes.length === 0) {
+  const hasFailedDiversityInitially = latestAudit.items.some(
+    (it) => it.category === 'templateDiversity' && !it.passed
+  );
+  if (
+    (latestAudit.scorePct >= 95 && !hasFailedDiversityInitially) ||
+    !currentDraft.scenes ||
+    currentDraft.scenes.length === 0
+  ) {
     return { draft: currentDraft, audit: latestAudit };
   }
 
   let roundsUsed = 0;
   for (let round = 1; round <= maxRounds; round++) {
-    if (latestAudit.scorePct >= 95) break;
+    const hasFailedDiversity = latestAudit.items.some(
+      (it) => it.category === 'templateDiversity' && !it.passed
+    );
+    if (latestAudit.scorePct >= 95 && !hasFailedDiversity) break;
     roundsUsed = round;
 
     const scenes = currentDraft.scenes!;
@@ -764,6 +941,192 @@ export function runIntentCompliancePatchLoop(params: {
           patchedIndices.add(anchorIdx);
           touchedAny = true;
         }
+      } else if (item.category === 'templateDiversity') {
+        const minReq =
+          params.intentSpec.minTemplates ?? params.intentSpec.targetTemplates ?? null;
+        const totalDur = scenes.reduce((s, x) => s + (Number(x.duration) || 3), 0);
+        const maxFeasible = Math.max(1, Math.floor(totalDur / 1.8));
+        const goalCount =
+          minReq !== null && minReq > 0 ? Math.min(minReq, maxFeasible) : scenes.length;
+
+        // 1. Split longest scenes (down to >= 1.8s each) until we have enough scenes for unique templates
+        let splitGuard = 0;
+        while (scenes.length < goalCount && splitGuard < 40) {
+          splitGuard += 1;
+          let bestIdx = -1;
+          let bestDur = 0;
+          for (let i = 0; i < scenes.length; i += 1) {
+            const sc = scenes[i];
+            const d = Number(sc.duration) || 0;
+            const hasLockedSpeech = Boolean(
+              sc.speechClipId || (sc.speechClipIds && sc.speechClipIds.length > 0)
+            );
+            const splitFloor = hasLockedSpeech ? 4.4 : 3.6;
+            if (d >= splitFloor && d > bestDur) {
+              bestDur = d;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx === -1) break;
+
+          const orig = scenes[bestIdx];
+          const firstDur = Math.round((bestDur / 2) * 10) / 10;
+          const secondDur = Math.round((bestDur - firstDur) * 10) / 10;
+          orig.duration = Math.max(1.8, firstDur);
+
+          const focal = FOCAL_PRESETS[(scenes.length + bestIdx) % FOCAL_PRESETS.length];
+          const clone: DirectorPlanSceneRaw = {
+            ...orig,
+            duration: Math.max(1.8, secondDur),
+            speechClipId: undefined,
+            speechClipIds: undefined,
+            mediaSlots: Array.isArray(orig.mediaSlots)
+              ? orig.mediaSlots.map((sl) => ({
+                  ...sl,
+                  focusX: focal.x,
+                  focusY: focal.y,
+                }))
+              : undefined,
+          };
+
+          // If splitting a non-media scene while clean visuals exist, diversify the second half to media
+          if (
+            clone.type !== 'media' &&
+            clone.type !== 'cta' &&
+            params.visualItems.length > 0 &&
+            !params.rulebook.skipAllVisuals
+          ) {
+            const pickedVis =
+              params.visualItems[(scenes.length + bestIdx) % params.visualItems.length];
+            clone.type = 'media';
+            clone.mediaSlots = [
+              {
+                mediaId: pickedVis.id,
+                fileName: pickedVis.name,
+                startOffset: 0,
+                muteVideo: params.speechClips.length > 0,
+                focusX: focal.x,
+                focusY: focal.y,
+                kenBurns: pickedVis.kind === 'image',
+              },
+            ];
+            clone.kenBurns = pickedVis.kind === 'image';
+          }
+
+          scenes.splice(bestIdx + 1, 0, clone);
+          patchedIndices.add(bestIdx);
+          patchedIndices.add(bestIdx + 1);
+          touchedAny = true;
+        }
+
+        // 2. Assign unused semantically appropriate templates from the 240-template catalog
+        //    and eliminate ALL duplicate / adjacent-duplicate (type, templateId) pairs.
+        const usedKeys = new Set<string>();
+        const hasRealNumbers = (sc: DirectorPlanSceneRaw): boolean =>
+          typeof sc.value === 'number' && Number.isFinite(sc.value);
+
+        const pickUnusedTemplateForScene = (
+          sc: DirectorPlanSceneRaw,
+          prevKey: string | null
+        ): { type: SceneType; templateId: number } | null => {
+          const curType = (sc.type || 'media') as SceneType;
+          const candidateTypes: SceneType[] =
+            curType === 'cta'
+              ? ['cta', 'title']
+              : curType === 'media'
+                ? ['media', 'cards', 'list', 'title']
+                : curType === 'title'
+                  ? params.visualItems.length > 0
+                    ? ['title', 'media', 'cards', 'list']
+                    : ['title', 'cards', 'list']
+                  : curType === 'stat' && hasRealNumbers(sc)
+                    ? ['stat', 'cards', 'list', 'title']
+                    : params.visualItems.length > 0
+                      ? [curType === 'stat' ? 'cards' : curType, 'media', 'cards', 'list', 'title']
+                      : [curType === 'stat' ? 'cards' : curType, 'cards', 'list', 'title'];
+
+          for (const t of candidateTypes) {
+            if (t === 'media' && params.visualItems.length === 0) continue;
+            if (t === 'stat' && !hasRealNumbers(sc)) continue;
+            const ids = getPreferredTemplateIdsForType(t);
+            // Prefer single-slot / clean templates for media when visual count is modest
+            const orderedIds =
+              t === 'media' && params.visualItems.length <= 2
+                ? [
+                    ...ids.filter((id) =>
+                      [1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 19, 26, 29, 30, 34, 37].includes(id)
+                    ),
+                    ...ids,
+                  ]
+                : ids;
+            for (const tid of orderedIds) {
+              const key = `${t}:${tid}`;
+              if (key !== prevKey && !usedKeys.has(key)) {
+                return { type: t, templateId: tid };
+              }
+            }
+          }
+          return null;
+        };
+
+        for (let i = 0; i < scenes.length; i += 1) {
+          const sc = scenes[i];
+          const prevKey = i > 0 ? sceneTemplateKey(scenes[i - 1]) : null;
+          const curKey = sceneTemplateKey(sc);
+
+          if (!usedKeys.has(curKey) && curKey !== prevKey) {
+            usedKeys.add(curKey);
+            continue;
+          }
+
+          const nextPick = pickUnusedTemplateForScene(sc, prevKey);
+          if (!nextPick) continue;
+
+          const focal = FOCAL_PRESETS[i % FOCAL_PRESETS.length];
+          sc.type = nextPick.type;
+          sc.templateId = nextPick.templateId;
+          sc.templateReason = 'Şablon çeşitliliği için katalogdan benzersiz düzen atandı';
+
+          if (
+            nextPick.type === 'media' &&
+            params.visualItems.length > 0 &&
+            (!Array.isArray(sc.mediaSlots) || sc.mediaSlots.length === 0 || !sc.mediaSlots[0]?.mediaId)
+          ) {
+            const pickedVis = params.visualItems[i % params.visualItems.length];
+            sc.mediaSlots = [
+              {
+                mediaId: pickedVis.id,
+                fileName: pickedVis.name,
+                startOffset: 0,
+                muteVideo: params.speechClips.length > 0,
+                focusX: focal.x,
+                focusY: focal.y,
+                kenBurns: pickedVis.kind === 'image',
+              },
+            ];
+            sc.kenBurns = pickedVis.kind === 'image';
+          }
+
+          if (nextPick.type === 'cards' && (!Array.isArray(sc.cards) || sc.cards.length === 0)) {
+            const baseTitle = compactDisplayText(sc.title || 'Öne Çıkan Detay', 48);
+            const baseSub = compactDisplayText(sc.subtitle || baseTitle, 90);
+            sc.cards = [
+              { label: '01', title: baseTitle, description: baseSub },
+              { label: '02', title: 'Kritik Nokta', description: baseSub },
+            ];
+          }
+          if (nextPick.type === 'list' && (!Array.isArray(sc.items) || sc.items.length === 0)) {
+            const baseTitle = compactDisplayText(sc.title || 'Temel Nokta', 48);
+            sc.items = [
+              { title: baseTitle, value: 'Önemli' },
+              { title: compactDisplayText(sc.subtitle || 'Ana Akış', 48), value: 'Detay' },
+            ];
+          }
+
+          usedKeys.add(`${nextPick.type}:${nextPick.templateId}`);
+          patchedIndices.add(i);
+          touchedAny = true;
+        }
       }
     }
 
@@ -788,15 +1151,23 @@ export function runIntentCompliancePatchLoop(params: {
     });
   }
 
+  const finalUnique = countUniqueTemplates(currentDraft.scenes ?? []);
+  const targetTpl = latestAudit.targetTemplatesCount;
+  const tplNote =
+    targetTpl !== undefined
+      ? ` · Kullanılan farklı şablon: ${finalUnique} / Hedef: ${targetTpl}`
+      : '';
+
   return {
     draft: currentDraft,
     audit: {
       ...latestAudit,
+      uniqueTemplatesUsed: finalUnique,
       roundsUsed,
       patchedSceneIndices: Array.from(patchedIndices).sort((a, b) => a - b),
       summaryText:
         patchedIndices.size > 0
-          ? `Niyet Uyumu: %${latestAudit.scorePct} (${patchedIndices.size} sahne hedefli güncellendi)`
+          ? `Niyet Uyumu: %${latestAudit.scorePct} (${patchedIndices.size} sahne hedefli güncellendi)${tplNote}`
           : latestAudit.summaryText,
     },
   };

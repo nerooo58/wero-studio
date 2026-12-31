@@ -440,9 +440,81 @@ export interface MediaFocalInput {
   y?: number;
 }
 
+export interface KenBurnsOptions {
+  /** Normalized progress in [0, 1] across the scene duration. */
+  progress: number;
+  /** Starting scale (>= 1.0). Defaults to 1.02. */
+  zoomFrom?: number;
+  /** Ending scale (>= 1.0). Defaults to 1.11. */
+  zoomTo?: number;
+  /** Subtle normalized pan drift X in [-1, 1]. */
+  panX?: number;
+  /** Subtle normalized pan drift Y in [-1, 1]. */
+  panY?: number;
+}
+
+export interface KenBurnsCropRect {
+  cropX: number;
+  cropY: number;
+  cropW: number;
+  cropH: number;
+  scale: number;
+}
+
+/**
+ * Computes a geometry-only smooth zoom/pan crop window for cover-fit rendering.
+ * Never applies any color filter, brightness, contrast, or distortion.
+ */
+export function computeKenBurnsCrop(
+  srcW: number,
+  srcH: number,
+  boxW: number,
+  boxH: number,
+  fx: number,
+  fy: number,
+  kenBurns?: KenBurnsOptions
+): KenBurnsCropRect {
+  const srcRatio = srcW / srcH;
+  const boxRatio = boxW / boxH;
+
+  let baseW = srcW;
+  let baseH = srcH;
+  if (srcRatio > boxRatio) {
+    baseW = srcH * boxRatio;
+  } else {
+    baseH = srcW / boxRatio;
+  }
+
+  let scale = 1;
+  let effFx = Math.max(0, Math.min(1, fx));
+  let effFy = Math.max(0, Math.min(1, fy));
+
+  if (kenBurns) {
+    const p = Math.max(0, Math.min(1, Number.isFinite(kenBurns.progress) ? kenBurns.progress : 0));
+    const eased = p * p * (3 - 2 * p); // smoothstep
+    const z0 = Math.max(1, Math.min(1.35, kenBurns.zoomFrom ?? 1.02));
+    const z1 = Math.max(1, Math.min(1.35, kenBurns.zoomTo ?? 1.11));
+    scale = z0 + (z1 - z0) * eased;
+
+    const drift = (eased - 0.5) * 0.22;
+    const px = Number.isFinite(kenBurns.panX) ? Math.max(-1, Math.min(1, kenBurns.panX as number)) : 0;
+    const py = Number.isFinite(kenBurns.panY) ? Math.max(-1, Math.min(1, kenBurns.panY as number)) : 0;
+    effFx = Math.max(0, Math.min(1, effFx + px * drift));
+    effFy = Math.max(0, Math.min(1, effFy + py * drift));
+  }
+
+  const cropW = baseW / scale;
+  const cropH = baseH / scale;
+  const cropX = Math.max(0, Math.min(srcW - cropW, (srcW - cropW) * effFx));
+  const cropY = Math.max(0, Math.min(srcH - cropH, (srcH - cropH) * effFy));
+
+  return { cropX, cropY, cropW, cropH, scale };
+}
+
 /**
  * Draws an uploaded image or video element WITHOUT any filter, tint, distortion, or modification.
- * Strictly preserves natural aspect ratio and supports optional smart/manual focal crop in 'cover' mode.
+ * Strictly preserves natural aspect ratio and supports optional smart/manual focal crop
+ * and geometry-only Ken Burns motion in 'cover' mode.
  */
 export function drawUnmodifiedMedia(
   ctx: CanvasRenderingContext2D,
@@ -451,7 +523,8 @@ export function drawUnmodifiedMedia(
   srcH: number,
   box: DrawMediaRect,
   fit: 'contain' | 'cover',
-  focalPoint?: MediaFocalInput
+  focalPoint?: MediaFocalInput,
+  kenBurns?: KenBurnsOptions
 ): DrawMediaRect {
   if (srcW <= 0 || srcH <= 0 || box.w <= 0 || box.h <= 0) {
     return box;
@@ -483,21 +556,35 @@ export function drawUnmodifiedMedia(
     }
     const drawX = box.x + (box.w - drawW) / 2;
     const drawY = box.y + (box.h - drawH) / 2;
-    ctx.drawImage(source, drawX, drawY, drawW, drawH);
-    drawn = { x: drawX, y: drawY, w: drawW, h: drawH };
-  } else {
-    let cropW = srcW;
-    let cropH = srcH;
-    let cropX = 0;
-    let cropY = 0;
-    if (srcRatio > boxRatio) {
-      cropW = srcH * boxRatio;
-      cropX = (srcW - cropW) * fx;
+    if (kenBurns) {
+      const p = Math.max(0, Math.min(1, Number.isFinite(kenBurns.progress) ? kenBurns.progress : 0));
+      const eased = p * p * (3 - 2 * p);
+      const z0 = Math.max(1, Math.min(1.18, kenBurns.zoomFrom ?? 1.0));
+      const z1 = Math.max(1, Math.min(1.18, kenBurns.zoomTo ?? 1.08));
+      const scale = z0 + (z1 - z0) * eased;
+      const sw = drawW * scale;
+      const sh = drawH * scale;
+      const sx = box.x + (box.w - sw) / 2;
+      const sy = box.y + (box.h - sh) / 2;
+      ctx.drawImage(source, sx, sy, sw, sh);
+      drawn = { x: sx, y: sy, w: sw, h: sh };
     } else {
-      cropH = srcW / boxRatio;
-      cropY = (srcH - cropH) * fy;
+      ctx.drawImage(source, drawX, drawY, drawW, drawH);
+      drawn = { x: drawX, y: drawY, w: drawW, h: drawH };
     }
-    ctx.drawImage(source, cropX, cropY, cropW, cropH, box.x, box.y, box.w, box.h);
+  } else {
+    const crop = computeKenBurnsCrop(srcW, srcH, box.w, box.h, fx, fy, kenBurns);
+    ctx.drawImage(
+      source,
+      crop.cropX,
+      crop.cropY,
+      crop.cropW,
+      crop.cropH,
+      box.x,
+      box.y,
+      box.w,
+      box.h
+    );
     drawn = box;
   }
 
