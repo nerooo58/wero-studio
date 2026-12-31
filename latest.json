@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.70",
-  "versionCode": 71,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.70+71/wero-studio-1.0.70-71.apk",
-  "sha256": "86181a12f2d5d4f76f9e7144b594ed630cbf282b58eed443f47e1395701581e1",
-  "releaseNotes": "feat(aiDirector): enforce final integrity gate and 4-row summary"
+  "version": "1.0.75",
+  "versionCode": 76,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.75+76/wero-studio-1.0.75-76.apk",
+  "sha256": "0a0936529e6ef23a3e1398facfc114dadb228e8d66abd54262bfccc8488272cf",
+  "releaseNotes": "feat(export,youtube): add SFX support and YouTube metadata enhancements"
 }
