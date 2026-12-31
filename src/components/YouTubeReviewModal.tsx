@@ -100,10 +100,12 @@ interface YouTubeReviewModalProps {
   onPrepareExport?: () => void;
   onConfirmUpload: () => void;
   onCancelUpload: () => void;
+  onDiscardPending?: () => void;
   midRollMarkers?: MidRollMarker[];
   scenes?: Scene[];
   sfxEnabled?: boolean;
   hasBgMusic?: boolean;
+  voiceoverSource?: 'none' | 'user' | 'tts';
   stockAttributions?: StockMediaAttribution[];
   isZeroMode?: boolean;
   userPrompt?: string;
@@ -160,10 +162,12 @@ export function YouTubeReviewModal({
   onPrepareExport,
   onConfirmUpload,
   onCancelUpload,
+  onDiscardPending,
   midRollMarkers = [],
   scenes = [],
   sfxEnabled = true,
   hasBgMusic = false,
+  voiceoverSource = 'none',
   stockAttributions,
   isZeroMode = false,
   userPrompt,
@@ -1214,8 +1218,13 @@ export function YouTubeReviewModal({
                     className="mt-0.5 accent-[#06B6D4] w-4 h-4 shrink-0"
                   />
                   <div className="space-y-0.5 min-w-0">
-                    <div className="text-[11px] font-semibold text-[#F2F4F7] leading-snug">
-                      Değiştirilmiş / Sentetik İçerik (Yapay Zekâ)
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#F2F4F7] leading-snug">
+                      <span>Değiştirilmiş / Sentetik İçerik (Yapay Zekâ)</span>
+                      {voiceoverSource === 'tts' && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#112026] border border-[#06B6D4]/40 text-[9px] font-mono text-[#22D3EE]">
+                          AI TTS aktif — kontrol önerilir
+                        </span>
+                      )}
                     </div>
                     <p className="text-[10px] text-[#7E8799] leading-snug">
                       {YOUTUBE_SYNTHETIC_MEDIA_NOTICE}
@@ -1401,13 +1410,24 @@ export function YouTubeReviewModal({
 
         {/* Footer */}
         <footer className="shrink-0 px-4 sm:px-5 py-3 border-t border-[#1E222B] bg-[#0D0F13] flex flex-wrap items-center justify-between gap-2.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[42px] px-4 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#C8CDD6] cursor-pointer"
-          >
-            Stüdyoda Düzenle
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[42px] px-4 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#C8CDD6] cursor-pointer"
+            >
+              Stüdyoda Düzenle
+            </button>
+            {onDiscardPending && !isUploading && (
+              <button
+                type="button"
+                onClick={onDiscardPending}
+                className="min-h-[42px] px-3 rounded-lg bg-transparent hover:bg-[#1F1517] border border-[#3B1E22] text-xs font-semibold text-[#FCA5A5] cursor-pointer"
+              >
+                İptal Et / Vazgeç
+              </button>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {onPrepareExport &&

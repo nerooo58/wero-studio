@@ -240,6 +240,19 @@ export interface CleanExportTestAdapters {
     height: number;
     dedupKey: string;
   }) => Promise<string> | string;
+  loadMediaBlobById?: (mediaId: string) => Promise<{ blob: Blob; mimeType?: string; kind?: 'image' | 'video' | 'audio' } | null>;
+  decodeMediaItem?: (item: MediaItem, resolvedUrl: string) => Promise<MediaAssetEntry | null>;
+}
+
+export interface MediaReadinessGateResult {
+  mediaMap: Map<string, MediaAssetEntry>;
+  referencedIds: string[];
+  hydratedIds: string[];
+  alreadyReadyIds: string[];
+  failedIds: string[];
+  failedNames: string[];
+  warningMessage: string | null;
+  tempObjectUrls: string[];
 }
 
 export interface CleanExportRequest {
@@ -260,6 +273,294 @@ export interface CleanExportRequest {
   signal?: AbortSignal;
   onProgress?: (info: CleanExportProgressInfo) => void;
   adapters?: CleanExportTestAdapters;
+}
+
+/**
+ * Extracts every unique visual `mediaId` referenced by any scene or `mediaSlots[]` entry.
+ */
+export function collectReferencedSceneMediaIds(timings: SceneTiming[]): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const timing of timings) {
+    const scene = timing.scene;
+    if (!scene) continue;
+    if (scene.type === 'media') {
+      const slots = getActiveMediaPlaybackMap(scene);
+      for (const mediaId of slots.keys()) {
+        if (mediaId && !seen.has(mediaId)) {
+          seen.add(mediaId);
+          ids.push(mediaId);
+        }
+      }
+      if (Array.isArray(scene.mediaSlots)) {
+        for (const slot of scene.mediaSlots) {
+          if (slot?.mediaId && !seen.has(slot.mediaId)) {
+            seen.add(slot.mediaId);
+            ids.push(slot.mediaId);
+          }
+        }
+      }
+    }
+    if (scene.mediaId && !seen.has(scene.mediaId)) {
+      seen.add(scene.mediaId);
+      ids.push(scene.mediaId);
+    }
+  }
+  return ids;
+}
+
+function isMediaAssetEntryDecoded(entry?: MediaAssetEntry | null): boolean {
+  if (!entry || !entry.element) return false;
+  if (entry.kind === 'image') {
+    const el = entry.element as Partial<HTMLImageElement>;
+    const complete = el.complete === undefined ? true : Boolean(el.complete);
+    const width = typeof el.naturalWidth === 'number' ? el.naturalWidth : entry.width;
+    return complete && width > 0;
+  }
+  if (entry.kind === 'video') {
+    const el = entry.element as Partial<HTMLVideoElement>;
+    const readyState = typeof el.readyState === 'number' ? el.readyState : 2;
+    const width = typeof el.videoWidth === 'number' ? el.videoWidth : entry.width;
+    return readyState >= 2 && width > 0;
+  }
+  return true;
+}
+
+async function decodeVisualElementSequential(
+  item: MediaItem,
+  url: string,
+  timeoutMs: number = 6000
+): Promise<MediaAssetEntry | null> {
+  if (typeof document === 'undefined' || !url) return null;
+
+  if (item.kind === 'image') {
+    return new Promise<MediaAssetEntry | null>((resolve) => {
+      const img = new Image();
+      let settled = false;
+      const done = (res: MediaAssetEntry | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        img.onload = null;
+        img.onerror = null;
+        resolve(res);
+      };
+      const timer = window.setTimeout(() => done(null), timeoutMs);
+      img.decoding = 'async';
+      img.onload = () => {
+        const w = img.naturalWidth || item.width || 0;
+        const h = img.naturalHeight || item.height || 0;
+        if (w <= 0) {
+          done(null);
+          return;
+        }
+        done({
+          element: img,
+          kind: 'image',
+          width: w,
+          height: h,
+        });
+      };
+      img.onerror = () => done(null);
+      img.src = url;
+      if (img.complete && img.naturalWidth > 0) {
+        done({
+          element: img,
+          kind: 'image',
+          width: img.naturalWidth,
+          height: img.naturalHeight || item.height || 0,
+        });
+      }
+    });
+  }
+
+  if (item.kind === 'video') {
+    return new Promise<MediaAssetEntry | null>((resolve) => {
+      const video = document.createElement('video');
+      video.preload = 'auto';
+      video.playsInline = true;
+      video.muted = true;
+      let settled = false;
+      const done = (res: MediaAssetEntry | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        video.onloadeddata = null;
+        video.oncanplay = null;
+        video.onerror = null;
+        resolve(res);
+      };
+      const timer = window.setTimeout(() => {
+        if (video.readyState >= 1 && video.videoWidth > 0) {
+          done({
+            element: video,
+            kind: 'video',
+            width: video.videoWidth,
+            height: video.videoHeight || item.height || 0,
+          });
+        } else {
+          done(null);
+        }
+      }, timeoutMs);
+      const finalizeIfReady = () => {
+        if (video.videoWidth > 0) {
+          done({
+            element: video,
+            kind: 'video',
+            width: video.videoWidth,
+            height: video.videoHeight || item.height || 0,
+          });
+        }
+      };
+      video.onloadeddata = finalizeIfReady;
+      video.oncanplay = finalizeIfReady;
+      video.onerror = () => done(null);
+      video.src = url;
+      try {
+        video.load();
+      } catch {
+        // ignore load kick errors
+      }
+    });
+  }
+
+  return null;
+}
+
+/**
+ * Mandatory Pre-Export Media Readiness Gate (v1.0.77):
+ * - Extracts every unique mediaId across all scenes & mediaSlots[].
+ * - Hydrates and decodes any missing/unloaded media sequentially (2 GB RAM safe)
+ *   from mediaItems or IndexedDB/storage fallback before export draws frame 0.
+ * - Never silently draws black frames; logs `[CleanExport]` warning + returns message.
+ */
+export async function ensureExportMediaReadinessGate(params: {
+  timings: SceneTiming[];
+  mediaMap: Map<string, MediaAssetEntry>;
+  mediaItems?: MediaItem[];
+  loadMediaBlobById?: (
+    mediaId: string
+  ) => Promise<{ blob: Blob; mimeType?: string; kind?: 'image' | 'video' | 'audio' } | null>;
+  decodeMediaItem?: (item: MediaItem, resolvedUrl: string) => Promise<MediaAssetEntry | null>;
+  onProgress?: (loadedCount: number, totalCount: number, mediaName?: string) => void;
+  timeoutMsPerItem?: number;
+  signal?: AbortSignal;
+}): Promise<MediaReadinessGateResult> {
+  const exportMediaMap = new Map<string, MediaAssetEntry>(params.mediaMap);
+  const referencedIds = collectReferencedSceneMediaIds(params.timings);
+  const alreadyReadyIds: string[] = [];
+  const hydratedIds: string[] = [];
+  const failedIds: string[] = [];
+  const failedNames: string[] = [];
+  const tempObjectUrls: string[] = [];
+
+  const mediaById = new Map<string, MediaItem>();
+  for (const item of params.mediaItems ?? []) {
+    if (item?.id) mediaById.set(item.id, item);
+  }
+
+  const decodeFn =
+    params.decodeMediaItem ??
+    ((item: MediaItem, url: string) =>
+      decodeVisualElementSequential(item, url, params.timeoutMsPerItem ?? 6000));
+
+  for (let i = 0; i < referencedIds.length; i++) {
+    if (params.signal?.aborted) {
+      throw new Error('Dışa aktarma iptal edildi.');
+    }
+    const mediaId = referencedIds[i];
+    const item = mediaById.get(mediaId);
+    if (item?.kind === 'audio') {
+      alreadyReadyIds.push(mediaId);
+      continue;
+    }
+
+    const existing = exportMediaMap.get(mediaId);
+    if (isMediaAssetEntryDecoded(existing)) {
+      alreadyReadyIds.push(mediaId);
+      continue;
+    }
+
+    params.onProgress?.(i + 1, referencedIds.length, item?.name);
+
+    let resolvedUrl = item?.url || '';
+    let resolvedItem: MediaItem | undefined = item;
+    let decoded: MediaAssetEntry | null = null;
+
+    if (resolvedItem && resolvedUrl) {
+      try {
+        decoded = await decodeFn(resolvedItem, resolvedUrl);
+      } catch {
+        decoded = null;
+      }
+    }
+
+    // Fallback to IndexedDB / persistent blob storage when URL is missing, revoked, or failed to decode
+    if (!decoded && params.loadMediaBlobById) {
+      try {
+        const stored = await params.loadMediaBlobById(mediaId);
+        if (stored?.blob && stored.blob.size > 0) {
+          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            const restoredUrl = URL.createObjectURL(stored.blob);
+            tempObjectUrls.push(restoredUrl);
+            resolvedUrl = restoredUrl;
+            const kind: 'image' | 'video' | 'audio' =
+              stored.kind ?? resolvedItem?.kind ?? (stored.mimeType?.startsWith('video/') ? 'video' : 'image');
+            resolvedItem = resolvedItem
+              ? { ...resolvedItem, url: restoredUrl }
+              : {
+                  id: mediaId,
+                  name: mediaId,
+                  kind,
+                  mimeType: stored.mimeType || stored.blob.type || 'image/jpeg',
+                  url: restoredUrl,
+                  size: stored.blob.size,
+                };
+            decoded = await decodeFn(resolvedItem, resolvedUrl);
+          }
+        }
+      } catch {
+        decoded = null;
+      }
+    }
+
+    if (decoded && isMediaAssetEntryDecoded(decoded)) {
+      exportMediaMap.set(mediaId, decoded);
+      hydratedIds.push(mediaId);
+    } else {
+      failedIds.push(mediaId);
+      failedNames.push(resolvedItem?.name || mediaId);
+      pushDiagnosticLog(
+        'WARN',
+        'CleanExport',
+        `Medya hidrate edilemedi: ${resolvedItem?.name || mediaId} (${mediaId})`
+      );
+    }
+  }
+
+  const warningMessage =
+    failedNames.length > 0
+      ? `${failedNames.length} medya dosyası yüklenemedi veya decode edilemedi: ${failedNames.slice(0, 3).join(', ')}${failedNames.length > 3 ? '…' : ''}`
+      : null;
+
+  if (hydratedIds.length > 0 || failedIds.length > 0) {
+    pushDiagnosticLog(
+      failedIds.length > 0 ? 'WARN' : 'INFO',
+      'CleanExport',
+      `Pre-Export Media Readiness Gate: ${alreadyReadyIds.length} hazır, ${hydratedIds.length} hidrate edildi, ${failedIds.length} başarısız.`
+    );
+  }
+
+  return {
+    mediaMap: exportMediaMap,
+    referencedIds,
+    hydratedIds,
+    alreadyReadyIds,
+    failedIds,
+    failedNames,
+    warningMessage,
+    tempObjectUrls,
+  };
 }
 
 let activeNativeSessionId: string | null = null;
@@ -683,6 +984,29 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
   const safeDuration = Math.max(0.2, request.totalDuration);
   const baseFileName = request.fileName || buildDefaultFileName(request.caller);
 
+  // Mandatory Pre-Export Media Readiness Gate (v1.0.77): hydrate & decode all referenced media before frame 0
+  const gateResult = await ensureExportMediaReadinessGate({
+    timings: request.timings,
+    mediaMap: request.mediaMap,
+    mediaItems: request.mediaItems,
+    loadMediaBlobById: request.adapters?.loadMediaBlobById,
+    decodeMediaItem: request.adapters?.decodeMediaItem,
+    signal: request.signal,
+    onProgress: (loaded, total, mediaName) => {
+      request.onProgress?.({
+        progress: 2,
+        currentTime: 0,
+        stageLabel: mediaName
+          ? `Medyalar hazırlanıyor (${loaded}/${total}): ${mediaName}`
+          : `Medyalar hazırlanıyor (${loaded}/${total})…`,
+        mimeType: 'video/mp4',
+        extension: 'mp4',
+      });
+    },
+  });
+  const activeMediaMap = gateResult.mediaMap;
+  const mediaGateWarning = gateResult.warningMessage;
+
   if (!isNative) {
     // Non-Android web preview fallback (keeps browser dev/preview functional without branching in App.tsx)
     const { exportVideoRealTime } = await import('./exporter');
@@ -690,7 +1014,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       timings: request.timings,
       settings: config.effectiveSettings,
       totalDuration: safeDuration,
-      mediaMap: request.mediaMap,
+      mediaMap: activeMediaMap,
       masterAudioEl: request.masterAudioEl ?? null,
       hasAnyAudio: Boolean(request.hasAnyAudio),
       subtitles: request.subtitles,
@@ -705,7 +1029,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
           stageLabel: info.stageLabel || 'Video hazırlanıyor...',
           mimeType: info.mimeType,
           extension: info.extension,
-          notice: info.notice,
+          notice: info.notice ?? mediaGateWarning ?? undefined,
         });
       },
     });
@@ -733,10 +1057,10 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       actualResolution: jsRes.actualResolution,
       actualFps: jsRes.actualFps,
       downgraded: downgrade.downgraded,
-      downgradeNotice: jsRes.downgradeNotice ?? downgrade.notice,
+      downgradeNotice: jsRes.downgradeNotice ?? downgrade.notice ?? mediaGateWarning,
       integrityValid: jsRes.blob.size > INTEGRITY_MIN_VALID_BYTES,
       integritySkipped: false,
-      integrityMessage: 'Web önizleme çıktısı hazır.',
+      integrityMessage: mediaGateWarning || 'Web önizleme çıktısı hazır.',
       framesRendered: 0,
       framesReused: 0,
       totalFrames: Math.max(1, Math.round(safeDuration * config.requestedFps)),
@@ -828,7 +1152,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       if (scene && scene.type === 'media') {
         const mediaPlaybackMap = getActiveMediaPlaybackMap(scene);
         for (const [mediaId, slotInfo] of mediaPlaybackMap.entries()) {
-          const entry = request.mediaMap.get(mediaId);
+          const entry = activeMediaMap.get(mediaId);
           if (entry && entry.kind === 'video') {
             hasVideoMovement = true;
             if (!request.adapters?.renderFrameToBase64 && entry.element instanceof HTMLVideoElement) {
@@ -892,7 +1216,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
           timings: request.timings,
           settings: config.effectiveSettings,
           time: timeSec,
-          mediaMap: request.mediaMap,
+          mediaMap: activeMediaMap,
           frequencyData: emptyFreq,
           hasAudioSource: Boolean(request.hasAnyAudio),
           isPlaying: true,
@@ -1074,10 +1398,10 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       actualResolution,
       actualFps,
       downgraded: Boolean(finished.downgraded || downgrade.downgraded),
-      downgradeNotice,
+      downgradeNotice: downgradeNotice ?? mediaGateWarning,
       integrityValid,
       integritySkipped,
-      integrityMessage,
+      integrityMessage: mediaGateWarning ? `${mediaGateWarning} · ${integrityMessage || ''}`.trim() : integrityMessage,
       framesRendered,
       framesReused,
       totalFrames,
@@ -1097,6 +1421,15 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       canvas.width = 0;
       canvas.height = 0;
       canvas = null;
+    }
+    if (gateResult.tempObjectUrls.length > 0 && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      for (const tempUrl of gateResult.tempObjectUrls) {
+        try {
+          URL.revokeObjectURL(tempUrl);
+        } catch {
+          // ignore revoke errors
+        }
+      }
     }
     releaseRendererScratchBuffers();
   }

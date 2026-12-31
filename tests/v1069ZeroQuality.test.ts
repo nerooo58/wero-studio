@@ -358,21 +358,21 @@ describe('Wero Studio v1.0.69 — Zero Mod Kalite Filtresi, Sıfır Boş Sahne &
     const storage = readFileSync(resolve('src/storage/studioStorage.ts'), 'utf8');
     const logger = readFileSync(resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-    assert.equal(pkg.version, '1.0.75');
-    assert.equal(pkg.versionCode, 76);
-    assert.equal(latest.version, '1.0.75');
-    assert.equal(latest.versionCode, 76);
+    assert.equal(pkg.version, '1.0.77');
+    assert.equal(pkg.versionCode, 78);
+    assert.equal(latest.version, '1.0.77');
+    assert.equal(latest.versionCode, 78);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.75+76/wero-studio-1.0.75-76.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.77+78/wero-studio-1.0.77-78.apk'
     );
     assert.equal(
       latest.sha256,
-      '2c170413a8126cb693e507c0261f6089e0bdcab16988f591ccd4f0b16b474690'
+      '0a0936529e6ef23a3e1398facfc114dadb228e8d66abd54262bfccc8488272cf'
     );
-    assert.match(gradle, /version:\s*'1\.0\.75',\s*versionCode:\s*76/);
-    assert.match(storage, /'1\.0\.75'/);
-    assert.match(logger, /'1\.0\.75'/);
-    assert.match(logger, /:\s*76;/);
+    assert.match(gradle, /version:\s*'1\.0\.77',\s*versionCode:\s*78/);
+    assert.match(storage, /'1\.0\.77'/);
+    assert.match(logger, /'1\.0\.77'/);
+    assert.match(logger, /:\s*78;/);
   });
 });

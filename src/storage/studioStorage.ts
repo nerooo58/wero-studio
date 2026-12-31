@@ -18,15 +18,24 @@ import type { ThumbnailDraftState, ThumbnailLayoutId } from '../thumbnail/templa
 import type { YouTubeThumbnailSource } from '../youtube/types';
 import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 import { BG_MUSIC_AUTO_BASE_VOLUME } from '../audio/sfxEngine';
+import {
+  DEFAULT_TTS_TONE,
+  DEFAULT_TTS_VOICE,
+  TtsCacheRecord,
+  normalizeTtsTone,
+  normalizeTtsVoice,
+  registerTtsCacheAdapter,
+} from '../audio/geminiTtsService';
 
 const DB_NAME = 'wero_studio_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORE_PROJECTS = 'projects';
 const STORE_MEDIA = 'media_files';
 const STORE_EXPORTS = 'exported_videos';
 const STORE_META = 'meta';
 const STORE_THUMBNAILS = 'project_thumbnails';
+const STORE_TTS_CACHE = 'tts_cache';
 
 const FALLBACK_ACTIVE_PROJECT_KEY = 'wero_active_project_id';
 const REMEMBERED_DEFAULTS_KEY = 'wero_remembered_defaults_v1';
@@ -99,6 +108,10 @@ const BASE_PROJECT_SETTINGS: ProjectSettings = {
   bgMusicBeatSnap: true,
   sfxEnabled: true,
   endScreenSafeZoneEnabled: true,
+  ttsEnabled: false,
+  ttsVoice: DEFAULT_TTS_VOICE,
+  ttsTone: DEFAULT_TTS_TONE,
+  voiceoverSource: 'none',
   exportResolution: '1080p',
   exportFps: 30,
 };
@@ -159,6 +172,13 @@ export function normalizeProjectSettings(
     typeof merged.customEndScreenBridgeText === 'string' && merged.customEndScreenBridgeText.trim()
       ? merged.customEndScreenBridgeText.trim().slice(0, 120)
       : undefined;
+  merged.ttsEnabled = Boolean(merged.ttsEnabled);
+  merged.ttsVoice = normalizeTtsVoice(merged.ttsVoice);
+  merged.ttsTone = normalizeTtsTone(merged.ttsTone);
+  merged.voiceoverSource =
+    merged.voiceoverSource === 'user' || merged.voiceoverSource === 'tts'
+      ? merged.voiceoverSource
+      : 'none';
   merged.bgMusicBpm =
     typeof merged.bgMusicBpm === 'number' && Number.isFinite(merged.bgMusicBpm) && merged.bgMusicBpm > 0
       ? Math.round(merged.bgMusicBpm)
@@ -350,6 +370,9 @@ function openStudioDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_THUMBNAILS)) {
         db.createObjectStore(STORE_THUMBNAILS, { keyPath: 'projectId' });
+      }
+      if (!db.objectStoreNames.contains(STORE_TTS_CACHE)) {
+        db.createObjectStore(STORE_TTS_CACHE, { keyPath: 'key' });
       }
     };
 
@@ -594,6 +617,21 @@ export function formatStorageErrorMessage(err: unknown, itemLabel?: string): str
   return `${target}bilinmeyen bir hata nedeniyle kalıcı kaydedilemedi${rawMessage ? ` (${rawMessage})` : ''}. Dosya bu oturumda çalışmaya devam eder; uygulama kapanırsa kaybolabilir.`;
 }
 
+export async function loadMediaRecordById(id: string): Promise<StoredMediaRecord | null> {
+  if (typeof indexedDB === 'undefined' || !id) return null;
+  try {
+    const db = await openStudioDb();
+    const tx = db.transaction(STORE_MEDIA, 'readonly');
+    const result = await idbRequest<StoredMediaRecord | undefined>(
+      tx.objectStore(STORE_MEDIA).get(id)
+    );
+    await waitTransaction(tx);
+    return result ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function saveMediaRecord(record: StoredMediaRecord): Promise<void> {
   const spaceCheck = await checkStorageSpaceForBlob(record.size);
   if (!spaceCheck.ok) {
@@ -748,7 +786,7 @@ export interface EncoderSettingsStoreAdapter {
 export function getCurrentAppVersion(): string {
   return typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
     ? __APP_VERSION__
-    : '1.0.75';
+    : '1.0.77';
 }
 
 export function normalizeAppEncoderSettings(
@@ -1180,4 +1218,51 @@ export async function duplicateProjectThumbnailRecord(
   return copied;
 }
 
+export async function saveTtsCacheRecord(record: TtsCacheRecord): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const db = await openStudioDb();
+  const tx = db.transaction(STORE_TTS_CACHE, 'readwrite');
+  tx.objectStore(STORE_TTS_CACHE).put(record);
+  await waitTransaction(tx);
+}
 
+export async function loadTtsCacheRecord(key: string): Promise<TtsCacheRecord | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    const db = await openStudioDb();
+    const tx = db.transaction(STORE_TTS_CACHE, 'readonly');
+    const result = await idbRequest<TtsCacheRecord | undefined>(
+      tx.objectStore(STORE_TTS_CACHE).get(key)
+    );
+    await waitTransaction(tx);
+    return result ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteTtsCacheRecordsForProject(projectId: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openStudioDb();
+    const tx = db.transaction(STORE_TTS_CACHE, 'readwrite');
+    const store = tx.objectStore(STORE_TTS_CACHE);
+    const all = await idbRequest<TtsCacheRecord[]>(store.getAll());
+    for (const rec of all || []) {
+      if (rec?.projectId === projectId) {
+        store.delete(rec.key);
+      }
+    }
+    await waitTransaction(tx);
+  } catch {
+    // Ignore cleanup errors on unavailable IndexedDB.
+  }
+}
+
+if (typeof indexedDB !== 'undefined') {
+  registerTtsCacheAdapter({
+    get: loadTtsCacheRecord,
+    set: saveTtsCacheRecord,
+    deleteByProject: deleteTtsCacheRecordsForProject,
+  });
+}

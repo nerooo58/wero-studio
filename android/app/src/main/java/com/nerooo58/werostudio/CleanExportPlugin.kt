@@ -966,6 +966,11 @@ class CleanExportPlugin : Plugin() {
     private class StreamingPcmReader(val spec: AudioTrackSpec) {
         private var extractor: MediaExtractor? = null
         private var codec: MediaCodec? = null
+        private var wavStream: java.io.RandomAccessFile? = null
+        private var wavDataStart = 0L
+        private var wavDataRemaining = 0L
+        private var wavBitsPerSample = 16
+        private var wavReadBuf = ByteArray(0)
         private var srcSampleRate = TARGET_SAMPLE_RATE
         private var srcChannels = TARGET_CHANNELS
         private var inputDone = false
@@ -975,7 +980,91 @@ class CleanExportPlugin : Plugin() {
         private val info = MediaCodec.BufferInfo()
         private var initialized = false
 
+        private fun tryOpenWavDirect(file: File): Boolean {
+            if (!file.exists() || file.length() < 44L) return false
+            var raf: java.io.RandomAccessFile? = null
+            return try {
+                raf = java.io.RandomAccessFile(file, "r")
+                val header = ByteArray(12)
+                if (raf.read(header) != 12) {
+                    raf.close()
+                    return false
+                }
+                val riff = String(header, 0, 4, Charsets.US_ASCII)
+                val wave = String(header, 8, 4, Charsets.US_ASCII)
+                if (riff != "RIFF" || wave != "WAVE") {
+                    raf.close()
+                    return false
+                }
+                var audioFormat = 0
+                var channels = 1
+                var sampleRate = TARGET_SAMPLE_RATE
+                var bitsPerSample = 16
+                var dataStart = -1L
+                var dataSize = 0L
+                val chunkHdr = ByteArray(8)
+                while (raf.filePointer + 8L <= raf.length()) {
+                    if (raf.read(chunkHdr) != 8) break
+                    val id = String(chunkHdr, 0, 4, Charsets.US_ASCII)
+                    val bb = ByteBuffer.wrap(chunkHdr, 4, 4).order(ByteOrder.LITTLE_ENDIAN)
+                    val size = bb.int.toLong() and 0xFFFFFFFFL
+                    val payloadPos = raf.filePointer
+                    if (id == "fmt " && size >= 16L) {
+                        val fmtBuf = ByteArray(16)
+                        if (raf.read(fmtBuf) != 16) break
+                        val fbb = ByteBuffer.wrap(fmtBuf).order(ByteOrder.LITTLE_ENDIAN)
+                        audioFormat = fbb.short.toInt() and 0xFFFF
+                        channels = fbb.short.toInt() and 0xFFFF
+                        sampleRate = fbb.int
+                        fbb.int // byteRate
+                        fbb.short // blockAlign
+                        bitsPerSample = fbb.short.toInt() and 0xFFFF
+                    } else if (id == "data") {
+                        dataStart = payloadPos
+                        dataSize = min(size, (raf.length() - payloadPos).coerceAtLeast(0L))
+                        break
+                    }
+                    val nextPos = payloadPos + size + (size and 1L)
+                    if (nextPos <= payloadPos || nextPos > raf.length()) break
+                    raf.seek(nextPos)
+                }
+                if (audioFormat != 1 || dataStart < 0L || (bitsPerSample != 16 && bitsPerSample != 8) || channels !in 1..2) {
+                    raf.close()
+                    return false
+                }
+                val bytesPerFrame = channels * (bitsPerSample / 8)
+                val skipBytes = if (spec.sourceStartMs > 0L) {
+                    val skipFrames = (spec.sourceStartMs * sampleRate.toLong()) / 1000L
+                    (skipFrames * bytesPerFrame).coerceIn(0L, dataSize)
+                } else {
+                    0L
+                }
+                raf.seek(dataStart + skipBytes)
+                wavStream = raf
+                wavDataStart = dataStart + skipBytes
+                wavDataRemaining = (dataSize - skipBytes).coerceAtLeast(0L)
+                wavBitsPerSample = bitsPerSample
+                wavReadBuf = ByteArray(PCM_CHUNK_FRAMES * bytesPerFrame)
+                srcSampleRate = sampleRate.coerceIn(8000, 96000)
+                srcChannels = channels
+                initialized = true
+                true
+            } catch (_: Exception) {
+                try {
+                    raf?.close()
+                } catch (_: Exception) {
+                }
+                false
+            }
+        }
+
         fun open(context: Context): Boolean {
+            val directFile = spec.stagedFile ?: spec.uri?.let {
+                if (it.scheme == "file" && !it.path.isNullOrEmpty()) File(it.path!!) else null
+            }
+            if (directFile != null && tryOpenWavDirect(directFile)) {
+                return true
+            }
             val uri = spec.uri ?: spec.stagedFile?.let { Uri.fromFile(it) } ?: return false
             return try {
                 val ex = MediaExtractor()
@@ -1022,6 +1111,18 @@ class CleanExportPlugin : Plugin() {
         }
 
         private fun resetForLoop() {
+            val raf = wavStream
+            if (raf != null) {
+                try {
+                    raf.seek(wavDataStart)
+                    wavDataRemaining = (raf.length() - wavDataStart).coerceAtLeast(0L)
+                    pendingPcm = ShortArray(0)
+                    pendingFramePos = 0.0
+                } catch (_: Exception) {
+                    outputDone = true
+                }
+                return
+            }
             val ex = extractor ?: return
             val dec = codec ?: return
             try {
@@ -1073,6 +1174,36 @@ class CleanExportPlugin : Plugin() {
         }
 
         private fun decodeNextPcmChunk(): Boolean {
+            val raf = wavStream
+            if (raf != null) {
+                if (wavDataRemaining <= 0L) return false
+                val bytesPerSample = wavBitsPerSample / 8
+                val maxRead = min(wavReadBuf.size.toLong(), wavDataRemaining).toInt()
+                val read = raf.read(wavReadBuf, 0, maxRead)
+                if (read <= 0) {
+                    wavDataRemaining = 0L
+                    return false
+                }
+                wavDataRemaining -= read.toLong()
+                val sampleCount = read / bytesPerSample
+                if (sampleCount <= 0) return false
+                val pcm = ShortArray(sampleCount)
+                if (wavBitsPerSample == 16) {
+                    ByteBuffer.wrap(wavReadBuf, 0, sampleCount * 2)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .asShortBuffer()
+                        .get(pcm)
+                } else {
+                    for (i in 0 until sampleCount) {
+                        val u8 = wavReadBuf[i].toInt() and 0xFF
+                        pcm[i] = ((u8 - 128) shl 8).toShort()
+                    }
+                }
+                pendingPcm = pcm
+                pendingFramePos = 0.0
+                return true
+            }
+
             val ex = extractor ?: return false
             val dec = codec ?: return false
             if (outputDone) return false
@@ -1131,6 +1262,12 @@ class CleanExportPlugin : Plugin() {
         }
 
         fun release() {
+            try {
+                wavStream?.close()
+            } catch (_: Exception) {
+            }
+            wavStream = null
+            wavReadBuf = ByteArray(0)
             safeReleaseCodec(codec)
             codec = null
             try {

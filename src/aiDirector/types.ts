@@ -32,8 +32,11 @@ export interface AIWizardConfig {
   keepCurrentTheme: boolean;
   activeAgents: Record<AgentId, boolean>;
   youtubePrep?: YouTubePrepOptions;
-  /** Optional future TTS slot — kept empty/disabled by default in v1.0.68. */
+  /** Optional AI TTS narration slot (v1.0.76 — gemini-3.8-flash-lite-tts). */
   voiceoverSource?: 'none' | 'user' | 'tts';
+  ttsEnabled?: boolean;
+  ttsVoice?: 'Charon' | 'Kore' | 'Puck' | 'Aoede' | 'Fenrir';
+  ttsTone?: 'calm' | 'energetic' | 'curious';
   includeStockAttribution?: boolean;
   autoCleanupTempStock?: boolean;
   endScreenSafeZoneEnabled?: boolean;
@@ -619,8 +622,16 @@ export interface DirectorPlanResult {
   researchFacts?: ResearchFact[];
   addedMediaItems?: MediaItem[];
   stockAttributions?: StockMediaAttribution[];
-  /** Optional future TTS slot — kept empty/disabled by default in v1.0.68. */
+  /** Optional AI TTS narration slot (v1.0.76 — gemini-3.8-flash-lite-tts). */
   voiceoverSource?: 'none' | 'user' | 'tts';
+  ttsEnabled?: boolean;
+  ttsVoice?: 'Charon' | 'Kore' | 'Puck' | 'Aoede' | 'Fenrir';
+  ttsTone?: 'calm' | 'energetic' | 'curious';
+  ttsWarning?: string | null;
+  ttsAudioBlob?: Blob | null;
+  ttsDurationSec?: number;
+  ttsCacheKey?: string | null;
+  ttsCacheHit?: boolean;
   qaReport?: QAAuditReport;
   qaRoundsUsed?: number;
   agentsSummary?: Partial<Record<AgentId, string>>;
@@ -799,6 +810,10 @@ export interface DirectorGenerateOptions {
   subtitlesEnabled?: boolean;
   endScreenSafeZoneEnabled?: boolean;
   customEndScreenBridgeText?: string;
+  ttsEnabled?: boolean;
+  ttsVoice?: 'Charon' | 'Kore' | 'Puck' | 'Aoede' | 'Fenrir';
+  ttsTone?: 'calm' | 'energetic' | 'curious';
+  projectId?: string;
   wizardConfig?: AIWizardConfig;
   primaryProvider: DirectorProvider;
   allowFallback: boolean;

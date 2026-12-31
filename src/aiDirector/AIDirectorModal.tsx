@@ -50,6 +50,14 @@ import { AgentOrchestrationScreen } from './AgentOrchestrationScreen';
 import { testApiPoolKey } from './agentProviders';
 import { getTotalCatalogTemplateCount } from './catalogSummary';
 import { runAIDirectorPipeline } from './directorEngine';
+import {
+  DEFAULT_TTS_TONE,
+  DEFAULT_TTS_VOICE,
+  TTS_TONE_OPTIONS,
+  TTS_VOICE_OPTIONS,
+  TtsToneId,
+  TtsVoiceName,
+} from '../audio/geminiTtsService';
 
 const VideoPosterThumbnail = memo(function VideoPosterThumbnail({
   item,
@@ -261,6 +269,9 @@ export function AIDirectorModal({
   const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(true);
   const [bgMusicAutoDuck, setBgMusicAutoDuck] = useState<boolean>(true);
   const [sfxEnabled, setSfxEnabled] = useState<boolean>(true);
+  const [ttsEnabled, setTtsEnabled] = useState<boolean>(false);
+  const [ttsVoice, setTtsVoice] = useState<TtsVoiceName>(DEFAULT_TTS_VOICE);
+  const [ttsTone, setTtsTone] = useState<TtsToneId>(DEFAULT_TTS_TONE);
   const [endScreenSafeZoneEnabled, setEndScreenSafeZoneEnabled] = useState<boolean>(true);
   const [customEndScreenBridgeText, setCustomEndScreenBridgeText] = useState<string>('');
   const [keepCurrentTheme, setKeepCurrentTheme] = useState<boolean>(defaultKeepTheme);
@@ -848,7 +859,11 @@ export function AIDirectorModal({
           director: true,
         },
         youtubePrep: youtubePrepOpt,
-        voiceoverSource: selectedAudioIds.length > 0 ? 'user' : 'none',
+        voiceoverSource:
+          selectedAudioIds.length > 0 ? 'user' : ttsEnabled ? 'tts' : 'none',
+        ttsEnabled: selectedAudioIds.length > 0 ? false : ttsEnabled,
+        ttsVoice,
+        ttsTone,
         includeStockAttribution,
         autoCleanupTempStock,
       };
@@ -865,6 +880,9 @@ export function AIDirectorModal({
         subtitlesEnabled: wizardConfig.subtitlesEnabled,
         endScreenSafeZoneEnabled: wizardConfig.endScreenSafeZoneEnabled,
         customEndScreenBridgeText: wizardConfig.customEndScreenBridgeText,
+        ttsEnabled: wizardConfig.ttsEnabled,
+        ttsVoice: wizardConfig.ttsVoice,
+        ttsTone: wizardConfig.ttsTone,
         wizardConfig,
         primaryProvider: agentConfigs.director.provider,
         allowFallback,
@@ -2632,6 +2650,117 @@ export function AIDirectorModal({
                     </div>
                   </div>
 
+                  {/* AI Seslendirme (TTS) — Gemini 3.8 Flash Lite TTS */}
+                  <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3.5 space-y-3">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={ttsEnabled && selectedAudioIds.length === 0}
+                      disabled={selectedAudioIds.length > 0}
+                      onClick={() => setTtsEnabled((prev) => !prev)}
+                      className="w-full flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-[#F2F4F7]">
+                            AI Seslendirme (TTS)
+                          </span>
+                          {(runMode === 'zero' || selectedAudioIds.length === 0) && (
+                            <span className="text-[10px] font-mono text-[#22D3EE]">
+                              {runMode === 'zero' ? 'Zero Mod uyumlu' : 'Opsiyonel'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#8A92A2]">
+                          {selectedAudioIds.length > 0
+                            ? 'Kendi ses kaydınız seçili — kullanıcı sesi daima önceliklidir'
+                            : ttsEnabled
+                              ? `Tek istek + önbellek · ${ttsVoice} · ${outputLanguage.toUpperCase()} senkronlu`
+                              : 'Kapalı · Doğal yapay zekâ seslendirmesi ekle (API havuzundaki Gemini anahtarı ile)'}
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`relative w-10 h-5.5 rounded-full transition-colors shrink-0 ${
+                          ttsEnabled && selectedAudioIds.length === 0 ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                            ttsEnabled && selectedAudioIds.length === 0
+                              ? 'translate-x-4.5'
+                              : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    {ttsEnabled && selectedAudioIds.length === 0 && (
+                      <div className="space-y-2.5 pt-2 border-t border-[#1E222B]">
+                        <div>
+                          <div className="text-[11px] font-semibold text-[#98A0AF] mb-1.5">
+                            Ses Seçimi
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                            {TTS_VOICE_OPTIONS.map((v) => {
+                              const active = ttsVoice === v.id;
+                              return (
+                                <button
+                                  key={v.id}
+                                  type="button"
+                                  onClick={() => setTtsVoice(v.id)}
+                                  title={v.desc}
+                                  className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[#112026] border-[#06B6D4] text-[#F2F4F7]'
+                                      : 'bg-[#0D0F13] border-[#252A34] text-[#98A0AF] hover:border-[#343B4A] hover:text-[#E2E8F0]'
+                                  }`}
+                                >
+                                  <div className="text-[11px] font-semibold leading-tight truncate">
+                                    {v.label}
+                                  </div>
+                                  <div className="text-[9px] text-[#7C8596] leading-tight truncate">
+                                    {v.id === 'Charon' ? 'Varsayılan' : v.desc.split(',')[0]}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-[11px] font-semibold text-[#98A0AF] mb-1.5">
+                            Anlatım Tonu
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {TTS_TONE_OPTIONS.map((t) => {
+                              const active = ttsTone === t.id;
+                              return (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => setTtsTone(t.id)}
+                                  className={`min-h-[34px] px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-[#112026] border-[#06B6D4] text-[#F2F4F7]'
+                                      : 'bg-[#0D0F13] border-[#252A34] text-[#98A0AF] hover:border-[#343B4A] hover:text-[#E2E8F0]'
+                                  }`}
+                                >
+                                  {t.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <p className="text-[10px] text-[#7E8799] leading-relaxed">
+                          Tüm metin kota dostu tek istekte sentezlenir ve diskte önbelleklenir. Kota
+                          dolması veya bağlantı hatasında müzik + altyazı moduna otomatik geçilir.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
                   {targetFormat === '16:9' && (
                     <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3.5 space-y-3">
                       <button
@@ -2725,6 +2854,7 @@ export function AIDirectorModal({
                       <div className="mt-1 text-sm font-bold font-mono tabular-nums text-[#F2F4F7]">
                         {selectedAudioIds.length}S · {selectedVisualIds.length}G
                         {bgMusicMediaId ? ' · 1M' : ''}
+                        {selectedAudioIds.length === 0 && ttsEnabled ? ` · TTS(${ttsVoice})` : ''}
                         {subtitlesEnabled ? ' · Altyazı' : ''}
                       </div>
                     </div>

@@ -524,3 +524,129 @@ export function canReuseExportedVideo(state: YouTubeSessionState): boolean {
     state.exportedInfo.integrityValid === true
   );
 }
+
+// =========================================================================
+// v1.0.77: Persistent Pending YouTube Session (Editor Round-Trip Guard)
+// =========================================================================
+
+export const PENDING_YOUTUBE_SESSION_STORAGE_KEY = 'wero_pending_youtube_session_v1';
+
+export interface PendingYouTubeSession {
+  projectId: string;
+  returnToYouTubeReview: boolean;
+  visibility: YouTubePackageDraft['visibility'];
+  scheduledLocalIso: string;
+  categoryId: YouTubePackageDraft['categoryId'];
+  containsSyntheticMedia: boolean;
+  title: string;
+  description: string;
+  tags: string[];
+  pinnedCommentDraft: string;
+  planB?: YouTubePackageDraft['planB'];
+  thumbnailMode: 'template' | 'library';
+  selectedThumbnailMediaId: string | null;
+  updatedAt: number;
+}
+
+export function createPendingYouTubeSession(params: {
+  projectId: string;
+  pkg: YouTubePackageDraft;
+  returnToYouTubeReview: boolean;
+  thumbnailMode?: 'template' | 'library';
+  selectedThumbnailMediaId?: string | null;
+}): PendingYouTubeSession {
+  return {
+    projectId: params.projectId,
+    returnToYouTubeReview: Boolean(params.returnToYouTubeReview),
+    visibility: params.pkg.visibility,
+    scheduledLocalIso: params.pkg.scheduledLocalIso || '',
+    categoryId: params.pkg.categoryId,
+    containsSyntheticMedia: Boolean(params.pkg.containsSyntheticMedia),
+    title: params.pkg.title || '',
+    description: params.pkg.description || '',
+    tags: Array.isArray(params.pkg.tags) ? [...params.pkg.tags] : [],
+    pinnedCommentDraft: params.pkg.pinnedCommentDraft || '',
+    planB: params.pkg.planB ? { ...params.pkg.planB } : undefined,
+    thumbnailMode: params.thumbnailMode === 'library' ? 'library' : 'template',
+    selectedThumbnailMediaId: params.selectedThumbnailMediaId ?? null,
+    updatedAt: Date.now(),
+  };
+}
+
+export function applyPendingYouTubeSessionToPackage(
+  basePkg: YouTubePackageDraft,
+  pending: PendingYouTubeSession
+): YouTubePackageDraft {
+  return {
+    ...basePkg,
+    visibility: pending.visibility || basePkg.visibility,
+    scheduledLocalIso: pending.scheduledLocalIso || basePkg.scheduledLocalIso,
+    categoryId: pending.categoryId || basePkg.categoryId,
+    containsSyntheticMedia: Boolean(pending.containsSyntheticMedia),
+    title: pending.title || basePkg.title,
+    description: pending.description || basePkg.description,
+    tags: pending.tags.length > 0 ? [...pending.tags] : basePkg.tags,
+    pinnedCommentDraft: pending.pinnedCommentDraft || basePkg.pinnedCommentDraft,
+    planB: pending.planB ?? basePkg.planB,
+  };
+}
+
+export function shouldReturnToYouTubeReviewAfterEditorExit(params: {
+  pending: PendingYouTubeSession | null | undefined;
+  activeProjectId: string;
+}): boolean {
+  if (!params.pending) return false;
+  if (!params.pending.returnToYouTubeReview) return false;
+  if (!params.pending.projectId || !params.activeProjectId) return false;
+  return params.pending.projectId === params.activeProjectId;
+}
+
+export function savePendingYouTubeSession(session: PendingYouTubeSession | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!session) {
+      localStorage.removeItem(PENDING_YOUTUBE_SESSION_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(PENDING_YOUTUBE_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage quota/availability errors.
+  }
+}
+
+export function loadPendingYouTubeSession(): PendingYouTubeSession | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(PENDING_YOUTUBE_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingYouTubeSession>;
+    if (!parsed || typeof parsed.projectId !== 'string' || !parsed.projectId.trim()) {
+      return null;
+    }
+    return {
+      projectId: parsed.projectId,
+      returnToYouTubeReview: Boolean(parsed.returnToYouTubeReview),
+      visibility: parsed.visibility || 'unlisted',
+      scheduledLocalIso: typeof parsed.scheduledLocalIso === 'string' ? parsed.scheduledLocalIso : '',
+      categoryId: parsed.categoryId,
+      containsSyntheticMedia: Boolean(parsed.containsSyntheticMedia),
+      title: typeof parsed.title === 'string' ? parsed.title : '',
+      description: typeof parsed.description === 'string' ? parsed.description : '',
+      tags: Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === 'string') : [],
+      pinnedCommentDraft:
+        typeof parsed.pinnedCommentDraft === 'string' ? parsed.pinnedCommentDraft : '',
+      planB: parsed.planB && typeof parsed.planB === 'object' ? parsed.planB : undefined,
+      thumbnailMode: parsed.thumbnailMode === 'library' ? 'library' : 'template',
+      selectedThumbnailMediaId:
+        typeof parsed.selectedThumbnailMediaId === 'string' ? parsed.selectedThumbnailMediaId : null,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingYouTubeSession(): void {
+  savePendingYouTubeSession(null);
+}
+

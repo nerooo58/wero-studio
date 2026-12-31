@@ -37,6 +37,16 @@ import {
   BG_MUSIC_AUTO_BASE_VOLUME,
   generateTimelineSfxEvents,
 } from './audio/sfxEngine';
+import {
+  DEFAULT_TTS_TONE,
+  DEFAULT_TTS_VOICE,
+  buildSafeNarrationScript,
+  buildTtsSpeechClipAndSubtitles,
+  normalizeTtsTone,
+  normalizeTtsVoice,
+  shouldRunTtsForProject,
+  synthesizeGeminiTts,
+} from './audio/geminiTtsService';
 import { computeMidRollMarkers } from './engine/horizontalYouTubeProfile';
 import { validateExportTimelineSources } from './engine/exporter';
 import {
@@ -46,6 +56,7 @@ import {
 } from './engine/nativeExport';
 import {
   cancelActiveCleanExport,
+  ensureExportMediaReadinessGate,
   runCleanExport,
   runYouTubePrepareAfterExport,
 } from './engine/cleanExportEngine';
@@ -119,15 +130,22 @@ import {
   YouTubeThumbnailBundle,
 } from './youtube/types';
 import {
+  PendingYouTubeSession,
   YouTubeContentChangeKind,
   YouTubeExportedInfo,
   YouTubeIntegrityResult,
   YouTubeSessionEvent,
   YouTubeSessionState,
+  applyPendingYouTubeSessionToPackage,
   canReuseExportedVideo,
+  clearPendingYouTubeSession,
   closeYouTubeReviewModalOnly,
   createInitialYouTubeSession,
+  createPendingYouTubeSession,
   invalidateYouTubeSessionExport,
+  loadPendingYouTubeSession,
+  savePendingYouTubeSession,
+  shouldReturnToYouTubeReviewAfterEditorExit,
   transitionYouTubeSession,
 } from './youtube/session';
 import {
@@ -184,6 +202,7 @@ import {
   loadAllProjects,
   loadAppEncoderSettings,
   loadExportedVideoRecord,
+  loadMediaRecordById,
   loadProjectThumbnailRecord,
   loadRememberedDefaults,
   normalizeEditorPrefs,
@@ -525,6 +544,8 @@ export default function App() {
     () => initialDefaultsRef.current.subtitleStyle
   );
   const [speechClips, setSpeechClips] = useState<SpeechClip[]>([]);
+  const [ttsBusy, setTtsBusy] = useState(false);
+  const [ttsStatusMessage, setTtsStatusMessage] = useState<string | null>(null);
   const [aiDiagnosticSummary, setAiDiagnosticSummary] = useState<AIDiagnosticSummary | undefined>(
     undefined
   );
@@ -630,6 +651,18 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const masterAudioRef = useRef<HTMLAudioElement | null>(null);
   const mediaMapRef = useRef<Map<string, MediaAssetEntry>>(new Map());
+  const [pendingYouTubeSession, setPendingYouTubeSession] = useState<PendingYouTubeSession | null>(
+    () => loadPendingYouTubeSession()
+  );
+  const pendingYouTubeSessionRef = useRef<PendingYouTubeSession | null>(pendingYouTubeSession);
+  useEffect(() => {
+    pendingYouTubeSessionRef.current = pendingYouTubeSession;
+  }, [pendingYouTubeSession]);
+  const loadMediaBlobAdapter = useCallback(async (mediaId: string) => {
+    const rec = await loadMediaRecordById(mediaId);
+    if (!rec?.blob) return null;
+    return { blob: rec.blob, mimeType: rec.mimeType, kind: rec.kind };
+  }, []);
   const playTimeRef = useRef<number>(0);
   const isPlayingRef = useRef<boolean>(false);
   const lastFramePerfRef = useRef<number>(0);
@@ -2470,10 +2503,34 @@ export default function App() {
         }
       }
 
+      const gateRes = await ensureExportMediaReadinessGate({
+        timings,
+        mediaMap: exportMediaMap,
+        mediaItems,
+        loadMediaBlobById: loadMediaBlobAdapter,
+        signal: abortController.signal,
+        onProgress: (loaded, total, name) => {
+          setExportState((prev) => ({
+            ...prev,
+            stageLabel: name
+              ? `Medyalar hazırlanıyor (${loaded}/${total}): ${name}`
+              : `Medyalar hazırlanıyor (${loaded}/${total})…`,
+          }));
+        },
+      });
+      for (const [mId, entry] of gateRes.mediaMap.entries()) {
+        if (!mediaMapRef.current.has(mId)) {
+          mediaMapRef.current.set(mId, entry);
+        }
+      }
+      if (gateRes.warningMessage) {
+        showStorageNotice(gateRes.warningMessage, 'warning');
+      }
+
       const startValidation = validateExportTimelineSources({
         timings,
         settings,
-        mediaMap: exportMediaMap,
+        mediaMap: gateRes.mediaMap,
         mediaItems,
         masterAudioEl: exportMasterAudioEl,
         speechClips,
@@ -2483,6 +2540,8 @@ export default function App() {
         projectId: activeProjectId,
         sourceCount: startValidation.sources.length,
         valid: startValidation.valid,
+        gateHydrated: gateRes.hydratedIds.length,
+        gateFailed: gateRes.failedIds.length,
         sources: startValidation.sources.map((s) => ({
           id: s.id,
           kind: s.kind,
@@ -2493,6 +2552,7 @@ export default function App() {
       if (!startValidation.valid) {
         throw new Error(
           startValidation.errorMessage ||
+            gateRes.warningMessage ||
             'Dışa aktarma başlatılamadı: Eksik veya okunamayan medya kaynağı bulundu.'
         );
       }
@@ -2502,7 +2562,7 @@ export default function App() {
         timings,
         settings,
         totalDuration,
-        mediaMap: exportMediaMap,
+        mediaMap: gateRes.mediaMap,
         masterAudioEl: exportMasterAudioEl,
         hasAnyAudio,
         subtitles,
@@ -2512,6 +2572,9 @@ export default function App() {
         saveToGallery: true,
         keepPreviewCopy: true,
         signal: abortController.signal,
+        adapters: {
+          loadMediaBlobById: loadMediaBlobAdapter,
+        },
         onProgress: (info) => {
           setExportState((prev) => ({
             ...prev,
@@ -2875,8 +2938,45 @@ export default function App() {
       masterAudioRef.current.pause();
     }
     await flushCurrentProjectSave();
+
+    // v1.0.77: Preserve pending YouTube review session across Editor round-trips
+    const pending = pendingYouTubeSessionRef.current;
+    const snap = latestRef.current;
+    if (
+      shouldReturnToYouTubeReviewAfterEditorExit({
+        pending,
+        activeProjectId: snap.activeProjectId,
+      }) &&
+      pending
+    ) {
+      const refreshedDraft = buildLocalYouTubePackageDraft({
+        scenes: snap.scenes,
+        subtitles: snap.subtitles,
+        prompt: youtubePromptRef.current,
+        projectName:
+          savedProjects.find((p) => p.id === snap.activeProjectId)?.name || 'Wero Studio Video',
+        format: snap.settings.format,
+        outputLanguage: snap.settings.outputLanguage,
+        visibility: pending.visibility,
+        scheduledLocalIso: pending.scheduledLocalIso,
+        rulebook: youtubeRulebookRef.current,
+      });
+      const mergedPkg = applyPendingYouTubeSessionToPackage(
+        {
+          ...refreshedDraft,
+          customTitles: snap.youtubeCustomTitles,
+        },
+        pending
+      );
+      setYoutubeThumbnailMode(pending.thumbnailMode);
+      setSelectedThumbnailMediaId(pending.selectedThumbnailMediaId);
+      dispatchYouTubeSession({ type: 'SET_PACKAGE', pkg: mergedPkg });
+      setYoutubeReviewOpen(true);
+      return;
+    }
+
     setAppView('home');
-  }, [flushCurrentProjectSave]);
+  }, [flushCurrentProjectSave, savedProjects, dispatchYouTubeSession]);
 
   const handleShareOrDownloadExport = useCallback(async (meta: ExportedVideoMeta) => {
     if (meta.nativeUri) {
@@ -3083,10 +3183,11 @@ export default function App() {
       exportSpeechClips: SpeechClip[];
       exportProjectId: string;
       exportProjectName: string;
+      exportMediaItems?: MediaItem[];
     }) => {
       const exportTimings = buildSceneTimings(params.exportScenes);
       const exportTotalDur = getTotalDuration(params.exportScenes);
-      const allMedia = latestRef.current.mediaItems;
+      const allMedia = params.exportMediaItems ?? latestRef.current.mediaItems;
       const exportMasterAudioItem = params.exportSettings.masterAudioId
         ? allMedia.find((m) => m.id === params.exportSettings.masterAudioId)
         : null;
@@ -3125,42 +3226,9 @@ export default function App() {
           }
         }
 
-        const startValidation = validateExportTimelineSources({
-          timings: exportTimings,
-          settings: params.exportSettings,
-          mediaMap: exportMediaMap,
-          mediaItems: allMedia,
-          masterAudioEl: exportMasterAudioEl,
-          speechClips: params.exportSpeechClips,
-        });
-
-        console.info('[WeroExport] YouTube export başlangıç', {
-          projectId: params.exportProjectId,
-          sourceCount: startValidation.sources.length,
-          valid: startValidation.valid,
-          sources: startValidation.sources.map((s) => ({
-            id: s.id,
-            kind: s.kind,
-            open: s.open,
-          })),
-        });
-
-        if (!startValidation.valid) {
-          throw new Error(
-            startValidation.errorMessage ||
-              'Dışa aktarma başlatılamadı: Eksik veya okunamayan medya kaynağı bulundu.'
-          );
-        }
-
         const abortController = new AbortController();
         youtubeExportAbortRef.current = abortController;
         youtubeExportedBlobRef.current = null;
-
-        const exportHasAudio =
-          Boolean(exportMasterAudioItem) ||
-          params.exportSpeechClips.length > 0 ||
-          Boolean(params.exportSettings.bgMusicMediaId) ||
-          params.exportScenes.some((s) => s.type === 'media' && Boolean(s.mediaId));
 
         const currentEncoderSettings = await loadAppEncoderSettings();
         setAppEncoderSettings(currentEncoderSettings);
@@ -3171,15 +3239,77 @@ export default function App() {
 
         dispatchYouTubeSession({
           type: 'START_EXPORT',
-          message: ytEncoderMode.encoderBlockedNotice || 'MP4 video dışa aktarılıyor…',
+          message: ytEncoderMode.encoderBlockedNotice || 'Medyalar hazırlanıyor…',
         });
+
+        // v1.0.77 Mandatory Pre-Export Media Readiness Gate (Zero Mod + YouTube stale closure fix)
+        const gateRes = await ensureExportMediaReadinessGate({
+          timings: exportTimings,
+          mediaMap: exportMediaMap,
+          mediaItems: allMedia,
+          loadMediaBlobById: loadMediaBlobAdapter,
+          signal: abortController.signal,
+          onProgress: (loaded, total, name) => {
+            dispatchYouTubeSession({
+              type: 'EXPORT_PROGRESS',
+              percent: 5,
+              message: name
+                ? `Medyalar hazırlanıyor (${loaded}/${total}): ${name}`
+                : `Medyalar hazırlanıyor (${loaded}/${total})…`,
+            });
+          },
+        });
+        for (const [mId, entry] of gateRes.mediaMap.entries()) {
+          if (!mediaMapRef.current.has(mId)) {
+            mediaMapRef.current.set(mId, entry);
+          }
+        }
+        if (gateRes.warningMessage) {
+          showStorageNotice(gateRes.warningMessage, 'warning');
+        }
+
+        const startValidation = validateExportTimelineSources({
+          timings: exportTimings,
+          settings: params.exportSettings,
+          mediaMap: gateRes.mediaMap,
+          mediaItems: allMedia,
+          masterAudioEl: exportMasterAudioEl,
+          speechClips: params.exportSpeechClips,
+        });
+
+        console.info('[WeroExport] YouTube export başlangıç', {
+          projectId: params.exportProjectId,
+          sourceCount: startValidation.sources.length,
+          valid: startValidation.valid,
+          gateHydrated: gateRes.hydratedIds.length,
+          gateFailed: gateRes.failedIds.length,
+          sources: startValidation.sources.map((s) => ({
+            id: s.id,
+            kind: s.kind,
+            open: s.open,
+          })),
+        });
+
+        if (!startValidation.valid) {
+          throw new Error(
+            startValidation.errorMessage ||
+              gateRes.warningMessage ||
+              'Dışa aktarma başlatılamadı: Eksik veya okunamayan medya kaynağı bulundu.'
+          );
+        }
+
+        const exportHasAudio =
+          Boolean(exportMasterAudioItem) ||
+          params.exportSpeechClips.length > 0 ||
+          Boolean(params.exportSettings.bgMusicMediaId) ||
+          params.exportScenes.some((s) => s.type === 'media' && Boolean(s.mediaId));
 
         const result = await runCleanExport({
           caller: 'youtube_prepare',
           timings: exportTimings,
           settings: params.exportSettings,
           totalDuration: exportTotalDur,
-          mediaMap: exportMediaMap,
+          mediaMap: gateRes.mediaMap,
           masterAudioEl: exportMasterAudioEl,
           hasAnyAudio: exportHasAudio,
           subtitles: params.exportSubtitles,
@@ -3189,6 +3319,9 @@ export default function App() {
           saveToGallery: true,
           keepPreviewCopy: true,
           signal: abortController.signal,
+          adapters: {
+            loadMediaBlobById: loadMediaBlobAdapter,
+          },
           onProgress: (info) => {
             dispatchYouTubeSession({
               type: 'EXPORT_PROGRESS',
@@ -3913,6 +4046,9 @@ export default function App() {
               totalBytes: flowResult.exported.info.sizeBytes,
               message: 'Tamamlandı',
             });
+            clearPendingYouTubeSession();
+            pendingYouTubeSessionRef.current = null;
+            setPendingYouTubeSession(null);
           }
           return 'uploaded';
         }
@@ -3950,11 +4086,152 @@ export default function App() {
     dispatchYouTubeSession({ type: 'CANCEL', message: 'İşlem iptal edildi.' });
   }, [dispatchYouTubeSession]);
 
-  // Visibility-only close: MUST NOT abort export/upload or wipe session state.
+  // Visibility-only close ("Stüdyoda Düzenle"): MUST preserve pendingYouTubeSession & active export/upload.
   const handleCloseYouTubeReview = useCallback(() => {
+    const snap = latestRef.current;
+    const activeSess = youtubeSessionRef.current;
+    if (activeSess.status !== 'done' && activeSess.status !== 'cancelled') {
+      const pending = createPendingYouTubeSession({
+        projectId: snap.activeProjectId,
+        pkg: activeSess.pkg,
+        returnToYouTubeReview: true,
+        thumbnailMode: youtubeThumbnailMode,
+        selectedThumbnailMediaId,
+      });
+      setPendingYouTubeSession(pending);
+      pendingYouTubeSessionRef.current = pending;
+      savePendingYouTubeSession(pending);
+    }
     setYoutubeSession((prev) => closeYouTubeReviewModalOnly(prev));
     setYoutubeReviewOpen(false);
-  }, []);
+  }, [youtubeThumbnailMode, selectedThumbnailMediaId]);
+
+  const handleDiscardPendingYouTubeSession = useCallback(() => {
+    youtubeExportAbortRef.current?.abort();
+    youtubeExportAbortRef.current = null;
+    void cancelActiveCleanExport().catch(() => {});
+    void cancelYouTubeUpload();
+    clearPendingYouTubeSession();
+    pendingYouTubeSessionRef.current = null;
+    setPendingYouTubeSession(null);
+    setYoutubeReviewOpen(false);
+    dispatchYouTubeSession({ type: 'CANCEL', message: 'YouTube hazırlığı iptal edildi.' });
+  }, [dispatchYouTubeSession]);
+
+  const hasUserVoiceover = useMemo(() => {
+    const hasNonTtsSpeechClip = speechClips.some(
+      (c) => !c.id.startsWith('tts-clip-') && !c.mediaId.startsWith('tts_audio')
+    );
+    const hasNonTtsMaster =
+      Boolean(settings.masterAudioId) &&
+      !settings.masterAudioId!.startsWith('tts_audio') &&
+      settings.masterAudioId !== settings.bgMusicMediaId;
+    return hasNonTtsSpeechClip || hasNonTtsMaster;
+  }, [speechClips, settings.masterAudioId, settings.bgMusicMediaId]);
+
+  const handleGenerateProjectTts = useCallback(async () => {
+    const snap = latestRef.current;
+    const lang = snap.settings.outputLanguage === 'en' ? 'en' : 'tr';
+    if (!shouldRunTtsForProject({ ttsEnabled: true, hasUserAudio: hasUserVoiceover })) {
+      setTtsStatusMessage(
+        'Kullanıcı ses kaydı mevcut olduğu için AI seslendirme üretilmedi (kullanıcı sesi öncelikli).'
+      );
+      return;
+    }
+
+    const narration = buildSafeNarrationScript({
+      scenes: snap.scenes,
+      subtitles: snap.subtitles,
+      outputLanguage: lang,
+    });
+    if (!narration.fullText) {
+      setTtsStatusMessage('Seslendirilecek temiz sahne veya altyazı metni bulunamadı.');
+      return;
+    }
+
+    const voice = normalizeTtsVoice(snap.settings.ttsVoice ?? DEFAULT_TTS_VOICE);
+    const tone = normalizeTtsTone(snap.settings.ttsTone ?? DEFAULT_TTS_TONE);
+    setTtsBusy(true);
+    setTtsStatusMessage(null);
+    try {
+      const res = await synthesizeGeminiTts({
+        projectId: snap.activeProjectId || 'project',
+        text: narration.fullText,
+        voiceName: voice,
+        tone,
+        language: lang,
+      });
+
+      if (!res.ok || !res.blob || !res.durationSec || res.durationSec <= 0) {
+        setTtsStatusMessage(
+          res.warning ||
+            'Günlük TTS kotası doldu veya bağlantı hatası; müzik + altyazı modunda devam edildi.'
+        );
+        return;
+      }
+
+      const mediaId = createId('tts_audio');
+      const mediaName = `AI Seslendirme (${voice} - ${lang.toUpperCase()}).wav`;
+      const url = URL.createObjectURL(res.blob);
+      const newMedia: MediaItem = {
+        id: mediaId,
+        name: mediaName,
+        kind: 'audio',
+        mimeType: 'audio/wav',
+        url,
+        size: res.sizeBytes ?? res.blob.size,
+        duration: res.durationSec,
+      };
+
+      void saveMediaRecord({
+        id: mediaId,
+        name: mediaName,
+        kind: 'audio',
+        mimeType: 'audio/wav',
+        size: newMedia.size,
+        duration: newMedia.duration,
+        blob: res.blob,
+        createdAt: Date.now(),
+      }).catch(() => {});
+
+      const synced = buildTtsSpeechClipAndSubtitles({
+        mediaId,
+        mediaName,
+        durationSec: res.durationSec,
+        sceneChunks: narration.sceneChunks,
+        fullText: narration.fullText,
+        scenes: snap.scenes,
+      });
+
+      // Replace previous TTS items cleanly without touching any user-uploaded media
+      const filteredMedia = snap.mediaItems.filter((m) => !m.id.startsWith('tts_audio'));
+      const nextMedia = [...filteredMedia, newMedia];
+      latestRef.current = { ...latestRef.current, mediaItems: nextMedia };
+      setMediaItems(nextMedia);
+      setSpeechClips([synced.speechClip]);
+      setSubtitles(synced.subtitles);
+      setScenes(synced.alignedScenes);
+      setSettings((prev) => ({
+        ...prev,
+        ttsEnabled: true,
+        ttsVoice: voice,
+        ttsTone: tone,
+        voiceoverSource: 'tts',
+      }));
+      setBufferSyncVersion((v) => v + 1);
+      setTtsStatusMessage(
+        res.cacheHit
+          ? `Önbellekten yüklendi (${voice}, ${res.durationSec.toFixed(1)} sn · 0 yeni API çağrısı).`
+          : `AI seslendirme hazır (${voice}, ${res.durationSec.toFixed(1)} sn).`
+      );
+    } catch {
+      setTtsStatusMessage(
+        'Günlük TTS kotası doldu veya bağlantı hatası; müzik + altyazı modunda devam edildi.'
+      );
+    } finally {
+      setTtsBusy(false);
+    }
+  }, [hasUserVoiceover]);
 
   const handleApplyAIDirectorPlan = useCallback(
     async (
@@ -3970,17 +4247,40 @@ export default function App() {
       setIsPlaying(false);
       isPlayingRef.current = false;
 
-      // Zero Mod: merge newly fetched royalty-free stock MediaItems into the normal project pool
+      // Zero Mod & v1.0.76 TTS: merge newly fetched stock / TTS MediaItems into the normal project pool synchronously
+      let mergedMediaItemsSnapshot: MediaItem[] = latestRef.current.mediaItems;
       if (plan.addedMediaItems && plan.addedMediaItems.length > 0) {
-        const existingIds = new Set(latestRef.current.mediaItems.map((m) => m.id));
-        const newStockItems = plan.addedMediaItems.filter((m) => !existingIds.has(m.id));
-        if (newStockItems.length > 0) {
-          const mergedItems = [...latestRef.current.mediaItems, ...newStockItems];
-          latestRef.current = { ...latestRef.current, mediaItems: mergedItems };
-          setMediaItems(mergedItems);
+        const existingIds = new Set(mergedMediaItemsSnapshot.map((m) => m.id));
+        const newAddedItems = plan.addedMediaItems.filter((m) => !existingIds.has(m.id));
+        if (newAddedItems.length > 0) {
+          mergedMediaItemsSnapshot = [...mergedMediaItemsSnapshot, ...newAddedItems];
+          latestRef.current = { ...latestRef.current, mediaItems: mergedMediaItemsSnapshot };
+          setMediaItems(mergedMediaItemsSnapshot);
           setMediaVersion((v) => v + 1);
         }
       }
+
+      // Persist generated AI TTS WAV blob into IndexedDB so preview + CleanExportEngine work across reloads
+      if (plan.voiceoverSource === 'tts' && plan.ttsAudioBlob) {
+        const ttsMediaItem = plan.addedMediaItems?.find(
+          (m) => m.kind === 'audio' && m.id.startsWith('tts_audio')
+        );
+        if (ttsMediaItem) {
+          void saveMediaRecord({
+            id: ttsMediaItem.id,
+            name: ttsMediaItem.name,
+            kind: 'audio',
+            mimeType: 'audio/wav',
+            size: ttsMediaItem.size,
+            duration: ttsMediaItem.duration,
+            blob: plan.ttsAudioBlob,
+            createdAt: Date.now(),
+          }).catch(() => {
+            // Non-fatal: TTS audio stays playable from cache / memory URL in active session
+          });
+        }
+      }
+      setTtsStatusMessage(plan.ttsWarning ?? null);
 
       const defaults = loadRememberedDefaults();
       const baseSettings = normalizeProjectSettings(latestRef.current.settings);
@@ -4028,6 +4328,15 @@ export default function App() {
         customEndScreenBridgeText:
           options.wizardConfig?.customEndScreenBridgeText ??
           plan.recommendedEndScreenBridgeText,
+        ttsEnabled: Boolean(options.wizardConfig?.ttsEnabled ?? plan.ttsEnabled ?? false),
+        ttsVoice: normalizeTtsVoice(
+          options.wizardConfig?.ttsVoice ?? plan.ttsVoice ?? DEFAULT_TTS_VOICE
+        ),
+        ttsTone: normalizeTtsTone(
+          options.wizardConfig?.ttsTone ?? plan.ttsTone ?? DEFAULT_TTS_TONE
+        ),
+        voiceoverSource:
+          plan.voiceoverSource ?? (plan.speechClips.length > 0 ? 'user' : 'none'),
         ...(plan.bgMusicMediaId
           ? {
               bgMusicMediaId: plan.bgMusicMediaId,
@@ -4172,6 +4481,18 @@ export default function App() {
           pkg: preparedPkg,
         });
 
+        // Save pending YouTube session immediately so Editor round-trips never drop it
+        const initialPending = createPendingYouTubeSession({
+          projectId: newProj.id,
+          pkg: preparedPkg,
+          returnToYouTubeReview: true,
+          thumbnailMode: youtubeThumbnailMode,
+          selectedThumbnailMediaId,
+        });
+        setPendingYouTubeSession(initialPending);
+        pendingYouTubeSessionRef.current = initialPending;
+        savePendingYouTubeSession(initialPending);
+
         // When Ultra Automation is ON, keep Review Modal CLOSED unless Safety Brake or real error occurs
         setYoutubeReviewOpen(!isUltra);
 
@@ -4186,6 +4507,7 @@ export default function App() {
                 exportSpeechClips: plan.speechClips,
                 exportProjectId: newProj.id,
                 exportProjectName: projectTitle,
+                exportMediaItems: mergedMediaItemsSnapshot,
               });
               exportRes = exported;
               return exported;
@@ -4423,6 +4745,32 @@ export default function App() {
             projectName={savedProjects.find((p) => p.id === activeProjectId)?.name}
           />
 
+      {pendingYouTubeSession?.returnToYouTubeReview &&
+        pendingYouTubeSession.projectId === activeProjectId &&
+        !youtubeReviewOpen && (
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[#112026] border-b border-[#06B6D4]/40 text-xs text-[#E2E8F0]">
+            <span className="font-medium truncate">
+              YouTube hazırlığı bekliyor — Düzenleme bittiğinde İncele ve Onayla ekranına dönebilirsiniz.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleGoHome()}
+                className="px-3 py-1 rounded-md bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] font-bold cursor-pointer"
+              >
+                İncele ve Onayla&apos;ya Dön
+              </button>
+              <button
+                type="button"
+                onClick={handleDiscardPendingYouTubeSession}
+                className="px-2.5 py-1 rounded-md bg-[#1F1517] hover:bg-[#2A1B1E] border border-[#3B1E22] text-[#FCA5A5] font-semibold cursor-pointer"
+              >
+                Vazgeç
+              </button>
+            </div>
+          </div>
+        )}
+
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {/* Upper NLE Workspace: Preview Monitor + Docked Right Inspector (lg+) */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -4542,6 +4890,10 @@ export default function App() {
                 onSelectTheme={handleSelectTheme}
                 encoderHardwareBlocked={encoderHardwareBlocked}
                 onRetryHardwareEncoder={handleRetryHardwareEncoder}
+                hasUserVoiceover={hasUserVoiceover}
+                ttsBusy={ttsBusy}
+                ttsStatusMessage={ttsStatusMessage}
+                onGenerateProjectTts={handleGenerateProjectTts}
               />
             )}
           </div>
@@ -4640,6 +4992,10 @@ export default function App() {
                   onSelectTheme={handleSelectTheme}
                   encoderHardwareBlocked={encoderHardwareBlocked}
                   onRetryHardwareEncoder={handleRetryHardwareEncoder}
+                  hasUserVoiceover={hasUserVoiceover}
+                  ttsBusy={ttsBusy}
+                  ttsStatusMessage={ttsStatusMessage}
+                  onGenerateProjectTts={handleGenerateProjectTts}
                 />
               )}
             </div>
@@ -4936,9 +5292,11 @@ export default function App() {
         onPrepareExport={handlePrepareYouTubeExport}
         onConfirmUpload={handleConfirmYouTubeUpload}
         onCancelUpload={handleCancelYouTubeUpload}
+        onDiscardPending={handleDiscardPendingYouTubeSession}
         scenes={scenes}
         sfxEnabled={settings.sfxEnabled !== false}
         hasBgMusic={Boolean(settings.bgMusicMediaId)}
+        voiceoverSource={settings.voiceoverSource ?? 'none'}
         midRollMarkers={
           settings.midRollMarkers && settings.midRollMarkers.length > 0
             ? settings.midRollMarkers

@@ -9,6 +9,16 @@ import {
   detectMusicDropWindows,
   generateTimelineSfxEvents,
 } from '../audio/sfxEngine';
+import {
+  DEFAULT_TTS_TONE,
+  DEFAULT_TTS_VOICE,
+  buildSafeNarrationScript,
+  buildTtsSpeechClipAndSubtitles,
+  normalizeTtsTone,
+  normalizeTtsVoice,
+  shouldRunTtsForProject,
+  synthesizeGeminiTts,
+} from '../audio/geminiTtsService';
 import { createId } from '../presets';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import {
@@ -2764,6 +2774,97 @@ export async function runAIDirectorPipeline(
   result.subtitles = horizontalRes.subtitles;
   const horizontalProfile = horizontalRes.report;
 
+  // === v1.0.76: Optional Natural AI TTS Narration (gemini-3.8-flash-lite-tts) ===
+  // Strictly skips if user uploaded their own audio recording (user audio ALWAYS wins).
+  const requestedTtsEnabled = Boolean(options.wizardConfig?.ttsEnabled ?? options.ttsEnabled);
+  const resolvedTtsVoice = normalizeTtsVoice(
+    options.wizardConfig?.ttsVoice ?? options.ttsVoice ?? DEFAULT_TTS_VOICE
+  );
+  const resolvedTtsTone = normalizeTtsTone(
+    options.wizardConfig?.ttsTone ?? options.ttsTone ?? DEFAULT_TTS_TONE
+  );
+  const hasUserSpeechAudio = audioItems.length > 0;
+  let finalVoiceoverSource: 'none' | 'user' | 'tts' = hasUserSpeechAudio ? 'user' : 'none';
+  let ttsAudioBlob: Blob | null = null;
+  let ttsDurationSec: number | undefined;
+  let ttsCacheKey: string | null = null;
+  let ttsCacheHit = false;
+  let ttsWarning: string | null = null;
+
+  if (shouldRunTtsForProject({ ttsEnabled: requestedTtsEnabled, hasUserAudio: hasUserSpeechAudio })) {
+    const narration = buildSafeNarrationScript({
+      scenes: result.scenes,
+      subtitles: result.subtitles,
+      outputLanguage: pipelineOutputLanguage,
+    });
+    if (narration.fullText) {
+      emit({
+        phase: 'validating',
+        activeAgent: 'copywriter',
+        message: 'AI Seslendirme (TTS) hazırlanıyor...',
+        detail: `${resolvedTtsVoice} · ${pipelineOutputLanguage.toUpperCase()} · Tek istek + disk önbellek`,
+        percent: 94,
+      });
+      const ttsRes = await synthesizeGeminiTts({
+        projectId: options.projectId || `wizard-${authoritativeFormat}`,
+        text: narration.fullText,
+        voiceName: resolvedTtsVoice,
+        tone: resolvedTtsTone,
+        language: pipelineOutputLanguage,
+        apiPool: options.apiPool,
+        signal: options.signal,
+        onLog: (m) => pushHandoffNote(m),
+      });
+      ttsCacheKey = ttsRes.cacheKey;
+      ttsCacheHit = ttsRes.cacheHit;
+
+      if (ttsRes.ok && ttsRes.blob && ttsRes.durationSec && ttsRes.durationSec > 0) {
+        const ttsMediaId = createId('tts_audio');
+        const ttsMediaName = `AI Seslendirme (${resolvedTtsVoice} - ${pipelineOutputLanguage.toUpperCase()}).wav`;
+        const ttsUrl =
+          typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(ttsRes.blob)
+            : '';
+        const ttsMediaItem: MediaItem = {
+          id: ttsMediaId,
+          name: ttsMediaName,
+          kind: 'audio',
+          mimeType: 'audio/wav',
+          url: ttsUrl,
+          size: ttsRes.sizeBytes ?? ttsRes.blob.size,
+          duration: ttsRes.durationSec,
+        };
+        addedMediaItems.push(ttsMediaItem);
+        const synced = buildTtsSpeechClipAndSubtitles({
+          mediaId: ttsMediaId,
+          mediaName: ttsMediaName,
+          durationSec: ttsRes.durationSec,
+          sceneChunks: narration.sceneChunks,
+          fullText: narration.fullText,
+          scenes: result.scenes,
+        });
+        result.speechClips = [synced.speechClip];
+        result.subtitles = synced.subtitles;
+        result.scenes = synced.alignedScenes;
+        finalVoiceoverSource = 'tts';
+        ttsAudioBlob = ttsRes.blob;
+        ttsDurationSec = ttsRes.durationSec;
+        pushHandoffNote(
+          ttsRes.cacheHit
+            ? `AI TTS önbellekten yüklendi (${resolvedTtsVoice}, ${ttsRes.durationSec.toFixed(1)} sn, 0 API çağrısı)`
+            : `AI TTS üretildi (${resolvedTtsVoice}, ${ttsRes.durationSec.toFixed(1)} sn, ${ttsRes.apiCallsMade} istek)`
+        );
+      } else {
+        ttsWarning = ttsRes.warning ?? null;
+        if (ttsWarning) {
+          pushHandoffNote(ttsWarning);
+        }
+      }
+    }
+  } else if (requestedTtsEnabled && hasUserSpeechAudio) {
+    pushHandoffNote('Kullanıcı ses kaydı mevcut olduğu için AI TTS atlandı (kullanıcı sesi öncelikli).');
+  }
+
   // Compute offline royalty-free SFX events & dramatic Music Drop windows for ALL 4 modes
   const builtTimings = buildSceneTimings(result.scenes);
   const totalDurSec =
@@ -2879,7 +2980,15 @@ export async function runAIDirectorPipeline(
     researchFacts: researchFacts.length > 0 ? researchFacts : undefined,
     addedMediaItems: addedMediaItems.length > 0 ? addedMediaItems : undefined,
     stockAttributions: stockAttributions.length > 0 ? stockAttributions : undefined,
-    voiceoverSource: options.wizardConfig?.voiceoverSource ?? (audioItems.length > 0 ? 'user' : 'none'),
+    voiceoverSource: finalVoiceoverSource,
+    ttsEnabled: requestedTtsEnabled,
+    ttsVoice: resolvedTtsVoice,
+    ttsTone: resolvedTtsTone,
+    ttsWarning,
+    ttsAudioBlob,
+    ttsDurationSec,
+    ttsCacheKey,
+    ttsCacheHit,
     qaReport,
     qaRoundsUsed,
     agentsSummary,
