@@ -3,6 +3,6 @@
   "version": "1.0.82",
   "versionCode": 83,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.82+83/wero-studio-1.0.82-83.apk",
-  "sha256": "6b7a122600140ae70d8963adb75b943c60e6a992316642e5a05de9c2c6e0a4ec",
-  "releaseNotes": "feat(zero-mode): timed scene intents from word timestamps, provider-metadata stock matching, bounded query cache, and low-confidence graphic card fallback"
+  "sha256": "5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d",
+  "releaseNotes": "feat(ai-director): enhance zero-mode and vision pipeline"
 }
