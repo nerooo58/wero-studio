@@ -209,21 +209,21 @@ describe('Wero Studio v1.0.73 — End Screen Safe-Zone, Görüşürüz Yasağı 
     const storage = readFileSync('src/storage/studioStorage.ts', 'utf-8');
     const logger = readFileSync('src/diagnostics/crashLogger.ts', 'utf-8');
 
-    assert.equal(pkg.version, '1.0.78');
-    assert.equal(pkg.versionCode, 79);
-    assert.equal(latest.version, '1.0.78');
-    assert.equal(latest.versionCode, 79);
+    assert.equal(pkg.version, '1.0.79');
+    assert.equal(pkg.versionCode, 80);
+    assert.equal(latest.version, '1.0.79');
+    assert.equal(latest.versionCode, 80);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.78+79/wero-studio-1.0.78-79.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.79+80/wero-studio-1.0.79-80.apk'
     );
     assert.equal(
       latest.sha256,
-      '0a0936529e6ef23a3e1398facfc114dadb228e8d66abd54262bfccc8488272cf'
+      '731cb582b90001700bd4a67ace167bf51a29d6ecf44d6e96faeb0fbc2dfc6f9c'
     );
-    assert.match(gradle, /version:\s*'1\.0\.78',\s*versionCode:\s*79/);
-    assert.match(storage, /'1\.0\.78'/);
-    assert.match(logger, /'1\.0\.78'/);
-    assert.match(logger, /:\s*79;/);
+    assert.match(gradle, /version:\s*'1\.0\.79',\s*versionCode:\s*80/);
+    assert.match(storage, /'1\.0\.79'/);
+    assert.match(logger, /'1\.0\.79'/);
+    assert.match(logger, /:\s*80;/);
   });
 });

@@ -43,6 +43,7 @@ import {
   AgentSessionContext,
   MultimodalFrame,
   createAgentSessionContext,
+  createThrottledCallback,
   formatSecTimestamp,
   getSessionDisabledKeyNotes,
   invokeAgentLLM,
@@ -69,12 +70,14 @@ import { runCoherenceSelfAuditPass } from './coherenceAudit';
 import { compactDisplayText } from './localCopywriter';
 import { sweepPlanPromptLeaks } from './promptLeakSanitizer';
 import {
+  STAGE_02_HARD_TIMEOUT_MS,
   runClipExtractorAgent,
   runCopywriterAgent,
   runDesignerAgent,
   runHybridClipEnricherAgent,
   runHybridDesignerRefinerAgent,
   runQAInspectorAgent,
+  runStage02WithHardTimeout,
   runTranscriberAgent,
   splitAudioTranscriptsIntoTopicClips,
   summarizeVideoFallbackReason,
@@ -1154,9 +1157,15 @@ export async function runAIDirectorPipeline(
   throwIfAborted(options.signal);
   let virtualClips: VirtualVideoClip[] = [];
   let contentCards: MediaContentCard[] = [];
+  const skipVision = Boolean(options.skipVision ?? options.wizardConfig?.skipVision);
+  const throttledStage02Emit = createThrottledCallback(
+    (patch: Parameters<typeof emit>[0]) => emit(patch),
+    450
+  );
 
   const clipExtractorPoolHealthy =
     !isLocalOnly &&
+    !skipVision &&
     buildAgentCredentialPool('clipExtractor', configs, options.allowFallback, legacyKeys, apiPool).some(
       (c) => !isKeyExhaustedInSession(session, c.provider, c.apiKey)
     );
@@ -1257,43 +1266,64 @@ export async function runAIDirectorPipeline(
       emit({
         phase: 'clip_extracting',
         activeAgent: 'clipExtractor',
-        message: 'Tüm kesitler ve görseller Gemini Vision ile etiketleniyor',
-        detail: `${totalVisionCount} medya/kesit 6’şarlı güvenli paketlerle havuza gönderiliyor`,
+        message: 'Temsilci kareler Gemini Vision ile etiketleniyor',
+        detail: `${totalVisionCount} medya/kesit içinden tek güvenli grup (maks. 6 kare, 1/1)`,
         localWorkNote: `Yerel: ${virtualClips.length} kesit & ${localAnalyzed.removedDuplicateCount} tekrar temizliği tamam`,
-        aiSupportNote: 'AI Destek: Gerçek kareler görerek okunuyor ve etiketleniyor',
+        aiSupportNote: 'AI Destek: Tek güvenli grup (30 sn üst sınır)',
         percent: 36,
       });
 
-      const hybClipRes = await runHybridClipEnricherAgent({
-        virtualClips,
-        contentCards,
-        videoItems,
-        imageItems,
-        mediaNotes: options.mediaNotes,
-        userPrompt: options.prompt,
-        transcripts,
-        rulebook,
-        configs,
-        allowFallback: options.allowFallback,
-        legacyKeys,
-        apiPool,
-        session,
-        signal: options.signal,
-        onBatchProgress: ({ done, total, detail }) => {
-          const frac = total > 0 ? done / total : 1;
-          emit({
-            phase: 'clip_extracting',
-            activeAgent: 'clipExtractor',
-            message: `Görsel Okuma & Etiketleme (${done}/${total})`,
-            detail: detail || '6’şarlı güvenli kare paketleri Gemini Vision havuzunda işleniyor',
-            localWorkNote: 'Yerel RAM Koruması: İşlenen kareler anında serbest bırakılıyor',
-            aiSupportNote: `AI Destek: ${done}/${total} görsel/kesit etiketlendi`,
-            currentIndex: done,
-            totalCount: total,
-            percent: Math.round(36 + frac * 8),
-          });
-        },
+      const cappedHybRes = await runStage02WithHardTimeout<
+        Awaited<ReturnType<typeof runHybridClipEnricherAgent>>
+      >({
+        timeoutMs: STAGE_02_HARD_TIMEOUT_MS,
+        parentSignal: options.signal,
+        task: (stageSignal) =>
+          runHybridClipEnricherAgent({
+            virtualClips,
+            contentCards,
+            videoItems,
+            imageItems,
+            mediaNotes: options.mediaNotes,
+            userPrompt: options.prompt,
+            transcripts,
+            rulebook,
+            configs,
+            allowFallback: options.allowFallback,
+            legacyKeys,
+            apiPool,
+            session,
+            signal: stageSignal,
+            skipVision,
+            onBatchProgress: ({ done, total, detail }) => {
+              const frac = total > 0 ? done / total : 1;
+              throttledStage02Emit.call({
+                phase: 'clip_extracting',
+                activeAgent: 'clipExtractor',
+                message: `Görsel Okuma & Etiketleme (${done}/${total})`,
+                detail: detail || 'Tek güvenli Vision paketi (maks. 6 kare) işleniyor',
+                localWorkNote: 'Yerel RAM Koruması: İşlenen kareler anında serbest bırakılıyor',
+                aiSupportNote: `AI Destek: ${done}/${total} görsel/kesit etiketlendi`,
+                currentIndex: done,
+                totalCount: total,
+                percent: Math.round(36 + frac * 8),
+              });
+            },
+          }),
+        onTimeoutFallback: () => ({
+          virtualClips,
+          contentCards,
+          enrichedCount: 0,
+          summaryText: 'Stage 02 30 sn sınırına ulaştı; yerel etiketlerle devam edildi.',
+          fallbackNote: 'Stage 02 süre sınırı (30 sn) aşıldığı için yerel etiketlerle Kurgu Tasarımcısına geçildi.',
+          hadPartialFailure: true,
+          visionCacheHits: 0,
+          cachedLabels: [] as string[],
+          cachedMediaIds: [] as string[],
+        }),
       });
+      throttledStage02Emit.flush();
+      const hybClipRes = cappedHybRes.value;
       virtualClips = hybClipRes.virtualClips;
       contentCards = hybClipRes.contentCards;
       agentsSummary.clipExtractor = hybClipRes.summaryText;
@@ -1344,6 +1374,12 @@ export async function runAIDirectorPipeline(
     } else if (!clipExtractorEnabled) {
       agentsSummary.clipExtractor = `Kapalı — yerel motor ${virtualClips.length} kesit hazırladı.`;
       agentStatuses.clipExtractor = 'delegated';
+    } else if (skipVision) {
+      const msg = 'Hızlı Yerel Etiketleme aktif — Vision atlandı, yerel etiketlerle devam edildi.';
+      agentsSummary.clipExtractor = msg;
+      agentNotes.clipExtractor = msg;
+      pushHandoffNote(msg);
+      agentStatuses.clipExtractor = 'done';
     } else {
       const msg = 'API havuzunda uygun Vision anahtarı olmadığı için yerel kesit etiketleri kullanıldı.';
       agentsSummary.clipExtractor = localAnalyzed.summaryText;
@@ -1356,45 +1392,62 @@ export async function runAIDirectorPipeline(
       });
       agentStatuses.clipExtractor = 'done';
     }
-  } else if (visualItems.length > 0 && clipExtractorEnabled && Boolean(directorCred)) {
+  } else if (visualItems.length > 0 && clipExtractorEnabled && Boolean(directorCred) && !skipVision) {
     agentStatuses.clipExtractor = 'active';
     emit({
       phase: 'clip_extracting',
       activeAgent: 'clipExtractor',
       message: `Kesit & Görsel Etiketleyici çalışıyor`,
-      detail: `${videoItems.length} video + ${imageItems.length} görsel bir kez analiz edilip etiketleniyor`,
-      aiSupportNote: 'AI Destek: Tüm medyalar tam kapsamlı analiz ediliyor',
+      detail: `${videoItems.length} video + ${imageItems.length} görsel güvenli tek grup (maks. 6 kare) ile analiz ediliyor`,
+      aiSupportNote: 'AI Destek: 30 sn üst sınır koruması aktif',
       percent: 24,
     });
 
     try {
-      const clipRes = await runClipExtractorAgent({
-        videoItems,
-        imageItems,
-        mediaNotes: options.mediaNotes,
-        userPrompt: options.prompt,
-        videoStyle: options.videoStyle,
-        transcripts,
-        rulebook,
-        configs,
-        allowFallback: options.allowFallback,
-        legacyKeys,
-        apiPool,
-        session,
-        signal: options.signal,
-        onVideoProgress: ({ index, total, detail, fraction }) => {
-          emit({
-            phase: 'clip_extracting',
-            activeAgent: 'clipExtractor',
-            message: `Kesit & Görsel Etiketleyici (${Math.min(index, total)}/${total})`,
-            detail,
-            aiSupportNote: 'AI Destek: Kesit sınırları ve sahne içerikleri çıkarılıyor',
-            currentIndex: index,
-            totalCount: total,
-            percent: Math.round(24 + fraction * 18),
-          });
-        },
+      const cappedClipRes = await runStage02WithHardTimeout<
+        Awaited<ReturnType<typeof runClipExtractorAgent>>
+      >({
+        timeoutMs: STAGE_02_HARD_TIMEOUT_MS,
+        parentSignal: options.signal,
+        task: (stageSignal) =>
+          runClipExtractorAgent({
+            videoItems,
+            imageItems,
+            mediaNotes: options.mediaNotes,
+            userPrompt: options.prompt,
+            videoStyle: options.videoStyle,
+            transcripts,
+            rulebook,
+            configs,
+            allowFallback: options.allowFallback,
+            legacyKeys,
+            apiPool,
+            session,
+            signal: stageSignal,
+            skipVision,
+            onVideoProgress: ({ index, total, detail, fraction }) => {
+              throttledStage02Emit.call({
+                phase: 'clip_extracting',
+                activeAgent: 'clipExtractor',
+                message: `Kesit & Görsel Etiketleyici (${Math.min(index, total)}/${total})`,
+                detail,
+                aiSupportNote: 'AI Destek: Kesit sınırları ve sahne içerikleri çıkarılıyor',
+                currentIndex: index,
+                totalCount: total,
+                percent: Math.round(24 + fraction * 18),
+              });
+            },
+          }),
+        onTimeoutFallback: () => ({
+          virtualClips: [] as VirtualVideoClip[],
+          contentCards: [] as MediaContentCard[],
+          summaryText: 'Stage 02 30 sn sınırına ulaştı; yerel analiz kullanıldı.',
+          delegatedToDirector: true,
+          note: 'Stage 02 süre sınırı (30 sn) aşıldığı için yerel etiketlerle devam edildi.',
+        }),
       });
+      throttledStage02Emit.flush();
+      const clipRes = cappedClipRes.value;
       virtualClips = clipRes.virtualClips;
       contentCards = clipRes.contentCards;
       agentsSummary.clipExtractor = clipRes.summaryText;
@@ -1451,11 +1504,26 @@ export async function runAIDirectorPipeline(
       });
       agentsSummary.clipExtractor = msg;
     }
+  } else if (visualItems.length > 0 && skipVision) {
+    const localAnalyzed = await analyzeLocalMediaCardsAndClips({
+      videoItems,
+      imageItems,
+      mediaNotes: options.mediaNotes,
+      signal: options.signal,
+    });
+    virtualClips = localAnalyzed.virtualClips;
+    contentCards = localAnalyzed.contentCards;
+    const msg = `Hızlı yerel etiketleme: ${visualItems.length} medya hazır (Vision atlandı).`;
+    agentsSummary.clipExtractor = msg;
+    agentNotes.clipExtractor = msg;
+    pushHandoffNote(msg);
+    agentStatuses.clipExtractor = 'done';
   } else if (visualItems.length > 0 && !clipExtractorEnabled) {
     agentsSummary.clipExtractor = `Kapalı — ${visualItems.length} medya Ana Yönetmene devredildi.`;
   } else {
     agentsSummary.clipExtractor = 'Video veya görsel eklenmedi (atlandı).';
   }
+  throttledStage02Emit.cancel();
 
   // Zero Mod audio-visual sync: when fresh transcripts exist after Step 1, align stock media order to [startSec..endSec] narration windows
   if (isZeroMode && addedMediaItems.length > 1 && allSubtitles.length > 0) {

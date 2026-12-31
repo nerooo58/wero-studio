@@ -42,6 +42,7 @@ export interface DirectorSavedPrefs {
   runMode?: DirectorRunMode;
   primaryProvider: DirectorProvider;
   allowFallback: boolean;
+  skipVision?: boolean;
 }
 
 export function loadDirectorProvider(): DirectorProvider {
@@ -923,6 +924,7 @@ export function loadDirectorPrefs(): DirectorSavedPrefs {
     runMode: 'hybrid',
     primaryProvider: loadDirectorProvider(),
     allowFallback: loadDirectorFallbackEnabled(),
+    skipVision: false,
   };
   if (typeof window === 'undefined') return defaultPrefs;
   try {
@@ -949,6 +951,7 @@ export function loadDirectorPrefs(): DirectorSavedPrefs {
         typeof parsed.allowFallback === 'boolean'
           ? parsed.allowFallback
           : loadDirectorFallbackEnabled(),
+      skipVision: typeof parsed.skipVision === 'boolean' ? parsed.skipVision : false,
     };
   } catch {
     return defaultPrefs;
@@ -966,6 +969,7 @@ export function saveDirectorPrefs(prefs: DirectorSavedPrefs): void {
         runMode: prefs.runMode ?? 'hybrid',
         primaryProvider: prefs.primaryProvider,
         allowFallback: prefs.allowFallback,
+        skipVision: Boolean(prefs.skipVision),
       })
     );
     saveDirectorProvider(prefs.primaryProvider);

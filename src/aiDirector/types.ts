@@ -41,6 +41,8 @@ export interface AIWizardConfig {
   autoCleanupTempStock?: boolean;
   endScreenSafeZoneEnabled?: boolean;
   customEndScreenBridgeText?: string;
+  /** Optional quick escape: skip Vision network calls in Stage 02 and use fast local labels (default false). */
+  skipVision?: boolean;
 }
 
 export type DirectorVideoStyle =
@@ -813,6 +815,7 @@ export interface DirectorGenerateOptions {
   ttsEnabled?: boolean;
   ttsVoice?: 'Charon' | 'Kore' | 'Puck' | 'Aoede' | 'Fenrir';
   ttsTone?: 'calm' | 'energetic' | 'curious';
+  skipVision?: boolean;
   projectId?: string;
   wizardConfig?: AIWizardConfig;
   primaryProvider: DirectorProvider;

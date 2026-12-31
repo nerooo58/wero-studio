@@ -259,7 +259,10 @@ function evictOverflow(store: AnalysisCacheStore, targetMaxBytes = MAX_CACHE_BYT
   }
 }
 
-function persistStore(store: AnalysisCacheStore): void {
+let deferredPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPersistStore: AnalysisCacheStore | null = null;
+
+function writeStoreNow(store: AnalysisCacheStore): void {
   evictOverflow(store);
   memoryStoreCache = store;
   const storage = getStorage();
@@ -277,6 +280,43 @@ function persistStore(store: AnalysisCacheStore): void {
   }
 }
 
+function scheduleDeferredPersist(store: AnalysisCacheStore, delayMs = 180): void {
+  memoryStoreCache = store;
+  pendingPersistStore = store;
+  if (deferredPersistTimer !== null) return;
+  deferredPersistTimer = setTimeout(() => {
+    deferredPersistTimer = null;
+    const toFlush = pendingPersistStore;
+    pendingPersistStore = null;
+    if (toFlush) {
+      writeStoreNow(toFlush);
+    }
+  }, delayMs);
+}
+
+/**
+ * Immediately flushes any deferred cache writes (e.g. once after a Vision batch finishes).
+ */
+export function flushAnalysisCachePersist(): void {
+  if (deferredPersistTimer !== null) {
+    clearTimeout(deferredPersistTimer);
+    deferredPersistTimer = null;
+  }
+  const toFlush = pendingPersistStore;
+  pendingPersistStore = null;
+  if (toFlush) {
+    writeStoreNow(toFlush);
+  }
+}
+
+function persistStore(store: AnalysisCacheStore, defer = false): void {
+  if (defer) {
+    scheduleDeferredPersist(store);
+    return;
+  }
+  writeStoreNow(store);
+}
+
 function estimateEntryBytes(entry: Omit<CacheEnvelopeEntry, 'approxBytes'>): number {
   try {
     return JSON.stringify(entry).length * 2;
@@ -288,7 +328,8 @@ function estimateEntryBytes(entry: Omit<CacheEnvelopeEntry, 'approxBytes'>): num
 function upsertEntry(
   key: string,
   kind: CacheEntryKind,
-  payload: Partial<Pick<CacheEnvelopeEntry, 'video' | 'image' | 'transcript' | 'vision' | 'beat' | 'focal'>>
+  payload: Partial<Pick<CacheEnvelopeEntry, 'video' | 'image' | 'transcript' | 'vision' | 'beat' | 'focal'>>,
+  deferPersist = false
 ): void {
   const store = readStore();
   const base: Omit<CacheEnvelopeEntry, 'approxBytes'> = {
@@ -301,7 +342,7 @@ function upsertEntry(
   // Refuse absurdly large single entries (> 450 KB) so one huge transcript never wipes everything else
   if (approxBytes > 450_000) return;
   store.entries[key] = { ...base, approxBytes };
-  persistStore(store);
+  persistStore(store, deferPersist);
 }
 
 function touchAndGetEntry(key: string, expectedKind: CacheEntryKind): CacheEnvelopeEntry | null {
@@ -541,17 +582,23 @@ export function setCachedVisionTag(
   mediaFp: string,
   tag: Omit<CachedVisionTag, 'updatedAt'>,
   startSec?: number,
-  endSec?: number
+  endSec?: number,
+  deferPersist = true
 ): void {
   if (!mediaFp || !tag.contentTag) return;
   const key = buildVisionClipCacheKey(mediaFp, startSec, endSec);
-  upsertEntry(key, 'vision', {
-    vision: {
-      ...tag,
-      keywords: Array.isArray(tag.keywords) ? tag.keywords.slice(0, 8) : [],
-      updatedAt: Date.now(),
+  upsertEntry(
+    key,
+    'vision',
+    {
+      vision: {
+        ...tag,
+        keywords: Array.isArray(tag.keywords) ? tag.keywords.slice(0, 8) : [],
+        updatedAt: Date.now(),
+      },
     },
-  });
+    deferPersist
+  );
 }
 
 // ===== Background Music Beat Map Cache (0 API) =====

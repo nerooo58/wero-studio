@@ -1153,10 +1153,102 @@ export function extractJsonObjectLoose<T = Record<string, unknown>>(rawText: str
   return null;
 }
 
-export function yieldToMain(): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, 0);
+/** Hard timeout for any media callback (img.onload, canvas.toBlob, FileReader.onload, video.onseeked). */
+export const MEDIA_CALLBACK_TIMEOUT_MS = 6_000;
+
+/**
+ * Wraps any Promise/callback with a hard timeout so hung WebView callbacks never freeze the pipeline.
+ * Resolves to `fallback` instead of hanging forever.
+ */
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number = MEDIA_CALLBACK_TIMEOUT_MS,
+  fallback: T
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), Math.max(10, timeoutMs));
   });
+  try {
+    return await Promise.race([promise.catch(() => fallback), timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Yields to the browser/WebView compositor with a real 16ms paint breathing window
+ * so scrolling and Cancel buttons stay responsive during Stage 02.
+ */
+export function yieldWithPaint(delayMs = 16): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, Math.max(0, delayMs));
+  });
+}
+
+export function yieldToMain(): Promise<void> {
+  return yieldWithPaint(16);
+}
+
+/**
+ * Throttles frequent progress updates to ~2x/sec (default 450ms) while guaranteeing
+ * the latest trailing update is delivered.
+ */
+export function createThrottledCallback<A extends unknown[]>(
+  fn: (...args: A) => void,
+  intervalMs = 450
+): { call: (...args: A) => void; flush: () => void; cancel: () => void } {
+  let lastInvokeMs = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pendingArgs: A | null = null;
+
+  const invoke = (args: A) => {
+    lastInvokeMs = Date.now();
+    pendingArgs = null;
+    fn(...args);
+  };
+
+  const call = (...args: A) => {
+    const now = Date.now();
+    const elapsed = now - lastInvokeMs;
+    if (lastInvokeMs === 0 || elapsed >= intervalMs) {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      invoke(args);
+      return;
+    }
+    pendingArgs = args;
+    if (timer === null) {
+      timer = setTimeout(() => {
+        timer = null;
+        if (pendingArgs) {
+          invoke(pendingArgs);
+        }
+      }, Math.max(0, intervalMs - elapsed));
+    }
+  };
+
+  const flush = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (pendingArgs) {
+      invoke(pendingArgs);
+    }
+  };
+
+  const cancel = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pendingArgs = null;
+  };
+
+  return { call, flush, cancel };
 }
 
 function bytesToBase64Chunked(bytes: Uint8Array): string | null {
@@ -1181,9 +1273,11 @@ function bytesToBase64Chunked(bytes: Uint8Array): string | null {
 
 async function blobToBase64Async(blob: Blob): Promise<string | null> {
   if (typeof FileReader !== 'undefined') {
-    const viaReader = await new Promise<string | null>((resolve) => {
+    let readerRef: FileReader | null = null;
+    const readerPromise = new Promise<string | null>((resolve) => {
       try {
         const reader = new FileReader();
+        readerRef = reader;
         reader.onload = () => {
           if (typeof reader.result === 'string') {
             const comma = reader.result.indexOf(',');
@@ -1193,16 +1287,26 @@ async function blobToBase64Async(blob: Blob): Promise<string | null> {
           }
         };
         reader.onerror = () => resolve(null);
+        reader.onabort = () => resolve(null);
         reader.readAsDataURL(blob);
       } catch {
         resolve(null);
       }
     });
+    const viaReader = await withTimeout(readerPromise, MEDIA_CALLBACK_TIMEOUT_MS, null);
     if (viaReader) return viaReader;
+    try {
+      if (readerRef && (readerRef as FileReader).readyState === 1) {
+        (readerRef as FileReader).abort();
+      }
+    } catch {
+      // Ignore abort cleanup error
+    }
   }
 
   try {
-    const buffer = await blob.arrayBuffer();
+    const buffer = await withTimeout(blob.arrayBuffer(), MEDIA_CALLBACK_TIMEOUT_MS, null);
+    if (!buffer) return null;
     return bytesToBase64Chunked(new Uint8Array(buffer));
   } catch {
     return null;
@@ -1214,13 +1318,14 @@ async function canvasToJpegBase64OnceAsync(
   quality: number
 ): Promise<string | null> {
   if (typeof canvas.toBlob === 'function') {
-    const blob = await new Promise<Blob | null>((resolve) => {
+    const toBlobPromise = new Promise<Blob | null>((resolve) => {
       try {
         canvas.toBlob((res) => resolve(res), 'image/jpeg', quality);
       } catch {
         resolve(null);
       }
     });
+    const blob = await withTimeout(toBlobPromise, MEDIA_CALLBACK_TIMEOUT_MS, null);
     if (blob) {
       return blobToBase64Async(blob);
     }
@@ -1251,27 +1356,25 @@ async function encodeCanvasToJpegBase64Async(
 export async function renderImageUrlToJpegBase64(url: string, maxDim = 360): Promise<string | null> {
   if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
   const clampedMaxDim = Math.min(512, Math.max(16, maxDim));
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  const cleanupImg = () => {
+    img.onload = null;
+    img.onerror = null;
+    try {
+      img.removeAttribute('src');
+    } catch {
+      // ignore
+    }
+  };
+  const decodePromise = new Promise<string | null>((resolve) => {
     let settled = false;
-    const cleanupImg = () => {
-      img.onload = null;
-      img.onerror = null;
-      try {
-        img.removeAttribute('src');
-      } catch {
-        // ignore
-      }
-    };
     const finish = (res: string | null) => {
       if (settled) return;
       settled = true;
-      window.clearTimeout(timer);
       cleanupImg();
       resolve(res);
     };
-    const timer = window.setTimeout(() => finish(null), 4000);
     img.onload = () => {
       void (async () => {
         const canvas = document.createElement('canvas');
@@ -1302,6 +1405,12 @@ export async function renderImageUrlToJpegBase64(url: string, maxDim = 360): Pro
     img.onerror = () => finish(null);
     img.src = url;
   });
+
+  try {
+    return await withTimeout(decodePromise, MEDIA_CALLBACK_TIMEOUT_MS, null);
+  } finally {
+    cleanupImg();
+  }
 }
 
 function computeSignatureDiff(a: Uint8Array | null, b: Uint8Array): number {
@@ -1370,21 +1479,22 @@ export async function extractVideoTimelineFrames(params: {
   };
 
   try {
-    const metadataLoaded = await new Promise<boolean>((resolve) => {
+    const metadataPromise = new Promise<boolean>((resolve) => {
       let settled = false;
       const done = (ok: boolean) => {
         if (settled) return;
         settled = true;
-        window.clearTimeout(timer);
         video.onloadedmetadata = null;
         video.onerror = null;
         resolve(ok);
       };
-      const timer = window.setTimeout(() => done(false), 6000);
       video.onloadedmetadata = () => done(true);
       video.onerror = () => done(false);
       video.src = params.url;
     });
+    const metadataLoaded = await withTimeout(metadataPromise, MEDIA_CALLBACK_TIMEOUT_MS, false);
+    video.onloadedmetadata = null;
+    video.onerror = null;
 
     if (!metadataLoaded || params.signal?.aborted) {
       return {
@@ -1433,17 +1543,15 @@ export async function extractVideoTimelineFrames(params: {
       const timeSec = sampleTimes[i];
       params.onSampleProgress?.(i + 1, sampleTimes.length, timeSec);
 
-      const seekOk = await new Promise<boolean>((resolve) => {
+      const seekPromise = new Promise<boolean>((resolve) => {
         let settled = false;
         const done = (ok: boolean) => {
           if (settled) return;
           settled = true;
-          window.clearTimeout(tId);
           video.onseeked = null;
           video.onerror = null;
           resolve(ok);
         };
-        const tId = window.setTimeout(() => done(false), 3200);
         video.onseeked = () => done(true);
         video.onerror = () => done(false);
         try {
@@ -1456,6 +1564,9 @@ export async function extractVideoTimelineFrames(params: {
           done(false);
         }
       });
+      const seekOk = await withTimeout(seekPromise, MEDIA_CALLBACK_TIMEOUT_MS, false);
+      video.onseeked = null;
+      video.onerror = null;
 
       if (!seekOk || !ctx || !canvas) {
         await yieldToMain();
@@ -1559,21 +1670,22 @@ export async function extractFramesAtTimestamps(params: {
   };
 
   try {
-    const loaded = await new Promise<boolean>((resolve) => {
+    const loadPromise = new Promise<boolean>((resolve) => {
       let settled = false;
       const done = (ok: boolean) => {
         if (settled) return;
         settled = true;
-        window.clearTimeout(timer);
         video.onloadedmetadata = null;
         video.onerror = null;
         resolve(ok);
       };
-      const timer = window.setTimeout(() => done(false), 5000);
       video.onloadedmetadata = () => done(true);
       video.onerror = () => done(false);
       video.src = params.url;
     });
+    const loaded = await withTimeout(loadPromise, MEDIA_CALLBACK_TIMEOUT_MS, false);
+    video.onloadedmetadata = null;
+    video.onerror = null;
 
     if (!loaded || params.signal?.aborted) {
       return [];
@@ -1588,17 +1700,15 @@ export async function extractFramesAtTimestamps(params: {
       if (params.signal?.aborted) break;
       const t = Math.max(0.1, Math.min(Math.max(0.1, dur - 0.15), entry.timeSec));
 
-      const seekOk = await new Promise<boolean>((resolve) => {
+      const seekPromise = new Promise<boolean>((resolve) => {
         let settled = false;
         const done = (ok: boolean) => {
           if (settled) return;
           settled = true;
-          window.clearTimeout(tId);
           video.onseeked = null;
           video.onerror = null;
           resolve(ok);
         };
-        const tId = window.setTimeout(() => done(false), 2600);
         video.onseeked = () => done(true);
         video.onerror = () => done(false);
         try {
@@ -1611,6 +1721,9 @@ export async function extractFramesAtTimestamps(params: {
           done(false);
         }
       });
+      const seekOk = await withTimeout(seekPromise, MEDIA_CALLBACK_TIMEOUT_MS, false);
+      video.onseeked = null;
+      video.onerror = null;
 
       if (!seekOk || !ctx || !canvas) {
         await yieldToMain();

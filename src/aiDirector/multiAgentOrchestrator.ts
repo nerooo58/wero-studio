@@ -9,6 +9,7 @@ import {
   AgentSessionContext,
   MultimodalFrame,
   computeSafeVideoAudioEnergy,
+  createThrottledCallback,
   extractFramesAtTimestamps,
   extractJsonObjectLoose,
   extractSafeVideoSpeechSummary,
@@ -25,7 +26,7 @@ import {
   resolveAudioDurationSafe,
   round3,
   throwIfAborted,
-  yieldToMain,
+  yieldWithPaint,
 } from './agentProviders';
 import {
   buildCompactCatalogPromptBlock,
@@ -59,6 +60,7 @@ import {
 } from './settings';
 import {
   buildMediaFingerprint,
+  flushAnalysisCachePersist,
   getCachedTranscript,
   getCachedVisionTag,
   setCachedTranscript,
@@ -102,15 +104,26 @@ const VISION_JUNK_VALUES = new Set([
 ]);
 
 // =========================================================================
-// v1.0.78: Vision Group Timeout, Representative Frame Cap & Main-Thread Yield
+// v1.0.79: Single-Group 6-Frame Vision Cap, 30s Stage 02 Hard Timeout & Logs
 // =========================================================================
 
 export const VISION_GROUP_TIMEOUT_MS = 25_000;
-export const MAX_LONG_VIDEO_VISION_FRAMES = 12;
+export const STAGE_02_HARD_TIMEOUT_MS = 30_000;
+export const MAX_LONG_VIDEO_VISION_FRAMES = 6;
+
+function logStage02(
+  level: 'INFO' | 'WARN' | 'ERROR',
+  step: string,
+  durationMs: number,
+  extra?: string
+): void {
+  const detail = extra ? `${step} (${durationMs}ms) ${extra}` : `${step} (${durationMs}ms)`;
+  pushDiagnosticLog(level, 'Stage02', detail);
+}
 
 /**
- * Evenly samples at most `maxCount` representative items so long videos (e.g. 10:11 with 14–18 clips)
- * stay within 2×6 Vision batches and never freeze low-RAM tablets.
+ * Evenly samples at most `maxCount` representative items so Stage 02 runs in 1 safe Vision
+ * group (max 6 representative frames, 1/1) on Android / low-RAM devices.
  */
 export function selectEvenlySampledItems<T>(items: T[], maxCount = MAX_LONG_VIDEO_VISION_FRAMES): T[] {
   if (!Array.isArray(items) || items.length <= maxCount) return items;
@@ -130,8 +143,67 @@ export function selectEvenlySampledItems<T>(items: T[], maxCount = MAX_LONG_VIDE
 }
 
 /**
- * Runs a single Vision batch with a strict AbortController timeout (default 25 s)
- * and logs duration in ms to the diagnostic ring buffer under `[AIDirector]`.
+ * Hard cap across ALL of Stage 02 (default 30s). If exceeded, aborts the child signal
+ * and returns `fallbackValue` so Stage 03 proceeds cleanly with available labels.
+ */
+export async function runStage02WithHardTimeout<T>(params: {
+  timeoutMs?: number;
+  parentSignal?: AbortSignal;
+  task: (signal: AbortSignal) => Promise<T>;
+  onTimeoutFallback: () => T;
+}): Promise<{ value: T; timedOut: boolean; durationMs: number }> {
+  const timeoutMs = params.timeoutMs ?? STAGE_02_HARD_TIMEOUT_MS;
+  const startMs = Date.now();
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => controller.abort();
+  if (params.parentSignal?.aborted) {
+    throw new Error('İşlem iptal edildi.');
+  }
+  params.parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(new Error(`Stage 02 süre sınırı aşıldı (${Math.round(timeoutMs / 1000)} sn)`));
+    }, Math.max(10, timeoutMs));
+  });
+
+  try {
+    const value = await Promise.race([params.task(controller.signal), timeoutPromise]);
+    const durationMs = Date.now() - startMs;
+    if (timedOut) {
+      logStage02('WARN', 'stage_02_done', durationMs, 'hard_timeout_fallback');
+      return { value: params.onTimeoutFallback(), timedOut: true, durationMs };
+    }
+    logStage02('INFO', 'stage_02_done', durationMs, 'ok');
+    return { value, timedOut: false, durationMs };
+  } catch (err) {
+    const durationMs = Date.now() - startMs;
+    if (params.parentSignal?.aborted) {
+      throw err instanceof Error ? err : new Error('İşlem iptal edildi.');
+    }
+    logStage02(
+      'WARN',
+      'stage_02_done',
+      durationMs,
+      timedOut
+        ? 'hard_timeout_fallback'
+        : `error_fallback: ${err instanceof Error ? err.message : String(err)}`
+    );
+    return { value: params.onTimeoutFallback(), timedOut, durationMs };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    params.parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+/**
+ * Runs a single Vision batch with double protection: AbortController + setTimeout + Promise.race,
+ * logging duration in ms to the diagnostic ring buffer under `[Stage02]`.
  */
 export async function runVisionGroupWithTimeout<T>(params: {
   groupLabel: string;
@@ -155,24 +227,22 @@ export async function runVisionGroupWithTimeout<T>(params: {
   }
   params.parentSignal?.addEventListener('abort', onParentAbort, { once: true });
 
+  logStage02('INFO', 'vision_fetch_start', 0, params.groupLabel);
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
       reject(new Error(`Vision grubu zaman aşımına uğradı (${Math.round(timeoutMs / 1000)} sn)`));
-    }, timeoutMs);
+    }, Math.max(10, timeoutMs));
   });
 
   try {
     const value = await Promise.race([params.task(controller.signal), timeoutPromise]);
     const durationMs = Date.now() - startMs;
     if (timedOut) {
-      pushDiagnosticLog(
-        'WARN',
-        'AIDirector',
-        `${params.groupLabel} timeout (${durationMs}ms)`
-      );
+      logStage02('WARN', 'vision_fetch_end', durationMs, `${params.groupLabel} timeout`);
       return {
         ok: false,
         timedOut: true,
@@ -180,17 +250,18 @@ export async function runVisionGroupWithTimeout<T>(params: {
         durationMs,
       };
     }
-    pushDiagnosticLog('INFO', 'AIDirector', `${params.groupLabel} ok (${durationMs}ms)`);
+    logStage02('INFO', 'vision_fetch_end', durationMs, `${params.groupLabel} ok`);
     return { ok: true, value, durationMs };
   } catch (error) {
     const durationMs = Date.now() - startMs;
     if (params.parentSignal?.aborted) {
       return { ok: false, timedOut: false, error, durationMs };
     }
-    pushDiagnosticLog(
+    logStage02(
       'WARN',
-      'AIDirector',
-      `${params.groupLabel} ${timedOut ? 'timeout' : 'error'} (${durationMs}ms): ${error instanceof Error ? error.message : String(error)}`
+      'vision_fetch_end',
+      durationMs,
+      `${params.groupLabel} ${timedOut ? 'timeout' : 'error'}: ${error instanceof Error ? error.message : String(error)}`
     );
     return { ok: false, timedOut, error, durationMs };
   } finally {
@@ -1347,6 +1418,7 @@ export async function runClipExtractorAgent(params: {
   apiPool?: ApiPoolKeyEntry[];
   session?: AgentSessionContext;
   signal?: AbortSignal;
+  skipVision?: boolean;
   onVideoProgress?: (info: {
     index: number;
     total: number;
@@ -1423,7 +1495,7 @@ export async function runClipExtractorAgent(params: {
     });
 
     throwIfAborted(params.signal);
-    await yieldToMain();
+    await yieldWithPaint();
 
     // Safe timestamped speech inspection (skips full PCM decode if video is too large for phone RAM)
     params.onVideoProgress?.({
@@ -1766,22 +1838,38 @@ export async function runClipExtractorAgent(params: {
       } else {
         uncachedImageItems.push(img);
       }
-      await yieldToMain();
+      await yieldWithPaint();
     }
 
-    // Cap uncached Vision frames to 12 evenly spaced representative images (2×6 batches)
-    // so long projects (10:11 / 14-18 images) never stall low-RAM tablets on group 3/3.
-    const visionImageQueue = selectEvenlySampledItems(uncachedImageItems, MAX_LONG_VIDEO_VISION_FRAMES);
+    // Single safe Vision batch (max 6 representative frames, 1/1) so low-RAM Android devices never freeze
+    const visionImageQueue = params.skipVision
+      ? []
+      : selectEvenlySampledItems(uncachedImageItems, MAX_LONG_VIDEO_VISION_FRAMES);
     const IMAGE_BATCH_SIZE = 6;
-    const IMAGE_BATCH_CONCURRENCY = 1; // Sequential groups prevent 2 GB RAM spikes & UI freezes
     const totalBatches = Math.ceil(visionImageQueue.length / IMAGE_BATCH_SIZE);
     let completedBatches = 0;
-    let nextBatchIdx = 0;
+    const stage02StartMs = Date.now();
+    const throttledImgProgress = createThrottledCallback(
+      (info: {
+        index: number;
+        total: number;
+        displayName: string;
+        detail: string;
+        fraction: number;
+      }) => params.onVideoProgress?.(info),
+      450
+    );
 
     const processImageBatch = async (bIdx: number): Promise<void> => {
       throwIfAborted(params.signal);
       const batch = visionImageQueue.slice(bIdx * IMAGE_BATCH_SIZE, (bIdx + 1) * IMAGE_BATCH_SIZE);
-      params.onVideoProgress?.({
+      logStage02(
+        'INFO',
+        'batch_start',
+        Date.now() - stage02StartMs,
+        `images grup ${bIdx + 1}/${totalBatches} count=${batch.length}`
+      );
+      throttledImgProgress.call({
         index: params.videoItems.length + 1,
         total: params.videoItems.length + 1,
         displayName: `${imageItems.length} görsel`,
@@ -1789,6 +1877,8 @@ export async function runClipExtractorAgent(params: {
         fraction: 0.85 + 0.14 * ((completedBatches + 0.4) / Math.max(1, totalBatches)),
       });
 
+      const decodeStartMs = Date.now();
+      logStage02('INFO', 'frame_decode_start', decodeStartMs - stage02StartMs, `images=${batch.length}`);
       const imgFrames: MultimodalFrame[] = [];
       for (const item of batch) {
         throwIfAborted(params.signal);
@@ -1803,8 +1893,14 @@ export async function runClipExtractorAgent(params: {
         } catch {
           // Skip broken/unreadable image without breaking the batch
         }
-        await yieldToMain();
+        await yieldWithPaint();
       }
+      logStage02(
+        'INFO',
+        'frame_decode_end',
+        Date.now() - decodeStartMs,
+        `decoded=${imgFrames.length}/${batch.length}`
+      );
 
       if (imgFrames.length === 0) {
         completedBatches += 1;
@@ -1857,7 +1953,6 @@ export async function runClipExtractorAgent(params: {
           if (params.signal?.aborted) {
             throw new Error('İşlem iptal edildi.');
           }
-          // Safe fallback: leave this group for local clean labels below so Stage 03 proceeds immediately
           return;
         }
 
@@ -1911,16 +2006,22 @@ export async function runClipExtractorAgent(params: {
             confidenceScore: 0.94,
             visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
           });
-          setCachedVisionTag(buildMediaFingerprint(target), {
-            contentTag: tag,
-            summary,
-            keywords: kws,
-            energyLevel,
-            emotion,
-            visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
-            confidenceLevel: 'high',
-            confidenceScore: 0.94,
-          });
+          setCachedVisionTag(
+            buildMediaFingerprint(target),
+            {
+              contentTag: tag,
+              summary,
+              keywords: kws,
+              energyLevel,
+              emotion,
+              visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
+              confidenceLevel: 'high',
+              confidenceScore: 0.94,
+            },
+            undefined,
+            undefined,
+            true
+          );
         }
       } catch (err) {
         if (params.signal?.aborted) {
@@ -1929,25 +2030,21 @@ export async function runClipExtractorAgent(params: {
       } finally {
         imgFrames.length = 0;
         completedBatches += 1;
-        await yieldToMain();
+        flushAnalysisCachePersist();
+        await yieldWithPaint();
       }
     };
 
-    if (totalBatches > 0) {
-      const workerCount = Math.min(IMAGE_BATCH_CONCURRENCY, totalBatches);
-      await Promise.all(
-        Array.from({ length: workerCount }, async () => {
-          while (true) {
-            throwIfAborted(params.signal);
-            const idx = nextBatchIdx++;
-            if (idx >= totalBatches) break;
-            await processImageBatch(idx);
-          }
-        })
-      );
+    try {
+      for (let idx = 0; idx < totalBatches; idx += 1) {
+        throwIfAborted(params.signal);
+        await processImageBatch(idx);
+      }
+    } finally {
+      throttledImgProgress.flush();
     }
 
-    // Ensure every uploaded image gets a clean semantic card even if Vision missed/timed out (NO raw filenames!)
+    // Ensure every uploaded image gets a clean semantic card even if Vision missed/timed out/skipped (NO raw filenames!)
     for (const it of imageItems) {
       if (taggedIds.has(it.id)) continue;
       const meta = params.mediaNotes[it.id];
@@ -1972,8 +2069,14 @@ export async function runClipExtractorAgent(params: {
         confidenceScore: 0.45,
         visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
       });
-      await yieldToMain();
+      await yieldWithPaint();
     }
+    logStage02(
+      'INFO',
+      'stage_02_done',
+      Date.now() - stage02StartMs,
+      `images=${imageItems.length} visionBatches=${totalBatches} skipVision=${Boolean(params.skipVision)}`
+    );
   }
 
   const allDelegated =
@@ -3280,6 +3383,7 @@ export async function runHybridClipEnricherAgent(params: {
   apiPool?: ApiPoolKeyEntry[];
   session: AgentSessionContext;
   signal?: AbortSignal;
+  skipVision?: boolean;
   onBatchProgress?: (info: { done: number; total: number; detail: string }) => void;
 }): Promise<{
   virtualClips: VirtualVideoClip[];
@@ -3415,11 +3519,34 @@ export async function runHybridClipEnricherAgent(params: {
     };
   }
 
-  // Cap representative uncached Vision items to 12 (2×6 batches) on long videos (10:11+)
-  // so Stage 02 never stalls on group 3/3 on 2 GB RAM devices.
+  if (params.skipVision) {
+    logStage02('INFO', 'stage_02_done', 0, `skipVision=true cached=${visionCacheHits} local=${workItems.length}`);
+    params.onBatchProgress?.({
+      done: workItems.length + visionCacheHits,
+      total: workItems.length + visionCacheHits,
+      detail: 'Hızlı yerel etiketleme kullanıldı (Vision atlandı).',
+    });
+    return {
+      virtualClips: nextClips,
+      contentCards: nextCards,
+      enrichedCount,
+      summaryText: `Hızlı yerel etiketleme: ${nextClips.length + allImageCards.length} medya hazır (Vision atlandı).`,
+      visionCacheHits,
+      cachedLabels,
+      cachedMediaIds,
+    };
+  }
+
+  // Single safe Vision batch (max 6 evenly sampled representative frames, 1/1)
+  // so Android/low-RAM devices never enter a stalling 2nd/3rd Vision batch.
   const sampledWorkItems = selectEvenlySampledItems(workItems, MAX_LONG_VIDEO_VISION_FRAMES);
   const BATCH_SIZE = 6;
   const totalBatches = Math.ceil(sampledWorkItems.length / BATCH_SIZE);
+  const stage02StartMs = Date.now();
+  const throttledProgress = createThrottledCallback(
+    (info: { done: number; total: number; detail: string }) => params.onBatchProgress?.(info),
+    450
+  );
   const compactTopicCue = compactDisplayText(
     params.userPrompt.trim() ||
       (params.transcripts.length > 0 ? params.transcripts[0].fullText : ''),
@@ -3458,12 +3585,25 @@ export async function runHybridClipEnricherAgent(params: {
       .filter((w): w is { kind: 'image'; card: MediaContentCard } => w.kind === 'image')
       .map((w) => w.card);
 
-    params.onBatchProgress?.({
+    logStage02(
+      'INFO',
+      'batch_start',
+      Date.now() - stage02StartMs,
+      `hybrid grup ${bIdx + 1}/${totalBatches} clips=${batchClips.length} images=${batchImages.length}`
+    );
+    throttledProgress.call({
       done: bIdx * BATCH_SIZE,
       total: sampledWorkItems.length,
-      detail: `Vision ile ${sampledWorkItems.length} görsel/kesit inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
+      detail: `Vision ile ${sampledWorkItems.length} temsilci görsel/kesit inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
     });
 
+    const decodeStartMs = Date.now();
+    logStage02(
+      'INFO',
+      'frame_decode_start',
+      decodeStartMs - stage02StartMs,
+      `clips=${batchClips.length} images=${batchImages.length}`
+    );
     const batchFrames: MultimodalFrame[] = [];
     const clipsByMedia = new Map<string, VirtualVideoClip[]>();
     for (const clip of batchClips) {
@@ -3503,7 +3643,7 @@ export async function runHybridClipEnricherAgent(params: {
         }
         // Skip unreadable video frame grab without aborting other clips in this batch
       }
-      await yieldToMain();
+      await yieldWithPaint();
     }
 
     for (const imgCard of batchImages) {
@@ -3521,8 +3661,15 @@ export async function runHybridClipEnricherAgent(params: {
       } catch {
         // Non-fatal
       }
-      await yieldToMain();
+      await yieldWithPaint();
     }
+
+    logStage02(
+      'INFO',
+      'frame_decode_end',
+      Date.now() - decodeStartMs,
+      `decoded=${batchFrames.length}/${batch.length}`
+    );
 
     if (batchFrames.length === 0) continue;
 
@@ -3740,11 +3887,20 @@ export async function runHybridClipEnricherAgent(params: {
         }
       }
     } finally {
-      // Immediately release batch JPEG strings from tablet RAM before decoding the next batch
+      // Immediately release batch JPEG strings from tablet RAM & flush deferred cache writes once
       batchFrames.length = 0;
-      await yieldToMain();
+      flushAnalysisCachePersist();
+      await yieldWithPaint();
     }
   }
+
+  throttledProgress.flush();
+  logStage02(
+    'INFO',
+    'stage_02_done',
+    Date.now() - stage02StartMs,
+    `enriched=${enrichedCount}/${workItems.length + visionCacheHits} sampled=${sampledWorkItems.length}`
+  );
 
   const totalItems = workItems.length + visionCacheHits;
   const hybNamesPreview = hybridFallbackDetails

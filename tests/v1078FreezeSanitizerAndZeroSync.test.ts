@@ -25,13 +25,13 @@ import { sanitizeYouTubePackage } from '../src/youtube/packager';
 import { MediaItem, Scene } from '../src/types';
 import { YouTubePackageDraft } from '../src/youtube/types';
 
-test('v1.0.78: Vision batch timeout aborts hung group cleanly and caps 18 images to 12 representative frames', async () => {
+test('v1.0.78: Vision batch timeout aborts hung group cleanly and caps 18 images to representative frames', async () => {
   assert.equal(VISION_GROUP_TIMEOUT_MS, 25_000);
-  assert.equal(MAX_LONG_VIDEO_VISION_FRAMES, 12);
+  assert.equal(MAX_LONG_VIDEO_VISION_FRAMES, 6);
 
   const items18 = Array.from({ length: 18 }, (_, i) => ({ id: `img_${i + 1}` }));
   const sampled = selectEvenlySampledItems(items18, MAX_LONG_VIDEO_VISION_FRAMES);
-  assert.equal(sampled.length, 12);
+  assert.equal(sampled.length, 6);
   assert.equal(sampled[0].id, 'img_1');
   assert.equal(sampled[sampled.length - 1].id, 'img_18');
 
@@ -269,20 +269,20 @@ test('v1.0.78: version files match 1.0.78 / versionCode 79 and preserve latest.j
   const storage = readFileSync(resolve('src/storage/studioStorage.ts'), 'utf8');
   const logger = readFileSync(resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.78');
-  assert.equal(pkg.versionCode, 79);
-  assert.equal(latest.version, '1.0.78');
-  assert.equal(latest.versionCode, 79);
+  assert.equal(pkg.version, '1.0.79');
+  assert.equal(pkg.versionCode, 80);
+  assert.equal(latest.version, '1.0.79');
+  assert.equal(latest.versionCode, 80);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.78+79/wero-studio-1.0.78-79.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.79+80/wero-studio-1.0.79-80.apk'
   );
   assert.equal(
     latest.sha256,
-    '0a0936529e6ef23a3e1398facfc114dadb228e8d66abd54262bfccc8488272cf'
+    '731cb582b90001700bd4a67ace167bf51a29d6ecf44d6e96faeb0fbc2dfc6f9c'
   );
-  assert.match(gradle, /version:\s*'1\.0\.78',\s*versionCode:\s*79/);
-  assert.match(storage, /'1\.0\.78'/);
-  assert.match(logger, /'1\.0\.78'/);
-  assert.match(logger, /:\s*79;/);
+  assert.match(gradle, /version:\s*'1\.0\.79',\s*versionCode:\s*80/);
+  assert.match(storage, /'1\.0\.79'/);
+  assert.match(logger, /'1\.0\.79'/);
+  assert.match(logger, /:\s*80;/);
 });

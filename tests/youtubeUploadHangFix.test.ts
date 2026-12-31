@@ -119,11 +119,11 @@ describe('Wero Studio v1.0.60 YouTube yükleme öncesi kilit düzeltmesi', () =>
     const latest = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'latest.json'), 'utf-8'));
     const gradle = fs.readFileSync(path.resolve(process.cwd(), 'android/app/build.gradle'), 'utf-8');
 
-    assert.equal(pkg.version, '1.0.78');
-    assert.equal(pkg.versionCode, 79);
-    assert.equal(latest.version, '1.0.78');
-    assert.equal(latest.versionCode, 79);
+    assert.equal(pkg.version, '1.0.79');
+    assert.equal(pkg.versionCode, 80);
+    assert.equal(latest.version, '1.0.79');
+    assert.equal(latest.versionCode, 80);
     assert.match(latest.sha256, /^[a-f0-9]{64}$/i);
-    assert.match(gradle, /version:\s*'1\.0\.78',\s*versionCode:\s*79/);
+    assert.match(gradle, /version:\s*'1\.0\.79',\s*versionCode:\s*80/);
   });
 });

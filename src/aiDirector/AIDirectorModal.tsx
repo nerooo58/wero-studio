@@ -263,6 +263,7 @@ export function AIDirectorModal({
     initialPrefs.primaryProvider
   );
   const [allowFallback, setAllowFallback] = useState<boolean>(initialPrefs.allowFallback);
+  const [skipVision, setSkipVision] = useState<boolean>(Boolean(initialPrefs.skipVision));
   const [targetFormat, setTargetFormat] = useState<VideoFormat>(currentFormat);
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>(currentOutputLanguage);
   const [targetDurationSec, setTargetDurationSec] = useState<number | null>(null);
@@ -504,8 +505,9 @@ export function AIDirectorModal({
       runMode,
       primaryProvider,
       allowFallback,
+      skipVision,
     });
-  }, [prompt, videoStyle, runMode, primaryProvider, allowFallback]);
+  }, [prompt, videoStyle, runMode, primaryProvider, allowFallback, skipVision]);
 
   // Persist media notes automatically
   useEffect(() => {
@@ -866,6 +868,7 @@ export function AIDirectorModal({
         ttsTone,
         includeStockAttribution,
         autoCleanupTempStock,
+        skipVision,
       };
 
       const result = await runAIDirectorPipeline(mediaItems, {
@@ -886,6 +889,7 @@ export function AIDirectorModal({
         wizardConfig,
         primaryProvider: agentConfigs.director.provider,
         allowFallback,
+        skipVision,
         groqApiKey: effectiveGroqFallback,
         geminiApiKey: effectiveGeminiFallback,
         pexelsApiKey,
@@ -2821,6 +2825,39 @@ export function AIDirectorModal({
                       </div>
                     </div>
                   )}
+
+                  <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={skipVision}
+                      onClick={() => setSkipVision((prev) => !prev)}
+                      className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#F2F4F7]">
+                          Hızlı Yerel Etiketleme (Vision Atla)
+                        </div>
+                        <div className="text-[11px] text-[#8A92A2]">
+                          {skipVision
+                            ? 'Açık · Vision ağ isteği atlanır, saniyeler içinde Kurgu Tasarımcısına geçilir'
+                            : 'Kapalı · Tek güvenli grup (maks. 6 temsilci kare) ile Vision etiketlemesi yapılır'}
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`relative w-10 h-5.5 rounded-full transition-colors shrink-0 ${
+                          skipVision ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                            skipVision ? 'translate-x-4.5' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
                 </section>
               )}
 
