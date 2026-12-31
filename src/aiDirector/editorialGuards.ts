@@ -22,6 +22,16 @@ export const SETUP_GUIDE_TEMPLATES: Partial<Record<SceneType, ReadonlySet<number
   list: new Set([13, 23]),
 };
 
+/**
+ * Episode / series templates (epSeries, epNumber, epCurrent, epTotal, devlog no)
+ * may ONLY be chosen when prompt or source text explicitly signals an episode or series.
+ */
+export const SERIES_EPISODE_TEMPLATES: Partial<Record<SceneType, ReadonlySet<number>>> = {
+  title: new Set([12, 24, 36]),
+  media: new Set([37]),
+  cta: new Set([36]),
+};
+
 export const SAFE_NEUTRAL_TEMPLATE: Record<SceneType, number> = {
   title: 6,
   media: 1,
@@ -40,6 +50,9 @@ const PROS_CONS_INTENT_RE =
 const SETUP_GUIDE_INTENT_RE =
   /(?:\bkurulum(?:u|da|un|a)?\b|\bnasıl\s+kurulur\b|\badım\s+adım\b|\brehber(?:i|inde)?\b|\böğretici\b|\byükleme\s+(?:adımları|rehberi)\b|\bkurma(?:k|ya|nın)?\b|\bbaşlangıç\s+adımları\b|\bkurulumu\s+yap|\bayar(?:lama|ları\s+yap)\b|\byapılandırma\b)/i;
 
+const SERIES_EPISODE_INTENT_RE =
+  /(?:\bbölüm\s*\d+\b|\bbolum\s*\d+\b|\bbölüm(?:ün|de|ü|leri)?\b|\bseri(?:si|nin|de|mizin)?\b|\bdevlog(?:\s*#?\d+)?\b|\bepisode\s*#?\d*\b|\bep\.?\s*#?\d+\b|\bpart\s*\d+\b|\bsezon\s*\d*\b|\bseason\s*\d*\b)/i;
+
 export function hasReviewScoreIntent(text: string): boolean {
   return REVIEW_SCORE_INTENT_RE.test(text.toLocaleLowerCase('tr-TR'));
 }
@@ -52,10 +65,15 @@ export function hasSetupGuideIntent(text: string): boolean {
   return SETUP_GUIDE_INTENT_RE.test(text.toLocaleLowerCase('tr-TR'));
 }
 
+export function hasSeriesEpisodeIntent(text: string): boolean {
+  return SERIES_EPISODE_INTENT_RE.test(text.toLocaleLowerCase('tr-TR'));
+}
+
 export type SemanticTemplateBlockReason =
   | 'review_score_mismatch'
   | 'pros_cons_mismatch'
-  | 'setup_guide_mismatch';
+  | 'setup_guide_mismatch'
+  | 'series_episode_mismatch';
 
 export interface SemanticTemplateCheckResult {
   allowed: boolean;
@@ -94,6 +112,9 @@ export function isTemplateSemanticallyAllowed(
   }
   if (SETUP_GUIDE_TEMPLATES[sceneType]?.has(templateId) && !hasSetupGuideIntent(text)) {
     return { allowed: false, reason: 'setup_guide_mismatch', fallbackTemplateId: safeFallback };
+  }
+  if (SERIES_EPISODE_TEMPLATES[sceneType]?.has(templateId) && !hasSeriesEpisodeIntent(text)) {
+    return { allowed: false, reason: 'series_episode_mismatch', fallbackTemplateId: safeFallback };
   }
 
   return { allowed: true, fallbackTemplateId: templateId };

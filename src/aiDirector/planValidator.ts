@@ -40,6 +40,7 @@ import {
 import { getTemplateMultiFieldSchema } from './catalogSummary';
 import {
   PHONE_MOCKUP_MEDIA_TEMPLATES,
+  SAFE_NEUTRAL_TEMPLATE,
   buildSpokenMediaReservationMap,
   isLandscapeMediaItem,
   isMediaReservedForLaterScene,
@@ -48,8 +49,13 @@ import {
   resolveSemanticSafeTemplate,
   sanitizeObjectForbiddenWordsRecursive,
 } from './editorialGuards';
+import {
+  recordFieldProvenance,
+  remapExtraFieldsOnTemplateSwap,
+} from './fieldProvenance';
 import { summarizeSubtitleWindowForScene } from './localCopywriter';
 import { isPromptCommandOrLeak, sweepPlanPromptLeaks } from './promptLeakSanitizer';
+import { OverlayTextKind, formatOverlayText, trimToCleanBoundary } from './textPolicy';
 import { enforceCentralRulePriorities } from './rulePriority';
 import { extractGroundedNumbersFromText, resolveEvidenceNodeForScene } from './sceneEvidenceGraph';
 import {
@@ -209,15 +215,14 @@ const GENERIC_CHANNEL_VALUES = new Set([
   '@kanaladı',
 ]);
 
-function safeStr(val: unknown, maxLen = 240): string | undefined {
+function safeStr(
+  val: unknown,
+  maxLen = 240,
+  kind: OverlayTextKind = 'card'
+): string | undefined {
   if (val === null || val === undefined) return undefined;
-  const s = String(val).replace(/\s+/g, ' ').trim();
-  if (!s) return undefined;
-  if (s.length <= maxLen) return s;
-  const sliced = s.slice(0, maxLen);
-  const lastSpace = sliced.lastIndexOf(' ');
-  const cut = lastSpace >= Math.floor(maxLen * 0.45) ? sliced.slice(0, lastSpace) : sliced;
-  return cut.replace(/[.,;:\-–—]+$/g, '').trim();
+  const formatted = formatOverlayText(String(val), { kind, maxChars: maxLen });
+  return formatted || undefined;
 }
 
 function clampDuration(val: unknown, fallback = 4): number {
@@ -2382,6 +2387,29 @@ function collectSceneAllText(sc: DirectorPlanSceneRaw): string {
   return parts.join(' ').trim();
 }
 
+function collectSceneSemanticText(sc: DirectorPlanSceneRaw): string {
+  const parts: string[] = [];
+  if (typeof sc.kicker === 'string') parts.push(sc.kicker);
+  if (typeof sc.title === 'string') parts.push(sc.title);
+  if (typeof sc.subtitle === 'string') parts.push(sc.subtitle);
+  if (typeof sc.unitLabel === 'string') parts.push(sc.unitLabel);
+  if (typeof sc.channelName === 'string') parts.push(sc.channelName);
+  if (typeof sc.buttonText === 'string') parts.push(sc.buttonText);
+  if (Array.isArray(sc.cards)) {
+    sc.cards.forEach((c) => {
+      if (c?.title) parts.push(c.title);
+      if (c?.description) parts.push(c.description);
+    });
+  }
+  if (Array.isArray(sc.items)) {
+    sc.items.forEach((it) => {
+      if (it?.title) parts.push(it.title);
+      if (it?.value) parts.push(it.value);
+    });
+  }
+  return parts.join(' ').trim();
+}
+
 function isCleanVisibleTextCandidate(value: unknown, maxLen = 120): string {
   const cleaned = safeStr(value, maxLen);
   if (!cleaned) return '';
@@ -2430,14 +2458,7 @@ export function hasVisibleSceneText(sc: DirectorPlanSceneRaw): boolean {
 }
 
 function trimToWordBoundary(text: string, maxLen: number): string {
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  if (!normalized || normalized.length <= maxLen) return normalized;
-  const slice = normalized.slice(0, maxLen).trim();
-  const lastSpace = slice.lastIndexOf(' ');
-  if (lastSpace >= Math.floor(maxLen * 0.5)) {
-    return slice.slice(0, lastSpace).replace(/[,:;\-]+$/, '').trim();
-  }
-  return slice.replace(/[,:;\-]+$/, '').trim();
+  return trimToCleanBoundary(text, { maxChars: maxLen }).text.replace(/[,:;\-]+$/, '').trim();
 }
 
 export function extractShortTranscriptSentence(params: {
@@ -3363,6 +3384,8 @@ export function enforceVideoWideTemplateDiversity(params: {
   videoStyle?: DirectorVideoStyle;
   seed?: number;
   visualItems?: MediaItem[];
+  availableVisualCount?: number;
+  globalContextText?: string;
 }): { scenes: DirectorPlanSceneRaw[]; replacedCount: number; maxAllowedPerTemplate: number } {
   const totalScenes = params.scenes.length;
   const maxAllowedPerTemplate = getMaxTemplateUsageForSceneCount(totalScenes);
@@ -3399,7 +3422,7 @@ export function enforceVideoWideTemplateDiversity(params: {
     const catalogIds = TEMPLATE_CATALOG[sType].map((m) => m.id);
     const currValid = catalogIds.includes(rawTid);
     const currTid = currValid ? rawTid : CLASSIC_FALLBACK_TEMPLATE[sType];
-    const sceneText = collectSceneAllText(sc);
+    const sceneText = collectSceneSemanticText(sc);
 
     const hasLandscapeAssigned =
       sType === 'media' &&
@@ -3409,8 +3432,20 @@ export function enforceVideoWideTemplateDiversity(params: {
         return isLandscapeMediaItem(item);
       });
 
+    const availableVisualCount =
+      typeof params.availableVisualCount === 'number'
+        ? Math.max(0, Math.floor(params.availableVisualCount))
+        : (params.visualItems ?? []).length > 0
+          ? (params.visualItems ?? []).length
+          : undefined;
+    const semanticContext = `${sceneText} ${params.globalContextText ?? ''}`.trim();
+
     const isEligibleId = (id: number): boolean => {
-      if (!isTemplateSemanticallyAllowed(sType, id, sceneText).allowed) return false;
+      const slotNeed = sType === 'media' ? getMediaSlotCount(id) : 0;
+      if (sType === 'media' && availableVisualCount !== undefined && slotNeed > availableVisualCount) {
+        return false;
+      }
+      if (!isTemplateSemanticallyAllowed(sType, id, semanticContext, slotNeed).allowed) return false;
       if (sType === 'media' && hasLandscapeAssigned && PHONE_MOCKUP_MEDIA_TEMPLATES.has(id)) {
         return false;
       }
@@ -3468,16 +3503,49 @@ export function enforceVideoWideTemplateDiversity(params: {
     const eligibleRolePool = rolePool.filter((id) => id <= 20 && isEligibleId(id));
     const eligibleCategoryPool = Array.from(new Set([...categoryPool, ...fullSlotPool])).filter(isEligibleId);
     const avoidIds = [avoidPrevId, avoidNextId].filter((x): x is number => x !== undefined && x > 0);
-    const safeFallback =
-      sType === 'media' && hasLandscapeAssigned && reqSlots === 2
-        ? [9]
-        : sType === 'media' && hasLandscapeAssigned
-          ? [1]
-          : [CLASSIC_FALLBACK_TEMPLATE[sType]];
+    const neutralFallbackId =
+      sType === 'media' && availableVisualCount === 0
+        ? SAFE_NEUTRAL_TEMPLATE.title
+        : sType === 'media' && hasLandscapeAssigned && reqSlots === 2 && (availableVisualCount ?? 2) >= 2
+          ? 9
+          : sType === 'media' && hasLandscapeAssigned
+            ? 1
+            : SAFE_NEUTRAL_TEMPLATE[sType];
+    const safeFallback = [neutralFallbackId];
+
+    // Semantic gate FIRST: if no semantically eligible candidate exists at all, use safe neutral template
+    if (eligibleRolePool.length === 0 && eligibleCategoryPool.length === 0) {
+      if (sType === 'media' && availableVisualCount === 0) {
+        const swapRes = remapExtraFieldsOnTemplateSwap({
+          sceneType: 'title',
+          fromTemplateId: currTid,
+          toTemplateId: SAFE_NEUTRAL_TEMPLATE.title,
+          extraFields: sc.extraFields,
+          sceneIndex: i,
+        });
+        sc.type = 'title';
+        sc.templateId = SAFE_NEUTRAL_TEMPLATE.title;
+        if (swapRes.remapped) sc.extraFields = swapRes.remapped;
+        else delete sc.extraFields;
+        delete sc.mediaSlots;
+        recordFieldProvenance({
+          sceneIndex: i,
+          templateId: SAFE_NEUTRAL_TEMPLATE.title,
+          fieldKey: 'templateId',
+          value: `title:${SAFE_NEUTRAL_TEMPLATE.title}`,
+          source: 'template_swap',
+        });
+        replacedCount += 1;
+        continue;
+      }
+      sc.templateId = neutralFallbackId;
+      replacedCount += 1;
+      continue;
+    }
 
     const picked = tracker.pickNext({
       sceneType: sType,
-      rolePool: eligibleRolePool.length > 0 ? eligibleRolePool : eligibleCategoryPool.length > 0 ? eligibleCategoryPool : safeFallback,
+      rolePool: eligibleRolePool.length > 0 ? eligibleRolePool : eligibleCategoryPool,
       categoryPool: eligibleCategoryPool.length > 0 ? eligibleCategoryPool : safeFallback,
       avoidIds,
       maxUsagePerTemplate: maxAllowedPerTemplate,
@@ -3486,15 +3554,28 @@ export function enforceVideoWideTemplateDiversity(params: {
     });
 
     if (picked !== currTid) {
-      if (currTid > 20 && picked <= 20 && sc.extraFields && Object.keys(sc.extraFields).length > 0) {
-        const extraVals = Object.values(sc.extraFields)
-          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-          .slice(0, 2);
-        if (!safeStr(sc.subtitle, 120) && extraVals.length > 0) {
-          sc.subtitle = safeStr(extraVals.join(' · '), 140);
+      if (sc.extraFields && Object.keys(sc.extraFields).length > 0) {
+        // Strictly remap only fields defined in the destination template schema; drop incompatible ones
+        const swapRes = remapExtraFieldsOnTemplateSwap({
+          sceneType: sType,
+          fromTemplateId: currTid,
+          toTemplateId: picked,
+          extraFields: sc.extraFields,
+          sceneIndex: i,
+        });
+        if (swapRes.remapped) {
+          sc.extraFields = swapRes.remapped;
+        } else {
+          delete sc.extraFields;
         }
-        delete sc.extraFields;
       }
+      recordFieldProvenance({
+        sceneIndex: i,
+        templateId: picked,
+        fieldKey: 'templateId',
+        value: `${sType}:${currTid}->${picked}`,
+        source: 'template_swap',
+      });
       sc.templateId = picked;
       replacedCount += 1;
     }
@@ -4034,6 +4115,8 @@ export function applyDeterministicCriticalRepairs(params: {
       format: effectiveFormat,
       videoStyle: params.videoStyle,
       visualItems: params.visualItems,
+      availableVisualCount: params.visualItems.length,
+      globalContextText: params.userPrompt,
     });
     if (divAfterRepair.replacedCount > 0) {
       nextDraft.scenes = divAfterRepair.scenes;

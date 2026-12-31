@@ -106,15 +106,24 @@ function defaultYieldSlice(): Promise<void> {
   });
 }
 
-function cleanDisplayTitle(rawName: string, note?: string, fallbackLabel = 'Sahne'): string {
+function cleanDisplayTitle(
+  rawName: string,
+  note?: string,
+  fallbackLabel = '',
+  isStockItem = false
+): string {
+  // Stock provider name/displayName/description must NEVER be placed on screen.
+  if (isStockItem) {
+    return fallbackLabel ? compactDisplayText(fallbackLabel, 64, 'title') : '';
+  }
   if (note && note.trim().length >= 4) {
-    return compactDisplayText(note.trim(), 64);
+    return compactDisplayText(note.trim(), 64, 'title');
   }
-  const stripped = rawName.replace(/\.[a-zA-Z0-9]{2,5}$/, '').trim();
+  const stripped = (rawName || '').replace(/\.[a-zA-Z0-9]{2,5}$/, '').trim();
   if (stripped && !isRawCameraFileName(stripped)) {
-    return compactDisplayText(stripped.replace(/[_-]+/g, ' '), 64);
+    return compactDisplayText(stripped.replace(/[_-]+/g, ' '), 64, 'title');
   }
-  return fallbackLabel;
+  return fallbackLabel ? compactDisplayText(fallbackLabel, 64, 'title') : '';
 }
 
 /**
@@ -253,31 +262,11 @@ function pickLocalPaletteId(style: DirectorVideoStyle, prompt: string): string {
   return 'gece-studyo';
 }
 
-function localizeCtaExtraValue(raw: string, isEn: boolean): string {
-  if (!isEn) return raw;
-  const map: Record<string, string> = {
-    'BİLDİRİMLER AÇIK': 'NOTIFICATIONS ON',
-    'SİZİN İÇİN': 'FOR YOU',
-    'YENİ BÖLÜM': 'NEW EPISODE',
-    'HER HAFTA YENİ BÖLÜM': 'NEW EPISODE WEEKLY',
-    'BÖLÜM ÖZETİ': 'EPISODE RECAP',
-    'BÖLÜM SONU': 'END OF CHAPTER',
-    'SONRAKİ BÖLÜM BAŞLIYOR': 'UP NEXT',
-    'CANLI YAYIN': 'LIVE STREAM',
-    'AKILDA KALANLAR': 'KEY TAKEAWAYS',
-    'ÖNCEKİ BÖLÜM': 'PREVIOUS',
-    'SONRAKİ BÖLÜM': 'NEXT VIDEO',
-  };
-  const key = raw.trim().toLocaleUpperCase('tr-TR');
-  return map[key] ?? raw;
-}
-
 function buildLocalCtaExtraFields(
   templateId: number,
   copyInsights: ReturnType<typeof buildLocalCopyInsights>,
-  outputLanguage: OutputLanguage = 'tr'
+  _outputLanguage: OutputLanguage = 'tr'
 ): Record<string, string> {
-  const isEn = outputLanguage === 'en';
   const schema = CTA_MULTI_FIELD_SCHEMAS[templateId];
   const out: Record<string, string> = {};
   if (!schema) return out;
@@ -293,18 +282,17 @@ function buildLocalCtaExtraFields(
       continue;
     }
     if (field.key === 'point1' && copyInsights.actionPoints[0]) {
-      out[field.key] = compactDisplayText(copyInsights.actionPoints[0], 68);
+      out[field.key] = compactDisplayText(copyInsights.actionPoints[0], 68, 'card');
     } else if (field.key === 'point2' && copyInsights.actionPoints[1]) {
-      out[field.key] = compactDisplayText(copyInsights.actionPoints[1], 68);
+      out[field.key] = compactDisplayText(copyInsights.actionPoints[1], 68, 'card');
     } else if (field.key === 'point3' && copyInsights.actionPoints[2]) {
-      out[field.key] = compactDisplayText(copyInsights.actionPoints[2], 68);
+      out[field.key] = compactDisplayText(copyInsights.actionPoints[2], 68, 'card');
     } else if (field.key === 'question' && copyInsights.ctaSubtitle) {
-      out[field.key] = compactDisplayText(copyInsights.ctaSubtitle, 92);
+      out[field.key] = compactDisplayText(copyInsights.ctaSubtitle, 92, 'subtitle');
     } else if (field.key === 'nextVideoTitle' && copyInsights.shortHeadline) {
-      out[field.key] = compactDisplayText(copyInsights.shortHeadline, 56);
-    } else {
-      out[field.key] = localizeCtaExtraValue(field.defaultValue, isEn);
+      out[field.key] = compactDisplayText(copyInsights.shortHeadline, 56, 'title');
     }
+    // Intentionally omit all other fields (including badge) instead of writing template sample defaultValue
   }
   return out;
 }
@@ -1481,15 +1469,17 @@ function prepareLocalPlanContext(args: {
       tracker: templateTracker,
       maxUsagePerTemplate: trackerMaxUsage,
     });
+    const isStockTeaser = Boolean(ctx.visualById.get(openingTeaserClip.mediaId)?.isTemporaryStock);
     scenes.push({
       type: 'media',
       templateId: teaserTpl,
       title: cleanDisplayTitle(
         openingTeaserClip.displayName,
         params.mediaNotes[openingTeaserClip.mediaId]?.note,
-        openingTeaserClip.contentTag || (isEn ? 'Featured Moment' : 'Öne Çıkan An')
+        isStockTeaser ? '' : openingTeaserClip.contentTag || (isEn ? 'Featured Moment' : 'Öne Çıkan An'),
+        isStockTeaser
       ),
-      subtitle: openingTeaserClip.description,
+      subtitle: isStockTeaser ? '' : openingTeaserClip.description,
       duration: teaserDur,
       transition: teaserTrans.transition,
       transitionDuration: teaserTrans.durationSec,
@@ -1751,15 +1741,17 @@ function processSpeechWindowStep(args: {
       maxUsagePerTemplate: ctx.trackerMaxUsage,
     });
 
+    const isStockClip = Boolean(ctx.visualById.get(vc.mediaId)?.isTemporaryStock);
     ctx.scenes.push({
       type: 'media',
       templateId: tpl,
       title: cleanDisplayTitle(
         vc.displayName || '',
         params.mediaNotes[vc.mediaId]?.note,
-        vc.contentTag || ''
+        subTopicText ? compactDisplayText(subTopicText, 52, 'title') : (isStockClip ? '' : vc.contentTag || ''),
+        isStockClip
       ),
-      subtitle: vc.description,
+      subtitle: isStockClip ? '' : vc.description,
       duration: winDur,
       transition: transChoice.transition,
       transitionDuration: transChoice.durationSec,
@@ -1818,15 +1810,17 @@ function processSpeechWindowStep(args: {
       maxUsagePerTemplate: ctx.trackerMaxUsage,
     });
     const meta = params.mediaNotes[img.id];
+    const isStockImg = Boolean(img.isTemporaryStock);
     ctx.scenes.push({
       type: 'media',
       templateId: tpl,
       title: cleanDisplayTitle(
         meta?.displayName || card?.displayName || '',
         meta?.note || card?.summary,
-        card?.contentTag || (subTopicText ? compactDisplayText(subTopicText, 52) : '')
+        subTopicText ? compactDisplayText(subTopicText, 52, 'title') : (isStockImg ? '' : card?.contentTag || ''),
+        isStockImg
       ),
-      subtitle: card?.summary || meta?.note || 'Görsel detay',
+      subtitle: isStockImg ? '' : (card?.summary || meta?.note || ''),
       duration: winDur,
       transition: transChoice.transition,
       transitionDuration: transChoice.durationSec,
@@ -1912,15 +1906,17 @@ function insertSilentInterludeAfterClip(args: {
       tracker: ctx.templateTracker,
       maxUsagePerTemplate: ctx.trackerMaxUsage,
     });
+    const isStockBreak = Boolean(ctx.visualById.get(nextUnusedHigh.mediaId)?.isTemporaryStock);
     ctx.scenes.push({
       type: 'media',
       templateId: breakTpl,
       title: cleanDisplayTitle(
         nextUnusedHigh.displayName,
         params.mediaNotes[nextUnusedHigh.mediaId]?.note,
-        nextUnusedHigh.contentTag || 'Oynanış Anı'
+        isStockBreak ? '' : nextUnusedHigh.contentTag || 'Oynanış Anı',
+        isStockBreak
       ),
-      subtitle: nextUnusedHigh.description,
+      subtitle: isStockBreak ? '' : nextUnusedHigh.description,
       duration: breakDur,
       transition: breakTrans.transition,
       transitionDuration: breakTrans.durationSec,
@@ -2003,15 +1999,17 @@ function insertPreFinaleClimax(args: {
       tracker: ctx.templateTracker,
       maxUsagePerTemplate: ctx.trackerMaxUsage,
     });
+    const isStockClimax = Boolean(ctx.visualById.get(preFinaleClip.mediaId)?.isTemporaryStock);
     ctx.scenes.push({
       type: 'media',
       templateId: hlTpl,
       title: cleanDisplayTitle(
         preFinaleClip.displayName,
         params.mediaNotes[preFinaleClip.mediaId]?.note,
-        preFinaleClip.contentTag || (ctx.isEn ? 'Climax Highlight' : 'Doruk Anı')
+        isStockClimax ? '' : preFinaleClip.contentTag || (ctx.isEn ? 'Climax Highlight' : 'Doruk Anı'),
+        isStockClimax
       ),
-      subtitle: preFinaleClip.description,
+      subtitle: isStockClimax ? '' : preFinaleClip.description,
       duration: hlDur,
       transition: hlTrans.transition,
       transitionDuration: hlTrans.durationSec,
@@ -2094,11 +2092,17 @@ function appendNonSpeechScenes(args: {
           tracker: ctx.templateTracker,
           maxUsagePerTemplate: ctx.trackerMaxUsage,
         });
+        const isStockVc = Boolean(ctx.visualById.get(vc.mediaId)?.isTemporaryStock);
         ctx.scenes.push({
           type: 'media',
           templateId: tpl,
-          title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || (ctx.isEn ? 'Clip' : 'Kesit')),
-          subtitle: vc.description,
+          title: cleanDisplayTitle(
+            vc.displayName,
+            params.mediaNotes[vc.mediaId]?.note,
+            isStockVc ? '' : vc.contentTag || (ctx.isEn ? 'Clip' : 'Kesit'),
+            isStockVc
+          ),
+          subtitle: isStockVc ? '' : vc.description,
           duration: dur,
           transition: transChoice.transition,
           transitionDuration: transChoice.durationSec,
@@ -2159,15 +2163,25 @@ function appendNonSpeechScenes(args: {
             tracker: ctx.templateTracker,
             maxUsagePerTemplate: ctx.trackerMaxUsage,
           });
+          const isStockVc = Boolean(ctx.visualById.get(vc.mediaId)?.isTemporaryStock);
+          const isStockNextVc = Boolean(ctx.visualById.get(nextVc.mediaId)?.isTemporaryStock);
           ctx.scenes.push({
             type: 'media',
             templateId: twoSlotTpl,
-            title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || (ctx.isEn ? 'Clip' : 'Kesit')),
-            subtitle: cleanDisplayTitle(
-              nextVc.displayName,
-              params.mediaNotes[nextVc.mediaId]?.note,
-              nextVc.description || (ctx.isEn ? 'Combined clips' : 'Birleştirilmiş kesitler')
+            title: cleanDisplayTitle(
+              vc.displayName,
+              params.mediaNotes[vc.mediaId]?.note,
+              isStockVc ? '' : vc.contentTag || (ctx.isEn ? 'Clip' : 'Kesit'),
+              isStockVc
             ),
+            subtitle: isStockNextVc
+              ? ''
+              : cleanDisplayTitle(
+                  nextVc.displayName,
+                  params.mediaNotes[nextVc.mediaId]?.note,
+                  nextVc.description || (ctx.isEn ? 'Combined clips' : 'Birleştirilmiş kesitler'),
+                  false
+                ),
             duration: dur,
             transition: transChoice.transition,
             transitionDuration: transChoice.durationSec,
@@ -2227,11 +2241,17 @@ function appendNonSpeechScenes(args: {
           tracker: ctx.templateTracker,
           maxUsagePerTemplate: ctx.trackerMaxUsage,
         });
+        const isStockVc = Boolean(ctx.visualById.get(vc.mediaId)?.isTemporaryStock);
         ctx.scenes.push({
           type: 'media',
           templateId: tpl,
-          title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || (ctx.isEn ? 'Clip' : 'Kesit')),
-          subtitle: vc.description,
+          title: cleanDisplayTitle(
+            vc.displayName,
+            params.mediaNotes[vc.mediaId]?.note,
+            isStockVc ? '' : vc.contentTag || (ctx.isEn ? 'Clip' : 'Kesit'),
+            isStockVc
+          ),
+          subtitle: isStockVc ? '' : vc.description,
           duration: dur,
           transition: transChoice.transition,
           transitionDuration: transChoice.durationSec,
@@ -2294,15 +2314,20 @@ function appendNonSpeechScenes(args: {
           tracker: ctx.templateTracker,
           maxUsagePerTemplate: ctx.trackerMaxUsage,
         });
+        const isStockImg = Boolean(img.isTemporaryStock);
+        const isNextStockImg = Boolean(nextImg.isTemporaryStock);
         ctx.scenes.push({
           type: 'media',
           templateId: twoSlotImgTpl,
           title: cleanDisplayTitle(
             meta?.displayName || card?.displayName || '',
             meta?.note || card?.summary,
-            card?.contentTag || ''
+            isStockImg ? '' : card?.contentTag || '',
+            isStockImg
           ),
-          subtitle: nextMeta?.displayName || nextCard?.summary || meta?.note || (ctx.isEn ? 'Dual visual showcase' : 'Görsel ikili sunum'),
+          subtitle: isNextStockImg
+            ? ''
+            : (nextMeta?.displayName || nextCard?.summary || (isStockImg ? '' : meta?.note) || ''),
           duration: dur,
           transition: transChoice.transition,
           transitionDuration: transChoice.durationSec,
@@ -2352,15 +2377,17 @@ function appendNonSpeechScenes(args: {
       });
       const meta = params.mediaNotes[img.id];
       const dur = round3(ctx.isShort ? ctx.baseDur : Math.max(ctx.pacing.minSceneSec, ctx.baseDur));
+      const isStockImg = Boolean(img.isTemporaryStock);
       ctx.scenes.push({
         type: 'media',
         templateId: tpl,
         title: cleanDisplayTitle(
           meta?.displayName || card?.displayName || '',
           meta?.note || card?.summary,
-          card?.contentTag || ''
+          isStockImg ? '' : card?.contentTag || '',
+          isStockImg
         ),
-        subtitle: card?.summary || meta?.note || (ctx.isEn ? 'Visual highlight' : 'Görsel sahne'),
+        subtitle: isStockImg ? '' : (card?.summary || meta?.note || ''),
         duration: dur,
         transition: transChoice.transition,
         transitionDuration: transChoice.durationSec,

@@ -132,6 +132,10 @@ export interface FetchStockMediaOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   pixelCheckImpl?: (thumbnailUrl: string, signal?: AbortSignal) => Promise<ThumbnailPixelAnalysis | null>;
+  /** When true, rejects candidates below LOW_STOCK_CONFIDENCE_THRESHOLD instead of returning unrelated stock. */
+  strictRelevance?: boolean;
+  /** When false (default), disables generic clouds/nature fallback when no topic pattern matches. */
+  allowGenericMoodFallback?: boolean;
 }
 
 export interface FetchStockMediaResult {
@@ -475,6 +479,7 @@ export function enhanceStockQueryForCinema(rawQuery: string, seedIdx = 0): strin
 
 /**
  * Picks a broader 2-word concept query (Tier 2 fallback) from a specific query.
+ * Returns empty string when no meaningful keyword remains (never falls back to unrelated 'nature landscape').
  */
 export function broadenQueryToTier2(specificQuery: string): string {
   const stop = new Set([
@@ -495,19 +500,30 @@ export function broadenQueryToTier2(specificQuery: string): string {
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !stop.has(w));
   if (words.length >= 2) return `${words[0]} ${words[1]}`;
-  if (words.length === 1) return `${words[0]} landscape`;
-  return 'nature landscape';
+  if (words.length === 1) return words[0];
+  return '';
+}
+
+/**
+ * Returns an era/topic-appropriate Tier 3 query ONLY when a concrete topic pattern matches.
+ * Returns null instead of generic clouds/sky so callers never inject unrelated stock footage.
+ */
+export function findTopicMoodFallbackQuery(
+  prompt: string,
+  researchFacts?: ResearchFact[]
+): string | null {
+  const combined = `${prompt || ''} ${(researchFacts ?? []).map((f) => f.title).join(' ')}`;
+  for (const [pattern, query] of MOOD_FALLBACK_QUERIES) {
+    if (pattern.test(combined)) return query;
+  }
+  return null;
 }
 
 /**
  * Returns an atmospheric, era-appropriate Tier 3 cinematic fallback query.
  */
 export function getTier3MoodFallbackQuery(prompt: string, researchFacts?: ResearchFact[]): string {
-  const combined = `${prompt || ''} ${(researchFacts ?? []).map((f) => f.title).join(' ')}`;
-  for (const [pattern, query] of MOOD_FALLBACK_QUERIES) {
-    if (pattern.test(combined)) return query;
-  }
-  return DEFAULT_CINEMATIC_FALLBACK;
+  return findTopicMoodFallbackQuery(prompt, researchFacts) ?? DEFAULT_CINEMATIC_FALLBACK;
 }
 
 const STOCK_STOP_WORDS = new Set([
@@ -948,8 +964,10 @@ export function buildDeterministicStockQueries(
   }
 
   if (queries.length === 0) {
-    add(getTier3MoodFallbackQuery(prompt, researchFacts));
-    add('dramatic sunset clouds landscape');
+    const topicFallback = findTopicMoodFallbackQuery(prompt, researchFacts);
+    if (topicFallback) {
+      add(topicFallback);
+    }
   }
 
   return queries.slice(0, maxWanted);
@@ -1683,7 +1701,10 @@ export async function fetchStockMediaForZeroMode(
     };
   }
 
-  const tier3Query = getTier3MoodFallbackQuery(options.prompt, options.researchFacts);
+  const tier3Query = options.allowGenericMoodFallback
+    ? getTier3MoodFallbackQuery(options.prompt, options.researchFacts)
+    : findTopicMoodFallbackQuery(options.prompt, options.researchFacts);
+  const strictRelevance = Boolean(options.strictRelevance);
   const usedIds = new Set<string>();
   const usedUrls = new Set<string>(options.existingMediaUrls ?? []);
   const selectedCandidates: StockCandidate[] = [];
@@ -1743,6 +1764,9 @@ export async function fetchStockMediaForZeroMode(
           cand.contrastScore = analysis.contrastScore;
         }
       }
+      if (strictRelevance && entry.conf < LOW_STOCK_CONFIDENCE_THRESHOLD) {
+        continue;
+      }
       cand.confidence = entry.conf;
       cand.lowConfidence = entry.conf < LOW_STOCK_CONFIDENCE_THRESHOLD;
       return cand;
@@ -1751,14 +1775,35 @@ export async function fetchStockMediaForZeroMode(
   };
 
   // Phase 1: 3-tier metadata + thumbnail pixel pre-check (2 GB RAM safe — zero video bytes loaded yet)
+  if (queries.length === 0) {
+    return {
+      items: [],
+      attributions: [],
+      queriesUsed: [],
+      missingKeys: false,
+      warning: 'Sahne metinlerinden güvenilir stok arama sorgusu üretilemedi; nötr metin sahneleri korundu.',
+      rejectedByBlacklistCount: 0,
+      rejectedByPixelCount: 0,
+      fallbackReuseCount: 0,
+      lowConfidenceCount: 0,
+      unmatchedIntentIds: slotIntents.map((s) => s.id).filter(Boolean),
+      cacheHits: 0,
+    };
+  }
   for (let qi = 0; qi < Math.max(targetCount, queries.length); qi += 1) {
     if (signal?.aborted || selectedCandidates.length >= targetCount) break;
     const baseQuery = queries[qi % queries.length];
+    const seenTiers = new Set<string>();
     const tierQueries = [
       baseQuery,
       broadenQueryToTier2(baseQuery),
-      tier3Query,
-    ];
+      tier3Query ?? '',
+    ].filter((q) => {
+      const k = q.trim().toLowerCase();
+      if (!k || seenTiers.has(k)) return false;
+      seenTiers.add(k);
+      return true;
+    });
 
     let pickedForSlot: StockCandidate | null = null;
     for (let tierIdx = 0; tierIdx < tierQueries.length; tierIdx += 1) {
@@ -1842,6 +1887,9 @@ export async function fetchStockMediaForZeroMode(
         selectedCandidates.length,
         cand.matchedQuery || options.prompt
       );
+      if (strictRelevance && backupConf < LOW_STOCK_CONFIDENCE_THRESHOLD) {
+        continue;
+      }
       cand.confidence = backupConf;
       cand.lowConfidence = backupConf < LOW_STOCK_CONFIDENCE_THRESHOLD;
       if (cand.lowConfidence) lowConfidenceCount += 1;
@@ -2034,5 +2082,358 @@ export async function fetchStockMediaForZeroMode(
     lowConfidenceCount,
     unmatchedIntentIds,
     cacheHits,
+  };
+}
+
+export interface ZeroSceneNarrationChunk {
+  sceneIndex: number;
+  sceneId: string;
+  text: string;
+}
+
+/**
+ * Generates 2-3 focused search queries strictly from a single scene's spoken/narration text
+ * (never from the global video prompt).
+ */
+export function buildFocusedSceneStockQueries(
+  spokenText: string,
+  maxQueries = 3
+): string[] {
+  const clean = (spokenText || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const cap = Math.max(1, Math.min(3, Math.round(maxQueries)));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (q: string) => {
+    const t = q.replace(/\s+/g, ' ').trim();
+    const k = t.toLowerCase();
+    if (!t || t.length < 3 || seen.has(k) || out.length >= cap) return;
+    seen.add(k);
+    out.push(t);
+  };
+
+  for (const [pattern, enQuery] of TR_TO_EN_DICT) {
+    pattern.lastIndex = 0;
+    if (pattern.test(clean)) {
+      add(enQuery);
+    }
+  }
+
+  if (out.length < cap) {
+    const asciiWords = clean
+      .replace(/[^a-zA-Z\s]/g, ' ')
+      .split(/\s+/)
+      .filter(
+        (w) =>
+          w.length >= 4 &&
+          !/^(shorts|reels|tiktok|video|youtube|wero|studio|format|dakika|saniye|icin|gibi|daha|olan|bu|ve|ile|ancak|fakat)$/i.test(
+            w
+          )
+      );
+    for (let i = 0; i < asciiWords.length && out.length < cap; i += 2) {
+      const phrase = asciiWords.slice(i, i + 3).join(' ');
+      if (phrase.length >= 4) add(phrase);
+    }
+  }
+
+  return out.slice(0, cap);
+}
+
+/**
+ * Unconditionally builds scene-aligned narration windows from subtitles OR TTS `sceneChunks`
+ * (proportional to text length across `ttsDurationSec`) OR scene durations.
+ * Never skips alignment just because `subtitles` is empty.
+ */
+export function buildSceneNarrationStockWindows(params: {
+  scenes: Array<{ id: string; title?: string; subtitle?: string; duration?: number }>;
+  sceneChunks?: ZeroSceneNarrationChunk[];
+  subtitles?: Array<{ startSec: number; endSec: number; words: Array<{ text: string }> }>;
+  ttsDurationSec?: number;
+}): TranscriptWindowForStock[] {
+  const { scenes, sceneChunks, subtitles, ttsDurationSec } = params;
+  if (Array.isArray(subtitles) && subtitles.length > 0) {
+    const fromSubs = extractTranscriptWindowsForStockQueries(subtitles, Math.max(1, scenes.length));
+    if (fromSubs.length > 0) return fromSubs;
+  }
+
+  const chunkBySceneIdx = new Map<number, string>();
+  const chunkBySceneId = new Map<string, string>();
+  if (Array.isArray(sceneChunks)) {
+    for (const ch of sceneChunks) {
+      if (!ch?.text?.trim()) continue;
+      if (typeof ch.sceneIndex === 'number') {
+        const prev = chunkBySceneIdx.get(ch.sceneIndex) ?? '';
+        chunkBySceneIdx.set(ch.sceneIndex, `${prev} ${ch.text}`.trim());
+      }
+      if (ch.sceneId) {
+        const prev = chunkBySceneId.get(ch.sceneId) ?? '';
+        chunkBySceneId.set(ch.sceneId, `${prev} ${ch.text}`.trim());
+      }
+    }
+  }
+
+  const rawEntries = scenes.map((sc, idx) => {
+    const text =
+      chunkBySceneId.get(sc.id) ||
+      chunkBySceneIdx.get(idx) ||
+      [sc.title, sc.subtitle].filter(Boolean).join('. ').trim();
+    const baseDur =
+      typeof sc.duration === 'number' && Number.isFinite(sc.duration) && sc.duration > 0
+        ? sc.duration
+        : 4;
+    const weight = Math.max(1, text.length || baseDur * 10);
+    return { sc, idx, text, baseDur, weight };
+  });
+
+  const useTtsDuration =
+    typeof ttsDurationSec === 'number' && Number.isFinite(ttsDurationSec) && ttsDurationSec > 0;
+  const totalWeight = rawEntries.reduce((acc, e) => acc + e.weight, 0) || 1;
+  let cursor = 0;
+
+  return rawEntries
+    .map((entry) => {
+      const dur = useTtsDuration
+        ? Math.max(1.2, (entry.weight / totalWeight) * ttsDurationSec!)
+        : entry.baseDur;
+      const startSec = Math.round(cursor * 100) / 100;
+      const endSec = Math.round((cursor + dur) * 100) / 100;
+      cursor += dur;
+      return {
+        startSec,
+        endSec,
+        text: entry.text,
+        intentId: entry.sc.id,
+        timingPrecision: useTtsDuration ? ('word' as const) : ('approx' as const),
+      };
+    })
+    .filter((w) => w.text.length >= 3);
+}
+
+/**
+ * Converts a media scene lacking a confident stock visual into a clean neutral/text-focused scene.
+ */
+export function downgradeSceneToNeutralTextFallback<
+  T extends {
+    id: string;
+    type: string;
+    templateId: number;
+    title: string;
+    subtitle: string;
+    duration: number;
+    transition: any;
+    transitionDuration: number;
+    motionStyle: any;
+    textAnimation: any;
+  },
+>(scene: T, index: number): any {
+  const safeTemplateId = ((index % 12) + 1);
+  return {
+    id: scene.id,
+    type: 'title',
+    templateId: safeTemplateId,
+    kicker: '',
+    title: scene.title || '',
+    subtitle: scene.subtitle || '',
+    duration: scene.duration,
+    transition: scene.transition,
+    transitionDuration: scene.transitionDuration,
+    motionStyle: scene.motionStyle,
+    textAnimation: scene.textAnimation,
+  };
+}
+
+/**
+ * Collects clean, deduplicated stock provider/author attributions strictly for stock items
+ * that actually appear in the final scenes (ready for YouTube packager description credits).
+ */
+export function collectCleanStockAttributions(
+  scenes: Array<{
+    type?: string;
+    mediaId?: string;
+    mediaSlots?: Array<{ mediaId?: string }>;
+  }>,
+  visualItems: MediaItem[]
+): StockMediaAttribution[] {
+  const usedIds = new Set<string>();
+  for (const sc of scenes) {
+    if (sc.type !== 'media') continue;
+    if (sc.mediaId) usedIds.add(sc.mediaId);
+    if (Array.isArray(sc.mediaSlots)) {
+      for (const sl of sc.mediaSlots) {
+        if (sl?.mediaId) usedIds.add(sl.mediaId);
+      }
+    }
+  }
+  const byId = new Map(visualItems.map((v) => [v.id, v]));
+  const dedup = new Map<string, StockMediaAttribution>();
+  for (const mid of usedIds) {
+    const item = byId.get(mid);
+    const attr = item?.isTemporaryStock ? item.stockAttribution : undefined;
+    if (!attr || !attr.provider || !attr.id) continue;
+    const key = `${attr.provider}:${attr.id}`;
+    if (!dedup.has(key)) {
+      dedup.set(key, {
+        provider: attr.provider,
+        id: attr.id,
+        author: (attr.author || (attr.provider === 'pexels' ? 'Pexels' : 'Pixabay')).trim(),
+        ...(attr.authorUrl ? { authorUrl: attr.authorUrl } : {}),
+        sourceUrl: attr.sourceUrl,
+        kind: attr.kind,
+        ...(attr.description ? { description: attr.description } : {}),
+        ...(attr.tags ? { tags: attr.tags } : {}),
+        ...(attr.matchedQuery ? { matchedQuery: attr.matchedQuery } : {}),
+        ...(typeof attr.confidence === 'number' ? { confidence: attr.confidence } : {}),
+        ...(attr.lowConfidence ? { lowConfidence: attr.lowConfidence } : {}),
+      });
+    }
+  }
+  return Array.from(dedup.values());
+}
+
+/**
+ * Unconditionally aligns Zero Mode stock media to scene narration windows (using subtitles when
+ * available, or TTS `sceneChunks` / `ttsDurationSec`, or scene durations) and replaces any
+ * unmatched/low-confidence media scene with a neutral text fallback ("yanlış görsel yerine görsel yok").
+ */
+export function alignZeroModeStockToSceneWindows<
+  T extends {
+    id: string;
+    type: string;
+    templateId: number;
+    title: string;
+    subtitle: string;
+    duration: number;
+    transition: any;
+    transitionDuration: number;
+    motionStyle: any;
+    textAnimation: any;
+    mediaId?: string;
+    mediaSlots?: Array<{ mediaId?: string; [k: string]: any }>;
+  },
+>(params: {
+  scenes: T[];
+  stockItems: MediaItem[];
+  sceneChunks?: ZeroSceneNarrationChunk[];
+  subtitles?: Array<{ startSec: number; endSec: number; words: Array<{ text: string }> }>;
+  ttsDurationSec?: number;
+  minConfidence?: number;
+}): {
+  scenes: T[];
+  visualOrder: MediaItem[];
+  matchedCount: number;
+  neutralFallbackCount: number;
+  windows: TranscriptWindowForStock[];
+} {
+  const { scenes, stockItems, sceneChunks, subtitles, ttsDurationSec } = params;
+  const windows = buildSceneNarrationStockWindows({
+    scenes,
+    sceneChunks,
+    subtitles,
+    ttsDurationSec,
+  });
+  const byId = new Map(stockItems.map((it) => [it.id, it]));
+  const matches = matchStockMediaToSceneWindows({
+    stockItems,
+    windows,
+    minConfidence: params.minConfidence ?? LOW_STOCK_CONFIDENCE_THRESHOLD,
+  });
+  const matchBySceneId = new Map<string, (typeof matches)[number]>();
+  for (let i = 0; i < matches.length; i += 1) {
+    const m = matches[i];
+    if (m.window.intentId) {
+      matchBySceneId.set(m.window.intentId, m);
+    } else if (scenes[i]?.id) {
+      matchBySceneId.set(scenes[i].id, m);
+    }
+  }
+  const winBySceneId = new Map<string, TranscriptWindowForStock>();
+  for (const w of windows) {
+    if (w.intentId) winBySceneId.set(w.intentId, w);
+  }
+
+  let matchedCount = 0;
+  let neutralFallbackCount = 0;
+  const orderedIds: string[] = [];
+  const seenIds = new Set<string>();
+  const usedMediaTemplateIds = new Set<number>();
+
+  const nextScenes = scenes.map((sc, idx) => {
+    const lockedWin = winBySceneId.get(sc.id);
+    const lockedDur =
+      ttsDurationSec && lockedWin
+        ? Math.max(1.2, Math.round((lockedWin.endSec - lockedWin.startSec) * 100) / 100)
+        : sc.duration;
+
+    // Preserve CTA & stat scenes verbatim (only lock duration to TTS chunk if present)
+    if (sc.type === 'cta' || sc.type === 'stat') {
+      return { ...sc, duration: lockedDur } as T;
+    }
+
+    const match = matchBySceneId.get(sc.id);
+    const matchedItem =
+      match && !match.lowConfidence && match.mediaId ? byId.get(match.mediaId) : undefined;
+    const isUsableStock = Boolean(
+      matchedItem && (!matchedItem.isTemporaryStock || !matchedItem.stockAttribution?.lowConfidence)
+    );
+
+    if (isUsableStock && matchedItem) {
+      matchedCount += 1;
+      if (!seenIds.has(matchedItem.id)) {
+        seenIds.add(matchedItem.id);
+        orderedIds.push(matchedItem.id);
+      }
+      let nextTemplateId = sc.type === 'media' ? sc.templateId : ((idx % 12) + 1);
+      if (usedMediaTemplateIds.has(nextTemplateId)) {
+        for (let cand = 1; cand <= 24; cand += 1) {
+          if (!usedMediaTemplateIds.has(cand)) {
+            nextTemplateId = cand;
+            break;
+          }
+        }
+      }
+      usedMediaTemplateIds.add(nextTemplateId);
+      return {
+        ...sc,
+        type: 'media',
+        templateId: nextTemplateId,
+        duration: lockedDur,
+        layout: 'fullscreen',
+        fit: 'cover',
+        showCaption: true,
+        muteVideo: true,
+        mediaStartOffset: 0,
+        mediaId: matchedItem.id,
+        ...(matchedItem.kind === 'image' ? { kenBurns: true } : {}),
+        mediaSlots: [
+          {
+            mediaId: matchedItem.id,
+            muteVideo: true,
+            startOffset: 0,
+            ...(matchedItem.kind === 'image' ? { kenBurns: true } : {}),
+          },
+        ],
+      } as unknown as T;
+    }
+
+    // No confident matching stock: downgrade media scene to neutral text-focused scene ("yanlış görsel yerine görsel yok")
+    if (sc.type === 'media') {
+      neutralFallbackCount += 1;
+      return downgradeSceneToNeutralTextFallback({ ...sc, duration: lockedDur }, idx) as T;
+    }
+
+    return { ...sc, duration: lockedDur } as T;
+  });
+
+  const visualOrder = orderedIds.map((id) => byId.get(id)!).filter(Boolean);
+  for (const item of stockItems) {
+    if (!seenIds.has(item.id)) visualOrder.push(item);
+  }
+
+  return {
+    scenes: nextScenes,
+    visualOrder,
+    matchedCount,
+    neutralFallbackCount,
+    windows,
   };
 }

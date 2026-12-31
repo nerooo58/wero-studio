@@ -355,7 +355,9 @@ function ctaCountdownDialOutro(scene: CtaScene, sctx: SceneRenderContext): void 
   const sem = getSemanticColors(palette);
   drawCtaAtmosphere(sctx, 'grid', sem.cyan);
 
-  const startNum = Math.max(2, Math.min(10, Math.round(parseFloat(getCtaFieldValue(scene, 'countdownStart')) || 5)));
+  const rawStartNum = parseFloat(getCtaFieldValue(scene, 'countdownStart'));
+  const hasStartNum = Number.isFinite(rawStartNum) && rawStartNum >= 2;
+  const startNum = hasStartNum ? Math.max(2, Math.min(10, Math.round(rawStartNum))) : 0;
   const badge = getCtaFieldValue(scene, 'badge').trim();
   const title = getCtaFieldValue(scene, 'title').trim();
   const subtitle = getCtaFieldValue(scene, 'subtitle').trim();
@@ -363,7 +365,7 @@ function ctaCountdownDialOutro(scene: CtaScene, sctx: SceneRenderContext): void 
   const channelName = getCtaFieldValue(scene, 'channelName').trim();
 
   const p = clamp(localTime / Math.max(0.8, duration));
-  const currentNum = Math.max(1, Math.ceil(startNum * (1 - p)));
+  const currentNum = hasStartNum ? Math.max(1, Math.ceil(startNum * (1 - p))) : 0;
   const dialCx = isPortrait ? 0 : -Math.min(380, width * 0.24);
   const dialCy = isPortrait ? -180 : 0;
   const dialR = safeArcRadius(isPortrait ? 132 : 148);
@@ -406,11 +408,13 @@ function ctaCountdownDialOutro(scene: CtaScene, sctx: SceneRenderContext): void 
   ctx.stroke();
   ctx.shadowBlur = 0;
 
-  ctx.font = `900 ${isPortrait ? 108 : 118}px ${FONT_MONO}`;
-  ctx.fillStyle = palette.text;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(String(currentNum).padStart(2, '0'), dialCx, dialCy + 4);
+  if (hasStartNum) {
+    ctx.font = `900 ${isPortrait ? 108 : 118}px ${FONT_MONO}`;
+    ctx.fillStyle = palette.text;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(currentNum).padStart(2, '0'), dialCx, dialCy + 4);
+  }
 
   // Text column
   const tx = isPortrait ? 0 : dialCx + dialR + 96;
@@ -687,8 +691,11 @@ function ctaSeriesTrackerOutro(scene: CtaScene, sctx: SceneRenderContext): void 
   drawCtaAtmosphere(sctx, 'radial', palette.accent);
 
   const badge = getCtaFieldValue(scene, 'badge').trim();
-  const epCur = Math.max(1, Math.min(8, Math.round(parseFloat(getCtaFieldValue(scene, 'epCurrent')) || 3)));
-  const epTot = Math.max(epCur, Math.min(8, Math.round(parseFloat(getCtaFieldValue(scene, 'epTotal')) || 4)));
+  const rawEpCur = parseFloat(getCtaFieldValue(scene, 'epCurrent'));
+  const rawEpTot = parseFloat(getCtaFieldValue(scene, 'epTotal'));
+  const hasEpisodeNumbers = Number.isFinite(rawEpCur) && rawEpCur >= 1 && Number.isFinite(rawEpTot) && rawEpTot >= 1;
+  const epCur = hasEpisodeNumbers ? Math.max(1, Math.min(8, Math.round(rawEpCur))) : 0;
+  const epTot = hasEpisodeNumbers ? Math.max(epCur, Math.min(8, Math.round(rawEpTot))) : 0;
   const title = getCtaFieldValue(scene, 'title').trim();
   const nextTitle = getCtaFieldValue(scene, 'nextTitle').trim();
   const subtitle = getCtaFieldValue(scene, 'subtitle').trim();
@@ -712,7 +719,8 @@ function ctaSeriesTrackerOutro(scene: CtaScene, sctx: SceneRenderContext): void 
   });
 
   if (badge) {
-    drawPill(ctx, `${badge} • ${epCur}/${epTot}`, 0, -cardH / 2 + 50, cardW - 80, palette.accent, palette, {
+    const pillText = hasEpisodeNumbers ? `${badge} • ${epCur}/${epTot}` : badge;
+    drawPill(ctx, pillText, 0, -cardH / 2 + 50, cardW - 80, palette.accent, palette, {
       mono: true,
       dot: true,
       fontSize: isPortrait ? 17 : 15,
@@ -724,36 +732,38 @@ function ctaSeriesTrackerOutro(scene: CtaScene, sctx: SceneRenderContext): void 
     drawFittedLines(ctx, tL, 0, -cardH / 2 + (isPortrait ? 148 : 132), 'center', 'middle');
   }
 
-  // Horizontal episode tracker dots connected by rail
-  const railW = cardW - (isPortrait ? 140 : 220);
-  const railY = isPortrait ? -28 : -8;
-  ctx.fillStyle = hexToRgba(palette.text, 0.14);
-  drawSafeRoundRect(ctx, -railW / 2, railY - 4, railW, 8, 4);
-  ctx.fill();
-  const activeFrac = epTot === 1 ? 1 : (epCur - 1) / (epTot - 1);
-  ctx.fillStyle = palette.accent;
-  drawSafeRoundRect(ctx, -railW / 2, railY - 4, Math.max(8, railW * activeFrac * st.enterP), 8, 4);
-  ctx.fill();
-
-  for (let i = 0; i < epTot; i++) {
-    const frac = epTot === 1 ? 0.5 : i / (epTot - 1);
-    const dx = -railW / 2 + railW * frac;
-    const isDone = i < epCur;
-    const isNext = i === epCur;
-    const dr = safeArcRadius(isNext ? 28 : 22);
-    ctx.beginPath();
-    ctx.arc(dx, railY, dr, 0, Math.PI * 2);
-    ctx.fillStyle = isDone ? palette.accent : isNext ? mixHex(palette.accent, palette.card, 0.7) : palette.card;
+  // Horizontal episode tracker dots connected by rail (only when explicit series counts exist)
+  if (hasEpisodeNumbers) {
+    const railW = cardW - (isPortrait ? 140 : 220);
+    const railY = isPortrait ? -28 : -8;
+    ctx.fillStyle = hexToRgba(palette.text, 0.14);
+    drawSafeRoundRect(ctx, -railW / 2, railY - 4, railW, 8, 4);
     ctx.fill();
-    ctx.strokeStyle = isDone || isNext ? palette.accent : hexToRgba(palette.text, 0.3);
-    ctx.lineWidth = isNext ? 3.5 : 2;
-    ctx.stroke();
+    const activeFrac = epTot === 1 ? 1 : (epCur - 1) / (epTot - 1);
+    ctx.fillStyle = palette.accent;
+    drawSafeRoundRect(ctx, -railW / 2, railY - 4, Math.max(8, railW * activeFrac * st.enterP), 8, 4);
+    ctx.fill();
 
-    ctx.font = `900 18px ${FONT_MONO}`;
-    ctx.fillStyle = isDone ? getContrastText(palette.accent) : palette.text;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(i + 1).padStart(2, '0'), dx, railY + 1);
+    for (let i = 0; i < epTot; i++) {
+      const frac = epTot === 1 ? 0.5 : i / (epTot - 1);
+      const dx = -railW / 2 + railW * frac;
+      const isDone = i < epCur;
+      const isNext = i === epCur;
+      const dr = safeArcRadius(isNext ? 28 : 22);
+      ctx.beginPath();
+      ctx.arc(dx, railY, dr, 0, Math.PI * 2);
+      ctx.fillStyle = isDone ? palette.accent : isNext ? mixHex(palette.accent, palette.card, 0.7) : palette.card;
+      ctx.fill();
+      ctx.strokeStyle = isDone || isNext ? palette.accent : hexToRgba(palette.text, 0.3);
+      ctx.lineWidth = isNext ? 3.5 : 2;
+      ctx.stroke();
+
+      ctx.font = `900 18px ${FONT_MONO}`;
+      ctx.fillStyle = isDone ? getContrastText(palette.accent) : palette.text;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1).padStart(2, '0'), dx, railY + 1);
+    }
   }
 
   // Next Episode Teaser Strip
@@ -1031,7 +1041,8 @@ function ctaAchievementUnlockedOutro(scene: CtaScene, sctx: SceneRenderContext):
   const rarity = getCtaFieldValue(scene, 'rarity').trim();
   const title = getCtaFieldValue(scene, 'title').trim();
   const subtitle = getCtaFieldValue(scene, 'subtitle').trim();
-  const xpPct = Math.max(0, Math.min(100, parseFloat(getCtaFieldValue(scene, 'xpPct')) || 88));
+  const rawXpPct = parseFloat(getCtaFieldValue(scene, 'xpPct'));
+  const xpPct = Number.isFinite(rawXpPct) ? Math.max(0, Math.min(100, rawXpPct)) : 0;
   const buttonText = getCtaFieldValue(scene, 'buttonText').trim();
 
   const xpFill = (xpPct / 100) * easeOutQuint(progress(localTime, 0.25, 1.1));

@@ -19,6 +19,7 @@ import {
   sanitizePromptLeak,
   stripPromptCommandSentences,
 } from './promptLeakSanitizer';
+import { OverlayTextKind, formatOverlayText } from './textPolicy';
 
 export interface LocalCopyInsights {
   keywords: string[];
@@ -66,13 +67,12 @@ export function sanitizeForbiddenWords(text: string, rulebook?: PromptRulebook):
 /**
  * Clamps headline length cleanly so text never overflows 9:16 or 16:9 canvas templates.
  */
-export function compactDisplayText(text: string, maxChars: number): string {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
-  if (cleaned.length <= maxChars) return cleaned;
-  const sliced = cleaned.slice(0, maxChars);
-  const lastSpace = sliced.lastIndexOf(' ');
-  const cut = lastSpace >= maxChars * 0.4 ? sliced.slice(0, lastSpace) : lastSpace > 0 ? sliced.slice(0, lastSpace) : sliced;
-  return cut.replace(/[.,;:\-–—]+$/g, '').trim();
+export function compactDisplayText(
+  text: string,
+  maxChars: number,
+  kind: OverlayTextKind = 'card'
+): string {
+  return formatOverlayText(text, { kind, maxChars });
 }
 
 /**

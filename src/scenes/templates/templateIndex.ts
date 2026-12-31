@@ -1,5 +1,6 @@
 import { SceneType } from '../../types';
 import { getMediaSlotCount } from '../mediaSlots';
+import { SERIES_EPISODE_TEMPLATES } from '../../aiDirector/editorialGuards';
 import type { TemplateGroup, TemplateMeta } from './catalog';
 
 export type TemplateTextCapacity = 'low' | 'medium' | 'high';
@@ -15,6 +16,7 @@ export interface IndexedTemplateEntry {
   textCapacity: TemplateTextCapacity;
   visualNeed: TemplateVisualNeed;
   motionType: TemplateMotionType;
+  requiresSeriesSignal: boolean;
 }
 
 export interface TemplateCandidateScore {
@@ -40,7 +42,11 @@ export interface QueryTopTemplatesParams {
   /** How many top candidates to return (clamped to 3–5). Default: 5. */
   limit?: number;
   hasVisuals?: boolean;
+  /** Number of usable visuals currently available; media templates requiring more slots are excluded. */
+  availableVisualCount?: number;
   hasRealNumbers?: boolean;
+  /** Explicit episode/series signal in prompt or source text; gates series templates. */
+  hasSeriesSignal?: boolean;
 }
 
 function inferTextCapacity(category: SceneType, name: string, shortDesc: string): TemplateTextCapacity {
@@ -130,6 +136,7 @@ export function initializeTemplateIndex(catalog: Record<SceneType, TemplateMeta[
         textCapacity: inferTextCapacity(category, meta.name, meta.shortDesc),
         visualNeed: inferVisualNeed(category, meta.id),
         motionType: inferMotionType(meta.group, meta.name, meta.shortDesc),
+        requiresSeriesSignal: Boolean(SERIES_EPISODE_TEMPLATES[category]?.has(meta.id)),
       };
       TEMPLATE_INDEX.push(entry);
       TEMPLATE_INDEX_BY_CATEGORY[entry.category].push(entry);
@@ -156,90 +163,98 @@ export function queryTopTemplatesForScene(params: QueryTopTemplatesParams): Temp
   const usedCounts = params.usedTemplateCounts ?? new Map<string, number>();
   const hasVisuals = params.hasVisuals ?? true;
   const hasRealNumbers = params.hasRealNumbers ?? true;
+  const hasSeriesSignal = Boolean(params.hasSeriesSignal);
+  const maxSlotsAllowed =
+    typeof params.availableVisualCount === 'number'
+      ? Math.min(params.maxVisualNeed ?? 4, Math.max(0, Math.floor(params.availableVisualCount)))
+      : params.maxVisualNeed;
   const allowedCats = (params.allowedCategories?.length ? params.allowedCategories : [params.category]).filter(
     (cat) => {
-      if (cat === 'media' && !hasVisuals) return false;
+      if (cat === 'media' && (!hasVisuals || (maxSlotsAllowed !== undefined && maxSlotsAllowed < 1))) {
+        return false;
+      }
       if (cat === 'stat' && !hasRealNumbers) return false;
       return true;
     }
   );
-  const categoriesToCheck: SceneType[] = allowedCats.length > 0 ? allowedCats : ['cards', 'list', 'title'];
+  const categoriesToCheck: SceneType[] = allowedCats.length > 0 ? allowedCats : ['title'];
 
-  // Gather compact candidate bucket from pre-built category index (never scans unrelated categories)
+  // Gather semantically eligible candidate bucket FIRST (before diversity/cooldown tie-breakers)
+  const isSemanticallyEligible = (entry: IndexedTemplateEntry): boolean => {
+    if (entry.requiresSeriesSignal && !hasSeriesSignal) return false;
+    if (entry.category === 'media' && maxSlotsAllowed !== undefined && entry.visualNeed > maxSlotsAllowed) {
+      return false;
+    }
+    return true;
+  };
+
   const pool: IndexedTemplateEntry[] = [];
   for (const cat of categoriesToCheck) {
     const bucket = TEMPLATE_INDEX_BY_CATEGORY[cat] ?? [];
     for (const entry of bucket) {
-      if (cat === 'media' && params.maxVisualNeed !== undefined && entry.visualNeed > params.maxVisualNeed) {
-        continue;
-      }
-      if (blockedRecentSet.has(entry.key)) {
-        continue;
-      }
+      if (!isSemanticallyEligible(entry)) continue;
+      if (blockedRecentSet.has(entry.key)) continue;
       pool.push(entry);
     }
   }
 
-  // Fallback if every entry in bucket fell inside cooldown window (only block immediately preceding scene)
+  // Fallback if every semantically eligible entry fell inside cooldown window (only block immediately preceding scene)
   let effectivePool = pool;
   if (effectivePool.length === 0) {
     const immediatePrev = recent[recent.length - 1];
     effectivePool = categoriesToCheck.flatMap((cat) =>
       (TEMPLATE_INDEX_BY_CATEGORY[cat] ?? []).filter(
-        (entry) =>
-          entry.key !== immediatePrev &&
-          (cat !== 'media' || params.maxVisualNeed === undefined || entry.visualNeed <= params.maxVisualNeed)
+        (entry) => entry.key !== immediatePrev && isSemanticallyEligible(entry)
       )
     );
   }
+  // If still empty after semantic gating, fall back strictly to neutral safe title template (#6)
   if (effectivePool.length === 0) {
-    effectivePool = TEMPLATE_INDEX_BY_CATEGORY[categoriesToCheck[0]] ?? TEMPLATE_INDEX_BY_CATEGORY.cards;
+    const safeTitle = TEMPLATE_INDEX_BY_CATEGORY.title.find((e) => e.id === 6) ?? TEMPLATE_INDEX_BY_CATEGORY.title[0];
+    effectivePool = safeTitle ? [safeTitle] : [];
   }
 
   const scored: TemplateCandidateScore[] = effectivePool.map((entry) => {
-    let score = 0;
+    let semanticScore = 0;
 
-    // 1. Category match (primary signal)
+    // 1. Category match (primary semantic signal)
     const catRank = categoriesToCheck.indexOf(entry.category);
-    score += catRank === 0 ? 45 : Math.max(10, 35 - catRank * 10);
+    semanticScore += catRank === 0 ? 45 : Math.max(10, 35 - catRank * 10);
 
     // 2. Visual slot match
     if (entry.category === 'media') {
       const targetVisual = params.preferredVisualNeed ?? 1;
-      if (entry.visualNeed === targetVisual) score += 25;
-      else if (entry.visualNeed === 1) score += 16;
-      else if (entry.visualNeed < (params.maxVisualNeed ?? 4)) score += 8;
+      if (entry.visualNeed === targetVisual) semanticScore += 25;
+      else if (entry.visualNeed === 1) semanticScore += 16;
+      else if (entry.visualNeed < (maxSlotsAllowed ?? 4)) semanticScore += 8;
     } else if (params.preferredVisualNeed === 0 || !params.preferredVisualNeed) {
-      score += 12;
+      semanticScore += 12;
     }
 
     // 3. Text capacity alignment
     if (params.textCapacity) {
-      if (entry.textCapacity === params.textCapacity) score += 20;
-      else if (
-        (entry.textCapacity === 'medium' && params.textCapacity !== 'medium') ||
-        (params.textCapacity === 'medium' && entry.textCapacity !== 'medium')
-      ) {
-        score += 10;
+      if (entry.textCapacity === params.textCapacity) semanticScore += 20;
+      else if (entry.textCapacity === 'medium' || params.textCapacity === 'medium') {
+        semanticScore += 10;
       }
     }
 
     // 4. Motion alignment
     if (params.preferredMotion) {
-      if (entry.motionType === params.preferredMotion) score += 15;
-      else if (entry.motionType === 'balanced' || params.preferredMotion === 'balanced') score += 8;
+      if (entry.motionType === params.preferredMotion) semanticScore += 15;
+      else if (entry.motionType === 'balanced' || params.preferredMotion === 'balanced') {
+        semanticScore += 8;
+      }
     }
 
-    // 5. Repeat penalty for older repeats instead of global ban
+    // 5. Repeat penalty acts ONLY as secondary tie-breaker among semantically eligible candidates
     const priorUses = usedCounts.get(entry.key) ?? 0;
     const reused = priorUses > 0;
-    if (reused) {
-      score -= Math.min(45, priorUses * 24);
-    }
+    const diversityBonus = reused ? -Math.min(18, priorUses * 6) : 0;
 
     return {
       entry,
-      score,
+      score: semanticScore + diversityBonus,
       reused,
       controlledReuse: reused,
     };

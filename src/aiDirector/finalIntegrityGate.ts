@@ -10,6 +10,14 @@ import {
   verifyVisibleSceneTextSources,
 } from './promptLeakSanitizer';
 import { PromptRulebook, ResearchFact } from './types';
+import {
+  collectStockMetadataStrings,
+  hasGroundedNumericSeriesSignal,
+  isStockProviderTextLeak,
+} from './textPolicy';
+import { SAFE_NEUTRAL_TEMPLATE, hasSeriesEpisodeIntent } from './editorialGuards';
+import { recordFieldProvenance } from './fieldProvenance';
+import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 
 export interface FinalIntegrityAudit {
   requiredMediaSlots: number;
@@ -25,6 +33,8 @@ export interface FinalIntegrityAudit {
   rewrittenTextsCount: number;
   controlledReuseCount?: number;
   filenameLeaksStripped?: number;
+  stockMetadataLeaksStripped?: number;
+  ungroundedSeriesLabelsStripped?: number;
 }
 
 export interface RunFinalIntegrityGateParams {
@@ -438,14 +448,11 @@ export function buildDistinctCopyPair(params: {
     }
   }
 
-  const numberedTitle = isEn
-    ? `Part ${seedIndex + 1} · New Angle`
-    : `Bölüm ${seedIndex + 1} · Yeni Açı`;
   return {
-    title: numberedTitle,
+    title: isEn ? 'Fresh Perspective' : 'Yeni Bakış Açısı',
     subtitle: isEn
-      ? `Key detail from stage ${seedIndex + 1} of the story.`
-      : `Anlatımın ${seedIndex + 1}. aşamasındaki öne çıkan detay.`,
+      ? 'A closer look at the next key detail in the story.'
+      : 'Anlatımdaki öne çıkan bir sonraki detay.',
   };
 }
 
@@ -493,6 +500,7 @@ export function pickHardUniqueTemplate(params: {
   availableUniqueMediaCount: number;
   hasRealNumbers: boolean;
   preferSingleSlotMedia?: boolean;
+  hasSeriesSignal?: boolean;
 }): { type: SceneType; templateId: number } {
   const {
     preferredType,
@@ -502,6 +510,7 @@ export function pickHardUniqueTemplate(params: {
     availableUniqueMediaCount,
     hasRealNumbers,
     preferSingleSlotMedia,
+    hasSeriesSignal,
   } = params;
 
   const usedCounts = new Map<string, number>();
@@ -511,21 +520,23 @@ export function pickHardUniqueTemplate(params: {
     (preferredType === 'cta'
       ? ['cta', 'title']
       : preferredType === 'media'
-        ? hasVisuals
+        ? hasVisuals && availableUniqueMediaCount > 0
           ? ['media', 'cards', 'list', 'title']
           : ['cards', 'list', 'title']
         : preferredType === 'stat' && hasRealNumbers
           ? ['stat', 'cards', 'list', 'title']
-          : hasVisuals
+          : hasVisuals && availableUniqueMediaCount > 0
             ? [preferredType === 'stat' ? 'cards' : preferredType, 'media', 'cards', 'list', 'title']
             : [preferredType === 'stat' ? 'cards' : preferredType, 'cards', 'list', 'title']);
 
-  // Score only top 5 pre-indexed candidates instead of linearly scanning all 240 templates.
+  // Score only top 5 semantically eligible pre-indexed candidates (slot count strictly bounded by availableUniqueMediaCount)
   const topCandidates = queryTopTemplatesForScene({
     category: preferredType,
     allowedCategories: candidateTypes,
-    hasVisuals,
+    hasVisuals: hasVisuals && availableUniqueMediaCount > 0,
+    availableVisualCount: availableUniqueMediaCount,
     hasRealNumbers,
+    hasSeriesSignal,
     maxVisualNeed:
       preferSingleSlotMedia || availableUniqueMediaCount < 2
         ? 1
@@ -684,9 +695,38 @@ export function runFinalIntegrityGate(
   let rewrittenTextsCount = 0;
   let controlledReuseCount = 0;
   let filenameLeaksStripped = 0;
+  let stockMetadataLeaksStripped = 0;
+  let ungroundedSeriesLabelsStripped = 0;
   let prevSceneMediaIds = new Set<string>();
   let prevTemplateId: number | null = null;
   let firstMediaSceneDone = false;
+
+  const verifiedSeriesSourceText = [
+    ...(Array.isArray(subtitles) ? subtitles.map((s) => s.words.map((w) => w.text).join(' ')) : []),
+    ...(Array.isArray(researchFacts) ? researchFacts.map((f) => `${f.title || ''} ${f.summary || ''}`) : []),
+    userPrompt || '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const getStockTextsForScene = (sc: Scene): string[] => {
+    if (sc.type !== 'media') return [];
+    const referencedIds = new Set<string>();
+    if (sc.mediaId) referencedIds.add(sc.mediaId);
+    if (Array.isArray(sc.mediaSlots)) {
+      for (const sl of sc.mediaSlots) {
+        if (sl?.mediaId) referencedIds.add(sl.mediaId);
+      }
+    }
+    const collected: string[] = [];
+    for (const mid of referencedIds) {
+      const item = validVisualMap.get(mid);
+      if (item?.isTemporaryStock) {
+        collected.push(...collectStockMetadataStrings(item));
+      }
+    }
+    return collected;
+  };
 
   // Read-only audit mode: return input scenes unmodified with exact metrics
   if (params.mode === 'audit_only') {
@@ -704,6 +744,18 @@ export function runFinalIntegrityGate(
       const tk = getSceneTemplateKey(sc.type, sc.templateId);
       if (auditTemplates.has(tk)) repeatedTemplatesCount += 1;
       auditTemplates.add(tk);
+
+      const stockTexts = getStockTextsForScene(sc);
+      if (stockTexts.length > 0) {
+        if (sc.title && isStockProviderTextLeak(sc.title, stockTexts, 0.72)) stockMetadataLeaksStripped += 1;
+        if (sc.subtitle && isStockProviderTextLeak(sc.subtitle, stockTexts, 0.72)) stockMetadataLeaksStripped += 1;
+      }
+      if (sc.type === 'title' && sc.kicker && !hasGroundedNumericSeriesSignal(sc.kicker, verifiedSeriesSourceText)) {
+        ungroundedSeriesLabelsStripped += 1;
+      }
+      if (sc.title && !hasGroundedNumericSeriesSignal(sc.title, verifiedSeriesSourceText)) {
+        ungroundedSeriesLabelsStripped += 1;
+      }
 
       const curMediaSet = new Set<string>();
       if (sc.type === 'media') {
@@ -744,6 +796,8 @@ export function runFinalIntegrityGate(
         rewrittenTextsCount: 0,
         controlledReuseCount: 0,
         filenameLeaksStripped: sourceCheck.strippedCount,
+        stockMetadataLeaksStripped,
+        ungroundedSeriesLabelsStripped,
       },
     };
   }
@@ -754,6 +808,8 @@ export function runFinalIntegrityGate(
     mediaFilenames,
   });
   filenameLeaksStripped = verifiedSourceRes.strippedCount;
+
+  const hasGlobalSeriesSignal = hasSeriesEpisodeIntent(verifiedSeriesSourceText);
 
   const outputScenes: Scene[] = verifiedSourceRes.scenes.map((origScene, sceneIdx) => {
     let sc: Scene = { ...origScene };
@@ -774,13 +830,14 @@ export function runFinalIntegrityGate(
 
     if (!hasVisuals && sc.type === 'media') {
       const pick = pickHardUniqueTemplate({
-        preferredType: 'cards',
-        allowedTypes: ['cards', 'list', 'title'],
+        preferredType: 'title',
+        allowedTypes: ['title', 'cards', 'list'],
         usedTemplateIds,
         recentTemplateKeys,
         hasVisuals: false,
         availableUniqueMediaCount: 0,
         hasRealNumbers: false,
+        hasSeriesSignal: hasGlobalSeriesSignal,
       });
       const copy = buildDistinctCopyPair({
         seedIndex: sceneIdx,
@@ -791,6 +848,14 @@ export function runFinalIntegrityGate(
         userPrompt,
         rulebook,
         outputLanguage,
+      });
+      recordFieldProvenance({
+        sceneIndex: sceneIdx,
+        sceneId: sc.id,
+        templateId: pick.templateId,
+        fieldKey: 'templateId',
+        value: `media:${sc.templateId}->${pick.type}:${pick.templateId}`,
+        source: 'template_swap',
       });
       sc = {
         id: sc.id,
@@ -824,9 +889,10 @@ export function runFinalIntegrityGate(
         usedTemplateIds,
         recentTemplateKeys,
         hasVisuals,
-        availableUniqueMediaCount: unusedVisualRemaining,
+        availableUniqueMediaCount: Math.max(0, visualItems.length > 0 ? unusedVisualRemaining : 0),
         hasRealNumbers,
         preferSingleSlotMedia: shouldDowngradeMultiSlot || unusedVisualRemaining <= 2,
+        hasSeriesSignal: hasGlobalSeriesSignal,
       });
       if (pick.type === sc.type) {
         sc = { ...sc, templateId: pick.templateId };
@@ -879,7 +945,7 @@ export function runFinalIntegrityGate(
                 ],
               }
             : {}),
-          ...(pick.type === 'title' ? { kicker: isEn ? 'CHAPTER' : 'BÖLÜM' } : {}),
+          ...(pick.type === 'title' ? { kicker: isEn ? 'HIGHLIGHT' : 'ÖNE ÇIKAN' } : {}),
         } as Scene;
       }
       replacedTemplatesCount += 1;
@@ -988,9 +1054,79 @@ export function runFinalIntegrityGate(
         mediaSlots: nextSlots,
       };
     }
+
+    // Hard zero-placeholder guard: if a media scene still has any empty/invalid slot, downgrade
+    // to a 1-slot media template (when >=1 valid visual remains) or a plain neutral title scene.
+    if (sc.type === 'media') {
+      const slotCountNeeded = Math.max(1, getMediaSlotCount(sc.templateId));
+      const filledSlots = (Array.isArray(sc.mediaSlots) ? sc.mediaSlots : []).filter(
+        (sl) => Boolean(sl?.mediaId && validVisualMap.has(sl.mediaId))
+      );
+      if (filledSlots.length === 0) {
+        recordFieldProvenance({
+          sceneIndex: sceneIdx,
+          sceneId: sc.id,
+          templateId: SAFE_NEUTRAL_TEMPLATE.title,
+          fieldKey: 'templateId',
+          value: `media:${sc.templateId}->title:${SAFE_NEUTRAL_TEMPLATE.title}(empty_slot)`,
+          source: 'template_swap',
+        });
+        sc = {
+          id: sc.id,
+          type: 'title',
+          templateId: SAFE_NEUTRAL_TEMPLATE.title,
+          kicker: '',
+          title: sc.title,
+          subtitle: sc.subtitle,
+          duration: sc.duration,
+          transition: sc.transition,
+          transitionDuration: sc.transitionDuration,
+          motionStyle: sc.motionStyle,
+          textAnimation: sc.textAnimation,
+        } as Scene;
+        replacedTemplatesCount += 1;
+      } else if (filledSlots.length < slotCountNeeded) {
+        const singleTpl =
+          TEMPLATE_CATALOG.media.find(
+            (m) => getMediaSlotCount(m.id) === 1 && !usedTemplateIds.has(getSceneTemplateKey('media', m.id))
+          )?.id ?? SAFE_NEUTRAL_TEMPLATE.media;
+        sc = {
+          ...sc,
+          templateId: singleTpl,
+          mediaId: filledSlots[0].mediaId,
+          mediaSlots: [filledSlots[0]],
+        };
+        replacedTemplatesCount += 1;
+      }
+    }
     prevSceneMediaIds = thisSceneMediaIds;
 
-    // ---------- GATE C: Hard Text Uniqueness + Zero Filename Leaks ----------
+    // ---------- GATE C: Hard Text Uniqueness + Zero Filename/Stock/Series Leaks ----------
+    const sceneStockTexts = getStockTextsForScene(sc);
+    if (sceneStockTexts.length > 0) {
+      if (sc.title && isStockProviderTextLeak(sc.title, sceneStockTexts, 0.72)) {
+        sc = { ...sc, title: '' };
+        stockMetadataLeaksStripped += 1;
+      }
+      if (sc.subtitle && isStockProviderTextLeak(sc.subtitle, sceneStockTexts, 0.72)) {
+        sc = { ...sc, subtitle: '' };
+        stockMetadataLeaksStripped += 1;
+      }
+    }
+
+    if (sc.type === 'title' && sc.kicker && !hasGroundedNumericSeriesSignal(sc.kicker, verifiedSeriesSourceText)) {
+      sc = { ...sc, kicker: '' };
+      ungroundedSeriesLabelsStripped += 1;
+    }
+    if (sc.title && !hasGroundedNumericSeriesSignal(sc.title, verifiedSeriesSourceText)) {
+      sc = { ...sc, title: '' };
+      ungroundedSeriesLabelsStripped += 1;
+    }
+    if (sc.subtitle && !hasGroundedNumericSeriesSignal(sc.subtitle, verifiedSeriesSourceText)) {
+      sc = { ...sc, subtitle: '' };
+      ungroundedSeriesLabelsStripped += 1;
+    }
+
     const cleanTitle = sc.title
       ? sanitizeMediaFilenameLeak(sc.title, mediaFilenames, { fallback: '' })
       : '';
@@ -1036,7 +1172,7 @@ export function runFinalIntegrityGate(
       rewrittenTextsCount += 1;
     }
 
-    // Sweep nested cards/items/kicker for filename leaks as well
+    // Sweep nested cards/items/kicker for filename leaks, stock leaks, and ungrounded series labels
     if (sc.type === 'title' && sc.kicker && containsMediaFilenameLeak(sc.kicker, mediaFilenames)) {
       sc = {
         ...sc,
@@ -1048,33 +1184,75 @@ export function runFinalIntegrityGate(
     if (sc.type === 'cards' && Array.isArray(sc.cards)) {
       sc = {
         ...sc,
-        cards: sc.cards.map((c, ci) => ({
-          ...c,
-          title: sanitizeMediaFilenameLeak(c.title, mediaFilenames, {
-            fallback: isEn ? `Step ${ci + 1}` : `Adım ${ci + 1}`,
-          }),
-          description: c.description
+        cards: sc.cards.map((c) => {
+          let nextTitle = sanitizeMediaFilenameLeak(c.title, mediaFilenames, {
+            fallback: isEn ? 'Key Highlight' : 'Öne Çıkan',
+          });
+          let nextDesc = c.description
             ? sanitizeMediaFilenameLeak(c.description, mediaFilenames, {
                 fallback: isEn ? 'Key highlight' : 'Öne çıkan detay',
               })
-            : c.description,
-        })),
+            : c.description;
+          let nextLabel = c.label;
+          if (sceneStockTexts.length > 0) {
+            if (nextTitle && isStockProviderTextLeak(nextTitle, sceneStockTexts, 0.72)) {
+              nextTitle = '';
+              stockMetadataLeaksStripped += 1;
+            }
+            if (nextDesc && isStockProviderTextLeak(nextDesc, sceneStockTexts, 0.72)) {
+              nextDesc = '';
+              stockMetadataLeaksStripped += 1;
+            }
+          }
+          if (nextLabel && !hasGroundedNumericSeriesSignal(nextLabel, verifiedSeriesSourceText)) {
+            nextLabel = '';
+            ungroundedSeriesLabelsStripped += 1;
+          }
+          if (nextTitle && !hasGroundedNumericSeriesSignal(nextTitle, verifiedSeriesSourceText)) {
+            nextTitle = '';
+            ungroundedSeriesLabelsStripped += 1;
+          }
+          return {
+            ...c,
+            label: nextLabel,
+            title: nextTitle,
+            description: nextDesc,
+          };
+        }),
       };
     }
     if (sc.type === 'list' && Array.isArray(sc.items)) {
       sc = {
         ...sc,
-        items: sc.items.map((it, ii) => ({
-          ...it,
-          title: sanitizeMediaFilenameLeak(it.title, mediaFilenames, {
-            fallback: isEn ? `Point ${ii + 1}` : `Madde ${ii + 1}`,
-          }),
-          value: it.value
+        items: sc.items.map((it) => {
+          let nextTitle = sanitizeMediaFilenameLeak(it.title, mediaFilenames, {
+            fallback: isEn ? 'Key Point' : 'Ana Nokta',
+          });
+          let nextVal = it.value
             ? sanitizeMediaFilenameLeak(it.value, mediaFilenames, {
                 fallback: isEn ? 'Key' : 'Önemli',
               })
-            : it.value,
-        })),
+            : it.value;
+          if (sceneStockTexts.length > 0) {
+            if (nextTitle && isStockProviderTextLeak(nextTitle, sceneStockTexts, 0.72)) {
+              nextTitle = '';
+              stockMetadataLeaksStripped += 1;
+            }
+            if (nextVal && isStockProviderTextLeak(nextVal, sceneStockTexts, 0.72)) {
+              nextVal = '';
+              stockMetadataLeaksStripped += 1;
+            }
+          }
+          if (nextTitle && !hasGroundedNumericSeriesSignal(nextTitle, verifiedSeriesSourceText)) {
+            nextTitle = '';
+            ungroundedSeriesLabelsStripped += 1;
+          }
+          return {
+            ...it,
+            title: nextTitle,
+            value: nextVal,
+          };
+        }),
       };
     }
 
@@ -1136,6 +1314,12 @@ export function runFinalIntegrityGate(
     }
   }
 
+  pushDiagnosticLog(
+    emptyMediaSlots > 0 ? 'WARN' : 'INFO',
+    'AIDirector',
+    `integrity_gate_slots required=${requiredMediaSlots} emptyMediaSlots=${emptyMediaSlots} replacedTemplates=${replacedTemplatesCount}`
+  );
+
   return {
     scenes: outputScenes,
     audit: {
@@ -1152,6 +1336,8 @@ export function runFinalIntegrityGate(
       rewrittenTextsCount,
       controlledReuseCount,
       filenameLeaksStripped,
+      stockMetadataLeaksStripped,
+      ungroundedSeriesLabelsStripped,
     },
   };
 }

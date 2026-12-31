@@ -700,17 +700,20 @@ function ctaAbCommentPoll(scene: CtaScene, sctx: SceneRenderContext): void {
 
   const title = getCtaFieldValue(scene, 'title').trim();
   const optALabel = getCtaFieldValue(scene, 'optALabel').trim();
-  const optAPct = parsePct(getCtaFieldValue(scene, 'optAPct'), 50);
   const optBLabel = getCtaFieldValue(scene, 'optBLabel').trim();
-  const optBPct = parsePct(getCtaFieldValue(scene, 'optBPct'), 50);
+  const optAPctRaw = getCtaFieldValue(scene, 'optAPct').trim();
+  const optBPctRaw = getCtaFieldValue(scene, 'optBPct').trim();
+  const hasPct = Boolean(optAPctRaw || optBPctRaw);
+  const optAPct = hasPct ? parsePct(optAPctRaw, 0) : 0;
+  const optBPct = hasPct ? parsePct(optBPctRaw, 0) : 0;
   const subtitle = getCtaFieldValue(scene, 'subtitle').trim();
   const buttonText = getCtaFieldValue(scene, 'buttonText').trim();
   const handle = getCtaFieldValue(scene, 'handle').trim();
 
   const fillP = easeOutQuint(progress(localTime, 0.2, 1.05));
   const totalPct = Math.max(1, optAPct + optBPct);
-  const shareA = (optAPct / totalPct) * 100;
-  const shareB = (optBPct / totalPct) * 100;
+  const shareA = hasPct ? (optAPct / totalPct) * 100 : 0;
+  const shareB = hasPct ? (optBPct / totalPct) * 100 : 0;
 
   ctx.save();
   ctx.globalAlpha = st.masterAlpha;
@@ -755,9 +758,11 @@ function ctaAbCommentPoll(scene: CtaScene, sctx: SceneRenderContext): void {
     drawSafeRoundRect(ctx, barX, barY, barW, barH, 11);
     ctx.fillStyle = hexToRgba(palette.text, 0.1);
     ctx.fill();
-    drawSafeRoundRect(ctx, barX, barY, Math.max(18, barW * (pct / 100) * fillP), barH, 11);
-    ctx.fillStyle = col;
-    ctx.fill();
+    if (hasPct) {
+      drawSafeRoundRect(ctx, barX, barY, Math.max(18, barW * (pct / 100) * fillP), barH, 11);
+      ctx.fillStyle = col;
+      ctx.fill();
+    }
 
     // Letter badge
     drawSafeRoundRect(ctx, x + 26, y + 26, 56, 56, 16);
@@ -769,12 +774,14 @@ function ctaAbCommentPoll(scene: CtaScene, sctx: SceneRenderContext): void {
     ctx.textBaseline = 'middle';
     ctx.fillText(letter, x + 54, y + 55);
 
-    // Big live % counter
-    ctx.font = `900 ${isPortrait ? 44 : 46}px ${FONT_MONO}`;
-    ctx.fillStyle = col;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`%${Math.round(pct * fillP)}`, x + w - 26, y + 55);
+    // Big live % counter only when percentages were explicitly supplied
+    if (hasPct) {
+      ctx.font = `900 ${isPortrait ? 44 : 46}px ${FONT_MONO}`;
+      ctx.fillStyle = col;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`%${Math.round(pct * fillP)}`, x + w - 26, y + 55);
+    }
 
     if (label) {
       const lL = fitTextLayout(ctx, label, w - 52, isPortrait ? 38 : 34, 22, { maxLines: 2 });
@@ -1141,19 +1148,21 @@ function ctaEpisodeScoreSummary(scene: CtaScene, sctx: SceneRenderContext): void
   drawCtaAtmosphere(sctx, 'grid', sem.gold);
 
   const badge = getCtaFieldValue(scene, 'badge').trim();
-  const scoreVal = getCtaFieldValue(scene, 'scoreVal').trim() || '9.0';
-  const scoreMax = getCtaFieldValue(scene, 'scoreMax').trim() || '/10';
+  const scoreVal = getCtaFieldValue(scene, 'scoreVal').trim();
+  const scoreMax = getCtaFieldValue(scene, 'scoreMax').trim();
   const title = getCtaFieldValue(scene, 'title').trim();
   const buttonText = getCtaFieldValue(scene, 'buttonText').trim();
   const stats = [
-    { label: getCtaFieldValue(scene, 's1Label').trim(), pct: parsePct(getCtaFieldValue(scene, 's1Val'), 88), col: palette.accent },
-    { label: getCtaFieldValue(scene, 's2Label').trim(), pct: parsePct(getCtaFieldValue(scene, 's2Val'), 92), col: sem.emerald },
-    { label: getCtaFieldValue(scene, 's3Label').trim(), pct: parsePct(getCtaFieldValue(scene, 's3Val'), 85), col: sem.cyan },
+    { label: getCtaFieldValue(scene, 's1Label').trim(), pct: parsePct(getCtaFieldValue(scene, 's1Val'), 0), col: palette.accent },
+    { label: getCtaFieldValue(scene, 's2Label').trim(), pct: parsePct(getCtaFieldValue(scene, 's2Val'), 0), col: sem.emerald },
+    { label: getCtaFieldValue(scene, 's3Label').trim(), pct: parsePct(getCtaFieldValue(scene, 's3Val'), 0), col: sem.cyan },
   ].filter((s) => s.label);
 
-  const numericScore = parseFloat(scoreVal.replace(',', '.')) || 9;
+  const numericScore = scoreVal ? parseFloat(scoreVal.replace(',', '.')) : 0;
   const maxDenom = Math.max(1, parseFloat(scoreMax.replace(/[^\d.,]/g, '').replace(',', '.')) || 10);
-  const ringFill = clamp(numericScore / maxDenom) * easeOutQuint(progress(localTime, 0.15, 1.0));
+  const ringFill = Number.isFinite(numericScore) && numericScore > 0
+    ? clamp(numericScore / maxDenom) * easeOutQuint(progress(localTime, 0.15, 1.0))
+    : 0;
 
   ctx.save();
   ctx.globalAlpha = st.masterAlpha;
@@ -1203,14 +1212,18 @@ function ctaEpisodeScoreSummary(scene: CtaScene, sctx: SceneRenderContext): void
   ctx.stroke();
   ctx.shadowBlur = 0;
 
-  ctx.font = `900 ${isPortrait ? 68 : 74}px ${FONT_MONO}`;
-  ctx.fillStyle = palette.text;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(scoreVal, gaugeCx, gaugeCy - 10);
-  ctx.font = `700 ${isPortrait ? 24 : 26}px ${FONT_MONO}`;
-  ctx.fillStyle = sem.gold;
-  ctx.fillText(scoreMax, gaugeCx, gaugeCy + 42);
+  if (scoreVal) {
+    ctx.font = `900 ${isPortrait ? 68 : 74}px ${FONT_MONO}`;
+    ctx.fillStyle = palette.text;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(scoreVal, gaugeCx, gaugeCy - 10);
+  }
+  if (scoreMax) {
+    ctx.font = `700 ${isPortrait ? 24 : 26}px ${FONT_MONO}`;
+    ctx.fillStyle = sem.gold;
+    ctx.fillText(scoreMax, gaugeCx, gaugeCy + 42);
+  }
 
   // Right / Bottom breakdown bars
   const sx = isPortrait ? -cardW / 2 + 54 : -cardW * 0.04;
@@ -1266,7 +1279,7 @@ function ctaDevlogRoadmapOutro(scene: CtaScene, sctx: SceneRenderContext): void 
   drawCtaAtmosphere(sctx, 'grid', sem.emerald);
 
   const badge = getCtaFieldValue(scene, 'badge').trim();
-  const pct = parsePct(getCtaFieldValue(scene, 'progressPct'), 75);
+  const pct = parsePct(getCtaFieldValue(scene, 'progressPct'), 0);
   const title = getCtaFieldValue(scene, 'title').trim();
   const subtitle = getCtaFieldValue(scene, 'subtitle').trim();
   const buttonText = getCtaFieldValue(scene, 'buttonText').trim();

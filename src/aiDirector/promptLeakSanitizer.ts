@@ -7,6 +7,7 @@ import {
   MediaContentCard,
   PromptRulebook,
 } from './types';
+import { trimToCleanBoundary } from './textPolicy';
 
 export type PromptLeakTextKind =
   | 'scene_title'
@@ -309,14 +310,7 @@ function splitPromptClauses(prompt: string): string[] {
 }
 
 function trimToWordBoundary(text: string, maxLen: number): string {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
-  if (cleaned.length <= maxLen) return cleaned;
-  const sliced = cleaned.slice(0, maxLen).trim();
-  const lastSpace = sliced.lastIndexOf(' ');
-  if (lastSpace >= Math.floor(maxLen * 0.55)) {
-    return sliced.slice(0, lastSpace).trim();
-  }
-  return sliced;
+  return trimToCleanBoundary(text, { maxChars: maxLen }).text;
 }
 
 export function isPromptCommandText(candidate: string): boolean {

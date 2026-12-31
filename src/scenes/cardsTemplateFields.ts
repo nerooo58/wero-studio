@@ -1320,19 +1320,15 @@ export function getCardsTemplateFields(templateId: number): CardsTemplateFieldDe
 }
 
 export function getCardsFieldValue(scene: CardsScene, key: CardsFieldKey): string {
-  const schema = CARDS_MULTI_FIELD_SCHEMAS[scene.templateId || 1];
-  const def = schema?.find((f) => f.key === key);
-  const fallback = def?.defaultValue ?? '';
-
   if (key === 'title') {
-    return scene.title !== undefined ? scene.title : fallback;
+    return scene.title !== undefined ? scene.title : '';
   }
   if (key === 'subtitle') {
-    return scene.subtitle !== undefined ? scene.subtitle : fallback;
+    return scene.subtitle !== undefined ? scene.subtitle : '';
   }
 
   const stored = scene.extraFields?.[key];
-  return stored !== undefined ? stored : fallback;
+  return stored !== undefined ? stored : '';
 }
 
 export function setCardsFieldValue(

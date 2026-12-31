@@ -868,22 +868,18 @@ export function getTitleTemplateFields(templateId: number): TitleTemplateFieldDe
  * curated Turkish default ONLY when the field has not yet been customized.
  */
 export function getTitleFieldValue(scene: TitleScene, key: TitleFieldKey): string {
-  const schema = TITLE_MULTI_FIELD_SCHEMAS[scene.templateId || 1];
-  const def = schema?.find((f) => f.key === key);
-  const fallback = def?.defaultValue ?? '';
-
   if (key === 'title') {
-    return scene.title !== undefined ? scene.title : fallback;
+    return scene.title !== undefined ? scene.title : '';
   }
   if (key === 'subtitle') {
-    return scene.subtitle !== undefined ? scene.subtitle : fallback;
+    return scene.subtitle !== undefined ? scene.subtitle : '';
   }
   if (key === 'kicker') {
-    return scene.kicker !== undefined ? scene.kicker : fallback;
+    return scene.kicker !== undefined ? scene.kicker : '';
   }
 
   const stored = scene.extraFields?.[key];
-  return stored !== undefined ? stored : fallback;
+  return stored !== undefined ? stored : '';
 }
 
 /**
@@ -913,8 +909,8 @@ export function setTitleFieldValue(
 }
 
 /**
- * Returns a fresh copy of `scene` populated with curated Turkish defaults for the
- * selected multi-field title template (only filling keys that aren't already set).
+ * Switches templateId without injecting fictional sample/default strings into exported scenes.
+ * Existing user/AI text is preserved; unset fields remain empty so editor placeholders guide input.
  */
 export function hydrateTitleSceneDefaults(scene: TitleScene, templateId: number): TitleScene {
   const schema = TITLE_MULTI_FIELD_SCHEMAS[templateId];
@@ -923,28 +919,12 @@ export function hydrateTitleSceneDefaults(scene: TitleScene, templateId: number)
   }
 
   const nextExtra: Record<string, string> = { ...(scene.extraFields || {}) };
-  let nextTitle = scene.title;
-  let nextSubtitle = scene.subtitle;
-  let nextKicker = scene.kicker;
-
-  for (const field of schema) {
-    if (field.key === 'title') {
-      nextTitle = field.defaultValue;
-    } else if (field.key === 'subtitle') {
-      nextSubtitle = field.defaultValue;
-    } else if (field.key === 'kicker') {
-      nextKicker = field.defaultValue;
-    } else if (nextExtra[field.key] === undefined) {
-      nextExtra[field.key] = field.defaultValue;
-    }
-  }
-
   return {
     ...scene,
     templateId,
-    kicker: nextKicker,
-    title: nextTitle,
-    subtitle: nextSubtitle,
+    kicker: scene.kicker ?? '',
+    title: scene.title ?? '',
+    subtitle: scene.subtitle ?? '',
     extraFields: nextExtra,
   };
 }

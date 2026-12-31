@@ -249,28 +249,24 @@ export function getCtaTemplateFields(templateId: number): CtaTemplateFieldDef[] 
 }
 
 export function getCtaFieldValue(scene: CtaScene, key: CtaFieldKey): string {
-  const schema = CTA_MULTI_FIELD_SCHEMAS[scene.templateId || 1];
-  const def = schema?.find((f) => f.key === key);
-  const fallback = def?.defaultValue ?? '';
-
   if (key === 'title') {
-    return scene.title !== undefined ? scene.title : fallback;
+    return scene.title !== undefined ? scene.title : '';
   }
   if (key === 'subtitle') {
-    return scene.subtitle !== undefined ? scene.subtitle : fallback;
+    return scene.subtitle !== undefined ? scene.subtitle : '';
   }
   if (key === 'channelName') {
-    return scene.channelName !== undefined ? scene.channelName : fallback;
+    return scene.channelName !== undefined ? scene.channelName : '';
   }
   if (key === 'handle') {
-    return scene.handle !== undefined ? scene.handle : fallback;
+    return scene.handle !== undefined ? scene.handle : '';
   }
   if (key === 'buttonText') {
-    return scene.buttonText !== undefined ? scene.buttonText : fallback;
+    return scene.buttonText !== undefined ? scene.buttonText : '';
   }
 
   const stored = scene.extraFields?.[key];
-  return stored !== undefined ? stored : fallback;
+  return stored !== undefined ? stored : '';
 }
 
 export function setCtaFieldValue(
@@ -299,49 +295,20 @@ export function hydrateCtaSceneDefaults(scene: CtaScene, templateId: number): Ct
     return { ...scene, templateId };
   }
 
-  const nextExtra: Record<string, string> = { ...(scene.extraFields || {}) };
-  let nextTitle = scene.title;
-  let nextSubtitle = scene.subtitle;
-  let nextChannelName = scene.channelName;
-  let nextHandle = scene.handle;
-  let nextButtonText = scene.buttonText;
-
-  // Never keep legacy placeholder defaults visible when switching into pro/studio closing templates
+  // Never keep legacy placeholder defaults or bake fictional sample defaults into output scenes.
   const isLegacyPlaceholder = (val?: string) => {
     const v = (val || '').trim().toLocaleLowerCase('tr-TR');
     return v === 'kanal adınız' || v === '@kanaladiniz' || v === '@kanal' || v === 'kanal adı';
   };
 
-  for (const field of schema) {
-    if (field.key === 'title') {
-      nextTitle = field.defaultValue;
-    } else if (field.key === 'subtitle') {
-      nextSubtitle = field.defaultValue;
-    } else if (field.key === 'channelName') {
-      if (!nextChannelName || isLegacyPlaceholder(nextChannelName)) {
-        nextChannelName = field.defaultValue;
-      }
-    } else if (field.key === 'handle') {
-      if (!nextHandle || isLegacyPlaceholder(nextHandle)) {
-        nextHandle = field.defaultValue;
-      }
-    } else if (field.key === 'buttonText') {
-      if (!nextButtonText) {
-        nextButtonText = field.defaultValue;
-      }
-    } else if (nextExtra[field.key] === undefined) {
-      nextExtra[field.key] = field.defaultValue;
-    }
-  }
-
   return {
     ...scene,
     templateId,
-    title: nextTitle,
-    subtitle: nextSubtitle,
-    channelName: isLegacyPlaceholder(nextChannelName) ? '' : nextChannelName,
-    handle: isLegacyPlaceholder(nextHandle) ? '' : nextHandle,
-    buttonText: nextButtonText,
-    extraFields: nextExtra,
+    title: scene.title ?? '',
+    subtitle: scene.subtitle ?? '',
+    channelName: isLegacyPlaceholder(scene.channelName) ? '' : (scene.channelName ?? ''),
+    handle: isLegacyPlaceholder(scene.handle) ? '' : (scene.handle ?? ''),
+    buttonText: scene.buttonText ?? '',
+    extraFields: { ...(scene.extraFields || {}) },
   };
 }
