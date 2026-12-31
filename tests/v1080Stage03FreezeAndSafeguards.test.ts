@@ -21,7 +21,7 @@ import { SpeechClip, SubtitleSegment } from '../src/subtitles/types';
 import { MediaItem, Scene } from '../src/types';
 
 const EXPECTED_SHA256 =
-  '3ba71f03005096e5527c1cf647bbaab2efc4dcc9ab9c52eb8aeb07c2b6c79eea';
+  '6b7a122600140ae70d8963adb75b943c60e6a992316642e5a05de9c2c6e0a4ec';
 
 test('v1.0.80: 10:11 (611s) + 21 cards + Zero Mod + minTemplates=25 completes Stages 03->06 cleanly under 2s', async () => {
   const prompt =
@@ -40,6 +40,7 @@ test('v1.0.80: 10:11 (611s) + 21 cards + Zero Mod + minTemplates=25 completes St
     url: `blob:stock_${i}`,
     width: 1280,
     height: 720,
+    size: 1024,
     isTemporaryStock: true,
   }));
 
@@ -96,9 +97,7 @@ test('v1.0.80: 10:11 (611s) + 21 cards + Zero Mod + minTemplates=25 completes St
     format: '16:9',
     videoStyle: 'energetic_youtube',
     rulebook,
-    visualItems,
-    mediaNotes: {},
-    speechClips,
+    mediaDisplayNames: visualItems.map((v) => v.name),
   });
 
   // Stage 03: async local skeleton (yields 16ms and logs [Stage03])
@@ -226,7 +225,7 @@ test('v1.0.80: source files leave zero unbounded mid-roll or Stage 03 regex exec
   assert.match(alignSrc, /cutGuard\+\+\s*<\s*maxCutGuard/);
 });
 
-test('v1.0.80: version files match 1.0.80 / versionCode 81 and preserve latest.json sha256', () => {
+test('v1.0.80: version files match 1.0.81 / versionCode 82 and preserve latest.json sha256', () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as {
     version: string;
     versionCode: number;
@@ -239,14 +238,14 @@ test('v1.0.80: version files match 1.0.80 / versionCode 81 and preserve latest.j
   };
   const gradle = fs.readFileSync(path.resolve('android/app/build.gradle'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.80');
-  assert.equal(pkg.versionCode, 81);
-  assert.equal(latest.version, '1.0.80');
-  assert.equal(latest.versionCode, 81);
+  assert.equal(pkg.version, '1.0.82');
+  assert.equal(pkg.versionCode, 83);
+  assert.equal(latest.version, '1.0.82');
+  assert.equal(latest.versionCode, 83);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.80+81/wero-studio-1.0.80-81.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.82+83/wero-studio-1.0.82-83.apk'
   );
   assert.equal(latest.sha256, EXPECTED_SHA256);
-  assert.match(gradle, /version:\s*'1\.0\.80',\s*versionCode:\s*81/);
+  assert.match(gradle, /version:\s*'1\.0\.82',\s*versionCode:\s*83/);
 });

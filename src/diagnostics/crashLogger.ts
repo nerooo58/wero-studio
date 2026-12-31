@@ -56,6 +56,31 @@ export const MAX_DIAGNOSTIC_LOG_LINES = 200;
 const MAX_LOG_LINES = MAX_DIAGNOSTIC_LOG_LINES;
 const AUTO_SAVE_COOLDOWN_MS = 15_000;
 const NATIVE_STEP_MIN_INTERVAL_MS = 250;
+export const LAST_SUCCESSFUL_STAGE_STORAGE_KEY = 'wero_last_successful_stage_v1';
+
+export interface StageTimingEntry {
+  stageKey: string;
+  label: string;
+  durationMs: number;
+  status: 'running' | 'done';
+  startedAt: number;
+  endedAt?: number;
+}
+
+export interface LastSuccessfulStageRecord {
+  stageKey: string;
+  label: string;
+  durationMs?: number;
+  detail?: string;
+  appVersion: string;
+  timestamp: string;
+}
+
+export interface UiPauseStats {
+  longestUiPauseMs: number;
+  longTaskCount: number;
+  active: boolean;
+}
 
 const ringBuffer: string[] = [];
 let lastStepSummary = '[idle] Uygulama hazır';
@@ -63,6 +88,30 @@ let exportContextSummary = '';
 let lastNativeStepSentAt = 0;
 let lastAutoSaveAt = 0;
 let globalHandlersInstalled = false;
+
+const MAX_STAGE_TIMING_ENTRIES = 24;
+const stageTimings = new Map<string, StageTimingEntry>();
+
+let longestUiPauseMs = 0;
+let longTaskCount = 0;
+let uiMonitorActiveCount = 0;
+let uiDriftIntervalId: ReturnType<typeof setInterval> | null = null;
+let uiLongTaskObserver: PerformanceObserver | null = null;
+let lastSuccessfulStageMemory: LastSuccessfulStageRecord | null = null;
+
+function getSafeAppVersion(): string {
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.82';
+}
+
+function getSafeAppCode(): number {
+  return typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 83;
+}
+
+function nowPerfMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
 
 export function isNativeAndroidDiagnostics(): boolean {
   try {
@@ -172,12 +221,266 @@ export function getDiagnosticLastStep(): string {
   return lastStepSummary;
 }
 
+export function recordPipelineStageStart(stageKey: string, label?: string): void {
+  const cleanKey = redactSensitiveText(stageKey).trim().slice(0, 64);
+  if (!cleanKey) return;
+  const cleanLabel = redactSensitiveText(label || cleanKey).trim().slice(0, 120);
+  if (!stageTimings.has(cleanKey) && stageTimings.size >= MAX_STAGE_TIMING_ENTRIES) {
+    const oldestKey = stageTimings.keys().next().value;
+    if (oldestKey) stageTimings.delete(oldestKey);
+  }
+  stageTimings.set(cleanKey, {
+    stageKey: cleanKey,
+    label: cleanLabel,
+    durationMs: 0,
+    status: 'running',
+    startedAt: nowPerfMs(),
+  });
+}
+
+export function recordPipelineStageEnd(
+  stageKey: string,
+  label?: string,
+  extra?: string
+): number {
+  const cleanKey = redactSensitiveText(stageKey).trim().slice(0, 64);
+  if (!cleanKey) return 0;
+  const existing = stageTimings.get(cleanKey);
+  const cleanLabel = redactSensitiveText(label || existing?.label || cleanKey)
+    .trim()
+    .slice(0, 120);
+  const elapsedMs = existing
+    ? Math.max(0, Math.round(nowPerfMs() - existing.startedAt))
+    : 0;
+
+  if (!existing && stageTimings.size >= MAX_STAGE_TIMING_ENTRIES) {
+    const oldestKey = stageTimings.keys().next().value;
+    if (oldestKey) stageTimings.delete(oldestKey);
+  }
+
+  stageTimings.set(cleanKey, {
+    stageKey: cleanKey,
+    label: cleanLabel,
+    durationMs: elapsedMs,
+    status: 'done',
+    startedAt: existing?.startedAt ?? nowPerfMs(),
+    endedAt: nowPerfMs(),
+  });
+
+  pushDiagnosticLog(
+    'INFO',
+    'STAGE_TIMING',
+    `${cleanKey} (${elapsedMs}ms) — ${cleanLabel}`,
+    extra
+  );
+  return elapsedMs;
+}
+
+export function getStageTimingsSummary(): Record<string, StageTimingEntry> {
+  const out: Record<string, StageTimingEntry> = {};
+  for (const [k, v] of stageTimings.entries()) {
+    out[k] = {
+      ...v,
+      durationMs:
+        v.status === 'running'
+          ? Math.max(0, Math.round(nowPerfMs() - v.startedAt))
+          : v.durationMs,
+    };
+  }
+  return out;
+}
+
+export function clearStageTimings(): void {
+  stageTimings.clear();
+}
+
+export function recordUiPauseMs(pauseMs: number): void {
+  if (!Number.isFinite(pauseMs) || pauseMs <= 0) return;
+  const rounded = Math.max(0, Math.round(pauseMs));
+  if (rounded >= 50) {
+    longTaskCount += 1;
+  }
+  if (rounded > longestUiPauseMs) {
+    longestUiPauseMs = rounded;
+  }
+}
+
+export function getLongestUiPauseMs(): number {
+  return longestUiPauseMs;
+}
+
+export function getUiPauseStats(): UiPauseStats {
+  return {
+    longestUiPauseMs,
+    longTaskCount,
+    active: uiMonitorActiveCount > 0,
+  };
+}
+
+export function resetUiPauseStats(): void {
+  longestUiPauseMs = 0;
+  longTaskCount = 0;
+}
+
+export function startUiLagMonitor(options?: { reset?: boolean }): void {
+  if (options?.reset) {
+    resetUiPauseStats();
+  }
+  uiMonitorActiveCount += 1;
+  if (uiMonitorActiveCount > 1) return;
+
+  if (typeof PerformanceObserver !== 'undefined') {
+    try {
+      const supported =
+        typeof PerformanceObserver.supportedEntryTypes !== 'undefined' &&
+        Array.isArray(PerformanceObserver.supportedEntryTypes)
+          ? PerformanceObserver.supportedEntryTypes.includes('longtask')
+          : true;
+      if (supported) {
+        const obs = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            if (typeof entry.duration === 'number') {
+              recordUiPauseMs(entry.duration);
+            }
+          }
+        });
+        obs.observe({ type: 'longtask', buffered: true });
+        uiLongTaskObserver = obs;
+      }
+    } catch {
+      try {
+        const obsFallback = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            if (typeof entry.duration === 'number') {
+              recordUiPauseMs(entry.duration);
+            }
+          }
+        });
+        obsFallback.observe({ entryTypes: ['longtask'] });
+        uiLongTaskObserver = obsFallback;
+      } catch {
+        uiLongTaskObserver = null;
+      }
+    }
+  }
+
+  const SAMPLE_MS = 120;
+  let lastTickAt = nowPerfMs();
+  const handle = globalThis.setInterval(() => {
+    const now = nowPerfMs();
+    const drift = now - lastTickAt - SAMPLE_MS;
+    lastTickAt = now;
+    if (drift >= 45) {
+      recordUiPauseMs(drift);
+    }
+  }, SAMPLE_MS);
+
+  if (handle && typeof (handle as { unref?: () => void }).unref === 'function') {
+    (handle as { unref: () => void }).unref();
+  }
+  uiDriftIntervalId = handle;
+}
+
+export function stopUiLagMonitor(): void {
+  if (uiMonitorActiveCount > 0) {
+    uiMonitorActiveCount -= 1;
+  }
+  if (uiMonitorActiveCount > 0) return;
+
+  if (uiDriftIntervalId !== null) {
+    globalThis.clearInterval(uiDriftIntervalId);
+    uiDriftIntervalId = null;
+  }
+  if (uiLongTaskObserver) {
+    try {
+      uiLongTaskObserver.disconnect();
+    } catch {
+      // ignore disconnect errors
+    }
+    uiLongTaskObserver = null;
+  }
+}
+
+export function recordLastSuccessfulStage(input: {
+  stageKey: string;
+  label: string;
+  durationMs?: number;
+  detail?: string;
+}): LastSuccessfulStageRecord {
+  const rec: LastSuccessfulStageRecord = {
+    stageKey: redactSensitiveText(input.stageKey).trim().slice(0, 64) || 'unknown',
+    label: redactSensitiveText(input.label).trim().slice(0, 140) || 'Aşama tamamlandı',
+    durationMs:
+      typeof input.durationMs === 'number' && Number.isFinite(input.durationMs)
+        ? Math.max(0, Math.round(input.durationMs))
+        : undefined,
+    detail: input.detail ? redactSensitiveText(input.detail).trim().slice(0, 180) : undefined,
+    appVersion: getSafeAppVersion(),
+    timestamp: new Date().toISOString(),
+  };
+
+  lastSuccessfulStageMemory = rec;
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      globalThis.localStorage.setItem(LAST_SUCCESSFUL_STAGE_STORAGE_KEY, JSON.stringify(rec));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  return rec;
+}
+
+export function getLastSuccessfulStage(): LastSuccessfulStageRecord | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      const raw = globalThis.localStorage.getItem(LAST_SUCCESSFUL_STAGE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as LastSuccessfulStageRecord;
+        if (parsed && typeof parsed.stageKey === 'string') {
+          lastSuccessfulStageMemory = parsed;
+          return parsed;
+        }
+      }
+    }
+  } catch {
+    // ignore parse/storage errors
+  }
+  return lastSuccessfulStageMemory;
+}
+
+export function clearLastSuccessfulStage(): void {
+  lastSuccessfulStageMemory = null;
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      globalThis.localStorage.removeItem(LAST_SUCCESSFUL_STAGE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function clearDiagnosticBufferForTest(): void {
   ringBuffer.length = 0;
   lastStepSummary = '[idle] Uygulama hazır';
   exportContextSummary = '';
   lastNativeStepSentAt = 0;
   lastAutoSaveAt = 0;
+  stageTimings.clear();
+  uiMonitorActiveCount = 0;
+  if (uiDriftIntervalId !== null) {
+    globalThis.clearInterval(uiDriftIntervalId);
+    uiDriftIntervalId = null;
+  }
+  if (uiLongTaskObserver) {
+    try {
+      uiLongTaskObserver.disconnect();
+    } catch {
+      // ignore
+    }
+    uiLongTaskObserver = null;
+  }
+  resetUiPauseStats();
+  clearLastSuccessfulStage();
 }
 
 export function collectJsMemorySummary(): string {
@@ -204,6 +507,80 @@ export function collectJsMemorySummary(): string {
     }
   }
   return parts.join(' · ');
+}
+
+export function formatDiagnosticTelemetryLines(): string[] {
+  const out: string[] = [];
+  const lastStage = getLastSuccessfulStage();
+  if (lastStage) {
+    const durPart =
+      typeof lastStage.durationMs === 'number' ? ` (${lastStage.durationMs}ms)` : '';
+    const detailPart = lastStage.detail ? ` — ${lastStage.detail}` : '';
+    out.push(
+      `Son Başarılı Aşama: ${lastStage.stageKey} [${lastStage.label}]${durPart}${detailPart} @ ${lastStage.timestamp}`
+    );
+  } else {
+    out.push('Son Başarılı Aşama: Henüz kayıt yok');
+  }
+
+  const pauseStats = getUiPauseStats();
+  out.push(
+    `En Uzun UI Duraklaması: ${pauseStats.longestUiPauseMs} ms (uzun görev sayısı: ${pauseStats.longTaskCount})`
+  );
+
+  const timings = Object.values(getStageTimingsSummary());
+  if (timings.length > 0) {
+    const compact = timings
+      .map(
+        (t) =>
+          `${t.stageKey}=${t.durationMs}ms${t.status === 'running' ? '*' : ''}`
+      )
+      .join(' | ');
+    out.push(`Aşama Süreleri: ${compact}`);
+  } else {
+    out.push('Aşama Süreleri: Henüz ölçüm yok');
+  }
+
+  return out.map((l) => redactSensitiveText(l));
+}
+
+export function buildDiagnosticReportText(options?: {
+  title?: string;
+  reason?: string;
+  now?: Date;
+  lines?: string[];
+  memorySummary?: string;
+}): string {
+  const now = options?.now ?? new Date();
+  const title = redactSensitiveText(options?.title || 'Wero Studio Tanı Logu');
+  const reason = redactSensitiveText(options?.reason || 'Manuel log kaydı');
+  const lines = options?.lines ?? getDiagnosticBufferLines();
+  const memorySummary = options?.memorySummary ?? collectJsMemorySummary();
+  const appVersion = getSafeAppVersion();
+  const appCode = getSafeAppCode();
+  const telemetryLines = formatDiagnosticTelemetryLines();
+
+  return redactSensitiveText(
+    [
+      '============================================================',
+      title,
+      '============================================================',
+      `Tarih       : ${now.toISOString()}`,
+      `Uygulama    : Wero Studio v${appVersion} (versionCode ${appCode})`,
+      `Tarayıcı    : ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Bilinmiyor'}`,
+      memorySummary ? `JS Bellek   : ${memorySummary}` : '',
+      exportContextSummary ? `Export Özeti: ${exportContextSummary}` : '',
+      `Son Adım    : ${lastStepSummary}`,
+      ...telemetryLines,
+      `Neden       : ${reason}`,
+      '',
+      `--- JS Olay Tamponu (Son ${lines.length} Satır) ---`,
+      ...(lines.length > 0 ? lines : ['(Henüz kayıtlı olay yok)']),
+      '',
+    ]
+      .filter((line, i, arr) => !(line === '' && i > 0 && arr[i - 1] === ''))
+      .join('\n')
+  );
 }
 
 export function updateDiagnosticStep(
@@ -265,12 +642,19 @@ export function createExportStageTracker(tag = 'EXPORT_STAGE'): ExportStageTrack
   let currentStartMs = 0;
   const durations: Record<string, number> = {};
 
-  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const nowMs = () => nowPerfMs();
 
   const finishCurrent = (extra?: string) => {
     if (!currentKey) return;
     const elapsed = Math.max(0, Math.round(nowMs() - currentStartMs));
     durations[currentKey] = (durations[currentKey] ?? 0) + elapsed;
+    recordPipelineStageEnd(`Export:${currentKey}`, currentLabel, extra);
+    recordLastSuccessfulStage({
+      stageKey: `Export:${currentKey}`,
+      label: currentLabel,
+      durationMs: elapsed,
+      detail: extra,
+    });
     pushDiagnosticLog(
       'INFO',
       tag,
@@ -291,6 +675,7 @@ export function createExportStageTracker(tag = 'EXPORT_STAGE'): ExportStageTrack
     currentKey = stageKey;
     currentLabel = label;
     currentStartMs = nowMs();
+    recordPipelineStageStart(`Export:${stageKey}`, label);
     pushDiagnosticLog('INFO', tag, `Aşama başladı: ${stageKey} — ${label}`);
   };
 
@@ -309,17 +694,27 @@ export async function saveDiagnosticsLog(options?: {
   const prefix = (options?.prefix || 'wero-log').replace(/[^a-zA-Z0-9_-]/g, '') || 'wero-log';
   const title = redactSensitiveText(options?.title || 'Wero Studio Tanı Logu');
   const reason = redactSensitiveText(options?.reason || 'Manuel log kaydı');
-  const lines = getDiagnosticBufferLines();
-  const memorySummary = collectJsMemorySummary();
+  const bufferLines = getDiagnosticBufferLines();
+  const telemetryLines = formatDiagnosticTelemetryLines();
+  const memoryBase = collectJsMemorySummary();
+  const pauseStats = getUiPauseStats();
+  const memorySummary = [
+    memoryBase,
+    `longestUiPause=${pauseStats.longestUiPauseMs}ms`,
+    `longTasks=${pauseStats.longTaskCount}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   if (isNativeAndroidDiagnostics()) {
+    const combinedLines = [...telemetryLines, ...bufferLines].slice(0, MAX_LOG_LINES + telemetryLines.length);
     const res = await CrashLogPlugin.saveDiagnosticLog({
       prefix,
       title,
       reason,
       lastStep: lastStepSummary,
       memorySummary,
-      lines,
+      lines: combinedLines,
     });
     return {
       fileName: res.fileName,
@@ -333,28 +728,13 @@ export async function saveDiagnosticsLog(options?: {
   // Web / Desktop browser fallback download
   const now = new Date();
   const fileName = `${prefix}-${formatFileStamp(now)}.txt`;
-  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.80';
-  const appCode = typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 81;
-  const reportText = redactSensitiveText(
-    [
-      '============================================================',
-      title,
-      '============================================================',
-      `Tarih       : ${now.toISOString()}`,
-      `Uygulama    : Wero Studio v${appVersion} (versionCode ${appCode})`,
-      `Tarayıcı    : ${typeof navigator !== 'undefined' ? navigator.userAgent : 'Bilinmiyor'}`,
-      memorySummary ? `JS Bellek   : ${memorySummary}` : '',
-      exportContextSummary ? `Export Özeti: ${exportContextSummary}` : '',
-      `Son Adım    : ${lastStepSummary}`,
-      `Neden       : ${reason}`,
-      '',
-      `--- JS Olay Tamponu (Son ${lines.length} Satır) ---`,
-      ...(lines.length > 0 ? lines : ['(Henüz kayıtlı olay yok)']),
-      '',
-    ]
-      .filter((line, i, arr) => !(line === '' && i > 0 && arr[i - 1] === ''))
-      .join('\n')
-  );
+  const reportText = buildDiagnosticReportText({
+    title,
+    reason,
+    now,
+    lines: bufferLines,
+    memorySummary,
+  });
 
   if (typeof document !== 'undefined') {
     const blob = new Blob([reportText], { type: 'text/plain;charset=utf-8' });
@@ -372,7 +752,7 @@ export async function saveDiagnosticsLog(options?: {
     fileName,
     savedLocation: `Downloads/${fileName}`,
     uri: null,
-    lineCount: lines.length,
+    lineCount: bufferLines.length + telemetryLines.length,
     isNativeAndroid: false,
   };
 }

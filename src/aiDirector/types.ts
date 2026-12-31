@@ -586,6 +586,26 @@ export interface IntentComplianceAuditResult {
   targetTemplatesCount?: number;
 }
 
+export interface TimedSceneIntent {
+  id: string;
+  /** Original spoken/source audio interval (immutable across timeline trims/tightening) */
+  sourceStart: number;
+  sourceEnd: number;
+  /** Editable timeline interval updated after clip offsets, trims, and silence tightening */
+  timelineStart: number;
+  timelineEnd: number;
+  /** Synchronized timeline convenience aliases for scene windowing */
+  start: number;
+  end: number;
+  spokenText: string;
+  subject: string;
+  action: string;
+  context: string;
+  evidence: string;
+  timingPrecision: 'word' | 'approx';
+  speechClipId?: string;
+}
+
 export interface DirectorPlanResult {
   summary: string;
   format: VideoFormat;
@@ -622,6 +642,7 @@ export interface DirectorPlanResult {
   intentCompliance?: IntentComplianceAuditResult;
   evidenceGraph?: SceneEvidenceGraph;
   researchFacts?: ResearchFact[];
+  timedIntents?: TimedSceneIntent[];
   addedMediaItems?: MediaItem[];
   stockAttributions?: StockMediaAttribution[];
   /** Optional AI TTS narration slot (v1.0.76 — gemini-3.8-flash-lite-tts). */

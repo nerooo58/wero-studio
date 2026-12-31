@@ -90,6 +90,11 @@ export interface StockMediaAttribution {
   authorUrl?: string;
   sourceUrl: string;
   kind: 'image' | 'video';
+  description?: string;
+  tags?: string[];
+  matchedQuery?: string;
+  confidence?: number;
+  lowConfidence?: boolean;
 }
 
 export interface MediaItem {

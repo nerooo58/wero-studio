@@ -1,4 +1,4 @@
-import { EditingIntentSpec, ResearchFact } from '../aiDirector/types';
+import { EditingIntentSpec, ResearchFact, TimedSceneIntent } from '../aiDirector/types';
 import { GEMINI_MODEL } from '../subtitles/geminiTranscriber';
 import { MediaItem, StockMediaAttribution, VideoFormat } from '../types';
 
@@ -53,6 +53,10 @@ const CINEMATIC_ATMOSPHERE_TERMS = [
   'dramatic',
 ] as const;
 
+export const LOW_STOCK_CONFIDENCE_THRESHOLD = 0.35;
+export const STOCK_QUERY_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min bounded TTL
+export const STOCK_QUERY_CACHE_MAX_ENTRIES = 64; // 2 GB RAM protection
+
 export interface StockCandidate {
   provider: 'pexels' | 'pixabay';
   id: string;
@@ -67,6 +71,10 @@ export interface StockCandidate {
   authorUrl?: string;
   mimeType: string;
   tags: string;
+  description?: string;
+  matchedQuery?: string;
+  confidence?: number;
+  lowConfidence?: boolean;
   isWatermarked?: boolean;
   contrastScore?: number;
 }
@@ -85,6 +93,14 @@ export interface TranscriptWindowForStock {
   startSec: number;
   endSec: number;
   text: string;
+  intentId?: string;
+  sourceStart?: number;
+  sourceEnd?: number;
+  subject?: string;
+  action?: string;
+  context?: string;
+  evidence?: string;
+  timingPrecision?: 'word' | 'approx';
 }
 
 export interface BuildStockQueriesOptions {
@@ -92,6 +108,7 @@ export interface BuildStockQueriesOptions {
   intentSpec?: EditingIntentSpec;
   researchFacts?: ResearchFact[];
   transcriptWindows?: TranscriptWindowForStock[];
+  timedIntents?: TimedSceneIntent[];
   targetCount: number;
   geminiApiKey?: string;
   signal?: AbortSignal;
@@ -103,6 +120,7 @@ export interface FetchStockMediaOptions {
   intentSpec?: EditingIntentSpec;
   researchFacts?: ResearchFact[];
   transcriptWindows?: TranscriptWindowForStock[];
+  timedIntents?: TimedSceneIntent[];
   targetFormat: VideoFormat;
   targetCount: number;
   pexelsApiKey?: string;
@@ -127,10 +145,22 @@ export interface FetchStockMediaResult {
   rejectedByPixelCount: number;
   fallbackReuseCount: number;
   heroMediaId?: string;
+  lowConfidenceCount?: number;
+  unmatchedIntentIds?: string[];
+  cacheHits?: number;
 }
 
 const TR_TO_EN_DICT: Array<[RegExp, string]> = [
   [/(?:^|[^a-zçğıöşü])(dinozor|jurassic|tarih\s*öncesi|fosil|t-?rex)/i, 'prehistoric volcano forest fog'],
+  [/(?:^|[^a-zçğıöşü])(volkan|volkanik|yanardağ|lav(?:\b|lar|ları)?|krater|magma)/i, 'volcano lava eruption crater'],
+  [/(?:^|[^a-zçğıöşü])(buzul|kutup|karlı|buzdağı)/i, 'glacier ice polar arctic landscape'],
+  [/(?:^|[^a-zçğıöşü])(çöl|kum\s*tepe|kumul|sahra)/i, 'desert sand dunes landscape'],
+  [/(?:^|[^a-zçğıöşü])(mercan|resif|su\s*altı)/i, 'coral reef underwater ocean'],
+  [/(?:^|[^a-zçğıöşü])(mikroçip|transistör|çip|yarı\s*iletken)/i, 'microchip silicon circuit technology'],
+  [/(?:^|[^a-zçğıöşü])(rüzgar\s*türbin|türbin)/i, 'wind turbine renewable energy'],
+  [/(?:^|[^a-zçğıöşü])(yağmur\s*orman)/i, 'tropical rainforest trees nature'],
+  [/(?:^|[^a-zçğıöşü])(kanyon|vadi)/i, 'dramatic canyon valley landscape'],
+  [/(?:^|[^a-zçğıöşü])(teleskop|astronomi)/i, 'telescope astronomy night sky stars'],
   [/(?:^|[^a-zçğıöşü])(uzay|evren|galaksi|cosmos)/i, 'deep space galaxy stars'],
   [/(?:^|[^a-zçğıöşü])(kara\s*delik)/i, 'black hole nebula space'],
   [/(?:^|[^a-zçğıöşü])(gezegen|mars|dünya|\bay\b)/i, 'planet earth dramatic space'],
@@ -199,10 +229,10 @@ function isAllowedStockHost(url: string, provider: 'pexels' | 'pixabay'): boolea
  */
 export function isBlacklistedStockCandidate(candidate: Pick<
   StockCandidate,
-  'tags' | 'author' | 'sourceUrl' | 'downloadUrl' | 'isWatermarked'
+  'tags' | 'description' | 'author' | 'sourceUrl' | 'downloadUrl' | 'isWatermarked'
 >): boolean {
   if (candidate.isWatermarked) return true;
-  const haystack = `${candidate.tags || ''} ${candidate.author || ''} ${candidate.sourceUrl || ''} ${candidate.downloadUrl || ''}`
+  const haystack = `${candidate.tags || ''} ${candidate.description || ''} ${candidate.author || ''} ${candidate.sourceUrl || ''} ${candidate.downloadUrl || ''}`
     .toLowerCase()
     .replace(/[-_/+]+/g, ' ');
   if (WATERMARK_HINT_RE.test(haystack)) return true;
@@ -480,13 +510,133 @@ export function getTier3MoodFallbackQuery(prompt: string, researchFacts?: Resear
   return DEFAULT_CINEMATIC_FALLBACK;
 }
 
+const STOCK_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'into', 'onto', 'over', 'near', 'view', 'shot',
+  'clip', 'video', 'photo', 'image', 'cinematic', 'documentary', 'realistic', 'dramatic',
+  'bir', 'ile', 'icin', 'olan', 'gibi', 'cok', 'daha', 'ancak', 'fakat', 'veya', 'yani',
+]);
+
+function normalizeTokenText(text: string): string {
+  return (text || '')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenizeStockKeywords(text: string): Set<string> {
+  const norm = normalizeTokenText(text);
+  if (!norm) return new Set();
+  const rawTokens = norm
+    .split(' ')
+    .filter((w) => w.length >= 3 && !STOCK_STOP_WORDS.has(w));
+  const expanded = new Set<string>(rawTokens);
+
+  // Also map Turkish spoken terms into canonical English search terms
+  for (const [pattern, enQuery] of TR_TO_EN_DICT) {
+    pattern.lastIndex = 0;
+    if (pattern.test(text)) {
+      for (const ew of normalizeTokenText(enQuery).split(' ')) {
+        if (ew.length >= 3 && !STOCK_STOP_WORDS.has(ew)) expanded.add(ew);
+      }
+    }
+  }
+  return expanded;
+}
+
 /**
- * Groups spoken subtitle/transcript segments into evenly distributed `[startSec..endSec]`
- * narration windows so Zero Mod fetches & matches stock visuals to the actual spoken story.
+ * Scores relevance between a timed scene intent / narration window and provider
+ * `description` + `tags` ONLY (ignoring file names and author strings).
+ */
+export function scoreStockMetadataConfidence(
+  intentText: string,
+  metadata: {
+    description?: string;
+    tags?: string[] | string;
+    subject?: string;
+    action?: string;
+    context?: string;
+  }
+): { confidence: number; matchedTokens: string[] } {
+  const queryCombined = [intentText, metadata.subject, metadata.action, metadata.context]
+    .filter(Boolean)
+    .join(' ');
+  const queryTokens = tokenizeStockKeywords(queryCombined);
+  const tagString = Array.isArray(metadata.tags)
+    ? metadata.tags.join(' ')
+    : metadata.tags || '';
+  const candidateMetaText = `${metadata.description || ''} ${tagString}`.trim();
+  const candidateTokens = tokenizeStockKeywords(candidateMetaText);
+
+  if (queryTokens.size === 0 || candidateTokens.size === 0) {
+    return { confidence: 0, matchedTokens: [] };
+  }
+
+  const matchedTokens: string[] = [];
+  for (const qt of queryTokens) {
+    if (
+      candidateTokens.has(qt) ||
+      Array.from(candidateTokens).some(
+        (ct) => ct.length >= 4 && qt.length >= 4 && (ct.startsWith(qt) || qt.startsWith(ct))
+      )
+    ) {
+      matchedTokens.push(qt);
+    }
+  }
+
+  if (matchedTokens.length === 0) {
+    return { confidence: 0, matchedTokens: [] };
+  }
+
+  const denom = Math.max(2, Math.min(5, candidateTokens.size));
+  const recallOnQuery = matchedTokens.length / Math.max(1, Math.min(4, queryTokens.size));
+  const precisionOnMeta = matchedTokens.length / denom;
+  const rawConfidence = Math.min(
+    0.98,
+    0.26 + Math.min(0.45, recallOnQuery * 0.4) + Math.min(0.28, precisionOnMeta * 0.28)
+  );
+  return {
+    confidence: Math.round(rawConfidence * 100) / 100,
+    matchedTokens,
+  };
+}
+
+/**
+ * Converts structured `TimedSceneIntent` records into `TranscriptWindowForStock` windows
+ * preserving exact `[start..end]`, `sourceStart`/`sourceEnd`, and semantic metadata.
+ */
+export function timedIntentsToTranscriptWindows(
+  intents?: TimedSceneIntent[]
+): TranscriptWindowForStock[] {
+  if (!Array.isArray(intents) || intents.length === 0) return [];
+  return intents.map((it) => ({
+    startSec: it.timelineStart,
+    endSec: it.timelineEnd,
+    text: it.spokenText,
+    intentId: it.id,
+    sourceStart: it.sourceStart,
+    sourceEnd: it.sourceEnd,
+    subject: it.subject,
+    action: it.action,
+    context: it.context,
+    evidence: it.evidence,
+    timingPrecision: it.timingPrecision,
+  }));
+}
+
+/**
+ * Groups spoken subtitle/transcript segments into dynamic `[startSec..endSec]` narration
+ * windows along natural sentence boundaries WITHOUT a 16-window compression cap.
  */
 export function extractTranscriptWindowsForStockQueries(
   subtitles?: Array<{ startSec: number; endSec: number; words: Array<{ text: string }> }>,
-  targetCount = 6
+  targetCount?: number
 ): TranscriptWindowForStock[] {
   if (!Array.isArray(subtitles) || subtitles.length === 0) return [];
   const cleanSegs = subtitles
@@ -498,20 +648,59 @@ export function extractTranscriptWindowsForStockQueries(
     .filter((s) => s.text.length >= 6);
   if (cleanSegs.length === 0) return [];
 
-  const desired = Math.max(1, Math.min(16, Math.round(targetCount)));
-  if (cleanSegs.length <= desired) return cleanSegs;
+  // Group into natural sentence-bounded windows cleanly (never capped at 16!)
+  const dynamicWindows: TranscriptWindowForStock[] = [];
+  let acc: typeof cleanSegs = [];
+  const flushAcc = () => {
+    if (acc.length === 0) return;
+    dynamicWindows.push({
+      startSec: acc[0].startSec,
+      endSec: acc[acc.length - 1].endSec,
+      text: acc.map((x) => x.text).join(' ').slice(0, 260).trim(),
+    });
+    acc = [];
+  };
 
-  const chunkSize = cleanSegs.length / desired;
+  const desired =
+    targetCount !== undefined && Number.isFinite(targetCount) && targetCount > 0
+      ? Math.max(1, Math.round(targetCount))
+      : undefined;
+
+  for (let i = 0; i < cleanSegs.length; i += 1) {
+    const seg = cleanSegs[i];
+    acc.push(seg);
+    const span = seg.endSec - acc[0].startSec;
+    const endsSentence = /[.!?…]+["')»]?$/.test(seg.text);
+    const nextPause = i + 1 < cleanSegs.length ? cleanSegs[i + 1].startSec - seg.endSec : 0;
+    if (
+      (endsSentence && span >= 2.2) ||
+      nextPause >= 0.45 ||
+      span >= 4.8 ||
+      (desired !== undefined && cleanSegs.length <= desired)
+    ) {
+      flushAcc();
+    }
+  }
+  flushAcc();
+
+  if (desired === undefined) {
+    return dynamicWindows;
+  }
+
+  if (dynamicWindows.length <= desired) return dynamicWindows;
+
+  // Cluster smoothly only down to requested targetCount without any 16-item ceiling
+  const chunkSize = dynamicWindows.length / desired;
   const windows: TranscriptWindowForStock[] = [];
   for (let i = 0; i < desired; i += 1) {
     const startIdx = Math.floor(i * chunkSize);
-    const endIdx = Math.min(cleanSegs.length, Math.max(startIdx + 1, Math.floor((i + 1) * chunkSize)));
-    const slice = cleanSegs.slice(startIdx, endIdx);
+    const endIdx = Math.min(dynamicWindows.length, Math.max(startIdx + 1, Math.floor((i + 1) * chunkSize)));
+    const slice = dynamicWindows.slice(startIdx, endIdx);
     if (slice.length === 0) continue;
     windows.push({
       startSec: slice[0].startSec,
       endSec: slice[slice.length - 1].endSec,
-      text: slice.map((x) => x.text).join(' ').slice(0, 220).trim(),
+      text: slice.map((x) => x.text).join(' ').slice(0, 260).trim(),
     });
   }
   return windows;
@@ -519,67 +708,103 @@ export function extractTranscriptWindowsForStockQueries(
 
 /**
  * Matches downloaded stock media items directly to each `[startSec..endSec]` narration window
- * using semantic Turkish/English keyword alignment so images match what is actually spoken.
+ * strictly via provider `description` & `tags` (NEVER author or filenames when provider metadata exists),
+ * returning confidence & `fallbackToGraphicCard` when relevance is below threshold.
  */
 export function matchStockMediaToSceneWindows(params: {
   stockItems: MediaItem[];
   windows: TranscriptWindowForStock[];
-}): Array<{ window: TranscriptWindowForStock; mediaId: string; queryHint: string }> {
+  minConfidence?: number;
+}): Array<{
+  window: TranscriptWindowForStock;
+  mediaId: string;
+  queryHint: string;
+  confidence: number;
+  lowConfidence: boolean;
+  fallbackToGraphicCard: boolean;
+}> {
   const { stockItems, windows } = params;
+  const minConf = params.minConfidence ?? LOW_STOCK_CONFIDENCE_THRESHOLD;
   if (stockItems.length === 0 || windows.length === 0) return [];
 
-  const tokenize = (text: string): Set<string> => {
-    const tokens = (text || '')
-      .toLocaleLowerCase('tr-TR')
-      .replace(/ğ/g, 'g')
-      .replace(/ü/g, 'u')
-      .replace(/ş/g, 's')
-      .replace(/ı/g, 'i')
-      .replace(/ö/g, 'o')
-      .replace(/ç/g, 'c')
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length >= 3);
-    return new Set(tokens);
-  };
-
   const itemHints = stockItems.map((it) => {
-    const translatedTerms: string[] = [];
-    const baseText = `${it.name || ''} ${it.stockAttribution?.author || ''}`;
-    const hintText = baseText;
-    return { item: it, tokens: tokenize(hintText), raw: translatedTerms.join(' ') || hintText };
+    const hasProviderMeta = Boolean(it.stockAttribution);
+    const providerDescription = it.stockAttribution?.description ?? '';
+    const providerTags = Array.isArray(it.stockAttribution?.tags)
+      ? it.stockAttribution!.tags.join(' ')
+      : '';
+    // Strictly avoid filename & author whenever stockAttribution exists!
+    const fallbackLegacyStem = !hasProviderMeta ? it.name || '' : '';
+    const metaDesc = hasProviderMeta ? providerDescription : fallbackLegacyStem;
+    const metaTags = hasProviderMeta ? providerTags : '';
+    return {
+      item: it,
+      metaDesc,
+      metaTags,
+    };
   });
 
-  const results: Array<{ window: TranscriptWindowForStock; mediaId: string; queryHint: string }> = [];
+  const results: Array<{
+    window: TranscriptWindowForStock;
+    mediaId: string;
+    queryHint: string;
+    confidence: number;
+    lowConfidence: boolean;
+    fallbackToGraphicCard: boolean;
+  }> = [];
   let prevMediaId = '';
 
   for (let i = 0; i < windows.length; i += 1) {
     const win = windows[i];
-    const mappedEn = buildDeterministicStockQueries(win.text, undefined, 2).join(' ');
-    const winTokens = tokenize(`${win.text} ${mappedEn}`);
+    const queryFromIntent =
+      win.subject || win.action || win.context
+        ? `${win.subject ?? ''} ${win.action ?? ''} ${win.context ?? ''}`.trim()
+        : '';
+    const mappedEn =
+      queryFromIntent || buildDeterministicStockQueries(win.text, undefined, 2).join(' ');
 
-    let bestIdx = i % stockItems.length;
-    let bestScore = -1;
+    let bestIdx = -1;
+    let bestConfidence = -1;
+
     for (let j = 0; j < itemHints.length; j += 1) {
       const candidate = itemHints[j];
       if (stockItems.length > 1 && candidate.item.id === prevMediaId) continue;
-      let score = 0;
-      for (const tok of winTokens) {
-        if (candidate.tokens.has(tok)) score += 3;
+
+      const metaCheck = scoreStockMetadataConfidence(
+        `${win.text} ${mappedEn}`,
+        {
+          description: candidate.metaDesc,
+          tags: candidate.metaTags,
+          subject: win.subject,
+          action: win.action,
+          context: win.context,
+        }
+      );
+
+      let score = metaCheck.confidence;
+      if (score > 0 && j === i % stockItems.length) {
+        score = Math.min(0.99, score + 0.02);
       }
-      // Gentle positional preference when scores tie so clips flow chronologically
-      if (j === i % stockItems.length) score += 0.5;
-      if (score > bestScore) {
-        bestScore = score;
+      if (score > bestConfidence) {
+        bestConfidence = score;
         bestIdx = j;
       }
     }
-    const chosen = stockItems[bestIdx];
-    prevMediaId = chosen.id;
+
+    const chosen = bestIdx >= 0 ? stockItems[bestIdx] : undefined;
+    const confidence = bestConfidence > 0 ? Math.round(bestConfidence * 100) / 100 : 0;
+    const lowConfidence = !chosen || confidence < minConf;
+    if (chosen && !lowConfidence) {
+      prevMediaId = chosen.id;
+    }
+
     results.push({
       window: win,
-      mediaId: chosen.id,
+      mediaId: !lowConfidence && chosen ? chosen.id : '',
       queryHint: mappedEn,
+      confidence,
+      lowConfidence,
+      fallbackToGraphicCard: lowConfidence,
     });
   }
 
@@ -587,13 +812,55 @@ export function matchStockMediaToSceneWindows(params: {
 }
 
 /**
- * Deterministic local Turkish-to-English query builder used when Gemini key is absent or fails.
+ * Generates an atmospheric English search query directly from a `TimedSceneIntent`'s
+ * structured `subject`, `action`, and `context`.
+ */
+export function buildStockQueryFromTimedIntent(
+  intent: Pick<TimedSceneIntent, 'subject' | 'action' | 'context' | 'spokenText'>,
+  seedIdx = 0
+): string {
+  const parts: string[] = [];
+  if (intent.subject && intent.subject.trim()) {
+    parts.push(intent.subject.trim());
+  }
+  const combinedSource = `${intent.spokenText} ${intent.context ?? ''} ${intent.action ?? ''}`;
+  for (const [pattern, enQuery] of TR_TO_EN_DICT) {
+    pattern.lastIndex = 0;
+    if (pattern.test(combinedSource)) {
+      parts.push(enQuery);
+      break;
+    }
+  }
+  if (intent.context && /^[a-zA-Z0-9\s-]+$/.test(intent.context.trim())) {
+    const contextWords = intent.context.trim().split(/\s+/).slice(0, 2).join(' ');
+    if (contextWords) parts.push(contextWords);
+  }
+  if (intent.action && /^[a-zA-Z0-9\s-]+$/.test(intent.action.trim()) && parts.length < 2) {
+    const actionWord = intent.action.trim().split(/\s+/)[0];
+    if (actionWord) parts.push(actionWord);
+  }
+
+  const dedupedWords: string[] = [];
+  const seenW = new Set<string>();
+  for (const w of parts.join(' ').toLowerCase().split(/\s+/)) {
+    if (w.length < 3 || seenW.has(w)) continue;
+    seenW.add(w);
+    dedupedWords.push(w);
+    if (dedupedWords.length >= 4) break;
+  }
+  return enhanceStockQueryForCinema(dedupedWords.join(' '), seedIdx);
+}
+
+/**
+ * Deterministic local query builder supporting structured `TimedSceneIntent` records,
+ * transcript windows (no 16-window limit), research facts, and prompt context.
  */
 export function buildDeterministicStockQueries(
   prompt: string,
   researchFacts: ResearchFact[] | undefined,
   targetCount: number,
-  transcriptWindows?: TranscriptWindowForStock[]
+  transcriptWindows?: TranscriptWindowForStock[],
+  timedIntents?: TimedSceneIntent[]
 ): string[] {
   const queries: string[] = [];
   const seen = new Set<string>();
@@ -605,10 +872,33 @@ export function buildDeterministicStockQueries(
     queries.push(enhanced);
   };
 
+  const maxWanted = Math.max(2, Math.round(targetCount || 6));
+
+  if (Array.isArray(timedIntents) && timedIntents.length > 0) {
+    for (let i = 0; i < timedIntents.length; i += 1) {
+      if (queries.length >= maxWanted) break;
+      add(buildStockQueryFromTimedIntent(timedIntents[i], i));
+    }
+  }
+
   // Prefer exact per-window [startSec..endSec] narration queries when transcript exists
   if (Array.isArray(transcriptWindows) && transcriptWindows.length > 0) {
     for (const win of transcriptWindows) {
-      if (queries.length >= Math.max(2, Math.min(16, targetCount))) break;
+      if (queries.length >= maxWanted) break;
+      if (win.subject || win.action || win.context) {
+        add(
+          buildStockQueryFromTimedIntent(
+            {
+              subject: win.subject ?? '',
+              action: win.action ?? '',
+              context: win.context ?? '',
+              spokenText: win.text,
+            },
+            queries.length
+          )
+        );
+        continue;
+      }
       let matched = false;
       for (const [pattern, enQuery] of TR_TO_EN_DICT) {
         pattern.lastIndex = 0;
@@ -662,7 +952,7 @@ export function buildDeterministicStockQueries(
     add('dramatic sunset clouds landscape');
   }
 
-  return queries.slice(0, Math.max(2, Math.min(16, targetCount)));
+  return queries.slice(0, maxWanted);
 }
 
 /**
@@ -672,13 +962,19 @@ export function buildDeterministicStockQueries(
 export async function buildStockSearchQueries(
   options: BuildStockQueriesOptions
 ): Promise<string[]> {
-  const { prompt, researchFacts, transcriptWindows, targetCount, geminiApiKey, signal } = options;
-  const maxQueries = Math.max(2, Math.min(16, targetCount));
+  const { prompt, researchFacts, transcriptWindows, timedIntents, targetCount, geminiApiKey, signal } =
+    options;
+  const effectiveWindows =
+    transcriptWindows && transcriptWindows.length > 0
+      ? transcriptWindows
+      : timedIntentsToTranscriptWindows(timedIntents);
+  const maxQueries = Math.max(2, Math.round(targetCount || effectiveWindows.length || 6));
   const fallback = buildDeterministicStockQueries(
     prompt,
     researchFacts,
     maxQueries,
-    transcriptWindows
+    effectiveWindows,
+    timedIntents
   );
 
   const key = (geminiApiKey ?? '').trim();
@@ -696,10 +992,13 @@ export async function buildStockSearchQueries(
       : 'Yok';
 
   const windowLines =
-    transcriptWindows && transcriptWindows.length > 0
-      ? transcriptWindows
+    effectiveWindows.length > 0
+      ? effectiveWindows
           .slice(0, maxQueries)
-          .map((w) => `[${w.startSec.toFixed(1)}-${w.endSec.toFixed(1)}s] ${w.text.slice(0, 120)}`)
+          .map((w) => {
+            const semHint = w.subject ? ` | konu=${w.subject}` : '';
+            return `[${w.startSec.toFixed(1)}-${w.endSec.toFixed(1)}s] ${w.text.slice(0, 110)}${semHint}`;
+          })
           .join('\n')
       : '';
 
@@ -708,7 +1007,7 @@ export async function buildStockSearchQueries(
     windowLines ? 'HER zaman aralığı ([startSec..endSec]) için birebir o cümlede anlatılan görseli yansıtan sorgu üret; rastgele genel sorgu üretme.' : '',
     'KESİN YASAK: ASLA green screen, chroma key, blue screen, isolated, transparent, 3d render isolated, mockup, white background tarzı terimler kullanma.',
     'TERCİH: Uygun olduğunda cinematic, documentary, realistic, landscape, dramatic gibi doğal atmosfer kelimelerini kullan.',
-    `Tam olarak ${maxQueries} kısa İngilizce arama ifadesi döndür (her biri 2-4 kelime, yalnızca JSON dizisi: ["query 1","query 2"]). Açıklama yazma.`,
+    `En fazla ${maxQueries} kısa İngilizce arama ifadesi döndür (her biri 2-4 kelime, yalnızca JSON dizisi: ["query 1","query 2"]). Açıklama yazma.`,
     `Video fikri: ${prompt.slice(0, 400)}`,
     windowLines ? `Anlatım zaman aralıkları:\n${windowLines}` : '',
     `Araştırma özeti:\n${factsText}`,
@@ -731,7 +1030,7 @@ export async function buildStockSearchQueries(
         contents: [{ role: 'user', parts: [{ text: instruction }] }],
         generationConfig: {
           temperature: 0.25,
-          maxOutputTokens: 240,
+          maxOutputTokens: Math.min(800, 120 + maxQueries * 16),
           responseMimeType: 'application/json',
         },
       }),
@@ -964,6 +1263,18 @@ async function fetchJsonSafely(
   }
 }
 
+function extractPexelsUrlSlugDescription(urlStr: string): string {
+  try {
+    const parsed = new URL(urlStr);
+    const segs = parsed.pathname.split('/').filter(Boolean);
+    const slugSeg = segs.find((s) => s !== 'video' && s !== 'photo' && !/^\d+$/.test(s));
+    if (!slugSeg) return '';
+    return slugSeg.replace(/-\d+$/, '').replace(/[-_]+/g, ' ').trim();
+  } catch {
+    return '';
+  }
+}
+
 async function searchPexelsCandidates(params: {
   query: string;
   targetFormat: VideoFormat;
@@ -988,6 +1299,8 @@ async function searchPexelsCandidates(params: {
       duration?: number;
       image?: string;
       url?: string;
+      alt?: string;
+      tags?: string[];
       user?: { name?: string; url?: string };
       video_files?: Array<{
         file_type?: string;
@@ -1002,6 +1315,11 @@ async function searchPexelsCandidates(params: {
   for (const v of vJson?.videos ?? []) {
     const chosen = selectBestCappedPexelsVideoFile(v.video_files ?? [], targetFormat);
     if (!chosen || !v.url) continue;
+    const providerAlt = typeof v.alt === 'string' ? v.alt.trim() : '';
+    const slugDesc = extractPexelsUrlSlugDescription(v.url);
+    const providerTags = Array.isArray(v.tags) ? v.tags.join(', ').trim() : '';
+    const desc = providerAlt || slugDesc;
+    const tags = providerTags || slugDesc || providerAlt;
     out.push({
       provider: 'pexels',
       id: String(v.id),
@@ -1015,7 +1333,9 @@ async function searchPexelsCandidates(params: {
       author: v.user?.name || 'Pexels Creator',
       authorUrl: v.user?.url,
       mimeType: chosen.mimeType,
-      tags: query,
+      tags,
+      description: desc || tags,
+      matchedQuery: query,
     });
   }
 
@@ -1042,6 +1362,7 @@ async function searchPexelsCandidates(params: {
     const rawH = Number(p.height || 720);
     const scale = Math.min(1, MAX_VIDEO_DIMENSION / Math.max(1, Math.min(rawW, rawH)));
     const thumb = p.src?.tiny || p.src?.medium || link;
+    const desc = (p.alt || extractPexelsUrlSlugDescription(p.url) || '').trim();
     out.push({
       provider: 'pexels',
       id: `p_${p.id}`,
@@ -1054,7 +1375,9 @@ async function searchPexelsCandidates(params: {
       author: p.photographer || 'Pexels Photographer',
       authorUrl: p.photographer_url,
       mimeType: 'image/jpeg',
-      tags: p.alt || query,
+      tags: desc,
+      description: desc,
+      matchedQuery: query,
     });
   }
 
@@ -1095,6 +1418,7 @@ async function searchPixabayCandidates(params: {
       h.videos?.small?.thumbnail ||
       h.videos?.medium?.thumbnail ||
       (h.picture_id ? `https://i.vimeocdn.com/video/${h.picture_id}_295x166.jpg` : undefined);
+    const providerTags = (h.tags || '').trim();
     out.push({
       provider: 'pixabay',
       id: String(h.id),
@@ -1107,7 +1431,9 @@ async function searchPixabayCandidates(params: {
       sourceUrl: h.pageURL,
       author: h.user || 'Pixabay Creator',
       mimeType: 'video/mp4',
-      tags: h.tags || query,
+      tags: providerTags,
+      description: providerTags,
+      matchedQuery: query,
     });
   }
 
@@ -1136,6 +1462,7 @@ async function searchPixabayCandidates(params: {
     const rawH = Number(p.imageHeight || 720);
     const scale = Math.min(1, MAX_VIDEO_DIMENSION / Math.max(1, Math.min(rawW, rawH)));
     const thumb = p.previewURL || p.webformatURL || link;
+    const providerTags = (p.tags || '').trim();
     out.push({
       provider: 'pixabay',
       id: `p_${p.id}`,
@@ -1147,11 +1474,50 @@ async function searchPixabayCandidates(params: {
       sourceUrl: p.pageURL,
       author: p.user || 'Pixabay Contributor',
       mimeType: 'image/jpeg',
-      tags: p.tags || query,
+      tags: providerTags,
+      description: providerTags,
+      matchedQuery: query,
     });
   }
 
   return out;
+}
+
+interface StockQueryCacheEntry {
+  cachedAt: number;
+  candidates: StockCandidate[];
+}
+
+const stockQueryCache = new Map<string, StockQueryCacheEntry>();
+
+export function clearStockQueryCacheForTest(): void {
+  stockQueryCache.clear();
+}
+
+export function getStockQueryCacheSizeForTest(): number {
+  return stockQueryCache.size;
+}
+
+function hashKeyFingerprint(secret: string): string {
+  if (!secret) return 'none';
+  let h = 2166136261;
+  for (let i = 0; i < secret.length; i += 1) {
+    h ^= secret.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function buildStockQueryCacheKey(
+  query: string,
+  targetFormat: VideoFormat,
+  pexelsKey: string,
+  pixabayKey: string
+): string {
+  const normalizedQ = normalizeTokenText(query);
+  const pxFp = pexelsKey ? `px_${hashKeyFingerprint(pexelsKey)}` : '-';
+  const pbFp = pixabayKey ? `pb_${hashKeyFingerprint(pixabayKey)}` : '-';
+  return `${pxFp}:${pbFp}:${targetFormat}:${normalizedQ}`;
 }
 
 async function queryPoolForBothProviders(params: {
@@ -1162,7 +1528,28 @@ async function queryPoolForBothProviders(params: {
   fetchImpl: typeof fetch;
   timeoutMs: number;
   signal?: AbortSignal;
-}): Promise<StockCandidate[]> {
+  nowMs?: number;
+}): Promise<{ candidates: StockCandidate[]; cacheHit: boolean }> {
+  const cacheKey = buildStockQueryCacheKey(
+    params.query,
+    params.targetFormat,
+    params.pexelsKey,
+    params.pixabayKey
+  );
+  const now = params.nowMs ?? Date.now();
+  const cached = stockQueryCache.get(cacheKey);
+  if (cached && now - cached.cachedAt <= STOCK_QUERY_CACHE_TTL_MS) {
+    // Refresh LRU order
+    stockQueryCache.delete(cacheKey);
+    stockQueryCache.set(cacheKey, cached);
+    return {
+      candidates: cached.candidates.map((c) => ({ ...c })),
+      cacheHit: true,
+    };
+  } else if (cached) {
+    stockQueryCache.delete(cacheKey);
+  }
+
   const pool: StockCandidate[] = [];
   if (params.pexelsKey) {
     pool.push(
@@ -1188,7 +1575,20 @@ async function queryPoolForBothProviders(params: {
       }))
     );
   }
-  return pool;
+
+  if (pool.length > 0 && !params.signal?.aborted) {
+    stockQueryCache.set(cacheKey, {
+      cachedAt: now,
+      candidates: pool.map((c) => ({ ...c })),
+    });
+    while (stockQueryCache.size > STOCK_QUERY_CACHE_MAX_ENTRIES) {
+      const oldestKey = stockQueryCache.keys().next().value;
+      if (oldestKey !== undefined) stockQueryCache.delete(oldestKey);
+      else break;
+    }
+  }
+
+  return { candidates: pool, cacheHit: false };
 }
 
 /**
@@ -1263,6 +1663,7 @@ export async function fetchStockMediaForZeroMode(
     intentSpec: options.intentSpec,
     researchFacts: options.researchFacts,
     transcriptWindows: options.transcriptWindows,
+    timedIntents: options.timedIntents,
     targetCount,
     geminiApiKey: options.geminiApiKey,
     signal,
@@ -1288,12 +1689,47 @@ export async function fetchStockMediaForZeroMode(
   const selectedCandidates: StockCandidate[] = [];
   const allCleanPoolBackup: StockCandidate[] = [];
   const queriesActuallyTried: string[] = [];
+  const unmatchedIntentIds: string[] = [];
   let rejectedByBlacklistCount = 0;
   let rejectedByPixelCount = 0;
+  let cacheHits = 0;
+  let lowConfidenceCount = 0;
 
-  const pickFirstPixelClean = async (ranked: StockCandidate[]): Promise<StockCandidate | null> => {
-    for (const cand of ranked.slice(0, 6)) {
+  const slotIntents = options.timedIntents ?? [];
+
+  const scoreCandidateConfidenceForSlot = (cand: StockCandidate, slotIndex: number, queryHint: string): number => {
+    const intent = slotIntents[slotIndex];
+    const win = options.transcriptWindows?.[slotIndex];
+    const targetText = intent?.spokenText || win?.text || options.prompt;
+    const res = scoreStockMetadataConfidence(`${targetText} ${queryHint}`, {
+      description: cand.description,
+      tags: cand.tags,
+      subject: intent?.subject ?? win?.subject,
+      action: intent?.action ?? win?.action,
+      context: intent?.context ?? win?.context,
+    });
+    return res.confidence;
+  };
+
+  const pickBestPixelCleanForSlot = async (
+    ranked: StockCandidate[],
+    slotIndex: number,
+    queryHint: string
+  ): Promise<StockCandidate | null> => {
+    // Re-rank top candidates incorporating provider description & tag relevance
+    const enriched = ranked.slice(0, 8).map((cand, origIdx) => {
+      const conf = scoreCandidateConfidenceForSlot(cand, slotIndex, queryHint);
+      return { cand, conf, origIdx };
+    });
+    enriched.sort((a, b) => {
+      const diff = b.conf - a.conf;
+      if (Math.abs(diff) >= 0.08) return diff;
+      return a.origIdx - b.origIdx;
+    });
+
+    for (const entry of enriched.slice(0, 6)) {
       if (signal?.aborted) return null;
+      const cand = entry.cand;
       if (cand.thumbnailUrl) {
         const analysis = await pixelCheck(cand.thumbnailUrl, signal);
         if (analysis) {
@@ -1307,6 +1743,8 @@ export async function fetchStockMediaForZeroMode(
           cand.contrastScore = analysis.contrastScore;
         }
       }
+      cand.confidence = entry.conf;
+      cand.lowConfidence = entry.conf < LOW_STOCK_CONFIDENCE_THRESHOLD;
       return cand;
     }
     return null;
@@ -1329,7 +1767,7 @@ export async function fetchStockMediaForZeroMode(
       if (!tq) continue;
       if (!queriesActuallyTried.includes(tq)) queriesActuallyTried.push(tq);
 
-      const pool = await queryPoolForBothProviders({
+      const poolRes = await queryPoolForBothProviders({
         query: tq,
         targetFormat: options.targetFormat,
         pexelsKey,
@@ -1338,9 +1776,10 @@ export async function fetchStockMediaForZeroMode(
         timeoutMs,
         signal,
       });
+      if (poolRes.cacheHit) cacheHits += 1;
 
       const ranked = scoreAndFilterStockCandidates(
-        pool,
+        poolRes.candidates,
         options.targetFormat,
         usedIds,
         usedUrls,
@@ -1354,7 +1793,7 @@ export async function fetchStockMediaForZeroMode(
         continue;
       }
 
-      const clean = await pickFirstPixelClean(ranked);
+      const clean = await pickBestPixelCleanForSlot(ranked, qi, tq);
       if (clean) {
         pickedForSlot = clean;
         allCleanPoolBackup.push(...ranked.filter((c) => c.id !== clean.id && !isBlacklistedStockCandidate(c)));
@@ -1368,7 +1807,15 @@ export async function fetchStockMediaForZeroMode(
     if (pickedForSlot) {
       usedIds.add(`${pickedForSlot.provider}:${pickedForSlot.id}`);
       usedUrls.add(pickedForSlot.downloadUrl);
+      if (pickedForSlot.lowConfidence) {
+        lowConfidenceCount += 1;
+        if (slotIntents[qi]?.id) {
+          unmatchedIntentIds.push(slotIntents[qi].id);
+        }
+      }
       selectedCandidates.push(pickedForSlot);
+    } else if (slotIntents[qi]?.id) {
+      unmatchedIntentIds.push(slotIntents[qi].id);
     }
   }
 
@@ -1390,6 +1837,14 @@ export async function fetchStockMediaForZeroMode(
         }
         if (analysis) cand.contrastScore = analysis.contrastScore;
       }
+      const backupConf = scoreCandidateConfidenceForSlot(
+        cand,
+        selectedCandidates.length,
+        cand.matchedQuery || options.prompt
+      );
+      cand.confidence = backupConf;
+      cand.lowConfidence = backupConf < LOW_STOCK_CONFIDENCE_THRESHOLD;
+      if (cand.lowConfidence) lowConfidenceCount += 1;
       usedIds.add(`${cand.provider}:${cand.id}`);
       usedUrls.add(cand.downloadUrl);
       selectedCandidates.push(cand);
@@ -1406,6 +1861,9 @@ export async function fetchStockMediaForZeroMode(
       rejectedByBlacklistCount,
       rejectedByPixelCount,
       fallbackReuseCount: 0,
+      lowConfidenceCount,
+      unmatchedIntentIds,
+      cacheHits,
     };
   }
 
@@ -1419,14 +1877,21 @@ export async function fetchStockMediaForZeroMode(
       rejectedByBlacklistCount,
       rejectedByPixelCount,
       fallbackReuseCount: 0,
+      lowConfidenceCount,
+      unmatchedIntentIds,
+      cacheHits,
     };
   }
 
-  // Put the highest-contrast clean candidate first for a dramatic 3-second opening hook
+  // Put the highest-contrast clean & high-confidence candidate first for a dramatic 3-second opening hook
   let heroIdx = 0;
   let bestHeroScore = -1;
   for (let i = 0; i < selectedCandidates.length; i += 1) {
-    const s = (selectedCandidates[i].contrastScore ?? 50) + (selectedCandidates[i].kind === 'video' ? 12 : 0);
+    const confBonus = selectedCandidates[i].lowConfidence ? -25 : Math.round((selectedCandidates[i].confidence ?? 0.5) * 20);
+    const s =
+      (selectedCandidates[i].contrastScore ?? 50) +
+      (selectedCandidates[i].kind === 'video' ? 12 : 0) +
+      confBonus;
     if (s > bestHeroScore) {
       bestHeroScore = s;
       heroIdx = i;
@@ -1453,6 +1918,9 @@ export async function fetchStockMediaForZeroMode(
         rejectedByBlacklistCount,
         rejectedByPixelCount,
         fallbackReuseCount: 0,
+        lowConfidenceCount,
+        unmatchedIntentIds,
+        cacheHits,
       };
     }
 
@@ -1483,6 +1951,12 @@ export async function fetchStockMediaForZeroMode(
           ? URL.createObjectURL(blob)
           : cand.downloadUrl;
 
+      const tagList = (cand.tags || '')
+        .split(/[,;]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2)
+        .slice(0, 12);
+
       const attribution: StockMediaAttribution = {
         provider: cand.provider,
         id: cand.id,
@@ -1490,6 +1964,11 @@ export async function fetchStockMediaForZeroMode(
         authorUrl: cand.authorUrl,
         sourceUrl: cand.sourceUrl,
         kind: cand.kind,
+        description: (cand.description || cand.tags || '').trim() || undefined,
+        tags: tagList.length > 0 ? tagList : undefined,
+        matchedQuery: cand.matchedQuery,
+        confidence: cand.confidence,
+        lowConfidence: cand.lowConfidence,
       };
 
       const ext = cand.kind === 'video' ? 'mp4' : 'jpg';
@@ -1523,6 +2002,9 @@ export async function fetchStockMediaForZeroMode(
           rejectedByBlacklistCount,
           rejectedByPixelCount,
           fallbackReuseCount: 0,
+          lowConfidenceCount,
+          unmatchedIntentIds,
+          cacheHits,
         };
       }
     } finally {
@@ -1535,7 +2017,7 @@ export async function fetchStockMediaForZeroMode(
     items.length > 0 && items.length < targetCount ? targetCount - items.length : 0;
   if (fallbackReuseCount > 0) {
     console.info(
-      `[ZeroMod] ${items.length}/${targetCount} benzersiz medya bulundu; kalan ${fallbackReuseCount} sahne odak kırpma (crop/zoom) ile doldurulacak.`
+      `[ZeroMod] ${items.length}/${targetCount} benzersiz medya bulundu; kalan ${fallbackReuseCount} sahne odak kırpma (crop/zoom) veya konu kartı ile tamamlanacak.`
     );
   }
 
@@ -1549,5 +2031,8 @@ export async function fetchStockMediaForZeroMode(
     rejectedByPixelCount,
     fallbackReuseCount,
     heroMediaId: items[0]?.id,
+    lowConfidenceCount,
+    unmatchedIntentIds,
+    cacheHits,
   };
 }

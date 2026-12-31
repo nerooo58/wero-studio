@@ -22,7 +22,7 @@ import { getDiagnosticBufferLines } from '../src/diagnostics/crashLogger';
 import { MediaItem } from '../src/types';
 
 const PRESERVED_SHA256 =
-  '731cb582b90001700bd4a67ace167bf51a29d6ecf44d6e96faeb0fbc2dfc6f9c';
+  '6b7a122600140ae70d8963adb75b943c60e6a992316642e5a05de9c2c6e0a4ec';
 
 test('v1.0.79: Stage 02 caps Vision to 1 safe group (max 6 representative frames) and enforces 30s hard cap', async () => {
   assert.equal(MAX_LONG_VIDEO_VISION_FRAMES, 6);
@@ -153,17 +153,17 @@ test('v1.0.79: version files match 1.0.79 / versionCode 80 and preserve latest.j
   const storage = fs.readFileSync(path.join(root, 'src/storage/studioStorage.ts'), 'utf8');
   const logger = fs.readFileSync(path.join(root, 'src/diagnostics/crashLogger.ts'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.79');
-  assert.equal(pkg.versionCode, 80);
-  assert.equal(latest.version, '1.0.79');
-  assert.equal(latest.versionCode, 80);
+  assert.equal(pkg.version, '1.0.82');
+  assert.equal(pkg.versionCode, 83);
+  assert.equal(latest.version, '1.0.82');
+  assert.equal(latest.versionCode, 83);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.79+80/wero-studio-1.0.79-80.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.82+83/wero-studio-1.0.82-83.apk'
   );
   assert.equal(latest.sha256, PRESERVED_SHA256);
-  assert.match(gradle, /version:\s*'1\.0\.79',\s*versionCode:\s*80/);
-  assert.match(storage, /'1\.0\.79'/);
-  assert.match(logger, /'1\.0\.79'/);
-  assert.match(logger, /:\s*80;/);
+  assert.match(gradle, /version:\s*'1\.0\.82',\s*versionCode:\s*83/);
+  assert.match(storage, /'1\.0\.82'/);
+  assert.match(logger, /'1\.0\.82'/);
+  assert.match(logger, /:\s*83;/);
 });

@@ -3,7 +3,12 @@ import { createId } from '../presets';
 import { SpeechClip, SubtitleSegment, SubtitleWord } from '../subtitles/types';
 import { Scene, VideoFormat } from '../types';
 import { stemTurkishWord } from './semanticMatcher';
-import { DirectorPlanSceneRaw, SceneEvidenceGraph } from './types';
+import {
+  DirectorPlanSceneRaw,
+  ResearchFact,
+  SceneEvidenceGraph,
+  TimedSceneIntent,
+} from './types';
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -1305,6 +1310,7 @@ export interface SilenceTightenResult {
   scenes: DirectorPlanSceneRaw[];
   speechClips: SpeechClip[];
   subtitles: SubtitleSegment[];
+  timedIntents?: TimedSceneIntent[];
   tightenedGapsCount: number;
   beatAlignedCutsCount: number;
   preservedCount: number;
@@ -1353,6 +1359,7 @@ export function tightenDeadSilenceGaps(params: {
   preserveRules?: string[];
   evidenceGraph?: SceneEvidenceGraph;
   beatTimesSec?: number[];
+  timedIntents?: TimedSceneIntent[];
 }): SilenceTightenResult {
   const maxDeadGapSec = params.format === '9:16' ? 0.7 : 1.2;
   const targetKeepGapSec = params.format === '9:16' ? 0.45 : 0.75;
@@ -1492,12 +1499,483 @@ export function tightenDeadSilenceGaps(params: {
     cursor = scEnd;
   }
 
+  const remappedTimedIntents =
+    params.timedIntents && params.timedIntents.length > 0
+      ? remapTimedSceneIntentsAfterEdits({
+          intents: params.timedIntents,
+          prevSpeechClips: params.speechClips,
+          nextSpeechClips: workingClips,
+          updatedSubtitles: workingSubs,
+        })
+      : undefined;
+
   return {
     scenes: workingScenes,
     speechClips: workingClips,
     subtitles: workingSubs,
+    ...(remappedTimedIntents ? { timedIntents: remappedTimedIntents } : {}),
     tightenedGapsCount,
     beatAlignedCutsCount,
     preservedCount,
   };
+}
+
+const INTENT_ACTION_RULES: ReadonlyArray<[RegExp, string]> = [
+  [/(patla|patlıyor|püskür|çarp|çarptı|yok ol|tüken|çök)/i, 'erupting dramatic impact'],
+  [/(keşfet|keşif|araştır|incele|gözlem|ölç|tarıyor|bak)/i, 'exploring observing analyzing'],
+  [/(büyü|geliş|yüksel|art|hızlan|uç|koş|hareket|ak)/i, 'moving rising growing dynamically'],
+  [/(inşa|kur|yap|üret|kodla|tasarla|yaz|oluştur)/i, 'building creating crafting'],
+  [/(dönüş|değiş|evrim|eriy|süzül|parla)/i, 'transforming evolving glowing'],
+  [/(konuş|anlat|açıkla|tartış|sor|göster)/i, 'presenting explaining demonstrating'],
+];
+
+const INTENT_CONTEXT_RULES: ReadonlyArray<[RegExp, string]> = [
+  [/(dinozor|jurassic|tarih\s*öncesi|fosil|meteor|asteroit)/i, 'prehistoric ancient wild landscape'],
+  [/(uzay|evren|galaksi|nebula|kara\s*delik|gezegen|mars|yıldız)/i, 'deep cosmic space dark atmosphere'],
+  [/(okyanus|deniz|dalga|su\s*altı|mercan|sahil)/i, 'deep ocean coastal nature environment'],
+  [/(orman|doğa|dağ|volkan|iklim|vadi|yağmur)/i, 'dramatic natural outdoor terrain'],
+  [/(şehir|istanbul|sokak|bina|mimari|köprü)/i, 'urban city architecture environment'],
+  [/(yapay\s*zeka|yazılım|kod|bilgisayar|teknoloji|robot|sunucu)/i, 'modern technology workspace laboratory'],
+  [/(tarih|antik|osmanlı|roma|müze|uygarlık)/i, 'historical ruins museum documentary'],
+  [/(finans|ekonomi|borsa|para|yatırım|şirket)/i, 'business finance cityscape setting'],
+  [/(sağlık|beyin|kalp|hücre|tıp|laboratuvar|deney)/i, 'medical laboratory research setting'],
+  [/(spor|koşu|antrenman|stadyum|maç)/i, 'athletic sports action arena'],
+  [/(mutfak|yemek|kahve|tarif)/i, 'warm culinary kitchen setting'],
+];
+
+const INTENT_SUBJECT_MAP: ReadonlyArray<[RegExp, string]> = [
+  [/(dinozor|t-?rex|fosil)/i, 'prehistoric dinosaur landscape'],
+  [/(kara\s*delik)/i, 'black hole space'],
+  [/(uzay|galaksi|evren|yıldız)/i, 'deep space galaxy'],
+  [/(gezegen|mars|dünya|\bay\b)/i, 'planet earth space'],
+  [/(okyanus|deniz|dalga)/i, 'ocean waves sea'],
+  [/(volkan|lav|krater)/i, 'volcano lava smoke'],
+  [/(orman|ağaç|doğa|dağ)/i, 'forest mountain nature'],
+  [/(yapay\s*zeka|robot|otomasyon)/i, 'artificial intelligence technology'],
+  [/(kod|yazılım|bilgisayar|ekran|uygulama)/i, 'software coding computer screen'],
+  [/(şehir|sokak|bina|istanbul)/i, 'city skyline street'],
+  [/(tarih|antik|osmanlı|roma|harabe)/i, 'ancient ruins history'],
+  [/(bilim|laboratuvar|deney|mikroskop)/i, 'science laboratory research'],
+  [/(finans|ekonomi|borsa|para|yatırım)/i, 'finance economy chart'],
+  [/(sağlık|tıp|beyin|kalp)/i, 'medical brain heart'],
+  [/(iklim|güneş|enerji|rüzgar)/i, 'solar wind climate'],
+  [/(araba|yol|seyahat|trafik)/i, 'mountain road travel'],
+  [/(hayvan|kedi|köpek|kuş|aslan|kartal)/i, 'wildlife animals nature'],
+  [/(kitap|okul|eğitim|kütüphane)/i, 'library books education'],
+  [/(yemek|kahve|mutfak)/i, 'cooking kitchen coffee'],
+];
+
+function extractNumericEvidenceSnippet(
+  spokenText: string,
+  researchFacts?: ResearchFact[]
+): string {
+  const numericMatches = spokenText.match(/(?:%\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*%|\b\d+(?:[.,]\d+)?\b(?:\s*(?:milyon|milyar|bin|yıl|sn|saniye|dk|saat|km|m|kg|kat|kişi|derece|°c))?)/gi);
+  if (numericMatches && numericMatches.length > 0) {
+    return Array.from(new Set(numericMatches.map((m) => m.trim())))
+      .slice(0, 3)
+      .join(', ');
+  }
+  if (researchFacts && researchFacts.length > 0) {
+    const spokenStems = new Set(tokenizeFoldedStems(spokenText));
+    for (const fact of researchFacts) {
+      const factStems = tokenizeFoldedStems(`${fact.title} ${fact.summary}`);
+      if (factStems.some((st) => spokenStems.has(st)) && fact.numbers.length > 0) {
+        return fact.numbers
+          .slice(0, 2)
+          .map((n) => n.raw)
+          .join(', ');
+      }
+    }
+  }
+  const cleanWords = spokenText
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter((w) => w.length >= 4 && !ALIGN_STOP_WORDS.has(normalizeTurkishForAlignment(w)));
+  return cleanWords.slice(0, 3).join(' ');
+}
+
+function buildIntentSemantics(
+  spokenText: string,
+  prompt?: string,
+  researchFacts?: ResearchFact[]
+): { subject: string; action: string; context: string; evidence: string } {
+  let subject = '';
+  for (const [pattern, mapped] of INTENT_SUBJECT_MAP) {
+    pattern.lastIndex = 0;
+    if (pattern.test(spokenText)) {
+      subject = mapped;
+      break;
+    }
+  }
+  if (!subject) {
+    const cleanedTokens = normalizeTurkishForAlignment(spokenText)
+      .split(' ')
+      .filter((t) => t.length >= 3 && !ALIGN_STOP_WORDS.has(t));
+    subject = cleanedTokens.slice(0, 3).join(' ');
+  }
+  if (!subject && prompt) {
+    for (const [pattern, mapped] of INTENT_SUBJECT_MAP) {
+      pattern.lastIndex = 0;
+      if (pattern.test(prompt)) {
+        subject = mapped;
+        break;
+      }
+    }
+  }
+
+  let action = 'visual scene progression';
+  for (const [pattern, mapped] of INTENT_ACTION_RULES) {
+    pattern.lastIndex = 0;
+    if (pattern.test(spokenText)) {
+      action = mapped;
+      break;
+    }
+  }
+
+  let context = '';
+  const contextHaystack = `${spokenText} ${prompt ?? ''}`;
+  for (const [pattern, mapped] of INTENT_CONTEXT_RULES) {
+    pattern.lastIndex = 0;
+    if (pattern.test(contextHaystack)) {
+      context = mapped;
+      break;
+    }
+  }
+  if (!context) {
+    context = 'realistic documentary atmospheric environment';
+  }
+
+  return {
+    subject: subject || 'documentary visual focus',
+    action,
+    context,
+    evidence: extractNumericEvidenceSnippet(spokenText, researchFacts),
+  };
+}
+
+function isSegmentWordLevelAccurate(seg: SubtitleSegment): boolean {
+  const words = seg.words ?? [];
+  if (words.length < 2) return false;
+  let validCount = 0;
+  let prevStart = -1;
+  let distinctStarts = 0;
+  for (const w of words) {
+    if (
+      typeof w.startSec === 'number' &&
+      typeof w.endSec === 'number' &&
+      Number.isFinite(w.startSec) &&
+      Number.isFinite(w.endSec) &&
+      w.endSec > w.startSec
+    ) {
+      validCount += 1;
+      if (prevStart < 0 || Math.abs(w.startSec - prevStart) > 0.015) {
+        distinctStarts += 1;
+        prevStart = w.startSec;
+      }
+    }
+  }
+  return validCount >= 2 && distinctStarts >= 2;
+}
+
+/**
+ * Produces dynamic, uncapped `TimedSceneIntent` records aligned to Whisper
+ * word timestamps & sentence boundaries (no arbitrary 16-window compression limit),
+ * keeping original spoken `sourceStart`/`sourceEnd` separate from editable `timelineStart`/`timelineEnd`.
+ */
+export function extractTimedSceneIntents(params: {
+  subtitles?: SubtitleSegment[];
+  speechClips?: SpeechClip[];
+  prompt?: string;
+  researchFacts?: ResearchFact[];
+  targetWindowDurationSec?: number;
+  minWindowDurationSec?: number;
+}): TimedSceneIntent[] {
+  const subtitles = Array.isArray(params.subtitles) ? params.subtitles : [];
+  const speechClips = Array.isArray(params.speechClips) ? params.speechClips : [];
+  const targetDur = Math.max(3, Math.min(16, params.targetWindowDurationSec ?? 7.5));
+  const minDur = Math.max(1.5, Math.min(targetDur, params.minWindowDurationSec ?? 2.4));
+  const clipMap = new Map(speechClips.map((c) => [c.id, c]));
+
+  const findOwningClip = (
+    clipId: string | undefined,
+    timelineMidSec: number
+  ): SpeechClip | undefined => {
+    if (clipId && clipMap.has(clipId)) return clipMap.get(clipId);
+    for (const c of speechClips) {
+      const cEnd = c.timelineStartSec + c.durationSec;
+      if (timelineMidSec >= c.timelineStartSec - 0.15 && timelineMidSec <= cEnd + 0.15) {
+        return c;
+      }
+    }
+    return undefined;
+  };
+
+  interface TokenUnit {
+    text: string;
+    timelineStart: number;
+    timelineEnd: number;
+    sourceStart: number;
+    sourceEnd: number;
+    speechClipId?: string;
+    precision: 'word' | 'approx';
+  }
+
+  const units: TokenUnit[] = [];
+  const sortedSubs = [...subtitles].sort((a, b) => a.startSec - b.startSec);
+
+  for (const seg of sortedSubs) {
+    const segTextFromWords = (seg.words ?? []).map((w) => w.text).join(' ').replace(/\s+/g, ' ').trim();
+    const segText = segTextFromWords || String((seg as { text?: string }).text ?? '').replace(/\s+/g, ' ').trim();
+    if (segText.length < 3) continue;
+    const segMid = (seg.startSec + seg.endSec) / 2;
+    const clip = findOwningClip(seg.clipId, segMid);
+    const wordAccurate = isSegmentWordLevelAccurate(seg);
+
+    if (wordAccurate) {
+      for (const w of seg.words) {
+        const tlS = round3(Math.max(0, Number(w.startSec) || 0));
+        const tlE = round3(Math.max(tlS + 0.04, Number(w.endSec) || tlS + 0.25));
+        let srcS: number;
+        let srcE: number;
+        if (
+          typeof w.relStartSec === 'number' &&
+          typeof w.relEndSec === 'number' &&
+          Number.isFinite(w.relStartSec) &&
+          Number.isFinite(w.relEndSec)
+        ) {
+          srcS = round3(Math.max(0, w.relStartSec));
+          srcE = round3(Math.max(srcS + 0.04, w.relEndSec));
+        } else if (clip) {
+          srcS = round3(Math.max(0, clip.sourceStartSec + (tlS - clip.timelineStartSec)));
+          srcE = round3(Math.max(srcS + 0.04, clip.sourceStartSec + (tlE - clip.timelineStartSec)));
+        } else {
+          srcS = tlS;
+          srcE = tlE;
+        }
+        units.push({
+          text: w.text,
+          timelineStart: tlS,
+          timelineEnd: tlE,
+          sourceStart: srcS,
+          sourceEnd: srcE,
+          speechClipId: seg.clipId ?? clip?.id,
+          precision: 'word',
+        });
+      }
+    } else {
+      const tlS = round3(Math.max(0, Number(seg.startSec) || 0));
+      const tlE = round3(Math.max(tlS + 0.2, Number(seg.endSec) || tlS + 2));
+      const srcS =
+        typeof seg.relStartSec === 'number' && Number.isFinite(seg.relStartSec)
+          ? round3(Math.max(0, seg.relStartSec))
+          : clip
+            ? round3(Math.max(0, clip.sourceStartSec + (tlS - clip.timelineStartSec)))
+            : tlS;
+      const srcE =
+        typeof seg.relEndSec === 'number' && Number.isFinite(seg.relEndSec)
+          ? round3(Math.max(srcS + 0.2, seg.relEndSec))
+          : clip
+            ? round3(Math.max(srcS + 0.2, clip.sourceStartSec + (tlE - clip.timelineStartSec)))
+            : tlE;
+      units.push({
+        text: segText,
+        timelineStart: tlS,
+        timelineEnd: tlE,
+        sourceStart: srcS,
+        sourceEnd: srcE,
+        speechClipId: seg.clipId ?? clip?.id,
+        precision: 'approx',
+      });
+    }
+  }
+
+  const intents: TimedSceneIntent[] = [];
+  if (units.length > 0) {
+    let bucket: TokenUnit[] = [];
+    const flushBucket = () => {
+      if (bucket.length === 0) return;
+      const first = bucket[0];
+      const last = bucket[bucket.length - 1];
+      const spokenText = bucket
+        .map((u) => u.text)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (spokenText.length >= 3) {
+        const sem = buildIntentSemantics(spokenText, params.prompt, params.researchFacts);
+        const allWordPrecision = bucket.every((u) => u.precision === 'word');
+        const tlStart = round3(first.timelineStart);
+        const tlEnd = round3(Math.max(tlStart + 0.15, last.timelineEnd));
+        intents.push({
+          id: `intent_${intents.length + 1}`,
+          sourceStart: round3(first.sourceStart),
+          sourceEnd: round3(Math.max(first.sourceStart + 0.15, last.sourceEnd)),
+          timelineStart: tlStart,
+          timelineEnd: tlEnd,
+          start: tlStart,
+          end: tlEnd,
+          spokenText,
+          subject: sem.subject,
+          action: sem.action,
+          context: sem.context,
+          evidence: sem.evidence,
+          timingPrecision: allWordPrecision ? 'word' : 'approx',
+          speechClipId: first.speechClipId,
+        });
+      }
+      bucket = [];
+    };
+
+    for (let i = 0; i < units.length; i += 1) {
+      const u = units[i];
+      const prev = bucket[bucket.length - 1];
+      const clipChanged = Boolean(prev && u.speechClipId && prev.speechClipId && u.speechClipId !== prev.speechClipId);
+      const longPauseBefore = Boolean(prev && u.timelineStart - prev.timelineEnd >= 0.65);
+
+      if (prev && (clipChanged || longPauseBefore)) {
+        const curDur = prev.timelineEnd - bucket[0].timelineStart;
+        if (curDur >= minDur || clipChanged) {
+          flushBucket();
+        }
+      }
+
+      bucket.push(u);
+      const bucketDur = u.timelineEnd - bucket[0].timelineStart;
+      const endsSentence = /[.!?…]+["')»]?$/.test(u.text.trim());
+      const nextPause = i + 1 < units.length ? units[i + 1].timelineStart - u.timelineEnd : 0;
+
+      if (
+        (endsSentence && bucketDur >= minDur) ||
+        (nextPause >= 0.48 && bucketDur >= Math.max(minDur, 3.2)) ||
+        bucketDur >= targetDur
+      ) {
+        flushBucket();
+      }
+    }
+    flushBucket();
+    return intents;
+  }
+
+  // Fallback when subtitles are unavailable: derive approx windows from speech clips or prompt
+  for (const clip of speechClips) {
+    const chunkDur = 8;
+    const count = Math.max(1, Math.ceil(clip.durationSec / chunkDur));
+    const step = clip.durationSec / count;
+    for (let i = 0; i < count; i += 1) {
+      const srcOffsetS = round3(i * step);
+      const srcOffsetE = round3(Math.min(clip.durationSec, (i + 1) * step));
+      const srcStart = round3(clip.sourceStartSec + srcOffsetS);
+      const srcEnd = round3(clip.sourceStartSec + srcOffsetE);
+      const tlStart = round3(clip.timelineStartSec + srcOffsetS);
+      const tlEnd = round3(clip.timelineStartSec + srcOffsetE);
+      const spokenText = `${clip.name} (${i + 1}/${count})`.trim();
+      const sem = buildIntentSemantics(params.prompt || spokenText, params.prompt, params.researchFacts);
+      intents.push({
+        id: `intent_${intents.length + 1}`,
+        sourceStart: srcStart,
+        sourceEnd: srcEnd,
+        timelineStart: tlStart,
+        timelineEnd: tlEnd,
+        start: tlStart,
+        end: tlEnd,
+        spokenText: params.prompt?.trim() || spokenText,
+        subject: sem.subject,
+        action: sem.action,
+        context: sem.context,
+        evidence: sem.evidence,
+        timingPrecision: 'approx',
+        speechClipId: clip.id,
+      });
+    }
+  }
+
+  return intents;
+}
+
+/**
+ * Re-projects editable `timelineStart`/`timelineEnd` (`start`/`end`) coordinates after
+ * clip offsets, trims (`sourceStartSec`/`durationSec`), or dead-silence tightening
+ * while leaving immutable spoken `sourceStart`/`sourceEnd` untouched.
+ */
+export function remapTimedSceneIntentsAfterEdits(params: {
+  intents: TimedSceneIntent[];
+  prevSpeechClips?: SpeechClip[];
+  nextSpeechClips: SpeechClip[];
+  updatedSubtitles?: SubtitleSegment[];
+}): TimedSceneIntent[] {
+  const { intents, prevSpeechClips = [], nextSpeechClips, updatedSubtitles } = params;
+  if (!Array.isArray(intents) || intents.length === 0) return [];
+
+  const nextById = new Map(nextSpeechClips.map((c) => [c.id, c]));
+  const prevById = new Map(prevSpeechClips.map((c) => [c.id, c]));
+
+  return intents.map((intent) => {
+    let targetClip: SpeechClip | undefined = intent.speechClipId
+      ? nextById.get(intent.speechClipId)
+      : undefined;
+
+    if (!targetClip && nextSpeechClips.length > 0) {
+      // Match by source range overlap first, then fallback to previous clip time range
+      targetClip =
+        nextSpeechClips.find((c) => {
+          const clipSrcEnd = c.sourceStartSec + c.durationSec;
+          return intent.sourceEnd > c.sourceStartSec && intent.sourceStart < clipSrcEnd;
+        }) ?? nextSpeechClips[0];
+    }
+
+    if (!targetClip) {
+      return { ...intent };
+    }
+
+    const clipSrcStart = targetClip.sourceStartSec;
+    const clipSrcEnd = targetClip.sourceStartSec + targetClip.durationSec;
+    const clampedSrcStart = Math.max(clipSrcStart, Math.min(clipSrcEnd, intent.sourceStart));
+    const clampedSrcEnd = Math.max(clampedSrcStart, Math.min(clipSrcEnd, intent.sourceEnd));
+
+    let nextTimelineStart = round3(
+      targetClip.timelineStartSec + (clampedSrcStart - clipSrcStart)
+    );
+    let nextTimelineEnd = round3(
+      targetClip.timelineStartSec + (clampedSrcEnd - clipSrcStart)
+    );
+
+    // Cross-check if updatedSubtitles carry exact shifted timestamps for overlapping source/words
+    if (updatedSubtitles && updatedSubtitles.length > 0) {
+      const prevClip = intent.speechClipId ? prevById.get(intent.speechClipId) : undefined;
+      if (prevClip) {
+        const deltaShift = targetClip.timelineStartSec - prevClip.timelineStartSec;
+        const trimShift = targetClip.sourceStartSec - prevClip.sourceStartSec;
+        const subMatch = updatedSubtitles.find(
+          (s) =>
+            (!intent.speechClipId || s.clipId === intent.speechClipId) &&
+            typeof s.relStartSec === 'number' &&
+            typeof s.relEndSec === 'number' &&
+            s.relEndSec > intent.sourceStart &&
+            s.relStartSec < intent.sourceEnd
+        );
+        if (subMatch && deltaShift === 0 && trimShift === 0) {
+          nextTimelineStart = round3(Math.max(targetClip.timelineStartSec, subMatch.startSec));
+          nextTimelineEnd = round3(
+            Math.min(
+              targetClip.timelineStartSec + targetClip.durationSec,
+              Math.max(nextTimelineStart + 0.1, subMatch.endSec)
+            )
+          );
+        }
+      }
+    }
+
+    const tlEndSafe = round3(Math.max(nextTimelineStart + 0.05, nextTimelineEnd));
+    return {
+      ...intent,
+      // sourceStart and sourceEnd remain strictly immutable!
+      sourceStart: intent.sourceStart,
+      sourceEnd: intent.sourceEnd,
+      timelineStart: nextTimelineStart,
+      timelineEnd: tlEndSafe,
+      start: nextTimelineStart,
+      end: tlEndSafe,
+    };
+  });
 }

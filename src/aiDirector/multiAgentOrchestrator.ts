@@ -3429,8 +3429,16 @@ export async function runHybridClipEnricherAgent(params: {
     | { kind: 'clip'; clip: VirtualVideoClip }
     | { kind: 'image'; card: MediaContentCard };
 
+  const isHighConfidenceLocalCandidate = (
+    confidenceLevel?: 'high' | 'uncertain',
+    confidenceScore?: number
+  ): boolean =>
+    confidenceLevel === 'high' ||
+    (confidenceLevel !== 'uncertain' && typeof confidenceScore === 'number' && confidenceScore >= 0.68);
+
   const workItems: VisionWorkItem[] = [];
   let visionCacheHits = 0;
+  let highConfidenceSkippedCount = 0;
   let enrichedCount = 0;
   const cachedLabels: string[] = [];
   const cachedMediaIds: string[] = [];
@@ -3477,6 +3485,8 @@ export async function runHybridClipEnricherAgent(params: {
       cachedMediaIds.push(`${clip.mediaId}:${clip.startSec.toFixed(1)}-${clip.endSec.toFixed(1)}`);
       cachedLabels.push(`${clip.displayName} (Vision)`);
       params.session.usageTracker?.recordCacheHit(1);
+    } else if (isHighConfidenceLocalCandidate(clip.confidenceLevel, clip.confidenceScore)) {
+      highConfidenceSkippedCount += 1;
     } else {
       workItems.push({ kind: 'clip', clip });
     }
@@ -3499,22 +3509,43 @@ export async function runHybridClipEnricherAgent(params: {
       cachedMediaIds.push(imgCard.mediaId);
       cachedLabels.push(`${imgCard.displayName} (Vision)`);
       params.session.usageTracker?.recordCacheHit(1);
+    } else if (isHighConfidenceLocalCandidate(imgCard.confidenceLevel, imgCard.confidenceScore)) {
+      highConfidenceSkippedCount += 1;
     } else {
       workItems.push({ kind: 'image', card: imgCard });
     }
   }
 
   if (workItems.length === 0) {
+    logStage02(
+      'INFO',
+      'stage_02_done',
+      0,
+      `uncertain=0 high_conf_skipped=${highConfidenceSkippedCount} cached=${visionCacheHits}`
+    );
+    const readyCount = visionCacheHits + highConfidenceSkippedCount;
+    const readyDetail =
+      visionCacheHits > 0 && highConfidenceSkippedCount > 0
+        ? `${visionCacheHits} önbellek + ${highConfidenceSkippedCount} yüksek güvenli medya hazır (0 API)`
+        : highConfidenceSkippedCount > 0
+          ? `${highConfidenceSkippedCount} yüksek güvenli medya korundu, Vision atlandı (0 API)`
+          : `${visionCacheHits} görsel/kesit etiketi önbellekten yüklendi (0 API)`;
+    const readySummary =
+      visionCacheHits > 0 && highConfidenceSkippedCount > 0
+        ? `Vision optimize: ${visionCacheHits} önbellekten, ${highConfidenceSkippedCount} yüksek güvenli medya yerel olarak korundu (0 API).`
+        : highConfidenceSkippedCount > 0
+          ? `Yerel güven yeterli: ${highConfidenceSkippedCount} yüksek güvenli medya korundu (Vision 0 API).`
+          : `Vision önbelleği: ${visionCacheHits} görsel ve kesit etiketi hazır (0 API).`;
     params.onBatchProgress?.({
-      done: visionCacheHits,
-      total: visionCacheHits,
-      detail: `${visionCacheHits} görsel/kesit etiketi önbellekten yüklendi (0 API)`,
+      done: readyCount,
+      total: readyCount,
+      detail: readyDetail,
     });
     return {
       virtualClips: nextClips,
       contentCards: nextCards,
       enrichedCount,
-      summaryText: `Vision önbelleği: ${visionCacheHits} görsel ve kesit etiketi hazır (0 API).`,
+      summaryText: readySummary,
       visionCacheHits,
       cachedLabels,
       cachedMediaIds,
@@ -3522,7 +3553,7 @@ export async function runHybridClipEnricherAgent(params: {
   }
 
   if (params.skipVision) {
-    logStage02('INFO', 'stage_02_done', 0, `skipVision=true cached=${visionCacheHits} local=${workItems.length}`);
+    logStage02('INFO', 'stage_02_done', 0, `skipVision=true cached=${visionCacheHits} local=${workItems.length} high_conf_skipped=${highConfidenceSkippedCount}`);
     params.onBatchProgress?.({
       done: workItems.length + visionCacheHits,
       total: workItems.length + visionCacheHits,
@@ -3540,7 +3571,7 @@ export async function runHybridClipEnricherAgent(params: {
   }
 
   // Single safe Vision batch (max 6 evenly sampled representative frames, 1/1)
-  // so Android/low-RAM devices never enter a stalling 2nd/3rd Vision batch.
+  // over uncertain/low-confidence candidates only so Android/low-RAM devices stay fast.
   const sampledWorkItems = selectEvenlySampledItems(workItems, MAX_LONG_VIDEO_VISION_FRAMES);
   const BATCH_SIZE = 6;
   const totalBatches = Math.ceil(sampledWorkItems.length / BATCH_SIZE);

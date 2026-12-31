@@ -30,7 +30,15 @@ import {
   StockMediaAttribution,
   VideoFormat,
 } from '../types';
-import { pushDiagnosticLog } from '../diagnostics/crashLogger';
+import {
+  clearStageTimings,
+  pushDiagnosticLog,
+  recordLastSuccessfulStage,
+  recordPipelineStageEnd,
+  recordPipelineStageStart,
+  startUiLagMonitor,
+  stopUiLagMonitor,
+} from '../diagnostics/crashLogger';
 import { fetchZeroFactResearch, needsFactualResearch } from '../zero/factResearch';
 import {
   MISSING_STOCK_KEY_MESSAGE,
@@ -38,6 +46,7 @@ import {
   extractTranscriptWindowsForStockQueries,
   fetchStockMediaForZeroMode,
   matchStockMediaToSceneWindows,
+  timedIntentsToTranscriptWindows,
 } from '../zero/stockMediaFetcher';
 import {
   AgentSessionContext,
@@ -111,6 +120,10 @@ import {
   parseEditingIntentSpec,
   runIntentCompliancePatchLoop,
 } from './intentAudit';
+import {
+  extractTimedSceneIntents,
+  remapTimedSceneIntentsAfterEdits,
+} from './scriptAlignment';
 import { runFinalIntegrityGate } from './finalIntegrityGate';
 import {
   AGENT_CONTRACTS,
@@ -171,17 +184,20 @@ export async function runStageWithTimeout<T>(params: {
   params.parentSignal?.addEventListener('abort', onParentAbort, { once: true });
 
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  let timeoutErr: Error | null = null;
   try {
     const result = await Promise.race<T>([
       params.task(controller.signal),
       new Promise<T>((_, reject) => {
         timer = globalThis.setTimeout(() => {
-          controller.abort();
-          const err = new Error(
+          timedOut = true;
+          timeoutErr = new Error(
             `${params.label} süre sınırını (${Math.round(timeoutMs / 1000)} sn) aştı.`
           );
-          err.name = 'StageTimeoutError';
-          reject(err);
+          timeoutErr.name = 'StageTimeoutError';
+          controller.abort();
+          reject(timeoutErr);
         }, timeoutMs);
       }),
     ]);
@@ -192,12 +208,14 @@ export async function runStageWithTimeout<T>(params: {
     );
     return result;
   } catch (err) {
+    const effectiveErr =
+      timedOut && !params.parentSignal?.aborted && timeoutErr ? timeoutErr : err;
     pushDiagnosticLog(
       'WARN',
       'AIDirector',
-      `[${params.stageTag}] ${params.label} failed (${Date.now() - t0}ms): ${err instanceof Error ? err.message : String(err)}`
+      `[${params.stageTag}] ${params.label} failed (${Date.now() - t0}ms): ${effectiveErr instanceof Error ? effectiveErr.message : String(effectiveErr)}`
     );
-    throw err;
+    throw effectiveErr;
   } finally {
     if (timer !== null) globalThis.clearTimeout(timer);
     params.parentSignal?.removeEventListener('abort', onParentAbort);
@@ -902,6 +920,11 @@ export async function runAIDirectorPipeline(
     ? mediaItems.find((m) => m.id === options.bgMusicMediaId)
     : undefined;
 
+  let cancelStage02Emit: (() => void) | null = null;
+  clearStageTimings();
+  startUiLagMonitor({ reset: true });
+
+  try {
   // ===== STEP 0 (Zero Mod Only): Free Wikipedia Research + Royalty-Free Stock Media =====
   let researchFacts: import('./types').ResearchFact[] = [];
   const addedMediaItems: MediaItem[] = [];
@@ -909,6 +932,7 @@ export async function runAIDirectorPipeline(
   const stockAttributions: StockMediaAttribution[] = [];
 
   if (isZeroMode) {
+    recordPipelineStageStart('Stage00_ZeroStock', 'Zero Mod Araştırma & Stok');
     const pexelsKey = (options.pexelsApiKey ?? '').trim();
     const pixabayKey = (options.pixabayApiKey ?? '').trim();
 
@@ -965,14 +989,20 @@ export async function runAIDirectorPipeline(
           directorCred?.provider === 'gemini'
             ? directorCred.apiKey
             : (options.geminiApiKey ?? '').trim();
-        const existingTranscriptWindows = extractTranscriptWindowsForStockQueries(
-          options.existingSubtitles,
-          stockNeeded
-        );
+        const preTimedIntents = extractTimedSceneIntents({
+          subtitles: options.existingSubtitles,
+          prompt: options.prompt,
+          researchFacts,
+        });
+        const existingTranscriptWindows =
+          preTimedIntents.length > 0
+            ? timedIntentsToTranscriptWindows(preTimedIntents)
+            : extractTranscriptWindowsForStockQueries(options.existingSubtitles);
         const stockRes = await fetchStockMediaForZeroMode({
           prompt: options.prompt,
           intentSpec,
           researchFacts,
+          timedIntents: preTimedIntents.length > 0 ? preTimedIntents : undefined,
           transcriptWindows: existingTranscriptWindows.length > 0 ? existingTranscriptWindows : undefined,
           targetFormat: authoritativeFormat,
           targetCount: stockNeeded,
@@ -1018,9 +1048,21 @@ export async function runAIDirectorPipeline(
         }
       }
     }
+    const zeroMs = recordPipelineStageEnd(
+      'Stage00_ZeroStock',
+      'Zero Mod Araştırma & Stok',
+      `stock=${addedMediaItems.length}, facts=${researchFacts.length}`
+    );
+    recordLastSuccessfulStage({
+      stageKey: 'Stage00_ZeroStock',
+      label: 'Zero Mod Araştırma & Stok',
+      durationMs: zeroMs,
+      detail: `${addedMediaItems.length} stok medya`,
+    });
   }
 
   // ===== STEP 1: Ses Çözümleyici (Groq Whisper in AI/Hybrid; local offline regions in Local-Only) =====
+  recordPipelineStageStart('Stage01_Transcriber', 'Ses Çözümleyici');
   let transcripts: AudioTranscriptEntry[] = [];
   let speechClips: SpeechClip[] = [];
   let allSubtitles: SubtitleSegment[] = [];
@@ -1214,8 +1256,29 @@ export async function runAIDirectorPipeline(
     options.audioBuffersReadyCallback?.();
   }
 
+  const stage01Ms = recordPipelineStageEnd(
+    'Stage01_Transcriber',
+    'Ses Çözümleyici',
+    `clips=${speechClips.length}, subs=${allSubtitles.length}`
+  );
+  recordLastSuccessfulStage({
+    stageKey: 'Stage01_Transcriber',
+    label: 'Ses Çözümleyici',
+    durationMs: stage01Ms,
+    detail: `${speechClips.length} ses, ${allSubtitles.length} altyazı`,
+  });
+
+  // Extract structured word/sentence-aligned TimedSceneIntents (no 16-window cap, immutable sourceStart/End)
+  let timedIntents = extractTimedSceneIntents({
+    subtitles: allSubtitles,
+    speechClips,
+    prompt: options.prompt,
+    researchFacts,
+  });
+
   // ===== STEP 2: Kesit Çıkarıcı & Görsel Etiketleyici Ajan (ONE-PASS analysis for videos & images) =====
   throwIfAborted(options.signal);
+  recordPipelineStageStart('Stage02_ClipVision', 'Kesit & Görsel Etiketleyici');
   let virtualClips: VirtualVideoClip[] = [];
   let contentCards: MediaContentCard[] = [];
   const skipVision = Boolean(options.skipVision ?? options.wizardConfig?.skipVision);
@@ -1223,6 +1286,7 @@ export async function runAIDirectorPipeline(
     (patch: Parameters<typeof emit>[0]) => emit(patch),
     450
   );
+  cancelStage02Emit = () => throttledStage02Emit.cancel();
 
   const clipExtractorPoolHealthy =
     !isLocalOnly &&
@@ -1323,14 +1387,18 @@ export async function runAIDirectorPipeline(
     throwIfAborted(options.signal);
 
     if (clipExtractorEnabled && clipExtractorPoolHealthy) {
-      const totalVisionCount = virtualClips.length + imageItems.length;
+      const uncertainClips = virtualClips.filter((vc) => vc.confidenceLevel !== 'high').length;
+      const uncertainImgs = contentCards.filter(
+        (c) => c.kind === 'image' && c.confidenceLevel !== 'high'
+      ).length;
+      const totalVisionCount = uncertainClips + uncertainImgs;
       emit({
         phase: 'clip_extracting',
         activeAgent: 'clipExtractor',
         message: 'Temsilci kareler Gemini Vision ile etiketleniyor',
-        detail: `${totalVisionCount} medya/kesit içinden tek güvenli grup (maks. 6 kare, 1/1)`,
+        detail: `${totalVisionCount} düşük güvenli medya/kesit içinden tek güvenli grup (maks. 6 kare, 1/1)`,
         localWorkNote: `Yerel: ${virtualClips.length} kesit & ${localAnalyzed.removedDuplicateCount} tekrar temizliği tamam`,
-        aiSupportNote: 'AI Destek: Tek güvenli grup (30 sn üst sınır)',
+        aiSupportNote: 'AI Destek: Yalnızca belirsiz adaylar (30 sn üst sınır)',
         percent: 36,
       });
 
@@ -1585,19 +1653,35 @@ export async function runAIDirectorPipeline(
     agentsSummary.clipExtractor = 'Video veya görsel eklenmedi (atlandı).';
   }
   throttledStage02Emit.cancel();
+  const stage02Ms = recordPipelineStageEnd(
+    'Stage02_ClipVision',
+    'Kesit & Görsel Etiketleyici',
+    `clips=${virtualClips.length}, cards=${contentCards.length}`
+  );
+  recordLastSuccessfulStage({
+    stageKey: 'Stage02_ClipVision',
+    label: 'Kesit & Görsel Etiketleyici',
+    durationMs: stage02Ms,
+    detail: `${virtualClips.length} kesit, ${contentCards.length} kart`,
+  });
 
   // Zero Mod audio-visual sync: when fresh transcripts exist after Step 1, align stock media order to [startSec..endSec] narration windows
-  if (isZeroMode && addedMediaItems.length > 1 && allSubtitles.length > 0) {
-    const syncWindows = extractTranscriptWindowsForStockQueries(allSubtitles, addedMediaItems.length);
+  if (isZeroMode && addedMediaItems.length > 0 && allSubtitles.length > 0) {
+    const syncWindows =
+      timedIntents.length > 0
+        ? timedIntentsToTranscriptWindows(timedIntents)
+        : extractTranscriptWindowsForStockQueries(allSubtitles);
     const matches = matchStockMediaToSceneWindows({
       stockItems: addedMediaItems,
       windows: syncWindows,
     });
+    const highConfMatches = matches.filter((m) => Boolean(m.mediaId) && !m.lowConfidence);
+    const lowConfWindows = matches.filter((m) => m.lowConfidence || !m.mediaId);
     if (matches.length > 0) {
       const byId = new Map(addedMediaItems.map((it) => [it.id, it]));
       const orderedIds: string[] = [];
       const seenIds = new Set<string>();
-      for (const m of matches) {
+      for (const m of highConfMatches) {
         if (!seenIds.has(m.mediaId) && byId.has(m.mediaId)) {
           seenIds.add(m.mediaId);
           orderedIds.push(m.mediaId);
@@ -1614,7 +1698,7 @@ export async function runAIDirectorPipeline(
       pushDiagnosticLog(
         'INFO',
         'AIDirector',
-        `zero_mod_window_sync matched=${matches.length} windows=${syncWindows.length}`
+        `zero_mod_window_sync matched=${highConfMatches.length} lowConf=${lowConfWindows.length} windows=${syncWindows.length}`
       );
     }
   }
@@ -1649,6 +1733,7 @@ export async function runAIDirectorPipeline(
 
   // ===== STEP 3 & 4: Kurgu Tasarımcısı (Designer) ⇄ Kalite Kontrol & Senkron Döngüsü =====
   throwIfAborted(options.signal);
+  recordPipelineStageStart('Stage03_Designer', 'Kurgu Tasarımcısı');
   pushDiagnosticLog(
     'INFO',
     'AIDirector',
@@ -1690,7 +1775,7 @@ export async function runAIDirectorPipeline(
     Boolean(directorCred) &&
     directorPool.some((c) => !isKeyExhaustedInSession(session, c.provider, c.apiKey));
 
-  // Build local-first baseline plan asynchronously with 16ms UI yields (never locks Android WebView scroll/cancel)
+  // Build local-first baseline plan asynchronously in a cancellable Worker / 5–8 ms chunked slices
   const buildBaselineLocalDraftAsync = () =>
     buildLocalDirectorPlanAsync({
       visualItems,
@@ -1703,11 +1788,27 @@ export async function runAIDirectorPipeline(
       format: authoritativeFormat,
       rulebook,
       intentSpec,
+      timedIntents: timedIntents.length > 0 ? timedIntents : undefined,
       evidenceGraph,
       beatTimesSec: bgMusicBeatsSec,
       existingSubtitles: allSubtitles,
       outputLanguage: pipelineOutputLanguage,
       signal: options.signal,
+      onProgress: ({ percent, detail }) => {
+        const mappedPercent = Math.min(54, Math.max(45, Math.round(45 + (percent / 100) * 9)));
+        throttledStageEmit.call({
+          phase: 'designing',
+          activeAgent: 'designer',
+          message: isLocalOnly
+            ? 'Yerel Kurgu Tasarımcısı planı oluşturuyor (0 API)'
+            : isHybrid
+              ? 'Hibrit Kurgu Tasarımcısı iskeleti kuruyor'
+              : 'Kurgu Tasarımcısı iskeleti hazırlıyor',
+          detail,
+          localWorkNote: 'Yerel: Arka plan Worker üzerinde hikâye, tempo ve şablonlar kuruluyor',
+          percent: mappedPercent,
+        });
+      },
     });
 
   if (isLocalOnly || !hasHealthyPoolForPlanning) {
@@ -2030,6 +2131,17 @@ export async function runAIDirectorPipeline(
   if (parsedRaw) {
     parsedRaw = applyMinorInPlacePolishes(parsedRaw, rulebook, authoritativeFormat).draft;
   }
+  const stage03Ms = recordPipelineStageEnd(
+    'Stage03_Designer',
+    'Kurgu Tasarımcısı',
+    `scenes=${parsedRaw?.scenes?.length ?? 0}, model=${modelUsed || 'local'}`
+  );
+  recordLastSuccessfulStage({
+    stageKey: 'Stage03_Designer',
+    label: 'Kurgu Tasarımcısı',
+    durationMs: stage03Ms,
+    detail: `${parsedRaw?.scenes?.length ?? 0} sahne planlandı`,
+  });
 
   // Helper to run an async QA / repair step while allowing instant "Mevcut En İyi Planla Bitir" or 3-min phase cap
   const runCancellableQAStep = async <T>(
@@ -2086,6 +2198,7 @@ export async function runAIDirectorPipeline(
     : null;
 
   // ===== STEP 4: Kalite Kontrol ⇄ Designer Plan Denetim Döngüsü (Yerel QA + max 1-2 AI turu) =====
+  recordPipelineStageStart('Stage04_QA', 'Kalite Kontrol & Senkron');
   if (parsedRaw && isHybrid && hasHealthyPoolForPlanning) {
     // Hybrid first cleans ALL technical & structural issues at zero API cost
     emit({
@@ -2584,10 +2697,22 @@ export async function runAIDirectorPipeline(
   } else {
     agentsSummary.qaInspector = 'Kapalı — doğrudan stüdyoda açılacak.';
   }
+  const stage04Ms = recordPipelineStageEnd(
+    'Stage04_QA',
+    'Kalite Kontrol & Senkron',
+    `rounds=${qaRoundsUsed}, repair=${repairPassUsed}`
+  );
+  recordLastSuccessfulStage({
+    stageKey: 'Stage04_QA',
+    label: 'Kalite Kontrol & Senkron',
+    durationMs: stage04Ms,
+    detail: qaReport?.summary || `${qaRoundsUsed} denetim turu`,
+  });
 
   // ===== STEP 5: Metin & Kanca Yazarı Ajan (polishes copy WITHOUT altering plan order/durations/media) =====
   await yieldToMain();
   throwIfAborted(options.signal);
+  recordPipelineStageStart('Stage05_Copywriter', 'Metin & Kanca Yazarı');
   if (copywriterEnabled && parsedRaw && !isLocalOnly && hasHealthyPoolForPlanning) {
     agentStatuses.copywriter = 'active';
     emit({
@@ -2759,9 +2884,22 @@ export async function runAIDirectorPipeline(
     }
   }
 
+  const stage05Ms = recordPipelineStageEnd(
+    'Stage05_Copywriter',
+    'Metin & Kanca Yazarı',
+    `coherenceNotes=${coherenceEditorialNotes.length}`
+  );
+  recordLastSuccessfulStage({
+    stageKey: 'Stage05_Copywriter',
+    label: 'Metin & Kanca Yazarı',
+    durationMs: stage05Ms,
+    detail: agentsSummary.copywriter,
+  });
+
   // ===== STEP 6: Ana Kurgu Yönetmeni Faithful Execution & Drift-Proof Subtitle Lock =====
   await yieldToMain();
   throwIfAborted(options.signal);
+  recordPipelineStageStart('Stage06_Finalize', 'Ana Yönetmen & Bütünlük Kapısı');
   agentStatuses.director = 'active';
   emit({
     phase: 'validating',
@@ -2837,9 +2975,13 @@ export async function runAIDirectorPipeline(
       { x: 0.5, y: 0.32 },
       { x: 0.5, y: 0.66 },
     ];
+    const preferredPool = visualItems.filter(
+      (v) => !v.isTemporaryStock || !v.stockAttribution?.lowConfidence
+    );
+    const activePool = preferredPool.length > 0 ? preferredPool : visualItems;
     const heroItem =
-      (zeroHeroMediaId ? visualItems.find((v) => v.id === zeroHeroMediaId) : undefined) ??
-      visualItems[0];
+      (zeroHeroMediaId ? activePool.find((v) => v.id === zeroHeroMediaId) : undefined) ??
+      activePool[0];
     let firstMediaHandled = false;
     let emptyFilledCount = 0;
 
@@ -2857,7 +2999,7 @@ export async function runAIDirectorPipeline(
         const picked =
           !firstMediaHandled && isZeroMode && heroItem
             ? heroItem
-            : visualItems[idx % visualItems.length];
+            : activePool[idx % activePool.length];
         const focal = focalCycle[idx % focalCycle.length];
         console.info(
           `[ZeroMod] Boş sahne (${idx + 1}) odak kırpma ile dolduruldu: ${picked.id} (${focal.x}, ${focal.y})`
@@ -2929,6 +3071,12 @@ export async function runAIDirectorPipeline(
     allSubtitles,
     sceneDerivedPlacements
   );
+  timedIntents = remapTimedSceneIntentsAfterEdits({
+    intents: timedIntents,
+    prevSpeechClips: speechClips,
+    nextSpeechClips: placementResult.speechClips,
+    updatedSubtitles: placementResult.subtitles,
+  });
 
   const result = validateAndBuildDirectorPlan({
     raw: parsedRaw,
@@ -3246,6 +3394,7 @@ export async function runAIDirectorPipeline(
     promptRulebook: rulebook,
     intentSpec,
     intentCompliance,
+    timedIntents: timedIntents.length > 0 ? timedIntents : undefined,
     evidenceGraph,
     researchFacts: researchFacts.length > 0 ? researchFacts : undefined,
     addedMediaItems: addedMediaItems.length > 0 ? addedMediaItems : undefined,
@@ -3273,6 +3422,18 @@ export async function runAIDirectorPipeline(
     diagnosticSummary,
   };
 
+  const stage06Ms = recordPipelineStageEnd(
+    'Stage06_Finalize',
+    'Ana Yönetmen & Bütünlük Kapısı',
+    `scenes=${finalResult.stats.sceneCount}, dur=${finalResult.stats.totalDurationSec}s`
+  );
+  recordLastSuccessfulStage({
+    stageKey: 'Stage06_Finalize',
+    label: 'Ana Yönetmen & Bütünlük Kapısı',
+    durationMs: stage06Ms,
+    detail: `${finalResult.stats.sceneCount} sahne · ${finalResult.stats.totalDurationSec} sn`,
+  });
+
   throttledStageEmit.cancel();
   pushDiagnosticLog(
     'INFO',
@@ -3290,6 +3451,11 @@ export async function runAIDirectorPipeline(
   });
 
   return finalResult;
+  } finally {
+    cancelStage02Emit?.();
+    throttledStageEmit.cancel();
+    stopUiLagMonitor();
+  }
 }
 
 /**
