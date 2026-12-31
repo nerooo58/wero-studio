@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.83",
-  "versionCode": 84,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.83+84/wero-studio-1.0.83-84.apk",
-  "sha256": "4f0682390be58f4f3a7c0f06422fc3774ac29c1d30d4f228c60f1737b03da337",
-  "releaseNotes": "refactor(ai): sanitize media filenames in AI director and update version"
+  "version": "1.0.84",
+  "versionCode": 85,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.84+85/wero-studio-1.0.84-85.apk",
+  "sha256": "13aea1b459d7990aa7456c228226f784f13a06f1d1badb4f53956ac8fc908d02",
+  "releaseNotes": "feat(ai): optimize zero mode stock pipeline and add field provenance tracking"
 }
