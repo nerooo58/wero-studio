@@ -1,6 +1,7 @@
 import {
   BackgroundMotion,
   MotionStyle,
+  OutputLanguage,
   TextAnimation,
   ThemePalette,
   VideoFormat,
@@ -30,6 +31,7 @@ export interface SceneRenderContext {
   width: number;
   height: number;
   format: VideoFormat;
+  outputLanguage?: OutputLanguage;
   isPortrait: boolean;
   palette: ThemePalette;
   localTime: number;

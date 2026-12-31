@@ -2283,7 +2283,7 @@ function titleChapterPlaque(scene: TitleScene, sctx: SceneRenderContext): void {
   });
 
   // Top chapter header ribbon flanked by expanding lines
-  const chLabel = (scene.kicker.trim() || 'BÖLÜM 1').toLocaleUpperCase('tr-TR');
+  const chLabel = (scene.kicker.trim() || (sctx.outputLanguage === 'en' ? 'CHAPTER 1' : 'BÖLÜM 1')).toLocaleUpperCase('tr-TR');
   const topY = -plaqueH / 2 + (isPortrait ? 86 : 74);
   ctx.font = `700 ${isPortrait ? 23 : 21}px ${FONT_MONO}`;
   const lw = Math.min(plaqueW * 0.5, ctx.measureText(chLabel).width + 44);
@@ -2385,7 +2385,7 @@ function titleVersusClash(scene: TitleScene, sctx: SceneRenderContext): void {
 
   const raw = scene.title.trim() || 'A vs B';
   const vsParts = raw.split(/\s+(?:vs\.?|karşı|\/|-)\s+/i).filter(Boolean);
-  const leftText = vsParts.length >= 2 ? vsParts[0] : (scene.kicker.trim() || 'TARAF A');
+  const leftText = vsParts.length >= 2 ? vsParts[0] : (scene.kicker.trim() || (sctx.outputLanguage === 'en' ? 'SIDE A' : 'TARAF A'));
   const rightText = vsParts.length >= 2 ? vsParts[1] : raw;
 
   const pL = easeOutExpo(stageP(localTime, duration, 0.04, 0.56));
@@ -2660,7 +2660,7 @@ function titleChallengeStamp(scene: TitleScene, sctx: SceneRenderContext): void 
     const stampScale = (2.35 - 1.35 * slam) * (1 + Math.sin(localTime * 3.1) * 0.02) * (1 - exit * 0.35);
     const sx = isPortrait ? cx : cx + Math.min(280, maxW * 0.24);
     const sy = titleTop - (isPortrait ? 92 : 66) - exit * 26;
-    const stampLabel = (scene.kicker.trim() || 'MEYDAN OKUMA').toLocaleUpperCase('tr-TR');
+    const stampLabel = (scene.kicker.trim() || (sctx.outputLanguage === 'en' ? 'CHALLENGE' : 'MEYDAN OKUMA')).toLocaleUpperCase('tr-TR');
 
     // Quick radial impact dust ring
     if (stampRaw > 0.28 && stampRaw < 0.92) {
@@ -2770,7 +2770,7 @@ function titleStepByStepGuide(scene: TitleScene, sctx: SceneRenderContext): void
   const innerW = maxW - 50;
 
   // "ADIM ADIM" badge + connected 1-2-3 stepper nodes
-  const badgeText = (scene.kicker.trim() || 'ADIM ADIM REHBER').toLocaleUpperCase('tr-TR');
+  const badgeText = (scene.kicker.trim() || (sctx.outputLanguage === 'en' ? 'STEP-BY-STEP GUIDE' : 'ADIM ADIM REHBER')).toLocaleUpperCase('tr-TR');
   ctx.font = `700 ${isPortrait ? 20 : 19}px ${FONT_MONO}`;
   const bw = Math.min(innerW * 0.62, Math.max(190, ctx.measureText(badgeText).width + 44));
   const headY = topY + 12;

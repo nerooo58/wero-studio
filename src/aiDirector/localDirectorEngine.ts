@@ -2,7 +2,7 @@ import { createId } from '../presets';
 import { enforceTransitionFamilyOnDraftScenes, selectTransitionFamily } from '../engine/transitionFamilies';
 import { CTA_MULTI_FIELD_SCHEMAS } from '../scenes/ctaTemplateFields';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
-import { MediaItem, TransitionType, VideoFormat } from '../types';
+import { MediaItem, OutputLanguage, TransitionType, VideoFormat } from '../types';
 import { resolveAudioDurationSafe, round3, throwIfAborted } from './agentProviders';
 import {
   buildSpokenMediaReservationMap,
@@ -806,7 +806,10 @@ export function buildLocalDirectorPlan(params: {
   evidenceGraph?: SceneEvidenceGraph;
   intentSpec?: EditingIntentSpec;
   beatTimesSec?: number[];
+  outputLanguage?: OutputLanguage;
 }): DirectorPlanRaw {
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
+  const isEn = outputLanguage === 'en';
   const isShort =
     params.format === '9:16' ||
     params.videoStyle === 'shorts_fast';
@@ -856,6 +859,7 @@ export function buildLocalDirectorPlan(params: {
     videoStyle: params.videoStyle,
     rulebook: params.rulebook,
     isShort,
+    outputLanguage,
   });
 
   const scriptAlignment = alignPromptToTranscript({
@@ -990,7 +994,7 @@ export function buildLocalDirectorPlan(params: {
       return {
         type: 'stat',
         templateId: tpl,
-        kicker: 'ÖNE ÇIKAN VERİ',
+        kicker: isEn ? 'KEY METRIC' : 'ÖNE ÇIKAN VERİ',
         title: st.label,
         subtitle: summaryCap || copyInsights.subHeadline,
         value: st.value,
@@ -1029,11 +1033,19 @@ export function buildLocalDirectorPlan(params: {
       const pts =
         copyInsights.actionPoints.length >= 2
           ? copyInsights.actionPoints.slice(0, 3)
-          : ['Ana Fikir', 'Kritik Detay', 'Somut Sonuç'];
+          : isEn
+            ? ['Main Idea', 'Critical Detail', 'Clear Outcome']
+            : ['Ana Fikir', 'Kritik Detay', 'Somut Sonuç'];
       return {
         type: 'cards',
         templateId: tpl,
-        kicker: role === 'comparison' ? 'KARŞILAŞTIRMA' : 'ANA NOKTALAR',
+        kicker: isEn
+          ? role === 'comparison'
+            ? 'COMPARISON'
+            : 'KEY POINTS'
+          : role === 'comparison'
+            ? 'KARŞILAŞTIRMA'
+            : 'ANA NOKTALAR',
         title: summaryCap || copyInsights.shortHeadline,
         subtitle: copyInsights.subHeadline,
         duration: round3(paramsTopic.dur),
@@ -1044,11 +1056,27 @@ export function buildLocalDirectorPlan(params: {
         speechMatch: summaryCap || undefined,
         visualSelectionReason: paramsTopic.reason,
         cards: pts.map((pt, ci) => ({
-          label: role === 'comparison' ? (ci === 0 ? 'ÖNCE' : ci === 1 ? 'SONRA' : 'SONUÇ') : `0${ci + 1}`,
+          label: role === 'comparison'
+            ? isEn
+              ? ci === 0
+                ? 'BEFORE'
+                : ci === 1
+                  ? 'AFTER'
+                  : 'RESULT'
+              : ci === 0
+                ? 'ÖNCE'
+                : ci === 1
+                  ? 'SONRA'
+                  : 'SONUÇ'
+            : `0${ci + 1}`,
           title: pt,
           description: copyInsights.keywords[ci]
-            ? `${copyInsights.keywords[ci]} odaklı bölüm`
-            : 'Öne çıkan temel vurgu',
+            ? isEn
+              ? `${copyInsights.keywords[ci]} in focus`
+              : `${copyInsights.keywords[ci]} odaklı bölüm`
+            : isEn
+              ? 'Featured key point'
+              : 'Öne çıkan temel vurgu',
         })),
         matchConfidence: 'high',
         matchConfidenceScore: 0.85,
@@ -1073,16 +1101,35 @@ export function buildLocalDirectorPlan(params: {
     const items = (
       copyInsights.actionPoints.length >= 2
         ? copyInsights.actionPoints.slice(0, 4)
-        : ['Giriş ve Bağlam', 'Temel Ayrıntı', 'Uygulama ve Sonuç']
+        : isEn
+          ? ['Intro & Context', 'Core Detail', 'Key Takeaway']
+          : ['Giriş ve Bağlam', 'Temel Ayrıntı', 'Uygulama ve Sonuç']
     ).map((pt, li) => ({
       title: pt,
-      value: listStyleHint === 'comparison' ? (li % 2 === 0 ? 'Artı' : 'Öneri') : `${li + 1}. Adım`,
+      value:
+        listStyleHint === 'comparison'
+          ? isEn
+            ? li % 2 === 0
+              ? 'Pro'
+              : 'Tip'
+            : li % 2 === 0
+              ? 'Artı'
+              : 'Öneri'
+          : isEn
+            ? `Step ${li + 1}`
+            : `${li + 1}. Adım`,
     }));
     return {
       type: 'list',
       templateId: listTpl,
       style: listStyleHint ?? 'numbered',
-      kicker: role === 'comparison' ? 'KIYASLAMA' : 'ADIM ADIM',
+      kicker: isEn
+        ? role === 'comparison'
+          ? 'COMPARISON'
+          : 'STEP BY STEP'
+        : role === 'comparison'
+          ? 'KIYASLAMA'
+          : 'ADIM ADIM',
       title: summaryCap || copyInsights.shortHeadline,
       subtitle: copyInsights.subHeadline,
       duration: round3(paramsTopic.dur),
@@ -1123,8 +1170,15 @@ export function buildLocalDirectorPlan(params: {
   scenes.push({
     type: 'title',
     templateId: openerTpl,
-    kicker:
-      params.videoStyle === 'tutorial'
+    kicker: isEn
+      ? params.videoStyle === 'tutorial'
+        ? 'GUIDE'
+        : params.videoStyle === 'documentary'
+          ? 'CASE FILE'
+          : isShort
+            ? "DON'T MISS"
+            : 'STARTING NOW'
+      : params.videoStyle === 'tutorial'
         ? 'REHBER'
         : params.videoStyle === 'documentary'
           ? 'DOSYA'
@@ -1217,7 +1271,7 @@ export function buildLocalDirectorPlan(params: {
       title: cleanDisplayTitle(
         openingTeaserClip.displayName,
         params.mediaNotes[openingTeaserClip.mediaId]?.note,
-        openingTeaserClip.contentTag || 'Öne Çıkan An'
+        openingTeaserClip.contentTag || (isEn ? 'Featured Moment' : 'Öne Çıkan An')
       ),
       subtitle: openingTeaserClip.description,
       duration: teaserDur,
@@ -1701,7 +1755,7 @@ export function buildLocalDirectorPlan(params: {
         title: cleanDisplayTitle(
           preFinaleClip.displayName,
           params.mediaNotes[preFinaleClip.mediaId]?.note,
-          preFinaleClip.contentTag || 'Doruk Anı'
+          preFinaleClip.contentTag || (isEn ? 'Climax Highlight' : 'Doruk Anı')
         ),
         subtitle: preFinaleClip.description,
         duration: hlDur,
@@ -1765,7 +1819,7 @@ export function buildLocalDirectorPlan(params: {
         scenes.push({
           type: 'media',
           templateId: tpl,
-          title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || 'Kesit'),
+          title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || (isEn ? 'Clip' : 'Kesit')),
           subtitle: vc.description,
           duration: dur,
           transition: transChoice.transition,
@@ -1831,11 +1885,11 @@ export function buildLocalDirectorPlan(params: {
           scenes.push({
             type: 'media',
             templateId: twoSlotTpl,
-            title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || 'Kesit'),
+            title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || (isEn ? 'Clip' : 'Kesit')),
             subtitle: cleanDisplayTitle(
               nextVc.displayName,
               params.mediaNotes[nextVc.mediaId]?.note,
-              nextVc.description || 'Birleştirilmiş kesitler'
+              nextVc.description || (isEn ? 'Combined clips' : 'Birleştirilmiş kesitler')
             ),
             duration: dur,
             transition: transChoice.transition,
@@ -1899,7 +1953,7 @@ export function buildLocalDirectorPlan(params: {
         scenes.push({
           type: 'media',
           templateId: tpl,
-          title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || 'Kesit'),
+          title: cleanDisplayTitle(vc.displayName, params.mediaNotes[vc.mediaId]?.note, vc.contentTag || (isEn ? 'Clip' : 'Kesit')),
           subtitle: vc.description,
           duration: dur,
           transition: transChoice.transition,
@@ -1966,8 +2020,8 @@ export function buildLocalDirectorPlan(params: {
         scenes.push({
           type: 'media',
           templateId: twoSlotImgTpl,
-          title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || 'Görsel'),
-          subtitle: nextMeta?.displayName || nextCard?.summary || meta?.note || 'Görsel ikili sunum',
+          title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || (isEn ? 'Visual' : 'Görsel')),
+          subtitle: nextMeta?.displayName || nextCard?.summary || meta?.note || (isEn ? 'Dual visual showcase' : 'Görsel ikili sunum'),
           duration: dur,
           transition: transChoice.transition,
           transitionDuration: transChoice.durationSec,
@@ -2020,8 +2074,8 @@ export function buildLocalDirectorPlan(params: {
       scenes.push({
         type: 'media',
         templateId: tpl,
-        title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || 'Görsel'),
-        subtitle: card?.summary || meta?.note || 'Görsel sahne',
+        title: cleanDisplayTitle(meta?.displayName || img.name, meta?.note, card?.contentTag || (isEn ? 'Visual' : 'Görsel')),
+        subtitle: card?.summary || meta?.note || (isEn ? 'Visual highlight' : 'Görsel sahne'),
         duration: dur,
         transition: transChoice.transition,
         transitionDuration: transChoice.durationSec,
@@ -2058,8 +2112,9 @@ export function buildLocalDirectorPlan(params: {
                 candidate: t,
                 userPrompt: params.userPrompt,
                 rulebook: params.rulebook,
-                defaultFallback: 'Öne Çıkan Bölüm',
+                defaultFallback: isEn ? 'Featured Chapter' : 'Öne Çıkan Bölüm',
                 kind: 'scene_title',
+                outputLanguage,
               })
             )
         : [
@@ -2067,8 +2122,9 @@ export function buildLocalDirectorPlan(params: {
               candidate: params.rulebook.mainTopic,
               userPrompt: params.userPrompt,
               rulebook: params.rulebook,
-              defaultFallback: 'Öne Çıkan Anlar',
+              defaultFallback: isEn ? 'Featured Moments' : 'Öne Çıkan Anlar',
               kind: 'scene_title',
+              outputLanguage,
             }),
           ];
 
@@ -2109,7 +2165,7 @@ export function buildLocalDirectorPlan(params: {
     familyPool: transitionFamily.transitions,
   });
   const ctaExtraFields: Record<string, string> | undefined =
-    ctaTpl >= 21 ? buildLocalCtaExtraFields(ctaTpl, copyInsights) : undefined;
+    ctaTpl >= 21 ? buildLocalCtaExtraFields(ctaTpl, copyInsights, outputLanguage) : undefined;
   scenes.push({
     type: 'cta',
     templateId: ctaTpl,
@@ -2232,6 +2288,7 @@ export function buildLocalDirectorPlan(params: {
     insights: copyInsights,
     rulebook: params.rulebook,
     isShort,
+    outputLanguage,
   });
   const diversityEnforced = enforceVideoWideTemplateDiversity({
     scenes: enrichedScenes,
@@ -2483,6 +2540,7 @@ export function runLocalQAAuditAndRepair(params: {
   evidenceGraph?: SceneEvidenceGraph;
   intentSpec?: EditingIntentSpec;
   userPrompt: string;
+  outputLanguage?: OutputLanguage;
 }): {
   draft: DirectorPlanRaw;
   subtitles: SubtitleSegment[];
@@ -2503,6 +2561,7 @@ export function runLocalQAAuditAndRepair(params: {
     userPrompt: params.userPrompt,
     format: params.format,
     videoStyle: params.videoStyle,
+    outputLanguage: params.outputLanguage,
   });
 
   // Step 2: Minor in-place polish pass
@@ -2621,10 +2680,31 @@ export function runLocalQAAuditAndRepair(params: {
   };
 }
 
+function localizeCtaExtraValue(raw: string, isEn: boolean): string {
+  if (!isEn) return raw;
+  const map: Record<string, string> = {
+    'BİLDİRİMLER AÇIK': 'NOTIFICATIONS ON',
+    'SİZİN İÇİN': 'FOR YOU',
+    'YENİ BÖLÜM': 'NEW EPISODE',
+    'HER HAFTA YENİ BÖLÜM': 'NEW EPISODE WEEKLY',
+    'BÖLÜM ÖZETİ': 'EPISODE RECAP',
+    'BÖLÜM SONU': 'END OF CHAPTER',
+    'SONRAKİ BÖLÜM BAŞLIYOR': 'UP NEXT',
+    'CANLI YAYIN': 'LIVE STREAM',
+    'AKILDA KALANLAR': 'KEY TAKEAWAYS',
+    'ÖNCEKİ BÖLÜM': 'PREVIOUS',
+    'SONRAKİ BÖLÜM': 'NEXT VIDEO',
+  };
+  const key = raw.trim().toLocaleUpperCase('tr-TR');
+  return map[key] ?? raw;
+}
+
 function buildLocalCtaExtraFields(
   templateId: number,
-  copyInsights: ReturnType<typeof buildLocalCopyInsights>
+  copyInsights: ReturnType<typeof buildLocalCopyInsights>,
+  outputLanguage: OutputLanguage = 'tr'
 ): Record<string, string> {
+  const isEn = outputLanguage === 'en';
   const schema = CTA_MULTI_FIELD_SCHEMAS[templateId];
   const out: Record<string, string> = {};
   if (!schema) return out;
@@ -2650,7 +2730,7 @@ function buildLocalCtaExtraFields(
     } else if (field.key === 'nextVideoTitle' && copyInsights.shortHeadline) {
       out[field.key] = compactDisplayText(copyInsights.shortHeadline, 56);
     } else {
-      out[field.key] = field.defaultValue;
+      out[field.key] = localizeCtaExtraValue(field.defaultValue, isEn);
     }
   }
   return out;

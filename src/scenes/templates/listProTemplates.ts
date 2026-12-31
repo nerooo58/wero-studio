@@ -548,7 +548,7 @@ function listTop5PodiumPro(scene: ListScene, sctx: SceneRenderContext): void {
       ctx.fillStyle = light ? '#92400E' : goldBright;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText('LİDER PUANI', champBox.x + pad + 20, scBoxY + 33);
+      ctx.fillText(sctx.outputLanguage === 'en' ? 'LEADER SCORE' : 'LİDER PUANI', champBox.x + pad + 20, scBoxY + 33);
 
       ctx.font = `800 32px ${FONT_MONO}`;
       ctx.fillStyle = palette.text;
@@ -1641,7 +1641,7 @@ function listTimestampsPro(scene: ListScene, sctx: SceneRenderContext): void {
     ctx,
     isPortrait ? area.x + area.w / 2 : area.x,
     area.y + 18,
-    'VİDEO BÖLÜMLERİ',
+    sctx.outputLanguage === 'en' ? 'VIDEO CHAPTERS' : 'VİDEO BÖLÜMLERİ',
     isPortrait ? 17 : 16,
     hexToRgba(palette.accent, light ? 0.14 : 0.18),
     palette.accent,

@@ -20,6 +20,7 @@ import {
 import { resolveSceneAtTime } from './timeline';
 import { renderSubtitlesFrame } from '../subtitles/subtitleRenderer';
 import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
+import { drawEndScreenPreviewGuides } from './endScreenSafeZone';
 
 export interface RenderFrameOptions {
   ctx: CanvasRenderingContext2D;
@@ -32,6 +33,8 @@ export interface RenderFrameOptions {
   isPlaying: boolean;
   subtitles?: SubtitleSegment[];
   subtitleStyle?: SubtitleStyle;
+  /** STRICTLY editor-preview-only dashed End Screen safe-zone guides. Never pass true during export. */
+  showEndScreenGuides?: boolean;
 }
 
 // Reusable scratch buffers for smooth transitions & phase transforms
@@ -259,6 +262,7 @@ export function renderFrame(opts: RenderFrameOptions): void {
     width,
     height,
     format: settings.format,
+    outputLanguage: settings.outputLanguage ?? 'tr',
     isPortrait,
     palette: settings.palette,
     localTime,
@@ -333,5 +337,15 @@ export function renderFrame(opts: RenderFrameOptions): void {
       style: opts.subtitleStyle,
       hasBottomWaveform: settings.showWaveform,
     });
+  }
+
+  // Strictly preview-only dashed End Screen safe-zone guides (NEVER rendered during export)
+  if (
+    opts.showEndScreenGuides === true &&
+    !isPortrait &&
+    active.current.scene.type === 'cta' &&
+    active.current.scene.endScreenSafeZone !== false
+  ) {
+    drawEndScreenPreviewGuides(ctx, width, height);
   }
 }

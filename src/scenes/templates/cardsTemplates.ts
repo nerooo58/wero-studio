@@ -2100,14 +2100,15 @@ function cardsWinnerLoser(scene: CardsScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const sem = getSemanticColors(palette);
   drawCardsAtmosphere(sctx, 'radial', sem.gold);
+  const isEn = sctx.outputLanguage === 'en';
   const headBottom = drawEditorialHeader(scene, sctx, {
     center: true,
-    kicker: 'SONUÇ KARARI',
+    kicker: isEn ? 'FINAL VERDICT' : 'SONUÇ KARARI',
     kickerColor: sem.gold,
   });
   const safeBottom = getWaveformSafeBottom(sctx);
-  const winCard = scene.cards[0] ?? { id: 'w', label: 'KAZANAN', title: 'Birinci Seçim', description: '' };
-  const loseCard = scene.cards[1] ?? { id: 'l', label: 'KAYBEDEN', title: 'İkinci Seçim', description: '' };
+  const winCard = scene.cards[0] ?? { id: 'w', label: isEn ? 'WINNER' : 'KAZANAN', title: isEn ? 'Top Choice' : 'Birinci Seçim', description: '' };
+  const loseCard = scene.cards[1] ?? { id: 'l', label: isEn ? 'LOSER' : 'KAYBEDEN', title: isEn ? 'Second Choice' : 'İkinci Seçim', description: '' };
 
   const pW = easeOutBack(progress(localTime, 0.16, 0.68));
   const pL = easeOutExpo(progress(localTime, 0.1, 0.55));
@@ -3192,7 +3193,7 @@ function cardsGearSensitivity(scene: CardsScene, sctx: SceneRenderContext): void
 function cardsQuickSummaryStrip(scene: CardsScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   drawCardsAtmosphere(sctx, 'minimal');
-  const headBottom = drawEditorialHeader(scene, sctx, { center: true, kicker: 'HIZLI ÖZET' });
+  const headBottom = drawEditorialHeader(scene, sctx, { center: true, kicker: sctx.outputLanguage === 'en' ? 'QUICK SUMMARY' : 'HIZLI ÖZET' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const cards = getSafeCards(scene);
   const n = cards.length;

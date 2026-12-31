@@ -4,7 +4,7 @@ import {
   transcribeWithGroqWhisper,
 } from '../subtitles/groqTranscriber';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
-import { MediaItem, SceneType, VideoFormat } from '../types';
+import { MediaItem, OutputLanguage, SceneType, VideoFormat } from '../types';
 import {
   AgentSessionContext,
   MultimodalFrame,
@@ -358,6 +358,7 @@ export async function runTranscriberAgent(params: {
   legacyKeys: { groqApiKey?: string; geminiApiKey?: string };
   apiPool?: ApiPoolKeyEntry[];
   format?: VideoFormat;
+  outputLanguage?: OutputLanguage;
   rulebook?: PromptRulebook;
   existingSubtitles?: SubtitleSegment[];
   cachedTranscripts?: Map<string, AudioTranscriptEntry>;
@@ -550,10 +551,21 @@ export async function runTranscriberAgent(params: {
         `transcriber:${job.index}`
       );
       const customNote = job.note?.trim() || '';
+      const isEnSpeech = params.outputLanguage === 'en';
       const vocabPrompt = [
-        'Türkçe konuşma ve video anlatımı. Noktalama işaretleri, oyun/proje isimleri ve teknik terimler doğru yazılsın.',
-        domainTerms.length > 0 ? `Özel terimler: ${domainTerms.join(', ')}.` : '',
-        customNote ? `Konu notu: ${customNote.slice(0, 120)}.` : '',
+        isEnSpeech
+          ? 'English spoken commentary and narration. Preserve punctuation, product/game names, and technical terms accurately.'
+          : 'Türkçe konuşma ve video anlatımı. Noktalama işaretleri, oyun/proje isimleri ve teknik terimler doğru yazılsın.',
+        domainTerms.length > 0
+          ? isEnSpeech
+            ? `Special terms: ${domainTerms.join(', ')}.`
+            : `Özel terimler: ${domainTerms.join(', ')}.`
+          : '',
+        customNote
+          ? isEnSpeech
+            ? `Topic note: ${customNote.slice(0, 120)}.`
+            : `Konu notu: ${customNote.slice(0, 120)}.`
+          : '',
       ]
         .filter(Boolean)
         .join(' ')
@@ -570,7 +582,7 @@ export async function runTranscriberAgent(params: {
             mediaId: job.item.id,
             mediaUrl: job.item.url,
             fileName: job.item.name,
-            language: 'tr',
+            language: isEnSpeech ? 'en' : 'tr',
             prompt: vocabPrompt,
             clipId: job.clipId,
             timelineOffsetSec: job.clipStart,
@@ -1860,6 +1872,7 @@ export async function runDesignerAgent(params: {
   userPrompt: string;
   videoStyle: DirectorVideoStyle;
   format: VideoFormat;
+  outputLanguage?: OutputLanguage;
   bgMusicName?: string;
   rulebook?: PromptRulebook;
   evidenceGraph?: SceneEvidenceGraph;
@@ -1968,6 +1981,9 @@ export async function runDesignerAgent(params: {
 
     const patchSystemInstruction = [
       'Sen Wero Studio Kurgu Tasarımcısı (Cerrahi Hata Düzeltme Modu) Ajanısın.',
+      params.outputLanguage === 'en'
+        ? 'CRITICAL OUTPUT LANGUAGE RULE (ENGLISH CHANNEL MODE): Write ALL viewer-facing scene text fields (title, subtitle, kicker, buttonText, items, cards, extraFields) strictly in natural, punchy ENGLISH with ZERO Turkish words or templates!'
+        : '',
       formatRulePriorityForPrompt(true),
       'Kalite Kontrol YALNIZCA belirli sahnelerde veya ses yerleşiminde KRİTİK hata tespit etti.',
       'ALTIN KURAL: Onaylanmış sağlıklı sahnelere KESİNLİKLE DOKUNMA ve TÜM PLANI BAŞTAN YAZMA!',
@@ -2083,6 +2099,9 @@ export async function runDesignerAgent(params: {
 
   const systemInstruction = [
     'Sen Wero Studio Kurgu Tasarımcısı (Profesyonel Kurgu & Dikkat Eğrisi Mimarı) Ajanısın.',
+    params.outputLanguage === 'en'
+      ? 'CRITICAL OUTPUT LANGUAGE RULE (ENGLISH CHANNEL MODE): Write ALL viewer-facing on-screen text (title, subtitle, kicker, buttonText, items, cards, unitLabel, extraFields) strictly in natural ENGLISH with ZERO Turkish words or cliché outro phrases ("bye", "thanks for watching", "see you next time", "video is over"). Keep internal engineering fields or instructions clean.'
+      : '',
     formatRulePriorityForPrompt(true),
     'ÖNCE HİKÂYE & DİKKAT EĞRİSİNİ KUR (SESİ 0:00’DAN ZORLA DİZME!): Açılış Kancası (0–3 sn içinde en güçlü görsel + merak sorusu/vaat, ASLA boş bekleme ekranı yok) → Konuşma–Görüntü Uyumlu Gelişme → Final Öncesi En Yüksek Enerjili Doruk / Payoff → Kısa, Doğal Kapanış CTA.',
     'PROFESYONEL KURGU KURALLARI:',
@@ -2391,6 +2410,7 @@ export function sanitizeCopywriterTextField(
 export async function runCopywriterAgent(params: {
   draft: DirectorPlanRaw;
   format: VideoFormat;
+  outputLanguage?: 'tr' | 'en';
   videoStyle: DirectorVideoStyle;
   userPrompt: string;
   transcripts: AudioTranscriptEntry[];
@@ -2474,26 +2494,47 @@ export async function runCopywriterAgent(params: {
         )
       : '';
 
-  const systemInstruction = [
-    'Sen Wero Studio Metin & Kanca Yazarı (Ekran Metni ve Başlık Uzmanı) Ajanısın.',
-    formatRulePriorityForPrompt(true),
-    'Görevin: Onaylanan sahnelerin yazı alanlarını dikkat çekici, eksiksiz ve doğal Türkçeyle güçlendirmek.',
-    'KURALLAR:',
-    '1. SADECE geçerli JSON nesnesi döndür.',
-    '2. Sahne sırasını, sayısını, `type`, `templateId`, `duration`, `mediaSlots` ve geçişleri ASLA değiştirme; `startSec`, `endSec`, `duration`, `timelineStartSec` gibi zaman alanları ASLA üretme.',
-    '3. KİMİ/ID KİLİDİ: Bir sahnede `speechSegmentId` verilmişse yanıtında BİREBİR aynı `speechSegmentId` değerini döndür; yeni ID uydurma ve eşleşmeyen sahneye ID yazma.',
-    '4. ALTYAZIYI PAPAĞAN GİBİ KOPYALAMA! Verilen `alignedSpeechSnippet` içeriğini birebir tekrarlamak yerine tamamlayıcı vurgu başlıkları ve merak kancaları yaz.',
-    '5. CÜMLELERİ ASLA YARIDA KESME ve KLİŞE YAZMA! "kelime1 • kelime2" gibi kopuk diziler, sonu "..." ile biten yarım cümleler, uydurma puan/yüzde/istatistik veya "harika anlar / şok gelişme / hoş geldiniz" gibi klişe dolgu ifadeleri yazma.',
-    '6. Her çoklu alanlı şablonda (`requiredExtraFields`) verilen TÜM anahtarları eksiksiz doldur; boş, yer tutucu veya "Yeni Bölüm / Kendi Medyanız / Kanal Adınız" gibi kalıp metin üretme.',
-    '7. İlk sahnede videonun gerçek konusundan çıkan güçlü bir merak kancası kur; kapanış CTA kısa ve samimi olsun. Başlık (`title`), alt başlık (`subtitle`) ve rozet (`kicker`) birbirini tekrar etmesin.',
-    params.format === '9:16'
-      ? '8. 9:16 dikey Shorts formatı için başlıkları tam anlamlı, kısa ve vurucu Türkçe cümleler halinde tut.'
-      : '8. 16:9 yatay video formatı için net, güçlü ve dengeli Türkçe başlıklar ve açıklamalar yaz.',
-    '9. Promptta verilen ton, kanal kimliği, ZORUNLU ve YASAKLI kelime kurallarına harfiyen uy!',
-    '10. KRİTİK YASAK — PROMPT SIZINTISI SIFIR: Kullanıcının kurgu promptu yalnızca teknik/yaratıcı YÖNERGEDİR. "Bu bir denemedir", "kırmızı arka plan ekle", "hızlı geçiş yap", "Shorts olsun" gibi prompt cümlelerini veya komutlarını ASLA sahne başlığına, alt başlığa veya kart metinlerine kopyalama! Ekran metinlerini sadece videodaki konuşma (alignedSpeechSnippet) ve görsel içerik etiketlerinden türet.',
-    'JSON ŞEMASI:',
-    '{ "summary": "Kısa Türkçe özet", "scenes": [ { "sceneIndex": 0, "speechSegmentId": "varsa birebir aynı ID", "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "değer" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "..." } ] }',
-  ].join('\n');
+  const isEn = params.outputLanguage === 'en';
+  const systemInstruction = isEn
+    ? [
+        'You are the Wero Studio Copywriter & Hook Specialist agent.',
+        formatRulePriorityForPrompt(true),
+        'CRITICAL LANGUAGE RULE: Write ALL viewer-facing on-screen text strictly in natural, punchy ENGLISH (ZERO Turkish words, filler labels, or leaked Turkish templates).',
+        'RULES:',
+        '1. Return ONLY a valid JSON object.',
+        '2. NEVER modify scene order, count, `type`, `templateId`, `duration`, `mediaSlots`, or transitions; NEVER emit timing fields.',
+        '3. LOCK IDs: If `speechSegmentId` is provided, return the EXACT same ID.',
+        '4. Do NOT parrot subtitles verbatim; craft complementary headline hooks.',
+        '5. No cut-off sentences ending with "...", fake stats, or cliché filler.',
+        '6. Fill ALL `requiredExtraFields` keys cleanly in English; no placeholders like "New Chapter" or "Channel Name".',
+        '7. First scene opens with a strong topic-grounded hook. Closing CTA must be a curiosity-driven next-video bridge — NEVER write "bye", "thanks for watching", "see you in the next one", "see you", or "video is over".',
+        params.format === '9:16'
+          ? '8. For 9:16 vertical Shorts, keep headlines short, complete, and punchy in English.'
+          : '8. For 16:9 horizontal YouTube, write clear, balanced, compelling English headlines and subtitles.',
+        '9. ZERO PROMPT LEAK: NEVER copy technical editing instructions into on-screen text.',
+        'JSON SCHEMA:',
+        '{ "summary": "Short English summary", "scenes": [ { "sceneIndex": 0, "speechSegmentId": "exact ID if present", "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "value" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "Subscribe" } ] }',
+      ].join('\n')
+    : [
+        'Sen Wero Studio Metin & Kanca Yazarı (Ekran Metni ve Başlık Uzmanı) Ajanısın.',
+        formatRulePriorityForPrompt(true),
+        'Görevin: Onaylanan sahnelerin yazı alanlarını dikkat çekici, eksiksiz ve doğal Türkçeyle güçlendirmek.',
+        'KURALLAR:',
+        '1. SADECE geçerli JSON nesnesi döndür.',
+        '2. Sahne sırasını, sayısını, `type`, `templateId`, `duration`, `mediaSlots` ve geçişleri ASLA değiştirme; `startSec`, `endSec`, `duration`, `timelineStartSec` gibi zaman alanları ASLA üretme.',
+        '3. KİMİ/ID KİLİDİ: Bir sahnede `speechSegmentId` verilmişse yanıtında BİREBİR aynı `speechSegmentId` değerini döndür; yeni ID uydurma ve eşleşmeyen sahneye ID yazma.',
+        '4. ALTYAZIYI PAPAĞAN GİBİ KOPYALAMA! Verilen `alignedSpeechSnippet` içeriğini birebir tekrarlamak yerine tamamlayıcı vurgu başlıkları ve merak kancaları yaz.',
+        '5. CÜMLELERİ ASLA YARIDA KESME ve KLİŞE YAZMA! "kelime1 • kelime2" gibi kopuk diziler, sonu "..." ile biten yarım cümleler, uydurma puan/yüzde/istatistik veya "harika anlar / şok gelişme / hoş geldiniz" gibi klişe dolgu ifadeleri yazma.',
+        '6. Her çoklu alanlı şablonda (`requiredExtraFields`) verilen TÜM anahtarları eksiksiz doldur; boş, yer tutucu veya "Yeni Bölüm / Kendi Medyanız / Kanal Adınız" gibi kalıp metin üretme.',
+        '7. İlk sahnede videonun gerçek konusundan çıkan güçlü bir merak kancası kur; kapanış CTA kısa ve yönlendirici olsun ("görüşürüz", "hoşça kalın", "kendinize iyi bakın", "bay bay", "izlediğiniz için teşekkürler", "video burada bitti" YAZMA; uydurma video adı vermeden merak uyandıran bir sonraki video köprüsü kur). Başlık (`title`), alt başlık (`subtitle`) ve rozet (`kicker`) birbirini tekrar etmesin.',
+        params.format === '9:16'
+          ? '8. 9:16 dikey Shorts formatı için başlıkları tam anlamlı, kısa ve vurucu Türkçe cümleler halinde tut.'
+          : '8. 16:9 yatay video formatı için net, güçlü ve dengeli Türkçe başlıklar ve açıklamalar yaz.',
+        '9. Promptta verilen ton, kanal kimliği, ZORUNLU ve YASAKLI kelime kurallarına harfiyen uy!',
+        '10. KRİTİK YASAK — PROMPT SIZINTISI SIFIR: Kullanıcının kurgu promptu yalnızca teknik/yaratıcı YÖNERGEDİR. "Bu bir denemedir", "kırmızı arka plan ekle", "hızlı geçiş yap", "Shorts olsun" gibi prompt cümlelerini veya komutlarını ASLA sahne başlığına, alt başlığa veya kart metinlerine kopyalama! Ekran metinlerini sadece videodaki konuşma (alignedSpeechSnippet) ve görsel içerik etiketlerinden türet.',
+        'JSON ŞEMASI:',
+        '{ "summary": "Kısa Türkçe özet", "scenes": [ { "sceneIndex": 0, "speechSegmentId": "varsa birebir aynı ID", "kicker": "...", "title": "...", "subtitle": "...", "extraFields": { "key": "değer" }, "cards": [{ "label": "01", "title": "...", "description": "..." }], "items": [{ "title": "...", "value": "..." }], "unitLabel": "...", "channelName": "...", "handle": "...", "buttonText": "..." } ] }',
+      ].join('\n');
 
   const evidenceBlock = formatSceneEvidenceGraphForAgent(params.evidenceGraph, 12);
   const compactCopyPrompt = [
@@ -3582,6 +3623,7 @@ export async function runHybridDesignerRefinerAgent(params: {
   mediaNotes: Record<string, DirectorMediaNote>;
   userPrompt: string;
   format: VideoFormat;
+  outputLanguage?: OutputLanguage;
   rulebook?: PromptRulebook;
   evidenceGraph?: SceneEvidenceGraph;
   configs: AgentConfigsMap;
@@ -3655,6 +3697,9 @@ export async function runHybridDesignerRefinerAgent(params: {
 
   const systemInstruction = [
     'Sen Wero Studio Hibrit Kurgu Tasarımcısı (Konu–Görsel & Kronoloji İnce Ayar) Ajanısın.',
+    params.outputLanguage === 'en'
+      ? 'CRITICAL OUTPUT LANGUAGE RULE (ENGLISH CHANNEL MODE): Write any patched viewer-facing `title` or `subtitle` fields strictly in natural ENGLISH with ZERO Turkish words or templates.'
+      : '',
     formatRulePriorityForPrompt(true),
     'Yerel tasarımcı tüm dikkat eğrisini, görsel canlılık ritmini, nefes boşluklarını, rol tabanlı şablonları ve müzik dengesini ZATEN kurdu.',
     'Görevin: Özellikle "uncertain" veya belirsiz sahnelerde konuşma metniyle ekrandaki görselin 4 sinyalli uyumunu ve hikâye kronolojisini (menü/lobi → açıklama → oynanış → doruk → kapanış) kontrol edip YALNIZCA daha isabetli eşleşme gereken sahnelere küçük `scenePatches` döndürmek.',

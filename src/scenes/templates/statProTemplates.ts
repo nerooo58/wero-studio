@@ -1507,10 +1507,11 @@ function statGoalJourneyPro(scene: StatScene, sctx: SceneRenderContext): void {
   const pad = isPortrait ? 34 : 64;
   // Current big value vs Goal right
   ctx.font = `800 18px ${FONT_MONO}`;
+  const isEn = sctx.outputLanguage === 'en';
   ctx.fillStyle = palette.accent;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillText('MEVCUT İLERLEME', cardBox.x + pad, cardBox.y + pad);
+  ctx.fillText(isEn ? 'CURRENT PROGRESS' : 'MEVCUT İLERLEME', cardBox.x + pad, cardBox.y + pad);
 
   ctx.font = `900 ${isPortrait ? 72 : 112}px ${FONT_MONO}`;
   ctx.fillStyle = palette.text;
@@ -1519,7 +1520,7 @@ function statGoalJourneyPro(scene: StatScene, sctx: SceneRenderContext): void {
   ctx.font = `800 18px ${FONT_MONO}`;
   ctx.fillStyle = palette.muted;
   ctx.textAlign = 'right';
-  ctx.fillText('HEDEF', cardBox.x + cardBox.w - pad, cardBox.y + pad);
+  ctx.fillText(isEn ? 'TARGET' : 'HEDEF', cardBox.x + cardBox.w - pad, cardBox.y + pad);
   ctx.font = `900 ${isPortrait ? 48 : 66}px ${FONT_MONO}`;
   ctx.fillStyle = palette.muted;
   ctx.fillText(goalStr, cardBox.x + cardBox.w - pad, cardBox.y + pad + 38);

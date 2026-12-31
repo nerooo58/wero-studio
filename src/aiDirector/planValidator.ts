@@ -30,6 +30,7 @@ import {
   MediaScene,
   MediaSlot,
   MotionStyle,
+  OutputLanguage,
   Scene,
   SceneType,
   TransitionDirection,
@@ -612,8 +613,10 @@ export function isSuspiciousBoilerplateText(text?: string): boolean {
 function resolveCleanVisualCaption(
   item?: MediaItem,
   noteEntry?: DirectorMediaNote,
-  fallbackIndex = 1
+  fallbackIndex = 1,
+  outputLanguage: OutputLanguage = 'tr'
 ): { title: string; subtitle: string } {
+  const isEn = outputLanguage === 'en';
   const note = safeStr(noteEntry?.note, 160);
   const displayName = safeStr(noteEntry?.displayName, 90);
   const rawBase = item ? safeStr(stripExt(item.name), 90) : undefined;
@@ -639,8 +642,11 @@ function resolveCleanVisualCaption(
     return { title: cleanName, subtitle: '' };
   }
   return {
-    title:
-      item?.kind === 'video'
+    title: isEn
+      ? item?.kind === 'video'
+        ? `Featured Clip ${fallbackIndex}`
+        : `Visual Detail ${fallbackIndex}`
+      : item?.kind === 'video'
         ? `Videodan Öne Çıkan An ${fallbackIndex}`
         : `Görsel Detay ${fallbackIndex}`,
     subtitle: '',
@@ -650,8 +656,10 @@ function resolveCleanVisualCaption(
 function deriveCardsFromRawScene(
   rawScene: DirectorPlanSceneRaw,
   fallbackTitle: string,
-  fallbackSubtitle: string
+  fallbackSubtitle: string,
+  outputLanguage: OutputLanguage = 'tr'
 ): CardItem[] {
+  const isEn = outputLanguage === 'en';
   if (Array.isArray(rawScene.items) && rawScene.items.length > 0) {
     const fromItems = rawScene.items
       .slice(0, 4)
@@ -698,16 +706,28 @@ function deriveCardsFromRawScene(
   }
 
   return [
-    { id: createId('card'), label: '01', title: fallbackTitle || 'Ana Nokta', description: fallbackSubtitle },
-    { id: createId('card'), label: '02', title: 'Kısa Değerlendirme', description: 'Akıştaki önemli vurgu' },
+    {
+      id: createId('card'),
+      label: '01',
+      title: fallbackTitle || (isEn ? 'Key Point' : 'Ana Nokta'),
+      description: fallbackSubtitle,
+    },
+    {
+      id: createId('card'),
+      label: '02',
+      title: isEn ? 'Quick Takeaway' : 'Kısa Değerlendirme',
+      description: isEn ? 'Key highlight in the flow' : 'Akıştaki önemli vurgu',
+    },
   ];
 }
 
 function deriveListItemsFromRawScene(
   rawScene: DirectorPlanSceneRaw,
   fallbackTitle: string,
-  fallbackSubtitle: string
+  fallbackSubtitle: string,
+  outputLanguage: OutputLanguage = 'tr'
 ): ListItem[] {
+  const isEn = outputLanguage === 'en';
   if (Array.isArray(rawScene.cards) && rawScene.cards.length > 0) {
     const fromCards = rawScene.cards
       .slice(0, 5)
@@ -733,7 +753,7 @@ function deriveListItemsFromRawScene(
       return extraStrings.slice(0, 5).map((s, i) => ({
         id: createId('item'),
         title: s,
-        value: `${i + 1}. Adım`,
+        value: isEn ? `Step ${i + 1}` : `${i + 1}. Adım`,
       }));
     }
   }
@@ -746,13 +766,13 @@ function deriveListItemsFromRawScene(
     return clauses.slice(0, 5).map((c, i) => ({
       id: createId('item'),
       title: c,
-      value: `${i + 1}. Adım`,
+      value: isEn ? `Step ${i + 1}` : `${i + 1}. Adım`,
     }));
   }
 
   return [
-    { id: createId('item'), title: fallbackTitle || 'Öne Çıkan Madde', value: '01' },
-    { id: createId('item'), title: fallbackSubtitle || 'Akıştaki önemli ayrıntı', value: '02' },
+    { id: createId('item'), title: fallbackTitle || (isEn ? 'Featured Item' : 'Öne Çıkan Madde'), value: '01' },
+    { id: createId('item'), title: fallbackSubtitle || (isEn ? 'Important detail in story' : 'Akıştaki önemli ayrıntı'), value: '02' },
   ];
 }
 
@@ -1177,6 +1197,7 @@ export interface ValidatePlanParams {
   preserveDesignerTiming?: boolean;
   contentCards?: MediaContentCard[];
   rulebook?: PromptRulebook;
+  outputLanguage?: OutputLanguage;
 }
 
 export interface AuditDraftParams {
@@ -1570,6 +1591,8 @@ export function recommendSubtitleStyleForPlan(params: {
 }
 
 export function validateAndBuildDirectorPlan(params: ValidatePlanParams): DirectorPlanResult {
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
+  const isEn = outputLanguage === 'en';
   const fixes: string[] = [];
   const priorityChecked = enforceCentralRulePriorities({
     raw: params.raw,
@@ -1799,7 +1822,13 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
         (resolvedSubtitle ? safeStr(resolvedSubtitle, 80) || '' : '') ||
         safeStr(matchedClause?.matchedText, 54) ||
         safeStr(transcriptFallback, 54) ||
-        (idx === 0 ? 'Öne Çıkan An' : `Bölüm ${idx + 1}`);
+        (isEn
+          ? idx === 0
+            ? 'Featured Moment'
+            : `Part ${idx + 1}`
+          : idx === 0
+            ? 'Öne Çıkan An'
+            : `Bölüm ${idx + 1}`);
       scene = {
         ...scene,
         kicker: multiResolved.kickerOverride ?? cleanKicker ?? '',
@@ -1886,7 +1915,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
 
       const primaryVisual = firstMatchedMedia ?? params.visualItems.find((v) => v.id === resolvedSlots[0]?.mediaId);
       const primaryNoteEntry = primaryVisual ? params.mediaNotes[primaryVisual.id] : undefined;
-      const smartCaption = resolveCleanVisualCaption(primaryVisual, primaryNoteEntry, idx + 1);
+      const smartCaption = resolveCleanVisualCaption(primaryVisual, primaryNoteEntry, idx + 1, outputLanguage);
       const { layout, fit, showCaption, focusX, focusY } = resolveSmartMediaPresentation({
         rawLayout: rawScene.layout,
         rawFit: rawScene.fit,
@@ -1933,7 +1962,9 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       };
     } else if (type === 'cards' && scene.type === 'cards') {
       const safeCardsTitle =
-        multiResolved.titleOverride || cleanTitle || `Öne Çıkan Başlıklar`;
+        multiResolved.titleOverride ||
+        cleanTitle ||
+        (isEn ? 'Key Highlights' : 'Öne Çıkan Başlıklar');
       let cards: CardItem[] = [];
       if (Array.isArray(rawScene.cards) && rawScene.cards.length > 0) {
         cards = rawScene.cards
@@ -1954,7 +1985,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
           .filter((x): x is CardItem => Boolean(x));
       }
       if (cards.length === 0) {
-        cards = deriveCardsFromRawScene(rawScene, safeCardsTitle, resolvedSubtitle);
+        cards = deriveCardsFromRawScene(rawScene, safeCardsTitle, resolvedSubtitle, outputLanguage);
       }
 
       scene = {
@@ -1966,7 +1997,9 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       };
     } else if (type === 'list' && scene.type === 'list') {
       const safeListTitle =
-        multiResolved.titleOverride || cleanTitle || 'Temel Noktalar';
+        multiResolved.titleOverride ||
+        cleanTitle ||
+        (isEn ? 'Core Points' : 'Temel Noktalar');
       let items: ListItem[] = [];
       if (Array.isArray(rawScene.items) && rawScene.items.length > 0) {
         items = rawScene.items
@@ -1986,7 +2019,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
           .filter((x): x is ListItem => Boolean(x));
       }
       if (items.length === 0) {
-        items = deriveListItemsFromRawScene(rawScene, safeListTitle, resolvedSubtitle);
+        items = deriveListItemsFromRawScene(rawScene, safeListTitle, resolvedSubtitle, outputLanguage);
       }
 
       const listStyle: ListStyle = VALID_LIST_STYLES.includes(rawScene.style as ListStyle)
@@ -2003,7 +2036,9 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
       };
     } else if (type === 'stat' && scene.type === 'stat') {
       const safeStatTitle =
-        multiResolved.titleOverride || cleanTitle || 'Öne Çıkan Veri';
+        multiResolved.titleOverride ||
+        cleanTitle ||
+        (isEn ? 'Key Metric' : 'Öne Çıkan Veri');
       const value =
         typeof rawScene.value === 'number' && Number.isFinite(rawScene.value)
           ? rawScene.value
@@ -2048,11 +2083,15 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
 
       scene = {
         ...scene,
-        title: multiResolved.titleOverride || cleanTitle || 'İzlediğiniz İçin Teşekkürler',
+        title:
+          multiResolved.titleOverride ||
+          cleanTitle ||
+          (isEn ? 'Watch the Next Chapter' : 'İzlediğiniz İçin Teşekkürler'),
         subtitle: resolvedSubtitle,
         channelName: cleanChannel,
         handle: cleanHandle,
-        buttonText: safeStr(rawScene.buttonText, 28) ?? scene.buttonText,
+        buttonText:
+          safeStr(rawScene.buttonText, 28) ?? (isEn ? 'Subscribe' : scene.buttonText),
         ...(multiResolved.extraFields ? { extraFields: multiResolved.extraFields } : {}),
       };
     }
@@ -2064,7 +2103,7 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
     const fallback = createSceneByType('title', 6);
     if (fallback.type === 'title') {
       fallback.kicker = '';
-      fallback.title = 'Video Açılışı';
+      fallback.title = isEn ? 'Video Opening' : 'Video Açılışı';
       fallback.subtitle = '';
     }
     builtScenes.push(fallback);
@@ -3610,7 +3649,10 @@ export function applyDeterministicCriticalRepairs(params: {
   userPrompt?: string;
   format?: VideoFormat;
   videoStyle?: DirectorVideoStyle;
+  outputLanguage?: OutputLanguage;
 }): { draft: DirectorPlanRaw; fixesApplied: string[] } {
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
+  const isEn = outputLanguage === 'en';
   const fixesApplied: string[] = [];
   const polished = applyMinorInPlacePolishes(params.raw, params.rulebook, params.format);
   let nextDraft = {
@@ -3628,8 +3670,8 @@ export function applyDeterministicCriticalRepairs(params: {
       {
         type: 'title',
         templateId: 1,
-        title: 'Öne Çıkan Anlar',
-        subtitle: 'Hızlı kurgu özeti',
+        title: isEn ? 'Featured Moments' : 'Öne Çıkan Anlar',
+        subtitle: isEn ? 'Quick story overview' : 'Hızlı kurgu özeti',
         duration: 3.5,
         transition: 'fade',
       },
@@ -3946,8 +3988,8 @@ export function applyDeterministicCriticalRepairs(params: {
         nextDraft.scenes.push({
           type: 'title',
           templateId: 6,
-          title: 'Özet ve Devam',
-          subtitle: 'Anlatım akışı tamamlanıyor',
+          title: isEn ? 'Summary & Next' : 'Özet ve Devam',
+          subtitle: isEn ? 'Wrapping up the story flow' : 'Anlatım akışı tamamlanıyor',
           duration: Math.min(25, Math.max(2.5, Math.round((diff - (newLast - curLast)) * 10) / 10)),
           transition: 'fade',
         });
@@ -4040,8 +4082,9 @@ export function applyDeterministicCriticalRepairs(params: {
         updated.templateId = 6;
         updated.cards = deriveCardsFromRawScene(
           updated,
-          safeStr(updated.title, 70) || 'Öne Çıkan Nokta',
-          safeStr(updated.subtitle, 100) || ''
+          safeStr(updated.title, 70) || (isEn ? 'Key Point' : 'Öne Çıkan Nokta'),
+          safeStr(updated.subtitle, 100) || '',
+          outputLanguage
         );
         updated.templateReason =
           'Gerçek sayısal veri bulunmadığı için uydurma istatistik yerine kart şablonu kullanıldı.';
@@ -4059,7 +4102,10 @@ export function applyDeterministicCriticalRepairs(params: {
       }
 
       if (idx === 0 && !safeStr(updated.title, 120) && updated.type === 'media') {
-        updated.title = safeStr(ev?.transcriptText || params.rulebook?.mainTopic || 'Öne Çıkan An', 54);
+        updated.title = safeStr(
+          ev?.transcriptText || params.rulebook?.mainTopic || (isEn ? 'Featured Moment' : 'Öne Çıkan An'),
+          54
+        );
         updated.showCaption = true;
         semanticRepairs += 1;
       }
@@ -4079,6 +4125,7 @@ export function applyDeterministicCriticalRepairs(params: {
       rulebook: params.rulebook,
       subtitles: params.subtitles,
       mediaNotes: params.mediaNotes,
+      outputLanguage,
     });
     if (Array.isArray(sweptRaw.scenes) && sweptRaw.scenes.length === nextDraft.scenes.length) {
       nextDraft.scenes = nextDraft.scenes.map((orig, idx) => {

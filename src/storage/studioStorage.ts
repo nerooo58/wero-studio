@@ -17,6 +17,7 @@ import {
 import type { ThumbnailDraftState, ThumbnailLayoutId } from '../thumbnail/templates';
 import type { YouTubeThumbnailSource } from '../youtube/types';
 import { pushDiagnosticLog } from '../diagnostics/crashLogger';
+import { BG_MUSIC_AUTO_BASE_VOLUME } from '../audio/sfxEngine';
 
 const DB_NAME = 'wero_studio_db';
 const DB_VERSION = 2;
@@ -81,6 +82,7 @@ export interface SavedProjectRecord {
 
 const BASE_PROJECT_SETTINGS: ProjectSettings = {
   format: '16:9',
+  outputLanguage: 'tr',
   palette: THEME_PALETTES[0],
   showWaveform: true,
   backgroundMotion: 'floatingShapes',
@@ -88,12 +90,15 @@ const BASE_PROJECT_SETTINGS: ProjectSettings = {
   masterAudioVolume: 1,
   masterAudioMuted: false,
   bgMusicMediaId: undefined,
-  bgMusicVolume: 0.35,
+  bgMusicVolume: BG_MUSIC_AUTO_BASE_VOLUME,
+  bgMusicManualVolume: false,
   bgMusicMuted: false,
   bgMusicLoop: true,
   bgMusicAutoDuck: true,
   bgMusicFadeInOut: true,
   bgMusicBeatSnap: true,
+  sfxEnabled: true,
+  endScreenSafeZoneEnabled: true,
   exportResolution: '1080p',
   exportFps: 30,
 };
@@ -125,6 +130,7 @@ export function normalizeProjectSettings(
       : { ...basePalette },
   };
   merged.format = merged.format === '9:16' ? '9:16' : '16:9';
+  merged.outputLanguage = merged.outputLanguage === 'en' ? 'en' : 'tr';
   merged.showWaveform = Boolean(merged.showWaveform);
   merged.masterAudioVolume =
     typeof merged.masterAudioVolume === 'number' && Number.isFinite(merged.masterAudioVolume)
@@ -134,7 +140,8 @@ export function normalizeProjectSettings(
   merged.bgMusicVolume =
     typeof merged.bgMusicVolume === 'number' && Number.isFinite(merged.bgMusicVolume)
       ? Math.max(0, Math.min(1, merged.bgMusicVolume))
-      : 0.35;
+      : BG_MUSIC_AUTO_BASE_VOLUME;
+  merged.bgMusicManualVolume = Boolean(merged.bgMusicManualVolume);
   merged.bgMusicMuted = Boolean(merged.bgMusicMuted);
   merged.bgMusicLoop = merged.bgMusicLoop !== undefined ? Boolean(merged.bgMusicLoop) : true;
   merged.bgMusicAutoDuck =
@@ -143,6 +150,15 @@ export function normalizeProjectSettings(
     merged.bgMusicFadeInOut !== undefined ? Boolean(merged.bgMusicFadeInOut) : true;
   merged.bgMusicBeatSnap =
     merged.bgMusicBeatSnap !== undefined ? Boolean(merged.bgMusicBeatSnap) : true;
+  merged.sfxEnabled = merged.sfxEnabled !== undefined ? Boolean(merged.sfxEnabled) : true;
+  merged.endScreenSafeZoneEnabled =
+    merged.endScreenSafeZoneEnabled !== undefined
+      ? Boolean(merged.endScreenSafeZoneEnabled)
+      : true;
+  merged.customEndScreenBridgeText =
+    typeof merged.customEndScreenBridgeText === 'string' && merged.customEndScreenBridgeText.trim()
+      ? merged.customEndScreenBridgeText.trim().slice(0, 120)
+      : undefined;
   merged.bgMusicBpm =
     typeof merged.bgMusicBpm === 'number' && Number.isFinite(merged.bgMusicBpm) && merged.bgMusicBpm > 0
       ? Math.round(merged.bgMusicBpm)
@@ -732,7 +748,7 @@ export interface EncoderSettingsStoreAdapter {
 export function getCurrentAppVersion(): string {
   return typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
     ? __APP_VERSION__
-    : '1.0.70';
+    : '1.0.75';
 }
 
 export function normalizeAppEncoderSettings(

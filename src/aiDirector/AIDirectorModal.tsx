@@ -44,7 +44,7 @@ import {
 } from '../youtube/youtubeSettingsStorage';
 import { formatAspectRatio, formatTime } from '../engine/easing';
 import { useVideoPoster } from '../engine/videoPosterCache';
-import { MediaItem, ThemePalette, VideoFormat } from '../types';
+import { MediaItem, OutputLanguage, ThemePalette, VideoFormat } from '../types';
 import { StudioSelect } from '../components/StudioSelect';
 import { AgentOrchestrationScreen } from './AgentOrchestrationScreen';
 import { testApiPoolKey } from './agentProviders';
@@ -141,6 +141,7 @@ interface AIDirectorModalProps {
   onClose: () => void;
   mediaItems: MediaItem[];
   currentFormat: VideoFormat;
+  currentOutputLanguage?: OutputLanguage;
   currentPalette?: ThemePalette;
   defaultKeepTheme?: boolean;
   existingSubtitles?: SubtitleSegment[];
@@ -177,6 +178,7 @@ export function AIDirectorModal({
   onClose,
   mediaItems,
   currentFormat,
+  currentOutputLanguage = 'tr',
   currentPalette,
   defaultKeepTheme = false,
   existingSubtitles,
@@ -254,21 +256,26 @@ export function AIDirectorModal({
   );
   const [allowFallback, setAllowFallback] = useState<boolean>(initialPrefs.allowFallback);
   const [targetFormat, setTargetFormat] = useState<VideoFormat>(currentFormat);
+  const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>(currentOutputLanguage);
   const [targetDurationSec, setTargetDurationSec] = useState<number | null>(null);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(true);
   const [bgMusicAutoDuck, setBgMusicAutoDuck] = useState<boolean>(true);
+  const [sfxEnabled, setSfxEnabled] = useState<boolean>(true);
+  const [endScreenSafeZoneEnabled, setEndScreenSafeZoneEnabled] = useState<boolean>(true);
+  const [customEndScreenBridgeText, setCustomEndScreenBridgeText] = useState<string>('');
   const [keepCurrentTheme, setKeepCurrentTheme] = useState<boolean>(defaultKeepTheme);
 
   useEffect(() => {
     if (open) {
       setKeepCurrentTheme(defaultKeepTheme);
+      setOutputLanguage(currentOutputLanguage);
       setCacheStats(getAnalysisCacheStats());
       setDailyUsage(loadDailyUsage());
       setCacheClearedMsg('');
       setYtUltraAutomation(loadYouTubeUltraAutomation());
       void getYouTubeAuthStatus().then(setYtAuthStatus).catch(() => {});
     }
-  }, [open, defaultKeepTheme, view]);
+  }, [open, defaultKeepTheme, currentOutputLanguage, view]);
 
   // Optional background music selection among uploaded audio files
   const [bgMusicMediaId, setBgMusicMediaId] = useState<string>('');
@@ -817,13 +824,20 @@ export function AIDirectorModal({
 
       const wizardConfig: AIWizardConfig = {
         format: targetFormat,
+        outputLanguage,
         targetDurationSec,
         videoStyle,
         runMode,
         prompt: prompt.trim(),
         bgMusicMediaId: bgMusicMediaId || undefined,
         bgMusicAutoDuck,
+        sfxEnabled,
         subtitlesEnabled,
+        endScreenSafeZoneEnabled: targetFormat === '16:9' ? endScreenSafeZoneEnabled : false,
+        customEndScreenBridgeText:
+          targetFormat === '16:9' && customEndScreenBridgeText.trim()
+            ? customEndScreenBridgeText.trim()
+            : undefined,
         keepCurrentTheme,
         activeAgents: {
           transcriber: isAgentEnabled('transcriber', agentConfigs),
@@ -844,9 +858,13 @@ export function AIDirectorModal({
         videoStyle,
         runMode,
         format: wizardConfig.format,
+        outputLanguage: wizardConfig.outputLanguage,
         targetDurationSec: wizardConfig.targetDurationSec,
         bgMusicAutoDuck: wizardConfig.bgMusicAutoDuck,
+        sfxEnabled: wizardConfig.sfxEnabled,
         subtitlesEnabled: wizardConfig.subtitlesEnabled,
+        endScreenSafeZoneEnabled: wizardConfig.endScreenSafeZoneEnabled,
+        customEndScreenBridgeText: wizardConfig.customEndScreenBridgeText,
         wizardConfig,
         primaryProvider: agentConfigs.director.provider,
         allowFallback,
@@ -2333,7 +2351,11 @@ export function AIDirectorModal({
                         Hedef Süre Tercihi
                       </span>
                       <span className="text-[11px] font-mono text-[#67E8F9]">
-                        {targetDurationSec ? `${targetDurationSec} sn` : 'Otomatik (Ses / İçerik)'}
+                        {targetDurationSec === 600
+                          ? '8–12 dk (Mid-Roll)'
+                          : targetDurationSec
+                            ? `${targetDurationSec} sn`
+                            : 'Otomatik (Ses / İçerik)'}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -2343,6 +2365,7 @@ export function AIDirectorModal({
                         { label: '30 sn', val: 30 },
                         { label: '60 sn', val: 60 },
                         { label: '3 dk', val: 180 },
+                        { label: '8–12 dk (Mid-Roll)', val: 600 },
                       ].map((opt) => {
                         const active = targetDurationSec === opt.val;
                         return (
@@ -2533,7 +2556,133 @@ export function AIDirectorModal({
                         </span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={sfxEnabled}
+                      onClick={() => setSfxEnabled((prev) => !prev)}
+                      className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                        sfxEnabled
+                          ? 'border-[#10B981]/45 bg-[#10B981]/10'
+                          : 'border-[#1E222B] bg-[#08090B] hover:border-[#343B4A]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#F2F4F7]">
+                          Ses Efektleri (SFX)
+                        </div>
+                        <div className="text-[11px] text-[#8A92A2]">
+                          {sfxEnabled ? 'Yerel telifsiz SFX açık' : 'SFX kapalı'}
+                        </div>
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className={`relative w-10 h-5.5 rounded-full transition-colors shrink-0 ${
+                          sfxEnabled ? 'bg-[#10B981]' : 'bg-[#252A34]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                            sfxEnabled ? 'translate-x-4.5' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
                   </div>
+
+                  {/* Output Language Selector — visible for ALL 4 modes (Hibrit, Tam AI, Sadece Yerel, Zero Mod) */}
+                  <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-[#F2F4F7]">Çıktı Dili</div>
+                        <div className="text-[11px] text-[#8A92A2]">
+                          {outputLanguage === 'en'
+                            ? 'Ekran yazıları, kapak, başlık, SEO ve sabit yorum İngilizce üretilir'
+                            : 'Tüm video metinleri ve YouTube paketi Türkçe üretilir'}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono font-semibold text-[#22D3EE]">
+                        {outputLanguage === 'en' ? 'EN' : 'TR'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2" role="group" aria-label="Çıktı Dili">
+                      {(
+                        [
+                          { id: 'tr', label: 'Türkçe', desc: 'TR Kanal' },
+                          { id: 'en', label: 'English', desc: 'EN Kanal' },
+                        ] as const
+                      ).map((langOpt) => {
+                        const active = outputLanguage === langOpt.id;
+                        return (
+                          <button
+                            key={langOpt.id}
+                            type="button"
+                            onClick={() => setOutputLanguage(langOpt.id)}
+                            className={`min-h-[42px] px-3 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#112026] border-[#06B6D4] text-[#F2F4F7]'
+                                : 'bg-[#0D0F13] border-[#252A34] text-[#98A0AF] hover:border-[#343B4A] hover:text-[#E2E8F0]'
+                            }`}
+                          >
+                            <div className="text-xs font-semibold leading-tight">{langOpt.label}</div>
+                            <div className="text-[10px] text-[#7C8596] leading-tight">{langOpt.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {targetFormat === '16:9' && (
+                    <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3.5 space-y-3">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={endScreenSafeZoneEnabled}
+                        onClick={() => setEndScreenSafeZoneEnabled((prev) => !prev)}
+                        className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#F2F4F7]">
+                            YouTube Bitiş Ekranı Safe-Zone (16:9)
+                          </div>
+                          <div className="text-[11px] text-[#8A92A2]">
+                            {endScreenSafeZoneEnabled
+                              ? 'Son 15–20 sn (kısa videoda 6–10 sn) · Video kartı/Abone Ol alanı temiz'
+                              : 'Kapalı · Standart kapanış şablonu kullanılır'}
+                          </div>
+                        </div>
+                        <span
+                          aria-hidden="true"
+                          className={`relative w-10 h-5.5 rounded-full transition-colors shrink-0 ${
+                            endScreenSafeZoneEnabled ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 left-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                              endScreenSafeZoneEnabled ? 'translate-x-4.5' : 'translate-x-0'
+                            }`}
+                          />
+                        </span>
+                      </button>
+
+                      <div>
+                        <label
+                          htmlFor="wizard-end-bridge"
+                          className="block text-[11px] font-semibold text-[#98A0AF] mb-1.5"
+                        >
+                          İsteğe Bağlı Kapanış Yönlendirme Köprüsü
+                        </label>
+                        <input
+                          id="wizard-end-bridge"
+                          type="text"
+                          value={customEndScreenBridgeText}
+                          onChange={(e) => setCustomEndScreenBridgeText(e.target.value)}
+                          placeholder="Boş bırakılırsa konuya göre doğal köprü üretilir (görüşürüz yasağı aktif)"
+                          className="w-full min-h-[38px] rounded-lg bg-[#0D0F13] border border-[#252A34] px-3 py-1.5 text-xs text-[#F2F4F7] placeholder-[#5F6777] focus:outline-none focus:border-[#06B6D4]"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </section>
               )}
 

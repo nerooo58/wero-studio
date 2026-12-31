@@ -87,6 +87,40 @@ export function StylePanel({
 
         <div className="space-y-2 pt-3 border-t border-[#1A1D24]">
           <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#98A0AF]">Çıktı Dili</span>
+            <span className="text-[11px] font-mono text-[#22D3EE]">
+              {(settings.outputLanguage ?? 'tr') === 'en' ? 'EN' : 'TR'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Çıktı Dili">
+            {(
+              [
+                { id: 'tr', title: 'Türkçe', sub: 'Varsayılan kanal dili' },
+                { id: 'en', title: 'English', sub: 'İngilizce video ve SEO' },
+              ] as const
+            ).map((opt) => {
+              const active = (settings.outputLanguage ?? 'tr') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChange({ ...settings, outputLanguage: opt.id })}
+                  className={`min-h-[52px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    active
+                      ? 'bg-[#112026] border-[#06B6D4] text-[#F2F4F7]'
+                      : 'bg-[#08090B] border-[#1E222B] text-[#CBD5E1] hover:border-[#343B4A]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{opt.title}</div>
+                  <div className="mt-0.5 text-[10px] text-[#7C8596]">{opt.sub}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-2 pt-3 border-t border-[#1A1D24]">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[#98A0AF]">Çözünürlük</span>
             <span className="text-[11px] font-mono tabular-nums text-[#22D3EE]">
               {outputRes.width}×{outputRes.height}

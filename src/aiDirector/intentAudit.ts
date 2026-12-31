@@ -1,4 +1,4 @@
-import { MediaItem, SceneType, VideoFormat } from '../types';
+import { MediaItem, OutputLanguage, SceneType, VideoFormat } from '../types';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { getMediaSlotCount } from '../scenes/mediaSlots';
 import { callGeminiMultimodal } from './agentProviders';
@@ -770,10 +770,13 @@ export function runIntentCompliancePatchLoop(params: {
   userPrompt: string;
   researchFacts?: ResearchFact[];
   maxRounds?: number;
+  outputLanguage?: OutputLanguage;
 }): {
   draft: DirectorPlanRaw;
   audit: IntentComplianceAuditResult;
 } {
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
+  const isEn = outputLanguage === 'en';
   const maxRounds = Math.min(2, Math.max(1, params.maxRounds ?? 2));
   let currentDraft: DirectorPlanRaw = {
     ...params.draft,
@@ -829,10 +832,10 @@ export function runIntentCompliancePatchLoop(params: {
 
           // Strip excluded term from text fields
           if (re) {
-            if (sc.title) sc.title = sanitizeWithRulebookDeep(sc.title.replace(re, '').replace(/\s+/g, ' ').trim(), params.rulebook) || 'Öne Çıkan An';
+            if (sc.title) sc.title = sanitizeWithRulebookDeep(sc.title.replace(re, '').replace(/\s+/g, ' ').trim(), params.rulebook) || (isEn ? 'Featured Moment' : 'Öne Çıkan An');
             if (sc.subtitle) sc.subtitle = sanitizeWithRulebookDeep(sc.subtitle.replace(re, '').replace(/\s+/g, ' ').trim(), params.rulebook);
             if (sc.kicker) sc.kicker = sc.kicker.replace(re, '').replace(/\s+/g, ' ').trim();
-            if (sc.topicTag && re.test(sc.topicTag)) sc.topicTag = 'sahne';
+            if (sc.topicTag && re.test(sc.topicTag)) sc.topicTag = isEn ? 'scene' : 'sahne';
           }
 
           // Replace media slot if its tag/note violates mustExclude
@@ -1036,6 +1039,7 @@ export function runIntentCompliancePatchLoop(params: {
             subtitles: params.subtitles,
             userPrompt: params.userPrompt,
             rulebook: params.rulebook,
+            outputLanguage,
           });
           const titleNorm = normalizeTurkishTextForDedup(distinctCopy.title);
           const subNorm = normalizeTurkishTextForDedup(distinctCopy.subtitle);
@@ -1072,12 +1076,19 @@ export function runIntentCompliancePatchLoop(params: {
           } else if (child.type === 'cards') {
             child.cards = [
               { label: '01', title: distinctCopy.title, description: distinctCopy.subtitle },
-              { label: '02', title: 'Önemli Ayrım', description: compactDisplayText(distinctCopy.subtitle, 84) },
+              {
+                label: '02',
+                title: isEn ? 'Key Distinction' : 'Önemli Ayrım',
+                description: compactDisplayText(distinctCopy.subtitle, 84),
+              },
             ];
           } else if (child.type === 'list') {
             child.items = [
-              { title: distinctCopy.title, value: 'Yeni Açı' },
-              { title: compactDisplayText(distinctCopy.subtitle, 44), value: 'Kanıt' },
+              { title: distinctCopy.title, value: isEn ? 'New Angle' : 'Yeni Açı' },
+              {
+                title: compactDisplayText(distinctCopy.subtitle, 44),
+                value: isEn ? 'Proof' : 'Kanıt',
+              },
             ];
           }
 
@@ -1117,18 +1128,21 @@ export function runIntentCompliancePatchLoop(params: {
             sc.templateReason = 'Şablon çeşitliliği için katalogdan benzersiz düzen atandı';
 
             if (nextPick.type === 'cards' && (!Array.isArray(sc.cards) || sc.cards.length === 0)) {
-              const baseTitle = compactDisplayText(sc.title || 'Öne Çıkan Detay', 48);
+              const baseTitle = compactDisplayText(sc.title || (isEn ? 'Key Detail' : 'Öne Çıkan Detay'), 48);
               const baseSub = compactDisplayText(sc.subtitle || baseTitle, 90);
               sc.cards = [
                 { label: '01', title: baseTitle, description: baseSub },
-                { label: '02', title: 'Kritik Nokta', description: baseSub },
+                { label: '02', title: isEn ? 'Critical Point' : 'Kritik Nokta', description: baseSub },
               ];
             }
             if (nextPick.type === 'list' && (!Array.isArray(sc.items) || sc.items.length === 0)) {
-              const baseTitle = compactDisplayText(sc.title || 'Temel Nokta', 48);
+              const baseTitle = compactDisplayText(sc.title || (isEn ? 'Core Point' : 'Temel Nokta'), 48);
               sc.items = [
-                { title: baseTitle, value: 'Önemli' },
-                { title: compactDisplayText(sc.subtitle || 'Ana Akış', 48), value: 'Detay' },
+                { title: baseTitle, value: isEn ? 'Key' : 'Önemli' },
+                {
+                  title: compactDisplayText(sc.subtitle || (isEn ? 'Main Flow' : 'Ana Akış'), 48),
+                  value: isEn ? 'Detail' : 'Detay',
+                },
               ];
             }
             patchedIndices.add(i);
@@ -1206,6 +1220,7 @@ export function runIntentCompliancePatchLoop(params: {
       subtitles: params.subtitles,
       contentCards: params.contentCards,
       mediaNotes: params.mediaNotes,
+      outputLanguage,
     });
 
     latestAudit = auditPlanAgainstIntentSpec({

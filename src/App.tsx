@@ -33,6 +33,11 @@ import { THEME_PALETTES, createId, createSceneByType } from './presets';
 import { buildSceneTimings, getTotalDuration, resolveSceneAtTime } from './engine/timeline';
 import { renderFrame } from './engine/renderer';
 import { audioEngine } from './engine/audioEngine';
+import {
+  BG_MUSIC_AUTO_BASE_VOLUME,
+  generateTimelineSfxEvents,
+} from './audio/sfxEngine';
+import { computeMidRollMarkers } from './engine/horizontalYouTubeProfile';
 import { validateExportTimelineSources } from './engine/exporter';
 import {
   isNativeExportSupported,
@@ -737,6 +742,13 @@ export default function App() {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
+  // STRICTLY preview-only dashed End Screen guide overlay (never passed to export!)
+  const [showEndScreenGuides, setShowEndScreenGuides] = useState<boolean>(true);
+  const showEndScreenGuidesRef = useRef<boolean>(true);
+  useEffect(() => {
+    showEndScreenGuidesRef.current = showEndScreenGuides;
+  }, [showEndScreenGuides]);
+
   const isExportingRef = useRef(false);
   useEffect(() => {
     isExportingRef.current = exportState.status === 'recording';
@@ -935,8 +947,13 @@ export default function App() {
       isPlaying: playing,
       subtitles: subs,
       subtitleStyle: subStyle,
+      showEndScreenGuides: showEndScreenGuidesRef.current,
     });
   }, []);
+
+  useEffect(() => {
+    drawAtTime(playTimeRef.current, isPlayingRef.current);
+  }, [showEndScreenGuides, drawAtTime]);
 
   // Creates an on-demand live <video> decoder strictly for the active, transitioning, or next scene
   const ensurePreviewVideoLoaded = useCallback(
@@ -1326,12 +1343,14 @@ export default function App() {
         buffer: bgBuf,
         timelineTimeSec: playTimeRef.current,
         totalDurationSec: latestRef.current.totalDuration,
-        volume: st.bgMusicVolume ?? 0.35,
+        volume: st.bgMusicVolume ?? BG_MUSIC_AUTO_BASE_VOLUME,
         muted: Boolean(st.bgMusicMuted),
         loop: st.bgMusicLoop !== false,
         autoDuck: st.bgMusicAutoDuck !== false,
         fadeInOut: st.bgMusicFadeInOut !== false,
         speechClips: activeClips,
+        manualVolume: Boolean(st.bgMusicManualVolume),
+        musicDrops: st.musicDrops,
       });
     };
     startAudio();
@@ -1340,7 +1359,8 @@ export default function App() {
       const dt = Math.min(0.1, (now - lastFramePerfRef.current) / 1000);
       lastFramePerfRef.current = now;
 
-      const nextTime = playTimeRef.current + dt;
+      const prevTime = playTimeRef.current;
+      const nextTime = prevTime + dt;
       const total = latestRef.current.totalDuration;
 
       if (nextTime >= total) {
@@ -1354,6 +1374,18 @@ export default function App() {
 
       playTimeRef.current = nextTime;
       setCurrentTime(nextTime);
+      const stTick = latestRef.current.settings;
+      if (stTick.sfxEnabled !== false) {
+        const sfxList =
+          stTick.sfxEvents && stTick.sfxEvents.length > 0
+            ? stTick.sfxEvents
+            : generateTimelineSfxEvents({
+                timings: latestRef.current.timings,
+                speechClips: latestRef.current.speechClips,
+                sfxEnabled: true,
+              });
+        audioEngine.triggerSfxEvents(prevTime, nextTime, sfxList);
+      }
       syncVideosForTime(nextTime, true);
       drawAtTime(nextTime, true);
 
@@ -1365,6 +1397,7 @@ export default function App() {
       cancelAnimationFrame(rafId);
       audioEngine.stopSpeechClips();
       audioEngine.stopBackgroundMusic();
+      audioEngine.resetSfxPreview();
     };
   }, [
     isPlaying,
@@ -1375,10 +1408,14 @@ export default function App() {
     settings.masterAudioVolume,
     settings.masterAudioMuted,
     settings.bgMusicVolume,
+    settings.bgMusicManualVolume,
     settings.bgMusicMuted,
     settings.bgMusicLoop,
     settings.bgMusicAutoDuck,
     settings.bgMusicFadeInOut,
+    settings.sfxEnabled,
+    settings.sfxEvents,
+    settings.musicDrops,
     drawAtTime,
     syncVideosForTime,
   ]);
@@ -1442,6 +1479,7 @@ export default function App() {
         }
       }
 
+      audioEngine.resetSfxPreview();
       if (isPlayingRef.current) {
         const st = latestRef.current.settings;
         const bgBuf = bgMusicItem ? (getCachedAudioBuffer(bgMusicItem.id) ?? null) : null;
@@ -1450,12 +1488,14 @@ export default function App() {
             buffer: bgBuf,
             timelineTimeSec: clamped,
             totalDurationSec: latestRef.current.totalDuration,
-            volume: st.bgMusicVolume ?? 0.35,
+            volume: st.bgMusicVolume ?? BG_MUSIC_AUTO_BASE_VOLUME,
             muted: Boolean(st.bgMusicMuted),
             loop: st.bgMusicLoop !== false,
             autoDuck: st.bgMusicAutoDuck !== false,
             fadeInOut: st.bgMusicFadeInOut !== false,
             speechClips: activeClips,
+            manualVolume: Boolean(st.bgMusicManualVolume),
+            musicDrops: st.musicDrops,
           });
         } else {
           audioEngine.stopBackgroundMusic();
@@ -3507,6 +3547,7 @@ export default function App() {
         projectName: latestRef.current.projectName,
         titleHint: youtubePackage.title,
         rulebook: youtubeRulebookRef.current,
+        outputLanguage: latestRef.current.settings.outputLanguage ?? 'tr',
       });
       await commitProjectThumbnail(
         {
@@ -3955,9 +3996,17 @@ export default function App() {
       const resolvedBgMusicAutoDuck =
         options.wizardConfig?.bgMusicAutoDuck ?? plan.recommendedBgMusicAutoDuck ?? true;
 
+      const resolvedSfxEnabled =
+        options.wizardConfig?.sfxEnabled ?? plan.recommendedSfxEnabled ?? true;
+      const resolvedOutputLanguage =
+        options.wizardConfig?.outputLanguage ??
+        plan.diagnosticSummary?.horizontalProfile?.outputLanguage ??
+        baseSettings.outputLanguage ??
+        'tr';
       let nextSettings = normalizeProjectSettings({
         ...baseSettings,
         format: authoritativeFormat,
+        outputLanguage: resolvedOutputLanguage,
         ...(baseSettings.masterAudioId && clippedMediaIds.has(baseSettings.masterAudioId)
           ? { masterAudioId: undefined }
           : {}),
@@ -3966,11 +4015,25 @@ export default function App() {
           ? { showWaveform: plan.recommendedShowWaveform }
           : {}),
         ...(matchedPalette ? { palette: matchedPalette } : {}),
+        sfxEnabled: resolvedSfxEnabled,
+        sfxEvents: resolvedSfxEnabled ? plan.sfxEvents : [],
+        musicDrops: plan.musicDrops,
+        midRollMarkers: plan.midRollMarkers,
+        endScreenSafeZoneEnabled:
+          authoritativeFormat === '16:9'
+            ? (options.wizardConfig?.endScreenSafeZoneEnabled ??
+                plan.recommendedEndScreenSafeZoneEnabled ??
+                true)
+            : false,
+        customEndScreenBridgeText:
+          options.wizardConfig?.customEndScreenBridgeText ??
+          plan.recommendedEndScreenBridgeText,
         ...(plan.bgMusicMediaId
           ? {
               bgMusicMediaId: plan.bgMusicMediaId,
               bgMusicMuted: false,
-              bgMusicVolume: plan.recommendedBgMusicVolume ?? 0.35,
+              bgMusicVolume: plan.recommendedBgMusicVolume ?? BG_MUSIC_AUTO_BASE_VOLUME,
+              bgMusicManualVolume: false,
               bgMusicLoop: true,
               bgMusicAutoDuck: resolvedBgMusicAutoDuck,
               bgMusicFadeInOut: true,
@@ -4090,6 +4153,7 @@ export default function App() {
           prompt: options.prompt,
           projectName: projectTitle,
           format: nextSettings.format,
+          outputLanguage: nextSettings.outputLanguage,
           visibility: ytPrep.visibility,
           scheduledLocalIso: ytPrep.scheduledLocalIso,
           rulebook: plan.promptRulebook,
@@ -4134,6 +4198,7 @@ export default function App() {
                   prompt: options.prompt,
                   projectName: projectTitle,
                   format: nextSettings.format,
+                  outputLanguage: nextSettings.outputLanguage,
                   visibility: ytPrep.visibility,
                   scheduledLocalIso: ytPrep.scheduledLocalIso,
                   rulebook: plan.promptRulebook,
@@ -4191,6 +4256,7 @@ export default function App() {
                     projectName: projectTitle,
                     titleHint: initialPkg.title,
                     rulebook: plan.promptRulebook,
+                    outputLanguage: nextSettings.outputLanguage,
                   });
                   await commitProjectThumbnail(
                     {
@@ -4383,6 +4449,13 @@ export default function App() {
                 }))
               }
               onOpenAddSceneModal={handleOpenAddSceneModal}
+              showEndScreenGuideToggle={
+                settings.format === '16:9' &&
+                activeInfo?.current.scene.type === 'cta' &&
+                activeInfo?.current.scene.endScreenSafeZone !== false
+              }
+              endScreenGuidesVisible={showEndScreenGuides}
+              onToggleEndScreenGuides={() => setShowEndScreenGuides((prev) => !prev)}
             />
           </div>
 
@@ -4793,6 +4866,7 @@ export default function App() {
         }}
         mediaItems={mediaItems}
         currentFormat={settings.format}
+        currentOutputLanguage={settings.outputLanguage ?? 'tr'}
         currentPalette={settings.palette}
         defaultKeepTheme={manualThemeSelected}
         existingSubtitles={subtitles}
@@ -4806,6 +4880,7 @@ export default function App() {
         open={thumbnailOpen}
         onClose={() => setThumbnailOpen(false)}
         mediaItems={mediaItems}
+        scenes={scenes}
         projectName={savedProjects.find((p) => p.id === activeProjectId)?.name || projectName}
         initialThumbnail={youtubeThumbnail}
         customSlotBlobs={thumbnailSlotBlobs}
@@ -4861,6 +4936,23 @@ export default function App() {
         onPrepareExport={handlePrepareYouTubeExport}
         onConfirmUpload={handleConfirmYouTubeUpload}
         onCancelUpload={handleCancelYouTubeUpload}
+        scenes={scenes}
+        sfxEnabled={settings.sfxEnabled !== false}
+        hasBgMusic={Boolean(settings.bgMusicMediaId)}
+        midRollMarkers={
+          settings.midRollMarkers && settings.midRollMarkers.length > 0
+            ? settings.midRollMarkers
+            : aiDiagnosticSummary?.midRollMarkers && aiDiagnosticSummary.midRollMarkers.length > 0
+              ? aiDiagnosticSummary.midRollMarkers
+              : settings.format === '16:9' && totalDuration >= 480
+                ? computeMidRollMarkers({
+                    timings,
+                    totalDurationSec: totalDuration,
+                    speechClips,
+                    subtitles,
+                  })
+                : []
+        }
       />
 
       <YouTubeSettingsModal

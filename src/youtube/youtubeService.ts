@@ -26,7 +26,7 @@ import {
   loadImageElement,
 } from '../thumbnail/renderer';
 import { SubtitleSegment } from '../subtitles/types';
-import { MediaItem, Scene, VideoFormat } from '../types';
+import { MediaItem, OutputLanguage, Scene, VideoFormat } from '../types';
 import {
   buildLocalYouTubePackageDraft,
   buildYouTubeVisibilityPayload,
@@ -84,6 +84,8 @@ interface YouTubeAuthPluginInterface {
     title: string;
     description: string;
     tags: string[];
+    categoryId?: string;
+    containsSyntheticMedia?: boolean;
     privacyStatus: 'private' | 'unlisted' | 'public';
     publishAt?: string;
     thumbnailBase64?: string;
@@ -502,6 +504,8 @@ export async function uploadVideoToYouTubeResumable(params: {
       title: params.pkg.title,
       description: params.pkg.description,
       tags: params.pkg.tags,
+      categoryId: params.pkg.categoryId || '24',
+      containsSyntheticMedia: Boolean(params.pkg.containsSyntheticMedia),
       privacyStatus: visCheck.payload.privacyStatus,
       publishAt: visCheck.payload.publishAt,
       thumbnailBase64: thumbnailBase64 || undefined,
@@ -546,11 +550,13 @@ export async function generateYouTubePackageWithAI(params: {
   prompt?: string;
   projectName?: string;
   format: VideoFormat;
+  outputLanguage?: OutputLanguage;
   visibility: YouTubeVisibility;
   scheduledLocalIso: string;
   rulebook?: PromptRulebook;
   runLocalOnly?: boolean;
 }): Promise<YouTubePackageDraft> {
+  const isEn = params.outputLanguage === 'en';
   const localDraft = buildLocalYouTubePackageDraft(params);
   if (params.runLocalOnly) {
     return localDraft;
@@ -564,11 +570,13 @@ export async function generateYouTubePackageWithAI(params: {
   if (!geminiEntry) {
     return {
       ...localDraft,
-      aiNote: 'API Havuzunda etkin Gemini anahtarı yok — temiz yerel taslak oluşturuldu.',
+      aiNote: isEn
+        ? 'No active Gemini key in API Pool — clean local English draft created.'
+        : 'API Havuzunda etkin Gemini anahtarı yok — temiz yerel taslak oluşturuldu.',
     };
   }
 
-  const chapters = computeTimelineChapters(params.scenes, params.rulebook);
+  const chapters = computeTimelineChapters(params.scenes, params.rulebook, params.outputLanguage);
   const chaptersBlock = formatChaptersBlock(chapters);
   const transcriptExcerpt = extractTranscriptSummaryForYouTube(
     params.subtitles,
@@ -581,10 +589,34 @@ export async function generateYouTubePackageWithAI(params: {
     .join('\n');
   const forbiddenNote =
     params.rulebook?.forbiddenWords && params.rulebook.forbiddenWords.length > 0
-      ? `\nASLA kullanılmayacak yasaklı kelimeler: ${params.rulebook.forbiddenWords.join(', ')}`
+      ? isEn
+        ? `\nNEVER use these forbidden words: ${params.rulebook.forbiddenWords.join(', ')}`
+        : `\nASLA kullanılmayacak yasaklı kelimeler: ${params.rulebook.forbiddenWords.join(', ')}`
       : '';
 
-  const userPrompt = `Video Formatı: ${params.format === '9:16' ? 'Dikey Shorts (9:16)' : 'Yatay YouTube (16:9)'}
+  const userPrompt = isEn
+    ? `Video Format: ${params.format === '9:16' ? 'Vertical Shorts (9:16)' : 'Horizontal YouTube (16:9)'}
+Project Name: ${params.projectName || 'General video'}
+${params.prompt?.trim() ? `TECHNICAL/CREATIVE BRIEF (NEVER COPY THIS INTO TITLES, DESCRIPTION, OR TAGS! Tone reference only): ${params.prompt.trim()}\n` : ''}${transcriptExcerpt ? `Transcript Summary:\n${transcriptExcerpt}\n` : ''}Scenes:
+${sceneLines || 'General flow'}
+Chapters:
+${chaptersBlock}${forbiddenNote}
+
+Return ONLY valid JSON for an English YouTube publishing package (zero Turkish words):
+{
+  "titles": ["1) Curiosity title", "2) Outcome/value title", "3) Story/event title"],
+  "description": "2-3 natural English sentences whose first 2 lines summarize the video with keywords",
+  "tags": ["tag1", "tag2", "tag3", "tag4", "tag5"],
+  "pinnedComment": "1 short natural English pinned comment asking viewers for their opinion/rating"
+}
+Rules:
+- Generate ALL text strictly in natural English (ZERO Turkish filler words or translations left behind).
+- Write 3 DISTINCT title strategies: (1) Curiosity, (2) Outcome/Value, (3) Story/Event.
+- Keep every title in the 50-60 character window (strictly under 65 chars).
+- Keep tags strictly to 5-8 relevant keywords (no filler tags).
+- NEVER leak editing commands into title, description, pinnedComment, or tags.
+- No fake clickbait, fake channel names, "@channel", "TBD", or "Lorem".`
+    : `Video Formatı: ${params.format === '9:16' ? 'Dikey Shorts (9:16)' : 'Yatay YouTube (16:9)'}
 Proje Adı: ${params.projectName || 'Genel video'}
 ${params.prompt?.trim() ? `TEKNİK/YARATICI YÖNERGE (BU METNİ BAŞLIK, AÇIKLAMA VEYA ETİKETLERE ASLA KOPYALAMA! Yalnızca video tonu hakkında fikir verir): ${params.prompt.trim()}\n` : ''}${transcriptExcerpt ? `Transkript Özeti:\n${transcriptExcerpt}\n` : ''}Sahneler:
 ${sceneLines || 'Genel akış'}
@@ -594,21 +626,24 @@ ${chaptersBlock}${forbiddenNote}
 Lütfen yalnızca aşağıdaki JSON biçiminde Türkçe YouTube yayın paketi üret:
 {
   "titles": ["1) Merak uyandıran başlık", "2) Net sonuç/fayda başlığı", "3) Hikâye/olay başlığı"],
-  "description": "Kısa ve net 2-3 cümlelik Türkçe açıklama",
-  "tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5"]
+  "description": "İlk 2 satırda videonun ne olduğunu anahtar kelimelerle net anlatan 2-3 cümlelik Türkçe açıklama",
+  "tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5"],
+  "pinnedComment": "İzleyiciye videoyla ilgili doğal görüş/puan soran 1 kısa sabit yorum"
 }
 Kurallar:
 - Başlıklar 3 FARKLI STRATEJİDE olsun: (1) Merak uyandıran, (2) Net sonuç/fayda odaklı, (3) Hikâye/olay odaklı.
-- Kullanıcının kurgu yönergesini ("bu bir denemedir", "kırmızı arka plan", "hızlı geçiş", "shorts olsun" vb.) BAŞLIK, AÇIKLAMA veya ETİKETLERE ASLA kopyalama! İçeriği videodaki transkript ve sahnelerden üret.
-- Tüm başlıklar 70 karakterin altında, dikkat çekici ama dürüst/temiz olsun; sahte bilgi veya aldatıcı clickbait yazma.
-- Sahte kanal adı, "@kanal", "TBD", "Lorem" yazma.
+- Her başlık ideal 50-60 karakter bandında olsun (kesinlikle 65 karakteri aşmasın).
+- Etiketler (tags) yalnızca videoyla en alakalı 5 ile 8 arası anahtar kelime olsun (dolgu etiket yok).
+- Açıklamanın ilk 2 satırı anahtar kelime odaklı ve net olsun; kullanıcının kurgu yönergesini ("bu bir denemedir", "kırmızı arka plan", "hızlı geçiş", "shorts olsun" vb.) BAŞLIK, AÇIKLAMA, SABİT YORUM veya ETİKETLERE ASLA kopyalama!
+- Sahte bilgi, aldatıcı clickbait, sahte kanal adı, "@kanal", "TBD", "Lorem" yazma.
 - Türkçe karakterleri doğru kullan.`;
 
   try {
     const res = await callGeminiMultimodal({
       apiKey: geminiEntry.apiKey,
-      systemInstruction:
-        'Sen Wero Studio için YouTube başlık, açıklama ve etiket hazırlayan Türkçe içerik editörüsün. 3 farklı stratejide (merak, sonuç/fayda, hikâye) dürüst başlık üret; kullanıcının teknik kurgu komutlarını asla izleyici metnine kopyalama. Yalnızca geçerli JSON döndür.',
+      systemInstruction: isEn
+        ? 'You are a YouTube packaging editor for Wero Studio. Write natural, high-CTR ENGLISH titles (3 strategies: curiosity, outcome/value, story), description, 5-8 tags, and a pinned comment. Never output Turkish text and never copy technical editing instructions into viewer-facing copy. Return valid JSON only.'
+        : 'Sen Wero Studio için YouTube başlık, açıklama ve etiket hazırlayan Türkçe içerik editörüsün. 3 farklı stratejide (merak, sonuç/fayda, hikâye) dürüst başlık üret; kullanıcının teknik kurgu komutlarını asla izleyici metnine kopyalama. Yalnızca geçerli JSON döndür.',
       userPrompt,
       timeoutMs: 18_000,
     });
@@ -627,6 +662,7 @@ Kurallar:
       titles?: unknown;
       description?: unknown;
       tags?: unknown;
+      pinnedComment?: unknown;
     };
 
     const titles = Array.isArray(parsed.titles)
@@ -636,19 +672,23 @@ Kurallar:
     const tags = Array.isArray(parsed.tags)
       ? parsed.tags.filter((v): v is string => typeof v === 'string' && v.trim().length >= 2)
       : [];
+    const pinnedCommentDraft =
+      typeof parsed.pinnedComment === 'string' && parsed.pinnedComment.trim().length >= 6
+        ? parsed.pinnedComment.trim()
+        : localDraft.pinnedCommentDraft;
 
     const fullDescription = [
       descIntro || localDraft.description.split('\n\n')[0],
-      chaptersBlock ? `Bölümler:\n${chaptersBlock}` : '',
+      chaptersBlock ? `${isEn ? 'Chapters' : 'Bölümler'}:\n${chaptersBlock}` : '',
     ]
       .filter(Boolean)
       .join('\n\n');
 
     const chosenSuggestions = titles.length > 0 ? titles.slice(0, 3) : localDraft.titleSuggestions;
     const titleStrategies: YouTubePackageDraft['titleStrategies'] = [
-      { strategy: 'curiosity', label: 'Merak', title: chosenSuggestions[0] || localDraft.title },
-      { strategy: 'value', label: 'Sonuç/Fayda', title: chosenSuggestions[1] || chosenSuggestions[0] || localDraft.title },
-      { strategy: 'story', label: 'Hikâye', title: chosenSuggestions[2] || chosenSuggestions[0] || localDraft.title },
+      { strategy: 'curiosity', label: isEn ? 'Curiosity' : 'Merak', title: chosenSuggestions[0] || localDraft.title },
+      { strategy: 'value', label: isEn ? 'Outcome/Value' : 'Sonuç/Fayda', title: chosenSuggestions[1] || chosenSuggestions[0] || localDraft.title },
+      { strategy: 'story', label: isEn ? 'Story' : 'Hikâye', title: chosenSuggestions[2] || chosenSuggestions[0] || localDraft.title },
     ];
 
     return sanitizeYouTubePackage(
@@ -662,15 +702,21 @@ Kurallar:
         visibility: params.visibility,
         scheduledLocalIso: params.scheduledLocalIso,
         source: 'ai',
+        categoryId: localDraft.categoryId,
+        containsSyntheticMedia: false,
+        pinnedCommentDraft,
       },
       params.rulebook,
       params.prompt,
-      transcriptExcerpt
+      transcriptExcerpt,
+      params.outputLanguage
     );
   } catch {
     return {
       ...localDraft,
-      aiNote: 'AI metin önerisi şu an alınamadı — temiz yerel taslak kullanıldı.',
+      aiNote: isEn
+        ? 'AI text generation unavailable — clean local English draft used.'
+        : 'AI metin önerisi şu an alınamadı — temiz yerel taslak kullanıldı.',
     };
   }
 }
@@ -835,6 +881,7 @@ export async function generateAutoThumbnailForPackage(params: {
   projectName?: string;
   titleHint?: string;
   rulebook?: PromptRulebook;
+  outputLanguage?: OutputLanguage;
 }): Promise<YouTubeThumbnailBundle> {
   const { template, templateReason, draft, videoFramesNeeded } = pickBestThumbnailTemplateForVideo(params);
   const mediaMap: LoadedThumbnailMediaMap = {};

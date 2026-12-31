@@ -46,12 +46,14 @@ import {
   splitHeadlineForDualColor,
   validateThumbnailDraft,
 } from '../thumbnail/templates';
-import { MediaItem } from '../types';
+import { evaluateMobileReadability } from '../youtube/packager';
+import { MediaItem, Scene } from '../types';
 
 interface ThumbnailStudioModalProps {
   open: boolean;
   onClose: () => void;
   mediaItems: MediaItem[];
+  scenes?: Scene[];
   projectName?: string;
   initialThumbnail?: YouTubeThumbnailBundle | null;
   customSlotBlobs?: Record<string, Blob>;
@@ -223,6 +225,7 @@ export function ThumbnailStudioModal({
   open,
   onClose,
   mediaItems,
+  scenes = [],
   projectName,
   initialThumbnail = null,
   customSlotBlobs,
@@ -974,31 +977,60 @@ export function ThumbnailStudioModal({
               )}
             </div>
 
-            {/* Compact Phone Feed Preview */}
+            {/* Compact ~180px Phone Feed Preview + Readability Score */}
             <aside className="xl:w-[216px] shrink-0 rounded-xl border border-[#1E222B] bg-[#0D0F13] p-3 space-y-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#C8CDD6]">
-                <Smartphone className="w-3.5 h-3.5 text-[#22D3EE]" />
-                <span>Telefon Önizlemesi</span>
-              </div>
-              <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-2 space-y-1.5 max-w-[200px]">
-                <div className="relative rounded-md overflow-hidden aspect-video bg-[#13161C]">
-                  <canvas
-                    ref={miniPreviewCanvasRef}
-                    width={320}
-                    height={180}
-                    className="w-full h-full block"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/85 text-[9px] font-mono font-bold text-white leading-none"
-                  >
-                    12:45
-                  </span>
-                </div>
-                <p className="text-[11px] font-semibold text-[#E5E7EB] leading-tight line-clamp-2">
-                  {fullPreviewTitle || projectName || 'Kapak başlığı'}
-                </p>
-              </div>
+              {(() => {
+                const mobileReadability = evaluateMobileReadability({
+                  coverText: fullPreviewTitle,
+                  accentColor: draft.accentColor,
+                  scenes,
+                });
+                const badgeCls =
+                  mobileReadability.level === 'good'
+                    ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
+                    : mobileReadability.level === 'fair'
+                      ? 'border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#FDE68A]'
+                      : 'border-[#EF4444]/40 bg-[#EF4444]/12 text-[#FCA5A5]';
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#C8CDD6]">
+                        <Smartphone className="w-3.5 h-3.5 text-[#22D3EE]" />
+                        <span>Mobil (180px)</span>
+                      </div>
+                      <span className={`px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${badgeCls}`}>
+                        {mobileReadability.score}/100
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-[#08090B] border border-[#1E222B] p-2 space-y-1.5 w-[196px]">
+                      <div className="relative rounded-md overflow-hidden aspect-video bg-[#13161C] w-[180px]">
+                        <canvas
+                          ref={miniPreviewCanvasRef}
+                          width={320}
+                          height={180}
+                          className="w-full h-full block"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/85 text-[9px] font-mono font-bold text-white leading-none"
+                        >
+                          12:45
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-semibold text-[#E5E7EB] leading-tight line-clamp-2">
+                        {fullPreviewTitle || projectName || 'Kapak başlığı'}
+                      </p>
+                    </div>
+                    <div className="text-[10px] text-[#98A0AF] leading-snug space-y-0.5">
+                      <div className="font-semibold text-[#CBD5E1]">{mobileReadability.summary}</div>
+                      <div>{mobileReadability.coverWordCount} kelime · kontrast {mobileReadability.contrastRatio}:1</div>
+                      {mobileReadability.warnings[0] && (
+                        <div className="text-[#FDE68A]">{mobileReadability.warnings[0]}</div>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
             </aside>
           </div>
 
@@ -1194,6 +1226,263 @@ export function ThumbnailStudioModal({
                       );
                     })}
                   </div>
+                </div>
+
+                {/* Viral Focus Overlays (Arrow, Giant ?, Before/After Split) — Zero Filter on User Media */}
+                <div className="space-y-2.5 pt-2 border-t border-[#1E222B]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#C8CDD6]">Odak Öğeleri</span>
+                    <span className="text-[9px] font-mono text-[#7E8799]">Filtresiz katman</span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => ({
+                          ...prev,
+                          focusOverlay: {
+                            ...prev.focusOverlay,
+                            showArrow: !prev.focusOverlay?.showArrow,
+                            arrowPos: prev.focusOverlay?.arrowPos ?? { x: 0.56, y: 0.46, angleDeg: -28 },
+                          },
+                        }));
+                        onContentChange?.('thumbnail');
+                        scheduleAutoPersist();
+                      }}
+                      className={`min-h-[34px] px-1.5 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer ${
+                        draft.focusOverlay?.showArrow
+                          ? 'border-[#EF4444]/70 bg-[#EF4444]/15 text-[#FCA5A5]'
+                          : 'border-[#252A34] bg-[#13161C] text-[#98A0AF] hover:text-white'
+                      }`}
+                    >
+                      Kırmızı Ok
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => ({
+                          ...prev,
+                          focusOverlay: {
+                            ...prev.focusOverlay,
+                            showQuestionMark: !prev.focusOverlay?.showQuestionMark,
+                            questionPos: prev.focusOverlay?.questionPos ?? { x: 0.78, y: 0.34 },
+                          },
+                        }));
+                        onContentChange?.('thumbnail');
+                        scheduleAutoPersist();
+                      }}
+                      className={`min-h-[34px] px-1.5 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer ${
+                        draft.focusOverlay?.showQuestionMark
+                          ? 'border-[#FACC15]/70 bg-[#FACC15]/15 text-[#FDE68A]'
+                          : 'border-[#252A34] bg-[#13161C] text-[#98A0AF] hover:text-white'
+                      }`}
+                    >
+                      Dev &quot;?&quot;
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => ({
+                          ...prev,
+                          focusOverlay: {
+                            ...prev.focusOverlay,
+                            showBeforeAfter: !prev.focusOverlay?.showBeforeAfter,
+                            beforeLabel: prev.focusOverlay?.beforeLabel ?? 'ÖNCESİ',
+                            afterLabel: prev.focusOverlay?.afterLabel ?? 'SONRASI',
+                          },
+                        }));
+                        onContentChange?.('thumbnail');
+                        scheduleAutoPersist();
+                      }}
+                      className={`min-h-[34px] px-1.5 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer ${
+                        draft.focusOverlay?.showBeforeAfter
+                          ? 'border-[#10B981]/70 bg-[#10B981]/15 text-[#6EE7B7]'
+                          : 'border-[#252A34] bg-[#13161C] text-[#98A0AF] hover:text-white'
+                      }`}
+                    >
+                      Önce/Sonra
+                    </button>
+                  </div>
+
+                  {draft.focusOverlay?.showArrow && (
+                    <div className="rounded-lg border border-[#252A34] bg-[#0B0D11] p-2.5 space-y-2 text-[10px] text-[#98A0AF]">
+                      <div className="font-semibold text-[#FCA5A5]">Kırmızı Ok Konumu</div>
+                      <label className="flex items-center justify-between gap-2">
+                        <span>Yatay</span>
+                        <input
+                          type="range"
+                          min={0.12}
+                          max={0.88}
+                          step={0.02}
+                          value={draft.focusOverlay.arrowPos?.x ?? 0.56}
+                          onChange={(e) => {
+                            const x = Number(e.target.value);
+                            setDraft((prev) => ({
+                              ...prev,
+                              focusOverlay: {
+                                ...prev.focusOverlay,
+                                arrowPos: {
+                                  ...(prev.focusOverlay?.arrowPos ?? { x: 0.56, y: 0.46, angleDeg: -28 }),
+                                  x,
+                                },
+                              },
+                            }));
+                            onContentChange?.('thumbnail');
+                            scheduleAutoPersist();
+                          }}
+                          className="w-40 studio-slider"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span>Dikey</span>
+                        <input
+                          type="range"
+                          min={0.12}
+                          max={0.84}
+                          step={0.02}
+                          value={draft.focusOverlay.arrowPos?.y ?? 0.46}
+                          onChange={(e) => {
+                            const y = Number(e.target.value);
+                            setDraft((prev) => ({
+                              ...prev,
+                              focusOverlay: {
+                                ...prev.focusOverlay,
+                                arrowPos: {
+                                  ...(prev.focusOverlay?.arrowPos ?? { x: 0.56, y: 0.46, angleDeg: -28 }),
+                                  y,
+                                },
+                              },
+                            }));
+                            onContentChange?.('thumbnail');
+                            scheduleAutoPersist();
+                          }}
+                          className="w-40 studio-slider"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span>Açı</span>
+                        <input
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={5}
+                          value={draft.focusOverlay.arrowPos?.angleDeg ?? -28}
+                          onChange={(e) => {
+                            const angleDeg = Number(e.target.value);
+                            setDraft((prev) => ({
+                              ...prev,
+                              focusOverlay: {
+                                ...prev.focusOverlay,
+                                arrowPos: {
+                                  ...(prev.focusOverlay?.arrowPos ?? { x: 0.56, y: 0.46, angleDeg: -28 }),
+                                  angleDeg,
+                                },
+                              },
+                            }));
+                            onContentChange?.('thumbnail');
+                            scheduleAutoPersist();
+                          }}
+                          className="w-40 studio-slider"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {draft.focusOverlay?.showQuestionMark && (
+                    <div className="rounded-lg border border-[#252A34] bg-[#0B0D11] p-2.5 space-y-2 text-[10px] text-[#98A0AF]">
+                      <div className="font-semibold text-[#FDE68A]">Soru İşareti (&quot;?&quot;) Konumu</div>
+                      <label className="flex items-center justify-between gap-2">
+                        <span>Yatay</span>
+                        <input
+                          type="range"
+                          min={0.12}
+                          max={0.88}
+                          step={0.02}
+                          value={draft.focusOverlay.questionPos?.x ?? 0.78}
+                          onChange={(e) => {
+                            const x = Number(e.target.value);
+                            setDraft((prev) => ({
+                              ...prev,
+                              focusOverlay: {
+                                ...prev.focusOverlay,
+                                questionPos: {
+                                  ...(prev.focusOverlay?.questionPos ?? { x: 0.78, y: 0.34 }),
+                                  x,
+                                },
+                              },
+                            }));
+                            onContentChange?.('thumbnail');
+                            scheduleAutoPersist();
+                          }}
+                          className="w-40 studio-slider"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span>Dikey</span>
+                        <input
+                          type="range"
+                          min={0.14}
+                          max={0.82}
+                          step={0.02}
+                          value={draft.focusOverlay.questionPos?.y ?? 0.34}
+                          onChange={(e) => {
+                            const y = Number(e.target.value);
+                            setDraft((prev) => ({
+                              ...prev,
+                              focusOverlay: {
+                                ...prev.focusOverlay,
+                                questionPos: {
+                                  ...(prev.focusOverlay?.questionPos ?? { x: 0.78, y: 0.34 }),
+                                  y,
+                                },
+                              },
+                            }));
+                            onContentChange?.('thumbnail');
+                            scheduleAutoPersist();
+                          }}
+                          className="w-40 studio-slider"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {draft.focusOverlay?.showBeforeAfter && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        maxLength={14}
+                        value={draft.focusOverlay.beforeLabel ?? 'ÖNCESİ'}
+                        onChange={(e) => {
+                          const beforeLabel = e.target.value;
+                          setDraft((prev) => ({
+                            ...prev,
+                            focusOverlay: { ...prev.focusOverlay, beforeLabel },
+                          }));
+                          onContentChange?.('thumbnail');
+                          scheduleAutoPersist();
+                        }}
+                        placeholder="ÖNCESİ"
+                        className="min-h-[34px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-[11px] font-bold text-[#FCA5A5]"
+                      />
+                      <input
+                        type="text"
+                        maxLength={14}
+                        value={draft.focusOverlay.afterLabel ?? 'SONRASI'}
+                        onChange={(e) => {
+                          const afterLabel = e.target.value;
+                          setDraft((prev) => ({
+                            ...prev,
+                            focusOverlay: { ...prev.focusOverlay, afterLabel },
+                          }));
+                          onContentChange?.('thumbnail');
+                          scheduleAutoPersist();
+                        }}
+                        placeholder="SONRASI"
+                        className="min-h-[34px] rounded-lg border border-[#252A34] bg-[#13161C] px-2.5 text-[11px] font-bold text-[#6EE7B7]"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Context-only optional controls (never clutter unrelated templates) */}

@@ -11,26 +11,40 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
   Tv,
   Upload,
   X,
 } from 'lucide-react';
-import { ExportFps, ExportResolution, MediaItem } from '../types';
+import { ExportFps, ExportResolution, MediaItem, MidRollMarker, Scene, StockMediaAttribution } from '../types';
+import { formatMidRollMarkersCopyText } from '../engine/horizontalYouTubeProfile';
 import {
+  checkCoverTitleOverlap,
+  evaluateCopyrightOriginalityPreCheck,
+  evaluateMobileReadability,
   formatFullPackageCopyText,
   isLowResolutionThumbnailImage,
   mergeYouTubeTitleOptions,
   parseAndValidateScheduleUtc,
   sanitizeYouTubeTags,
+  scoreYouTubeTitleLength,
   sortLibraryImagesForThumbnail,
+  tightenYouTubeTitle,
+  validateChaptersAscending,
   validateYouTubeTitle,
 } from '../youtube/packager';
 import {
+  YOUTUBE_CATEGORY_OPTIONS,
+  YOUTUBE_IDEAL_TITLE_MAX,
   YOUTUBE_MAX_DESCRIPTION_LENGTH,
+  YOUTUBE_MAX_TAGS_COUNT,
   YOUTUBE_MAX_TAGS_TOTAL_LENGTH,
   YOUTUBE_MAX_TITLE_LENGTH,
+  YOUTUBE_SYNTHETIC_MEDIA_NOTICE,
   YouTubeAuthStatus,
+  YouTubeCategoryId,
   YouTubePackageDraft,
   YouTubeThumbnailBundle,
   YouTubeUploadProgress,
@@ -86,6 +100,14 @@ interface YouTubeReviewModalProps {
   onPrepareExport?: () => void;
   onConfirmUpload: () => void;
   onCancelUpload: () => void;
+  midRollMarkers?: MidRollMarker[];
+  scenes?: Scene[];
+  sfxEnabled?: boolean;
+  hasBgMusic?: boolean;
+  stockAttributions?: StockMediaAttribution[];
+  isZeroMode?: boolean;
+  userPrompt?: string;
+  transcriptText?: string;
 }
 
 function formatBytesMb(bytes: number): string {
@@ -138,11 +160,22 @@ export function YouTubeReviewModal({
   onPrepareExport,
   onConfirmUpload,
   onCancelUpload,
+  midRollMarkers = [],
+  scenes = [],
+  sfxEnabled = true,
+  hasBgMusic = false,
+  stockAttributions,
+  isZeroMode = false,
+  userPrompt,
+  transcriptText,
 }: YouTubeReviewModalProps) {
   const [tagsDraft, setTagsDraft] = useState(pkg.tags.join(', '));
   const [customTitleDraft, setCustomTitleDraft] = useState('');
   const [customTitleError, setCustomTitleError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedMidRoll, setCopiedMidRoll] = useState(false);
+  const [copiedPinned, setCopiedPinned] = useState(false);
+  const [copiedPlanB, setCopiedPlanB] = useState(false);
   const [logSaving, setLogSaving] = useState(false);
   const [logSavedText, setLogSavedText] = useState<string | null>(null);
   const customThumbInputRef = useRef<HTMLInputElement | null>(null);
@@ -203,6 +236,41 @@ export function YouTubeReviewModal({
   );
 
   const tagsCharLen = useMemo(() => pkg.tags.join(',').length, [pkg.tags]);
+  const titleScore = useMemo(() => scoreYouTubeTitleLength(pkg.title), [pkg.title]);
+  const coverText = useMemo(
+    () => [thumbnail?.draft?.title, thumbnail?.draft?.accentText].filter(Boolean).join(' ').trim(),
+    [thumbnail?.draft?.title, thumbnail?.draft?.accentText]
+  );
+  const coverTitleOverlap = useMemo(
+    () => checkCoverTitleOverlap(coverText, pkg.title),
+    [coverText, pkg.title]
+  );
+  const chapterValidation = useMemo(
+    () => validateChaptersAscending(pkg.chapters),
+    [pkg.chapters]
+  );
+  const originalityCheck = useMemo(
+    () =>
+      evaluateCopyrightOriginalityPreCheck({
+        sfxEnabled,
+        hasBgMusic,
+        isZeroMode,
+        stockAttributions,
+        pkg,
+        userPrompt,
+        transcriptText,
+      }),
+    [sfxEnabled, hasBgMusic, isZeroMode, stockAttributions, pkg, userPrompt, transcriptText]
+  );
+  const mobileReadability = useMemo(
+    () =>
+      evaluateMobileReadability({
+        coverText,
+        accentColor: thumbnail?.draft?.accentColor,
+        scenes,
+      }),
+    [coverText, thumbnail?.draft?.accentColor, scenes]
+  );
 
   if (!open) return null;
 
@@ -433,6 +501,20 @@ export function YouTubeReviewModal({
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>Videoyu Görüntüle</span>
                 </a>
+                {pkg.pinnedCommentDraft && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(pkg.pinnedCommentDraft || '').catch(() => {});
+                      setCopiedPinned(true);
+                      window.setTimeout(() => setCopiedPinned(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg bg-[#0D0F13] border border-[#06B6D4]/45 text-[#67E8F9] text-xs font-semibold cursor-pointer"
+                  >
+                    {copiedPinned ? <Check className="w-3.5 h-3.5 text-[#34D399]" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedPinned ? 'Yorum Kopyalandı' : 'Sabit Yorumu Kopyala'}</span>
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -713,6 +795,55 @@ export function YouTubeReviewModal({
                     })}
                   </div>
                 )}
+
+                {/* ~180px Mobile Screen Readability Preview */}
+                <div className="pt-2 border-t border-[#1E222B] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-[#C8CDD6] uppercase tracking-wider">
+                      <Smartphone className="w-3 h-3 text-[#22D3EE]" />
+                      <span>Mobil Önizleme (~180px)</span>
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${
+                        mobileReadability.level === 'good'
+                          ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
+                          : mobileReadability.level === 'fair'
+                            ? 'border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#FDE68A]'
+                            : 'border-[#EF4444]/40 bg-[#EF4444]/12 text-[#FCA5A5]'
+                      }`}
+                    >
+                      {mobileReadability.score}/100
+                    </span>
+                  </div>
+                  <div className="flex items-start gap-2.5">
+                    <div className="relative w-[180px] shrink-0 aspect-video rounded-md overflow-hidden border border-[#1E222B] bg-[#13161C]">
+                      {thumbnail?.objectUrl ? (
+                        <img
+                          src={thumbnail.objectUrl}
+                          alt="Mobil akış kapak önizlemesi"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-[9px] text-[#64748B]">
+                          Kapak yok
+                        </div>
+                      )}
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/85 text-[8px] font-mono font-bold text-white leading-none"
+                      >
+                        12:45
+                      </span>
+                    </div>
+                    <div className="min-w-0 text-[10px] text-[#98A0AF] space-y-0.5 leading-snug">
+                      <div className="font-semibold text-[#E5E7EB]">{mobileReadability.summary}</div>
+                      <div>{mobileReadability.coverWordCount} kelime · kontrast {mobileReadability.contrastRatio}:1</div>
+                      {mobileReadability.warnings[0] && (
+                        <div className="text-[#FDE68A]">{mobileReadability.warnings[0]}</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* Exported Video Preview & Integrity */}
@@ -865,9 +996,22 @@ export function YouTubeReviewModal({
                       </span>
                     )}
                   </label>
-                  <span className="text-[10px] font-mono tabular-nums text-[#7E8799]">
-                    {pkg.title.length}/{YOUTUBE_MAX_TITLE_LENGTH}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`px-1.5 py-0.5 rounded border text-[9px] font-mono font-bold ${
+                        titleScore.status === 'ideal'
+                          ? 'border-[#10B981]/40 bg-[#10B981]/12 text-[#6EE7B7]'
+                          : titleScore.status === 'short'
+                            ? 'border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#FDE68A]'
+                            : 'border-[#EF4444]/40 bg-[#EF4444]/12 text-[#FCA5A5]'
+                      }`}
+                    >
+                      {titleScore.message}
+                    </span>
+                    <span className="text-[10px] font-mono tabular-nums text-[#7E8799]">
+                      {pkg.title.length}/{YOUTUBE_MAX_TITLE_LENGTH}
+                    </span>
+                  </div>
                 </div>
 
                 {unifiedTitleOptions.length > 0 && (
@@ -918,6 +1062,30 @@ export function YouTubeReviewModal({
                 />
                 {!titleValidation.valid && (
                   <p className="text-[11px] text-[#FCA5A5]">{titleValidation.error}</p>
+                )}
+                {titleValidation.valid && pkg.title.length > 65 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 py-1.5 text-[11px] text-[#FDE68A]">
+                    <span>Başlık 65 karakteri aşıyor; mobilde son kısmı kesilebilir.</span>
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() =>
+                        onPackageChange({
+                          ...pkg,
+                          title: tightenYouTubeTitle(pkg.title, YOUTUBE_IDEAL_TITLE_MAX),
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-[#F59E0B] text-[#08090B] text-[10px] font-bold cursor-pointer"
+                    >
+                      60 kr Sıkılaştır
+                    </button>
+                  </div>
+                )}
+                {coverTitleOverlap.hasOverlap && (
+                  <div className="flex items-start gap-1.5 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-2.5 py-1.5 text-[11px] text-[#FDE68A]">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#FBBF24]" />
+                    <span>{coverTitleOverlap.warning}</span>
+                  </div>
                 )}
 
                 <div className="flex items-center gap-2 pt-0.5">
@@ -972,16 +1140,25 @@ export function YouTubeReviewModal({
                   onChange={(e) => onPackageChange({ ...pkg, description: e.target.value })}
                   className="w-full rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#06B6D4] px-3 py-2.5 text-xs text-[#E5E7EB] leading-relaxed focus:outline-none disabled:opacity-50"
                 />
+                {!chapterValidation.valid && chapterValidation.issues[0] && (
+                  <p className="text-[10px] text-[#FDE68A]">{chapterValidation.issues[0]}</p>
+                )}
               </div>
 
-              {/* Tags */}
+              {/* Tags (Strict 5-8 limit) */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-[11px] font-semibold text-[#98A0AF] uppercase tracking-wider">
-                    Etiketler (virgülle ayır)
+                    Etiketler (5–{YOUTUBE_MAX_TAGS_COUNT} adet, virgülle ayır)
                   </label>
-                  <span className="text-[10px] font-mono tabular-nums text-[#7E8799]">
-                    {tagsCharLen}/{YOUTUBE_MAX_TAGS_TOTAL_LENGTH} karakter
+                  <span
+                    className={`text-[10px] font-mono tabular-nums ${
+                      pkg.tags.length >= 5 && pkg.tags.length <= YOUTUBE_MAX_TAGS_COUNT
+                        ? 'text-[#6EE7B7]'
+                        : 'text-[#FDE68A]'
+                    }`}
+                  >
+                    {pkg.tags.length}/{YOUTUBE_MAX_TAGS_COUNT} etiket · {tagsCharLen}/{YOUTUBE_MAX_TAGS_TOTAL_LENGTH} kr
                   </span>
                 </div>
                 <input
@@ -989,10 +1166,187 @@ export function YouTubeReviewModal({
                   disabled={isUploading}
                   value={tagsDraft}
                   onChange={(e) => commitTags(e.target.value)}
-                  placeholder="ör. türkçe, oyun, rehber"
+                  placeholder="ör. türkçe, oyun, rehber, ipuçları, inceleme"
                   className="w-full min-h-[40px] rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#06B6D4] px-3 text-xs text-[#E5E7EB] focus:outline-none disabled:opacity-50"
                 />
               </div>
+
+              {/* Category Selector & Transparent AI/Synthetic Media Disclosure */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3 space-y-1.5">
+                  <label
+                    htmlFor="yt-category-select"
+                    className="text-[11px] font-semibold text-[#98A0AF] uppercase tracking-wider block"
+                  >
+                    YouTube Kategorisi
+                  </label>
+                  <select
+                    id="yt-category-select"
+                    disabled={isUploading}
+                    value={pkg.categoryId || '24'}
+                    onChange={(e) =>
+                      onPackageChange({
+                        ...pkg,
+                        categoryId: e.target.value as YouTubeCategoryId,
+                      })
+                    }
+                    className="w-full min-h-[38px] rounded-lg bg-[#0D0F13] border border-[#252A34] px-2.5 text-xs font-semibold text-[#F2F4F7] focus:border-[#06B6D4] focus:outline-none disabled:opacity-50"
+                  >
+                    {YOUTUBE_CATEGORY_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label} ({opt.id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <label className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3 flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isUploading}
+                    checked={Boolean(pkg.containsSyntheticMedia)}
+                    onChange={(e) =>
+                      onPackageChange({
+                        ...pkg,
+                        containsSyntheticMedia: e.target.checked,
+                      })
+                    }
+                    className="mt-0.5 accent-[#06B6D4] w-4 h-4 shrink-0"
+                  />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-[11px] font-semibold text-[#F2F4F7] leading-snug">
+                      Değiştirilmiş / Sentetik İçerik (Yapay Zekâ)
+                    </div>
+                    <p className="text-[10px] text-[#7E8799] leading-snug">
+                      {YOUTUBE_SYNTHETIC_MEDIA_NOTICE}
+                    </p>
+                  </div>
+                </label>
+              </div>
+
+              {/* Pinned First Comment Draft */}
+              <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-semibold text-[#98A0AF] uppercase tracking-wider">
+                    Sabitlenecek İlk Yorum
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(pkg.pinnedCommentDraft || '').catch(() => {});
+                      setCopiedPinned(true);
+                      window.setTimeout(() => setCopiedPinned(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#13161C] border border-[#252A34] text-[10px] font-semibold text-[#22D3EE] cursor-pointer"
+                  >
+                    {copiedPinned ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedPinned ? 'Kopyalandı' : 'Yorumu Kopyala'}</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  disabled={isUploading}
+                  value={pkg.pinnedCommentDraft || ''}
+                  onChange={(e) => onPackageChange({ ...pkg, pinnedCommentDraft: e.target.value })}
+                  placeholder="İzleyiciye soru veya puan soran doğal bir ilk yorum…"
+                  className="w-full rounded-lg bg-[#0D0F13] border border-[#252A34] focus:border-[#06B6D4] px-3 py-2 text-xs text-[#E5E7EB] leading-snug focus:outline-none disabled:opacity-50"
+                />
+              </div>
+
+              {/* First 24h Plan B (CTR Düşükse Kullan) */}
+              {pkg.planB && (
+                <div className="rounded-xl border border-[#F59E0B]/35 bg-[#F59E0B]/8 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold text-[#FDE68A] uppercase tracking-wider">
+                      B Planı (CTR Düşükse Kullan)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const txt = `Yedek Başlık (${pkg.planB?.backupStrategyLabel}): ${pkg.planB?.backupTitle}\nYedek Kapak (${pkg.planB?.backupTemplateName}): ${pkg.planB?.backupCoverText}`;
+                          navigator.clipboard?.writeText(txt).catch(() => {});
+                          setCopiedPlanB(true);
+                          window.setTimeout(() => setCopiedPlanB(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0D0F13] border border-[#F59E0B]/40 text-[10px] font-semibold text-[#FDE68A] cursor-pointer"
+                      >
+                        {copiedPlanB ? <Check className="w-3 h-3 text-[#34D399]" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedPlanB ? 'Kopyalandı' : 'B Planını Kopyala'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onEditThumbnail}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0D0F13] border border-[#252A34] text-[10px] font-semibold text-[#CBD5E1] cursor-pointer"
+                      >
+                        <ImageIcon className="w-3 h-3" />
+                        <span>Kapağı Aç</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-[#FEF3C7] space-y-1">
+                    <div>
+                      <span className="font-bold text-[#FBBF24]">Yedek Başlık ({pkg.planB.backupStrategyLabel}):</span>{' '}
+                      {pkg.planB.backupTitle}
+                    </div>
+                    <div>
+                      <span className="font-bold text-[#FBBF24]">Yedek Kapak ({pkg.planB.backupTemplateName}):</span>{' '}
+                      {pkg.planB.backupCoverText}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Manual Mid-Roll Markers (8:00+ Horizontal Videos) */}
+              {midRollMarkers.length > 0 && (
+                <div className="rounded-xl border border-[#06B6D4]/30 bg-[#06B6D4]/8 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#A5F3FC] uppercase tracking-wider">
+                      Manuel Mid-Roll Noktaları (8+ dk)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(
+                            formatMidRollMarkersCopyText(midRollMarkers)
+                          );
+                          setCopiedMidRoll(true);
+                          setTimeout(() => setCopiedMidRoll(false), 1800);
+                        } catch {
+                          // ignore clipboard failures in restricted webviews
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0D0F13] border border-[#06B6D4]/40 text-[11px] font-semibold text-[#67E8F9] cursor-pointer"
+                    >
+                      {copiedMidRoll ? (
+                        <>
+                          <Check className="w-3 h-3 text-[#34D399]" />
+                          <span>Kopyalandı</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Tümünü Kopyala</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="space-y-1 text-[11px] text-[#E2E8F0]">
+                    {midRollMarkers.map((m) => (
+                      <div
+                        key={`${m.timestamp}-${m.sceneIndex}`}
+                        className="flex items-center gap-2 rounded-md bg-[#08090B]/70 px-2.5 py-1.5 border border-[#1E222B]"
+                      >
+                        <span className="font-mono font-bold text-[#22D3EE] tabular-nums shrink-0">
+                          {m.timestamp}
+                        </span>
+                        <span className="text-[#CBD5E1] truncate">{m.reason}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Visibility & Scheduling */}
               <YouTubeVisibilityPicker
@@ -1004,6 +1358,43 @@ export function YouTubeReviewModal({
                 }
                 disabled={isUploading}
               />
+
+              {/* Copyright / Originality Pre-Check Summary (Right Before Upload) */}
+              <div
+                className={`rounded-xl border px-3 py-2.5 space-y-1.5 ${
+                  originalityCheck.allClear
+                    ? 'border-[#10B981]/40 bg-[#10B981]/8'
+                    : 'border-[#F59E0B]/45 bg-[#F59E0B]/10'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#F2F4F7]">
+                  <ShieldCheck
+                    className={`w-4 h-4 shrink-0 ${
+                      originalityCheck.allClear ? 'text-[#34D399]' : 'text-[#FBBF24]'
+                    }`}
+                  />
+                  <span>Telif ve Özgünlük Ön Kontrolü</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[10px]">
+                  <div className="rounded-md bg-[#08090B]/70 border border-[#1E222B] px-2 py-1 text-[#CBD5E1]">
+                    {originalityCheck.audioLabel}
+                  </div>
+                  <div
+                    className={`rounded-md bg-[#08090B]/70 border border-[#1E222B] px-2 py-1 ${
+                      originalityCheck.stockAttributionOk ? 'text-[#CBD5E1]' : 'text-[#FDE68A]'
+                    }`}
+                  >
+                    {originalityCheck.stockAttributionLabel}
+                  </div>
+                  <div
+                    className={`rounded-md bg-[#08090B]/70 border border-[#1E222B] px-2 py-1 font-semibold ${
+                      originalityCheck.promptLeakCount === 0 ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'
+                    }`}
+                  >
+                    {originalityCheck.promptLeakLabel}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import { MediaItem, SceneType, VideoFormat } from '../types';
+import { MediaItem, OutputLanguage, SceneType, VideoFormat } from '../types';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { round3 } from './agentProviders';
 import { compactDisplayText, sanitizeForbiddenWords } from './localCopywriter';
@@ -141,9 +141,11 @@ function pickUnusedContextSuffix(params: {
   subtitles: SubtitleSegment[];
   existingNormalized: string[];
   originalNorm: string;
+  outputLanguage?: OutputLanguage;
 }): string {
   const { scene, sceneIndex, startSec, endSec, subtitles, existingNormalized, originalNorm } =
     params;
+  const isEn = params.outputLanguage === 'en';
 
   const isNovel = (candidate: string) => {
     const cNorm = normalizeTurkishTextForSimilarity(candidate);
@@ -164,9 +166,11 @@ function pickUnusedContextSuffix(params: {
   }
 
   // 3) Distinct clip/role context fallback
-  const stageLabels = ['Açılış Vurgusu', 'Temel Detay', 'Öne Çıkan An', 'Sonuç Özeti'];
+  const stageLabels = isEn
+    ? ['Opening Highlight', 'Core Detail', 'Featured Moment', 'Final Recap']
+    : ['Açılış Vurgusu', 'Temel Detay', 'Öne Çıkan An', 'Sonuç Özeti'];
   const baseLabel = stageLabels[sceneIndex % stageLabels.length];
-  return `Bölüm ${sceneIndex + 1} · ${baseLabel}`;
+  return isEn ? `Part ${sceneIndex + 1} · ${baseLabel}` : `Bölüm ${sceneIndex + 1} · ${baseLabel}`;
 }
 
 function getWindowTranscriptText(
@@ -202,7 +206,10 @@ export function runCoherenceSelfAuditPass(params: {
   virtualClips: VirtualVideoClip[];
   speechClips: SpeechClip[];
   subtitles: SubtitleSegment[];
+  outputLanguage?: OutputLanguage;
 }): CoherenceAuditResult {
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
+  const isEn = outputLanguage === 'en';
   const scenesIn = Array.isArray(params.draft.scenes) ? params.draft.scenes : [];
   if (scenesIn.length === 0) {
     return {
@@ -443,21 +450,34 @@ export function runCoherenceSelfAuditPass(params: {
         sc.mediaSlots = undefined;
         sc.layout = undefined;
         sc.fit = undefined;
-        sc.kicker = role === 'comparison' ? 'KARŞILAŞTIRMA' : 'KONU VURGUSU';
-        sc.title = cleanHeading || sc.title || 'Öne Çıkan Nokta';
+        sc.kicker = isEn
+          ? role === 'comparison'
+            ? 'COMPARISON'
+            : 'KEY FOCUS'
+          : role === 'comparison'
+            ? 'KARŞILAŞTIRMA'
+            : 'KONU VURGUSU';
+        sc.title = cleanHeading || sc.title || (isEn ? 'Key Point' : 'Öne Çıkan Nokta');
         if (fallbackType === 'list') {
           sc.style = listStyleHint ?? 'numbered';
           sc.items = [
-            { title: cleanHeading || 'Ana Konu', value: '01' },
-            { title: compactDisplayText(sc.subtitle || 'Temel detay', 56), value: '02' },
+            { title: cleanHeading || (isEn ? 'Main Topic' : 'Ana Konu'), value: '01' },
+            {
+              title: compactDisplayText(sc.subtitle || (isEn ? 'Core detail' : 'Temel detay'), 56),
+              value: '02',
+            },
           ];
         } else {
           sc.cards = [
-            { label: '01', title: cleanHeading || 'Ana Konu', description: 'Konuşmayla uyumlu vurgu' },
+            {
+              label: '01',
+              title: cleanHeading || (isEn ? 'Main Topic' : 'Ana Konu'),
+              description: isEn ? 'Aligned with narration' : 'Konuşmayla uyumlu vurgu',
+            },
             {
               label: '02',
-              title: compactDisplayText(sc.subtitle || 'Önemli Detay', 46),
-              description: 'Net görsel destek',
+              title: compactDisplayText(sc.subtitle || (isEn ? 'Key Detail' : 'Önemli Detay'), 46),
+              description: isEn ? 'Clear visual support' : 'Net görsel destek',
             },
           ];
         }
@@ -595,28 +615,48 @@ export function runCoherenceSelfAuditPass(params: {
           cursor: i + p,
         });
         const beatTitle = sanitizeForbiddenWords(
-          compactDisplayText(sc.subtitle || sc.title || 'Devam Vurgusu', isShort ? 50 : 66),
+          compactDisplayText(
+            sc.subtitle || sc.title || (isEn ? 'Key Continuation' : 'Devam Vurgusu'),
+            isShort ? 50 : 66
+          ),
           params.rulebook
         );
         livelyScenes.push({
           type: altType,
           templateId: altTpl,
           style: altType === 'list' ? roleInfo.listStyleHint ?? 'numbered' : undefined,
-          kicker: 'DEVAM VURGUSU',
+          kicker: isEn ? 'KEY CONTINUATION' : 'DEVAM VURGUSU',
           title: beatTitle,
-          subtitle: sc.topicTag ? `${sc.topicTag} odaklı akış` : 'Anlatım sürüyor',
+          subtitle: sc.topicTag
+            ? isEn
+              ? `${sc.topicTag} in focus`
+              : `${sc.topicTag} odaklı akış`
+            : isEn
+              ? 'Story continues'
+              : 'Anlatım sürüyor',
           cards:
             altType === 'cards'
               ? [
-                  { label: '01', title: beatTitle, description: 'Ana vurgu devam ediyor' },
-                  { label: '02', title: sc.topicTag || 'Temel Nokta', description: 'Görsel tazelik değişimi' },
+                  {
+                    label: '01',
+                    title: beatTitle,
+                    description: isEn ? 'Main takeaway continues' : 'Ana vurgu devam ediyor',
+                  },
+                  {
+                    label: '02',
+                    title: sc.topicTag || (isEn ? 'Core Point' : 'Temel Nokta'),
+                    description: isEn ? 'Fresh visual angle' : 'Görsel tazelik değişimi',
+                  },
                 ]
               : undefined,
           items:
             altType === 'list'
               ? [
-                  { title: beatTitle, value: 'Vurgu' },
-                  { title: sc.topicTag || 'Önemli Ayrıntı', value: 'Detay' },
+                  { title: beatTitle, value: isEn ? 'Highlight' : 'Vurgu' },
+                  {
+                    title: sc.topicTag || (isEn ? 'Important Detail' : 'Önemli Ayrıntı'),
+                    value: isEn ? 'Detail' : 'Detay',
+                  },
                 ]
               : undefined,
           duration: partDur,
@@ -776,10 +816,11 @@ export function runCoherenceSelfAuditPass(params: {
         subtitles: params.subtitles,
         existingNormalized: seenTextsByBucket[bucket],
         originalNorm: normCurr,
+        outputLanguage,
       });
 
       const diversified = compactDisplayText(
-        ctxCandidate.startsWith('Bölüm ')
+        ctxCandidate.startsWith('Bölüm ') || ctxCandidate.startsWith('Part ')
           ? `${compactDisplayText(currentText, Math.max(20, maxLen - ctxCandidate.length - 3))} (${ctxCandidate})`
           : ctxCandidate,
         maxLen

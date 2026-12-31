@@ -80,6 +80,21 @@ export interface ThumbnailMediaSlotValue {
   isTempObjectUrl?: boolean;
 }
 
+export interface ThumbnailFocusOverlay {
+  /** Big high-contrast red arrow */
+  showArrow?: boolean;
+  /** Normalized position (0.08..0.92) and angle in degrees */
+  arrowPos?: { x: number; y: number; angleDeg?: number };
+  /** Giant question mark "?" */
+  showQuestionMark?: boolean;
+  /** Normalized position (0.08..0.92) */
+  questionPos?: { x: number; y: number };
+  /** "Öncesi / Sonrası" vertical split comparison mode */
+  showBeforeAfter?: boolean;
+  beforeLabel?: string;
+  afterLabel?: string;
+}
+
 export interface ThumbnailDraftState {
   templateId: ThumbnailLayoutId;
   /** Ana Yazı (Beyaz) */
@@ -100,6 +115,8 @@ export interface ThumbnailDraftState {
   slots: Record<string, ThumbnailMediaSlotValue>;
   /** Optional transparent PNG foreground character/mascot/logo */
   foregroundMedia?: ThumbnailMediaSlotValue;
+  /** Optional toggleable viral focus overlays (zero filter on user media) */
+  focusOverlay?: ThumbnailFocusOverlay;
 }
 
 export const THUMBNAIL_CATEGORY_LABELS: Record<'all' | ThumbnailCategory, string> = {

@@ -6,13 +6,15 @@ import {
   ProjectSettings,
   Scene,
   SceneTiming,
+  SfxEvent,
   getExportOutputResolution,
   getResolution,
 } from '../types';
 import { MediaAssetEntry } from '../scenes/common';
 import { getActiveMediaPlaybackMap } from '../scenes/mediaSlots';
 import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
-import { computeBgMusicEnvelopePoints } from './bgMusicMix';
+import { BG_MUSIC_AUTO_BASE_VOLUME, computeBgMusicEnvelopePoints } from './bgMusicMix';
+import { detectMusicDropWindows, generateTimelineSfxEvents } from '../audio/sfxEngine';
 import {
   EXPORT_ROUTE_LABELS,
   ExportRouteId,
@@ -161,6 +163,7 @@ export interface CleanExportPluginInterface {
       loop: boolean;
       envelopePoints: Array<{ timeSec: number; gain: number }>;
     }>;
+    sfxEvents?: SfxEvent[];
   }): Promise<CleanFinishSessionResult>;
   cancelSession(options: { sessionId?: string }): Promise<{ cancelled: boolean }>;
 }
@@ -493,15 +496,23 @@ export function buildCleanAudioTrackSpecs(args: {
     });
   }
 
-  // 3) Background music (looped + cosine-eased auto-ducking envelope)
+  // 3) Background music (looped + cosine-eased -22 dB auto-ducking + dramatic music drops)
+  const resolvedBgVol = args.settings.bgMusicVolume ?? BG_MUSIC_AUTO_BASE_VOLUME;
   if (
     args.settings.bgMusicMediaId &&
     !args.settings.bgMusicMuted &&
-    (args.settings.bgMusicVolume ?? 0.25) > 0.001
+    resolvedBgVol > 0.001
   ) {
     const srcUrl = getSourceUrl(args.settings.bgMusicMediaId);
     if (srcUrl) {
-      const baseVol = Math.max(0, Math.min(1, args.settings.bgMusicVolume ?? 0.25));
+      const baseVol = Math.max(0, Math.min(1, resolvedBgVol));
+      const musicDrops =
+        args.settings.musicDrops && args.settings.musicDrops.length > 0
+          ? args.settings.musicDrops
+          : detectMusicDropWindows({
+              timings: args.timings,
+              totalDurationSec: totalDur,
+            });
       const envelopePoints = computeBgMusicEnvelopePoints(
         {
           durationSec: totalDur,
@@ -510,6 +521,8 @@ export function buildCleanAudioTrackSpecs(args: {
           autoDuck: args.settings.bgMusicAutoDuck !== false,
           fadeInOut: args.settings.bgMusicFadeInOut !== false,
           speechClips: activeSpeechClips,
+          manualVolume: Boolean(args.settings.bgMusicManualVolume),
+          musicDrops,
         },
         0
       );
@@ -985,9 +998,21 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
     });
     updateDiagnosticStep('export', 'MP4 kaydediliyor...', 'Movies/Wero Studio', true);
 
+    const resolvedSfxEvents: SfxEvent[] =
+      config.effectiveSettings.sfxEnabled === false
+        ? []
+        : config.effectiveSettings.sfxEvents && config.effectiveSettings.sfxEvents.length > 0
+          ? config.effectiveSettings.sfxEvents
+          : generateTimelineSfxEvents({
+              timings: request.timings,
+              speechClips: request.speechClips,
+              sfxEnabled: true,
+            });
+
     const finished = await plugin.finishSession({
       sessionId: session.sessionId,
       audioTracks: resolvedAudioTracks,
+      sfxEvents: resolvedSfxEvents,
     });
     completed = true;
 

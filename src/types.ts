@@ -197,6 +197,10 @@ export interface CtaScene extends SceneBase {
   channelName: string;
   handle: string;
   buttonText: string;
+  /** When true in 16:9, renders YouTube End Screen safe-zone layout keeping card/subscribe zones clear. */
+  endScreenSafeZone?: boolean;
+  /** Optional natural next-video bridge line replacing viewer-drop closing clichés. */
+  endScreenBridgeText?: string;
   extraFields?: Record<string, string>;
 }
 
@@ -233,8 +237,57 @@ export const EXPORT_FPS_OPTIONS: {
   { value: 60, label: '60 FPS', hint: 'Çok akıcı' },
 ];
 
+export type SfxType = 'whoosh' | 'pop' | 'click' | 'impact';
+
+export interface SfxEvent {
+  id: string;
+  type: SfxType;
+  startSec: number;
+  gainDb: number;
+}
+
+export interface MusicDropWindow {
+  startSec: number;
+  endSec: number;
+  reason?: string;
+}
+
+export interface MidRollMarker {
+  timeSec: number;
+  timestamp: string;
+  reason: string;
+  sceneIndex: number;
+}
+
+export interface HorizontalYouTubeRuleStatus {
+  id: 'visual_pacing' | 'hook_intro' | 'story_arc' | 'end_screen' | 'mid_roll';
+  label: string;
+  status: 'ok' | 'patched' | 'info' | 'na';
+  detail: string;
+}
+
+export type OutputLanguage = 'tr' | 'en';
+
+export interface HorizontalYouTubeReport {
+  applied: boolean;
+  outputLanguage?: OutputLanguage;
+  hookPromiseScore: number;
+  slowIntroRemoved: boolean;
+  removedIntroPhrases: string[];
+  staticSegmentsPatched: number;
+  storyArcDetected: boolean;
+  storyActs: Array<'hedef' | 'engel' | 'cozum'>;
+  endScreenSafeZoneEnabled?: boolean;
+  endScreenDurationSec?: number;
+  removedClosingPhrases?: string[];
+  endScreenBridgeText?: string;
+  midRollMarkers: MidRollMarker[];
+  rules: HorizontalYouTubeRuleStatus[];
+}
+
 export interface ProjectSettings {
   format: VideoFormat;
+  outputLanguage?: OutputLanguage;
   palette: ThemePalette;
   showWaveform: boolean;
   backgroundMotion: BackgroundMotion;
@@ -243,12 +296,19 @@ export interface ProjectSettings {
   masterAudioMuted: boolean;
   bgMusicMediaId?: string;
   bgMusicVolume?: number;
+  bgMusicManualVolume?: boolean;
   bgMusicMuted?: boolean;
   bgMusicLoop?: boolean;
   bgMusicAutoDuck?: boolean;
   bgMusicFadeInOut?: boolean;
   bgMusicBeatSnap?: boolean;
   bgMusicBpm?: number;
+  sfxEnabled?: boolean;
+  sfxEvents?: SfxEvent[];
+  musicDrops?: MusicDropWindow[];
+  midRollMarkers?: MidRollMarker[];
+  endScreenSafeZoneEnabled?: boolean;
+  customEndScreenBridgeText?: string;
   exportResolution?: ExportResolution;
   exportFps?: ExportFps;
 }

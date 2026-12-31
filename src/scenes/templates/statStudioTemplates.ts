@@ -773,10 +773,11 @@ function statLiveChannelStudio(scene: StatScene, sctx: SceneRenderContext): void
 
   const title = getStatFieldValue(scene, 'title');
   const periodTag = getStatFieldValue(scene, 'periodTag');
+  const isEn = sctx.outputLanguage === 'en';
   const metrics = [
-    { lbl: 'ABONE SAYISI', val: getStatFieldValue(scene, 'subVal'), delta: getStatFieldValue(scene, 'subDelta'), color: '#EF4444' },
-    { lbl: 'TOPLAM İZLENME', val: getStatFieldValue(scene, 'viewVal'), delta: getStatFieldValue(scene, 'viewDelta'), color: '#38BDF8' },
-    { lbl: 'İZLENME SÜRESİ', val: getStatFieldValue(scene, 'watchVal'), delta: getStatFieldValue(scene, 'watchDelta'), color: '#10B981' },
+    { lbl: isEn ? 'SUBSCRIBERS' : 'ABONE SAYISI', val: getStatFieldValue(scene, 'subVal'), delta: getStatFieldValue(scene, 'subDelta'), color: '#EF4444' },
+    { lbl: isEn ? 'TOTAL VIEWS' : 'TOPLAM İZLENME', val: getStatFieldValue(scene, 'viewVal'), delta: getStatFieldValue(scene, 'viewDelta'), color: '#38BDF8' },
+    { lbl: isEn ? 'WATCH TIME' : 'İZLENME SÜRESİ', val: getStatFieldValue(scene, 'watchVal'), delta: getStatFieldValue(scene, 'watchDelta'), color: '#10B981' },
   ];
 
   // Channel header with pulsing live dot

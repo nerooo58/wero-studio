@@ -1,4 +1,6 @@
 import { SpeechClip } from '../subtitles/types';
+import { MusicDropWindow, SfxEvent } from '../types';
+import { SfxPreviewPlayer } from '../audio/sfxEngine';
 import { computeNormalizedSpeechGain, createBroadcastSpeechLimiter } from './audioLoudness';
 import { applyBgMusicEnvelopeToGain } from './bgMusicMix';
 
@@ -36,6 +38,7 @@ export class StudioAudioEngine {
   private mediaNodes = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
   private activeClipSources: ActiveClipSource[] = [];
   private activeBgMusicSource: ActiveClipSource | null = null;
+  private sfxPlayer = new SfxPreviewPlayer();
 
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -266,10 +269,23 @@ export class StudioAudioEngine {
     autoDuck: boolean;
     fadeInOut: boolean;
     speechClips: SpeechClip[];
+    manualVolume?: boolean;
+    musicDrops?: MusicDropWindow[];
   }): void {
     this.stopBackgroundMusic();
-    const { buffer, timelineTimeSec, totalDurationSec, volume, muted, loop, autoDuck, fadeInOut, speechClips } =
-      options;
+    const {
+      buffer,
+      timelineTimeSec,
+      totalDurationSec,
+      volume,
+      muted,
+      loop,
+      autoDuck,
+      fadeInOut,
+      speechClips,
+      manualVolume,
+      musicDrops,
+    } = options;
     if (!buffer || muted || volume <= 0.001 || totalDurationSec <= 0.02) return;
     if (timelineTimeSec >= totalDurationSec - 0.01) return;
 
@@ -305,6 +321,8 @@ export class StudioAudioEngine {
         autoDuck,
         fadeInOut,
         speechClips,
+        manualVolume,
+        musicDrops,
       });
 
       source.connect(gain);
@@ -314,6 +332,17 @@ export class StudioAudioEngine {
     } catch {
       // Ignore transient WebAudio errors cleanly
     }
+  }
+
+  public triggerSfxEvents(prevSec: number, curSec: number, events: SfxEvent[]): void {
+    if (!events || events.length === 0) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.bgMusicMixGain) return;
+    this.sfxPlayer.triggerDueEvents(ctx, this.bgMusicMixGain, prevSec, curSec, events);
+  }
+
+  public resetSfxPreview(): void {
+    this.sfxPlayer.reset();
   }
 
   public attachVideoElement(video: HTMLVideoElement): void {

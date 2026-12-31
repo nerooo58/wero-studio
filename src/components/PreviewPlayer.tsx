@@ -28,6 +28,9 @@ interface PreviewPlayerProps {
   onSeek: (time: number) => void;
   onToggleMasterMute: () => void;
   onOpenAddSceneModal: () => void;
+  showEndScreenGuideToggle?: boolean;
+  endScreenGuidesVisible?: boolean;
+  onToggleEndScreenGuides?: () => void;
 }
 
 export function PreviewPlayer({
@@ -46,6 +49,9 @@ export function PreviewPlayer({
   onSeek,
   onToggleMasterMute,
   onOpenAddSceneModal,
+  showEndScreenGuideToggle,
+  endScreenGuidesVisible,
+  onToggleEndScreenGuides,
 }: PreviewPlayerProps) {
   const { width, height } = getResolution(format);
   const isPortrait = format === '9:16';
@@ -161,8 +167,23 @@ export function PreviewPlayer({
             </button>
           </div>
 
-          {/* Right: Audio Mute & Monitor Spec */}
+          {/* Right: End Screen Guide Toggle, Audio Mute & Monitor Spec */}
           <div className="flex items-center justify-end gap-2 min-w-[76px] sm:min-w-[96px]">
+            {showEndScreenGuideToggle && onToggleEndScreenGuides ? (
+              <button
+                type="button"
+                onClick={onToggleEndScreenGuides}
+                title="Yalnızca önizleme rehberi (export'a basılmaz)"
+                aria-pressed={Boolean(endScreenGuidesVisible)}
+                className={`px-2 py-1 rounded-md border text-[10px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  endScreenGuidesVisible
+                    ? 'bg-[#06B6D4]/15 border-[#06B6D4]/45 text-[#67E8F9]'
+                    : 'bg-[#13161C] border-[#252A34] text-[#98A0AF] hover:text-white'
+                }`}
+              >
+                Bitiş Rehberi
+              </button>
+            ) : null}
             {hasMasterAudio ? (
               <button
                 type="button"

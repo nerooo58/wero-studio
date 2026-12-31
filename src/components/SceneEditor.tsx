@@ -985,6 +985,38 @@ export function SceneEditor({
             </div>
           </div>
         )}
+
+        {scene.type === 'cta' && settings.format === '16:9' && (
+          <div className="pt-3 border-t border-[#1A1D24] space-y-3">
+            <ToggleSwitch
+              label="YouTube Bitiş Ekranı Safe-Zone (son 15–20 sn)"
+              checked={Boolean(scene.endScreenSafeZone)}
+              onChange={(next) => onChange({ ...scene, endScreenSafeZone: next })}
+            />
+            <div>
+              <label htmlFor="cta-bridge" className={labelCls}>
+                Sonraki Videoya Yönlendirme Köprüsü
+              </label>
+              <input
+                id="cta-bridge"
+                type="text"
+                value={scene.endScreenBridgeText ?? ''}
+                onChange={(e) =>
+                  onChange({
+                    ...scene,
+                    endScreenBridgeText: e.target.value,
+                    ...(scene.endScreenSafeZone ? { title: e.target.value || scene.title } : {}),
+                  })
+                }
+                placeholder="Örn. Bir sonraki deneyde işler nasıl büyüdü, yandaki videoya göz at"
+                className={inputCls}
+              />
+              <p className="mt-1.5 text-[11px] text-[#7C8596] leading-relaxed">
+                Önerilen video kartları ve Abone Ol alanı metinden temiz tutulur. Kesikli kılavuz çerçevesi yalnızca editör önizlemesinde görünür, export&apos;a basılmaz.
+              </p>
+            </div>
+          </div>
+        )}
           </AccordionSection>
         );
       })()}

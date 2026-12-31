@@ -900,7 +900,8 @@ function mediaProLiveStream(scene: MediaScene, sctx: SceneRenderContext): void {
   const exit = phase.exitEased;
   const alpha = 1 - exit;
 
-  const liveBadge = trUpper(getMediaFieldValue(scene, 'liveBadge') || 'CANLI');
+  const isEn = sctx.outputLanguage === 'en';
+  const liveBadge = trUpper(getMediaFieldValue(scene, 'liveBadge') || (isEn ? 'LIVE' : 'CANLI'));
   const channelName = trUpper(getMediaFieldValue(scene, 'channelName'));
   const heading = getMediaFieldValue(scene, 'title');
   const shortMsg = getMediaFieldValue(scene, 'subtitle');
@@ -1052,7 +1053,8 @@ function mediaProNewsStudio(scene: MediaScene, sctx: SceneRenderContext): void {
   const exit = phase.exitEased;
   const alpha = 1 - exit;
 
-  const cat = trUpper(getMediaFieldValue(scene, 'newsCat') || 'SON DAKİKA');
+  const isEn = sctx.outputLanguage === 'en';
+  const cat = trUpper(getMediaFieldValue(scene, 'newsCat') || (isEn ? 'BREAKING NEWS' : 'SON DAKİKA'));
   const timeStr = trUpper(getMediaFieldValue(scene, 'newsTime'));
   const headline = getMediaFieldValue(scene, 'title');
   const sub = getMediaFieldValue(scene, 'subtitle');
@@ -1148,7 +1150,7 @@ function mediaProNewsStudio(scene: MediaScene, sctx: SceneRenderContext): void {
   ctx.save();
   ctx.fillStyle = newsRed;
   ctx.fillRect(0, tickerY, width, tickerH);
-  const unit = `${ticker || 'CANLI YAYIN'}     ◆     `;
+  const unit = `${ticker || (isEn ? 'LIVE STREAM' : 'CANLI YAYIN')}     ◆     `;
   ctx.font = `800 ${isPortrait ? 24 : 23}px ${FONT_MONO}`;
   const unitW = Math.max(220, ctx.measureText(unit).width);
   const offset = (globalTime * 145) % unitW;
@@ -1416,7 +1418,8 @@ function mediaProTutorialStep(scene: MediaScene, sctx: SceneRenderContext): void
   const exit = phase.exitEased;
   const alpha = 1 - exit;
 
-  const badge = trUpper(getMediaFieldValue(scene, 'stepBadge') || 'ADIM 01');
+  const isEn = sctx.outputLanguage === 'en';
+  const badge = trUpper(getMediaFieldValue(scene, 'stepBadge') || (isEn ? 'STEP 01' : 'ADIM 01'));
   const titleText = getMediaFieldValue(scene, 'title');
   const desc = getMediaFieldValue(scene, 'subtitle');
   const b1 = getMediaFieldValue(scene, 'bullet1');

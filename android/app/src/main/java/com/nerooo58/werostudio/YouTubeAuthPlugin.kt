@@ -992,6 +992,12 @@ class YouTubeAuthPlugin : Plugin() {
         }
         val publishAt = (call.getString("publishAt") ?: "").trim()
         val tagsInput = call.getArray("tags")
+        val rawCategoryId = (call.getString("categoryId") ?: "24").trim()
+        val categoryId = when (rawCategoryId) {
+            "20", "24", "27", "28" -> rawCategoryId
+            else -> "24"
+        }
+        val containsSyntheticMedia = call.getBoolean("containsSyntheticMedia", false) ?: false
         val thumbBase64 = (call.getString("thumbnailBase64") ?: "").trim()
         val thumbMimeType = (call.getString("thumbnailMimeType") ?: "image/jpeg").trim()
 
@@ -1050,7 +1056,7 @@ class YouTubeAuthPlugin : Plugin() {
                     put("title", title)
                     put("description", description)
                     if (tagsJson.length() > 0) put("tags", tagsJson)
-                    put("categoryId", "22")
+                    put("categoryId", categoryId)
                 }
                 val statusObj = JSONObject().apply {
                     put("privacyStatus", if (publishAt.isNotBlank()) "private" else privacyStatus)
@@ -1058,6 +1064,9 @@ class YouTubeAuthPlugin : Plugin() {
                         put("publishAt", publishAt)
                     }
                     put("selfDeclaredMadeForKids", false)
+                    if (containsSyntheticMedia) {
+                        put("containsSyntheticMedia", true)
+                    }
                 }
                 val metadataBytes = JSONObject().apply {
                     put("snippet", snippetObj)

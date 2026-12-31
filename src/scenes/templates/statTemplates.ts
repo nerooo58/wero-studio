@@ -1129,10 +1129,16 @@ function statRadialRing(scene: StatScene, sctx: SceneRenderContext): void {
     const chipY = Math.min(anim.safeBottom - 110, afterText + 36);
     const chipW = (rightW - 18) / 2;
     const chipH = 92;
-    const items = [
-      { label: 'TAMAMLAMA', val: `%${formatTurkishNumber(Math.round(scene.barProgress * anim.countP), 0)}`, col: palette.accent },
-      { label: 'HEDEF DURUMU', val: scene.barProgress >= 100 ? 'TAMAM' : 'DEVAM EDİYOR', col: getSemanticColors(palette).emerald },
-    ];
+    const isEn = sctx.outputLanguage === 'en';
+    const items = isEn
+      ? [
+          { label: 'COMPLETION', val: `${formatTurkishNumber(Math.round(scene.barProgress * anim.countP), 0)}%`, col: palette.accent },
+          { label: 'TARGET STATUS', val: scene.barProgress >= 100 ? 'DONE' : 'IN PROGRESS', col: getSemanticColors(palette).emerald },
+        ]
+      : [
+          { label: 'TAMAMLAMA', val: `%${formatTurkishNumber(Math.round(scene.barProgress * anim.countP), 0)}`, col: palette.accent },
+          { label: 'HEDEF DURUMU', val: scene.barProgress >= 100 ? 'TAMAM' : 'DEVAM EDİYOR', col: getSemanticColors(palette).emerald },
+        ];
     items.forEach((it, idx) => {
       const ix = rightX + idx * (chipW + 18);
       const cp = easeOutQuint(progress(localTime, 0.28 + idx * 0.1, 0.5));
@@ -1242,9 +1248,11 @@ function statColumnChart(scene: StatScene, sctx: SceneRenderContext): void {
   ctx.setLineDash([]);
   ctx.restore();
 
+  const isEn = sctx.outputLanguage === 'en';
   // 7 ascending columns with final peak column
   const heights = [0.24, 0.34, 0.31, 0.52, 0.48, 0.71, clamp(scene.barProgress / 100, 0.18, 1)];
-  const labels = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'ZİRVE'];
+  const peakWord = isEn ? 'PEAK' : 'ZİRVE';
+  const labels = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', peakWord];
   const colCount = heights.length;
   const colGap = isPortrait ? 14 : 26;
   const colW = Math.max(18, (plotW - colGap * (colCount - 1)) / colCount);
@@ -1285,7 +1293,7 @@ function statColumnChart(scene: StatScene, sctx: SceneRenderContext): void {
       const sheenP = ((anim.holdT * 0.48) % 1.6) - 0.1;
       drawDiagonalSheen(ctx, bx, by, colW, bh, Math.min(14, colW * 0.24), sheenP, '#FFFFFF', 0.34);
       const bob = Math.sin(anim.holdT * 2.8) * 5;
-      drawUnitPill(ctx, 'ZİRVE', bx + colW / 2, Math.max(chartY + 26, by - 28 + bob), colW + 64, palette.accent, palette, {
+      drawUnitPill(ctx, peakWord, bx + colW / 2, Math.max(chartY + 26, by - 28 + bob), colW + 64, palette.accent, palette, {
         filled: true,
         fontSize: isPortrait ? 13 : 14,
         height: 30,
@@ -1332,11 +1340,12 @@ function statHorizontalBarRace(scene: StatScene, sctx: SceneRenderContext): void
     { showAccentBar: true, titleMaxSize: isPortrait ? 48 : 50, subtitleMaxSize: isPortrait ? 24 : 23 }
   );
 
+  const isEn = sctx.outputLanguage === 'en';
   const rows = [
-    { rank: '01', label: scene.unitLabel || 'BU SONUÇ', val: scene.value, frac: clamp(scene.barProgress / 100, 0.25, 1), color: palette.accent, lead: true },
-    { rank: '02', label: 'HEDEF', val: scene.value * 0.82, frac: clamp((scene.barProgress / 100) * 0.82, 0.2, 0.9), color: sem.emerald, lead: false },
-    { rank: '03', label: 'ORTALAMA', val: scene.value * 0.58, frac: clamp((scene.barProgress / 100) * 0.58, 0.15, 0.72), color: sem.cyan, lead: false },
-    { rank: '04', label: 'BAŞLANGIÇ', val: scene.value * 0.28, frac: clamp((scene.barProgress / 100) * 0.28, 0.08, 0.45), color: sem.silver, lead: false },
+    { rank: '01', label: scene.unitLabel || (isEn ? 'THIS RESULT' : 'BU SONUÇ'), val: scene.value, frac: clamp(scene.barProgress / 100, 0.25, 1), color: palette.accent, lead: true },
+    { rank: '02', label: isEn ? 'TARGET' : 'HEDEF', val: scene.value * 0.82, frac: clamp((scene.barProgress / 100) * 0.82, 0.2, 0.9), color: sem.emerald, lead: false },
+    { rank: '03', label: isEn ? 'AVERAGE' : 'ORTALAMA', val: scene.value * 0.58, frac: clamp((scene.barProgress / 100) * 0.58, 0.15, 0.72), color: sem.cyan, lead: false },
+    { rank: '04', label: isEn ? 'BASELINE' : 'BAŞLANGIÇ', val: scene.value * 0.28, frac: clamp((scene.barProgress / 100) * 0.28, 0.08, 0.45), color: sem.silver, lead: false },
   ];
 
   const cardX = padX;
@@ -1442,9 +1451,16 @@ function statBeforeAfter(scene: StatScene, sctx: SceneRenderContext): void {
     subtitleMaxSize: isPortrait ? 24 : 22,
   });
 
+  const isEn = sctx.outputLanguage === 'en';
   const beforeVal = scene.value === 0 ? 100 : Math.max(0, scene.value * 0.28);
   const pctGain = beforeVal > 0 ? Math.round(((scene.value - beforeVal) / beforeVal) * 100) : 0;
-  const gainText = pctGain >= 0 ? `+%${formatTurkishNumber(pctGain, 0)} ARTIŞ` : `%${formatTurkishNumber(pctGain, 0)} DÜŞÜŞ`;
+  const gainText = isEn
+    ? pctGain >= 0
+      ? `+${formatTurkishNumber(pctGain, 0)}% GAIN`
+      : `${formatTurkishNumber(pctGain, 0)}% DROP`
+    : pctGain >= 0
+      ? `+%${formatTurkishNumber(pctGain, 0)} ARTIŞ`
+      : `%${formatTurkishNumber(pctGain, 0)} DÜŞÜŞ`;
 
   const availTop = afterHeader + (isPortrait ? 42 : 48);
   const availH = Math.max(260, anim.safeBottom - availTop - 40);
@@ -1471,7 +1487,7 @@ function statBeforeAfter(scene: StatScene, sctx: SceneRenderContext): void {
     borderAlpha: 0.28,
     elevation: 0.9,
   });
-  drawUnitPill(ctx, 'ÖNCE', beforeX + cardW / 2, beforeY + 46, cardW * 0.6, sem.slate, palette, {
+  drawUnitPill(ctx, isEn ? 'BEFORE' : 'ÖNCE', beforeX + cardW / 2, beforeY + 46, cardW * 0.6, sem.slate, palette, {
     fontSize: 15,
     dot: true,
   });
@@ -1486,7 +1502,7 @@ function statBeforeAfter(scene: StatScene, sctx: SceneRenderContext): void {
   ctx.font = `600 17px ${FONT_BODY}`;
   ctx.fillStyle = hexToRgba(palette.muted, 0.78);
   ctx.textAlign = 'center';
-  ctx.fillText('BAŞLANGIÇ SEVİYESİ', beforeX + cardW / 2, beforeY + cardH - 42);
+  ctx.fillText(isEn ? 'STARTING POINT' : 'BAŞLANGIÇ SEVİYESİ', beforeX + cardW / 2, beforeY + cardH - 42);
   ctx.restore();
 
   // SONRA card (radiant accent/emerald)
@@ -1506,7 +1522,7 @@ function statBeforeAfter(scene: StatScene, sctx: SceneRenderContext): void {
   });
   drawBorderBeam(ctx, afterX, afterY, cardW, cardH, 28, anim.holdT * 0.16, afterAccent, 2.8);
 
-  drawUnitPill(ctx, 'SONRA', afterX + cardW / 2, afterY + 46, cardW * 0.6, afterAccent, palette, {
+  drawUnitPill(ctx, isEn ? 'AFTER' : 'SONRA', afterX + cardW / 2, afterY + 46, cardW * 0.6, afterAccent, palette, {
     filled: true,
     fontSize: 15,
   });
@@ -1809,7 +1825,16 @@ function statCountdownDial(scene: StatScene, sctx: SceneRenderContext): void {
   drawFittedLines(ctx, vl, 0, scene.unitLabel ? -14 : 0, 'center', 'middle');
   ctx.restore();
 
-  drawUnitPill(ctx, scene.unitLabel || (fracLeft <= 0.01 ? 'SÜRE DOLDU' : 'KALAN SÜRE'), 0, r * 0.42, r * 1.3, urgentColor, palette, {
+  const isEn = sctx.outputLanguage === 'en';
+  drawUnitPill(
+    ctx,
+    scene.unitLabel || (isEn ? (fracLeft <= 0.01 ? 'TIME UP' : 'TIME LEFT') : (fracLeft <= 0.01 ? 'SÜRE DOLDU' : 'KALAN SÜRE')),
+    0,
+    r * 0.42,
+    r * 1.3,
+    urgentColor,
+    palette,
+    {
     dot: true,
     dotColor: urgentColor,
     fontSize: Math.max(13, Math.round(r * 0.075)),
@@ -1858,25 +1883,26 @@ function statTripleKpi(scene: StatScene, sctx: SceneRenderContext): void {
   const availTop = afterHeader + (isPortrait ? 38 : 52);
   const availH = Math.max(260, anim.safeBottom - availTop - 40);
 
+  const isEn = sctx.outputLanguage === 'en';
   const kpis = [
     {
-      label: 'BAŞLANGIÇ',
+      label: isEn ? 'BASELINE' : 'BAŞLANGIÇ',
       val: fmtStat(scene, scene.value * 0.25 * anim.countP),
-      badge: 'İLK VERİ',
+      badge: isEn ? 'INITIAL' : 'İLK VERİ',
       col: sem.cyan,
       hero: false,
     },
     {
-      label: scene.unitLabel || 'ANA SONUÇ',
+      label: scene.unitLabel || (isEn ? 'MAIN RESULT' : 'ANA SONUÇ'),
       val: fmtStat(scene, scene.value * anim.countP),
-      badge: 'ZİRVE',
+      badge: isEn ? 'PEAK' : 'ZİRVE',
       col: palette.accent,
       hero: true,
     },
     {
-      label: 'HEDEF',
+      label: isEn ? 'TARGET' : 'HEDEF',
       val: fmtStat(scene, scene.value * 1.25 * anim.countP),
-      badge: '+%25',
+      badge: '+25%',
       col: sem.emerald,
       hero: false,
     },
@@ -2660,7 +2686,7 @@ function statStopwatchCounter(scene: StatScene, sctx: SceneRenderContext): void 
   drawDiagonalSheen(ctx, boxX, boxY, boxW, boxH, 36, sheenP, '#FFFFFF', anim.isLight ? 0.32 : 0.15);
 
   // Label pill above
-  drawUnitPill(ctx, scene.unitLabel || 'SÜRE', cx, boxY + 40, boxW * 0.5, palette.accent, palette, {
+  drawUnitPill(ctx, scene.unitLabel || (sctx.outputLanguage === 'en' ? 'DURATION' : 'SÜRE'), cx, boxY + 40, boxW * 0.5, palette.accent, palette, {
     dot: true,
     fontSize: 15,
   });
@@ -2688,10 +2714,12 @@ function statOutOfTenScore(scene: StatScene, sctx: SceneRenderContext): void {
   const anim = getStatAnimState(sctx);
   const sem = getSemanticColors(palette);
 
+  const isEn = sctx.outputLanguage === 'en';
   const score = clamp(scene.value, 0, 10);
   const scoreColor = score >= 8.5 ? sem.emerald : score >= 6.5 ? palette.accent : score >= 4 ? sem.amber : sem.crimson;
-  const tierLabel =
-    score >= 9 ? 'EFSANE' : score >= 8 ? 'ÇOK İYİ' : score >= 6.5 ? 'İYİ' : score >= 4.5 ? 'ORTA' : 'DÜŞÜK';
+  const tierLabel = isEn
+    ? score >= 9 ? 'LEGENDARY' : score >= 8 ? 'GREAT' : score >= 6.5 ? 'GOOD' : score >= 4.5 ? 'AVERAGE' : 'LOW'
+    : score >= 9 ? 'EFSANE' : score >= 8 ? 'ÇOK İYİ' : score >= 6.5 ? 'İYİ' : score >= 4.5 ? 'ORTA' : 'DÜŞÜK';
 
   drawStatAtmosphere(sctx, 'radial', scoreColor);
 
@@ -2717,7 +2745,7 @@ function statOutOfTenScore(scene: StatScene, sctx: SceneRenderContext): void {
   drawBorderBeam(ctx, padX, cardY, contentW, cardH, 32, anim.holdT * 0.14, scoreColor, 2.6);
 
   // Top semantic tier pill
-  drawUnitPill(ctx, `${tierLabel} · ${scene.unitLabel || 'PUAN'}`, cx, cardY + 52, contentW * 0.72, scoreColor, palette, {
+  drawUnitPill(ctx, `${tierLabel} · ${scene.unitLabel || (isEn ? 'SCORE' : 'PUAN')}`, cx, cardY + 52, contentW * 0.72, scoreColor, palette, {
     filled: true,
     fontSize: 16,
   });
@@ -2829,10 +2857,11 @@ function statTwoPlayerRace(scene: StatScene, sctx: SceneRenderContext): void {
   const stadiumH = Math.max(300, Math.min(anim.safeBottom - stadiumY - 40, isPortrait ? 500 : 410));
   drawStatSurface(ctx, padX, stadiumY, contentW, stadiumH, 30, palette, { elevation: 1.3 });
 
+  const isEn = sctx.outputLanguage === 'en';
   // Header gap readout
   drawUnitPill(
     ctx,
-    `FARK: ${fmtStat(scene, gapVal)}`,
+    `${isEn ? 'GAP' : 'FARK'}: ${fmtStat(scene, gapVal)}`,
     width * 0.5,
     stadiumY + 42,
     contentW * 0.7,
@@ -2857,8 +2886,8 @@ function statTwoPlayerRace(scene: StatScene, sctx: SceneRenderContext): void {
   }
 
   const lanes = [
-    { tag: 'P1', name: 'OYUNCU 1', val: p1Target, frac: p1Frac, col: palette.accent, lead: p1Target >= p2Target },
-    { tag: 'P2', name: 'OYUNCU 2', val: p2Target, frac: p2Frac, col: sem.cyan, lead: p2Target > p1Target },
+    { tag: 'P1', name: isEn ? 'PLAYER 1' : 'OYUNCU 1', val: p1Target, frac: p1Frac, col: palette.accent, lead: p1Target >= p2Target },
+    { tag: 'P2', name: isEn ? 'PLAYER 2' : 'OYUNCU 2', val: p2Target, frac: p2Frac, col: sem.cyan, lead: p2Target > p1Target },
   ];
 
   const laneGap = isPortrait ? 36 : 38;
@@ -2897,7 +2926,7 @@ function statTwoPlayerRace(scene: StatScene, sctx: SceneRenderContext): void {
     ctx.fillText(lane.name, laneStartX, midY - barH / 2 - 20);
 
     if (lane.lead) {
-      drawUnitPill(ctx, 'ÖNDE', laneStartX + 148, midY - barH / 2 - 20, 96, lane.col, palette, {
+      drawUnitPill(ctx, isEn ? 'LEADING' : 'ÖNDE', laneStartX + 148, midY - barH / 2 - 20, 96, lane.col, palette, {
         filled: true,
         fontSize: 12,
         height: 24,
@@ -3007,11 +3036,12 @@ function statXpLevelBar(scene: StatScene, sctx: SceneRenderContext): void {
   ctx.stroke();
   ctx.shadowBlur = 0;
 
+  const isEn = sctx.outputLanguage === 'en';
   ctx.font = `800 13px ${FONT_DISPLAY}`;
   ctx.fillStyle = getContrastText(palette.accent);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('SEVİYE', 0, -shR * 0.3);
+  ctx.fillText(isEn ? 'LEVEL' : 'SEVİYE', 0, -shR * 0.3);
   ctx.font = `900 ${Math.round(shR * 0.66)}px ${FONT_MONO}`;
   const lvlNum = Math.round(scene.value * anim.countP);
   ctx.fillText(String(lvlNum), 0, shR * 0.14);
@@ -3028,7 +3058,7 @@ function statXpLevelBar(scene: StatScene, sctx: SceneRenderContext): void {
   ctx.fillStyle = palette.text;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'bottom';
-  ctx.fillText(scene.title || 'XP İLERLEMESİ', contentX, barY - 22, contentW * 0.68);
+  ctx.fillText(scene.title || (isEn ? 'XP PROGRESS' : 'XP İLERLEMESİ'), contentX, barY - 22, contentW * 0.68);
 
   ctx.font = `900 ${isPortrait ? 26 : 32}px ${FONT_MONO}`;
   ctx.fillStyle = leveledUp ? sem.gold : palette.accent;
@@ -3079,7 +3109,7 @@ function statXpLevelBar(scene: StatScene, sctx: SceneRenderContext): void {
   if (scene.unitLabel || leveledUp) {
     drawUnitPill(
       ctx,
-      leveledUp ? 'SEVİYE ATLADIN!' : scene.unitLabel,
+      leveledUp ? (isEn ? 'LEVEL UP!' : 'SEVİYE ATLADIN!') : scene.unitLabel,
       contentX + contentW,
       barY + barH + 28,
       240,
@@ -3160,12 +3190,22 @@ function statGoalCompletionPct(scene: StatScene, sctx: SceneRenderContext): void
   const align: CanvasTextAlign = isPortrait ? 'center' : 'left';
   const infoY = isPortrait ? cardY + 250 : cardY + 62;
 
-  drawUnitPill(ctx, done ? 'HEDEF TAMAM!' : `HEDEF · ${scene.unitLabel || 'İLERLEME'}`, tx, infoY, tw, tone, palette, {
-    align: isPortrait ? 'center' : 'left',
-    filled: done,
-    dot: !done,
-    fontSize: 15,
-  });
+  const isEn = sctx.outputLanguage === 'en';
+  drawUnitPill(
+    ctx,
+    done ? (isEn ? 'GOAL REACHED!' : 'HEDEF TAMAM!') : `${isEn ? 'TARGET' : 'HEDEF'} · ${scene.unitLabel || (isEn ? 'PROGRESS' : 'İLERLEME')}`,
+    tx,
+    infoY,
+    tw,
+    tone,
+    palette,
+    {
+      align: isPortrait ? 'center' : 'left',
+      filled: done,
+      dot: !done,
+      fontSize: 15,
+    }
+  );
 
   const valStr = fmtStat(scene, scene.value * anim.countP);
   const vl = fitTextLayout(ctx, valStr, tw, isPortrait ? 76 : 86, 32, {
@@ -3182,7 +3222,9 @@ function statGoalCompletionPct(scene: StatScene, sctx: SceneRenderContext): void
   ctx.textAlign = align;
   ctx.textBaseline = 'middle';
   ctx.fillText(
-    done ? (scene.subtitle || 'Tüm hedeflere ulaşıldı') : `KALAN: %${remPct} · ${scene.title || ''}`.trim(),
+    done
+      ? (scene.subtitle || (isEn ? 'All goals reached' : 'Tüm hedeflere ulaşıldı'))
+      : `${isEn ? 'REMAINING' : 'KALAN'}: ${remPct}% · ${scene.title || ''}`.trim(),
     tx,
     infoY + (isPortrait ? 128 : 142),
     tw
@@ -3311,7 +3353,7 @@ function statLiveViewsTicker(scene: StatScene, sctx: SceneRenderContext): void {
   // Top broadcast live badge
   const liveX = cardX + 36;
   const liveY = cardY + 46;
-  drawUnitPill(ctx, 'CANLI', liveX, liveY, 130, sem.crimson, palette, {
+  drawUnitPill(ctx, sctx.outputLanguage === 'en' ? 'LIVE' : 'CANLI', liveX, liveY, 130, sem.crimson, palette, {
     align: 'left',
     filled: true,
     dot: true,

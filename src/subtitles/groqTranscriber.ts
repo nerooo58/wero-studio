@@ -11,6 +11,8 @@ const GROQ_TRANSCRIPTION_ENDPOINT = 'https://api.groq.com/openai/v1/audio/transc
 const MAX_GROQ_FILE_BYTES = 24 * 1024 * 1024; // 24 MB safe margin under Groq 25 MB limit
 const DEFAULT_TR_PROMPT =
   'Türkçe konuşma ve video anlatımı. Noktalama işaretleri ve yazım kuralları düzgün olsun.';
+const DEFAULT_EN_PROMPT =
+  'Clear English speech and video narration. Use clean punctuation and accurate spelling.';
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -412,7 +414,7 @@ export interface TranscribeWithGroqParams {
   mediaId: string;
   mediaUrl: string;
   fileName: string;
-  language?: 'tr' | 'auto';
+  language?: 'tr' | 'en' | 'auto';
   /** Optional custom vocabulary / proper names / context prompt */
   prompt?: string;
   /** If transcribing a specific trimmed speech clip */
@@ -432,7 +434,7 @@ async function sendGroqChunkRequest(options: {
   apiKey: string;
   blob: Blob;
   fileName: string;
-  language?: 'tr' | 'auto';
+  language?: 'tr' | 'en' | 'auto';
   prompt?: string;
   signal?: AbortSignal;
 }): Promise<GroqVerboseResponse> {
@@ -451,7 +453,9 @@ async function sendGroqChunkRequest(options: {
     formData.append('temperature', '0');
     formData.append('timestamp_granularities[]', 'word');
     formData.append('timestamp_granularities[]', 'segment');
-    if (options.language !== 'auto') {
+    if (options.language === 'en') {
+      formData.append('language', 'en');
+    } else if (options.language !== 'auto') {
       formData.append('language', 'tr');
     }
     if (options.prompt && options.prompt.trim()) {
@@ -540,7 +544,13 @@ export async function transcribeWithGroqWhisper(
 
   const offsetSec = Math.max(0, params.timelineOffsetSec ?? 0);
   const customPrompt = params.prompt?.trim() || '';
-  const basePrompt = customPrompt || (params.language !== 'auto' ? DEFAULT_TR_PROMPT : '');
+  const basePrompt =
+    customPrompt ||
+    (params.language === 'en'
+      ? DEFAULT_EN_PROMPT
+      : params.language !== 'auto'
+        ? DEFAULT_TR_PROMPT
+        : '');
 
   let decodedBuffer: AudioBuffer | null = null;
   try {

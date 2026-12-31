@@ -1479,6 +1479,7 @@ export function LyricsSubtitleEditorModal({
                       onSettingsChange({
                         ...settings,
                         bgMusicVolume: val,
+                        bgMusicManualVolume: true,
                         bgMusicMuted: val <= 0.001,
                       });
                     }}
@@ -1564,6 +1565,47 @@ export function LyricsSubtitleEditorModal({
                 </div>
               </div>
             )}
+
+            {/* Global Offline Royalty-Free SFX Toggle */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.sfxEnabled !== false}
+              onClick={() =>
+                onSettingsChange({
+                  ...settings,
+                  sfxEnabled: settings.sfxEnabled === false,
+                })
+              }
+              className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                settings.sfxEnabled !== false
+                  ? 'bg-[#10B981]/10 border-[#10B981]/45 text-[#F2F4F7]'
+                  : 'bg-[#08090B] border-[#1E222B] text-[#94A3B8]'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-semibold leading-tight">
+                  Ses Efektleri (SFX)
+                </div>
+                <div className="text-[10px] text-[#8A92A2] leading-tight">
+                  {settings.sfxEnabled !== false
+                    ? 'Whoosh, pop, click ve impact (yerel telifsiz, dengeli)'
+                    : 'Ses efektleri devre dışı'}
+                </div>
+              </div>
+              <span
+                aria-hidden="true"
+                className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${
+                  settings.sfxEnabled !== false ? 'bg-[#10B981]' : 'bg-[#252A34]'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                    settings.sfxEnabled !== false ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
           </section>
 
           {/* 3. Real Word Sync Modes */}

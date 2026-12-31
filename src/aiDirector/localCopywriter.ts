@@ -1,3 +1,4 @@
+import { OutputLanguage } from '../types';
 import { SubtitleSegment } from '../subtitles/types';
 import {
   alignPromptToTranscript,
@@ -105,8 +106,10 @@ export function extractTopKeywords(texts: string[], maxCount = 8): string[] {
  */
 export function extractNumericStats(
   texts: string[],
-  rulebook?: PromptRulebook
+  rulebook?: PromptRulebook,
+  outputLanguage: OutputLanguage = 'tr'
 ): Array<{ value: number; suffix: string; label: string }> {
+  const isEn = outputLanguage === 'en';
   const found: Array<{ value: number; suffix: string; label: string }> = [];
   const joined = texts.join(' • ');
   const regex = /(\d{1,4}(?:[.,]\d+)?)\s*(%|fps|sn|saniye|dk|dakika|kat|x|kez|seviye|saat|adet|kişi|puan)?\s*([\p{L}]{0,16})/giu;
@@ -116,10 +119,14 @@ export function extractNumericStats(
     if (!Number.isFinite(val) || val <= 0 || val > 9999) continue;
     const rawUnit = (match[2] || '').toLocaleLowerCase('tr-TR');
     const suffix =
-      rawUnit === 'saniye'
-        ? ' sn'
-        : rawUnit === 'dakika'
-          ? ' dk'
+      rawUnit === 'saniye' || rawUnit === 'sn'
+        ? isEn
+          ? 's'
+          : ' sn'
+        : rawUnit === 'dakika' || rawUnit === 'dk'
+          ? isEn
+            ? 'm'
+            : ' dk'
           : rawUnit === '%'
             ? '%'
             : rawUnit === 'x' || rawUnit === 'kat'
@@ -131,12 +138,20 @@ export function extractNumericStats(
     const label = rawLabel.length >= 3 && !TR_STOP_WORDS.has(normalizeWord(rawLabel))
       ? rawLabel
       : rawUnit === '%'
-        ? 'Oran Vurgusu'
+        ? isEn
+          ? 'Key Ratio'
+          : 'Oran Vurgusu'
         : rawUnit === 'fps'
-          ? 'Akıcılık'
+          ? isEn
+            ? 'Smoothness'
+            : 'Akıcılık'
           : rawUnit === 'sn' || rawUnit === 'saniye'
-            ? 'Kritik Süre'
-            : 'Öne Çıkan Değer';
+            ? isEn
+              ? 'Critical Time'
+              : 'Kritik Süre'
+            : isEn
+              ? 'Key Metric'
+              : 'Öne Çıkan Değer';
     if (!found.some((f) => f.value === val && f.suffix === suffix)) {
       found.push({ value: val, suffix, label });
     }
@@ -157,8 +172,11 @@ export function buildLocalCopyInsights(params: {
   videoStyle: DirectorVideoStyle;
   rulebook: PromptRulebook;
   isShort: boolean;
+  outputLanguage?: OutputLanguage;
 }): LocalCopyInsights {
   const { userPrompt, subtitles, contentCards, virtualClips, videoStyle, rulebook, isShort } = params;
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
+  const isEn = outputLanguage === 'en';
 
   const subtitleLines = subtitles.map((s) => s.words.map((w) => w.text).join(' ').trim()).filter(Boolean);
   const tagTexts = contentCards.map((c) => `${c.contentTag} ${c.summary}`).filter(Boolean);
@@ -193,7 +211,7 @@ export function buildLocalCopyInsights(params: {
         : [];
 
   const keywords = extractTopKeywords(keywordSources, 10);
-  const stats = extractNumericStats(statSources, rulebook);
+  const stats = extractNumericStats(statSources, rulebook, outputLanguage);
 
   const actionPoints: string[] = [];
   if (scriptAlignment && scriptAlignment.hasTranscript) {
@@ -235,7 +253,9 @@ export function buildLocalCopyInsights(params: {
     if (vc.energyLevel === 'high' && vc.contentTag && !isPromptCommandOrLeak(vc.contentTag, userPrompt)) {
       const label = capitalizeTr(vc.contentTag);
       if (!actionPoints.some((a) => a.toLocaleLowerCase('tr-TR').includes(label.toLocaleLowerCase('tr-TR')))) {
-        actionPoints.push(`${label} — Yüksek Enerjili An`);
+        actionPoints.push(
+          isEn ? `${label} — High Energy Moment` : `${label} — Yüksek Enerjili An`
+        );
       }
     }
   }
@@ -246,22 +266,37 @@ export function buildLocalCopyInsights(params: {
       if (isPromptCommandOrLeak(kw, userPrompt, { transcriptText: transcriptFull, allowedRequiredWords: rulebook.requiredWords })) {
         continue;
       }
-      actionPoints.push(`${capitalizeTr(kw)} Bölümü`);
+      actionPoints.push(isEn ? `${capitalizeTr(kw)} Chapter` : `${capitalizeTr(kw)} Bölümü`);
     }
   }
 
-  // Short, punchy opening headline (complete Turkish phrase, never cliché, never cut mid-word, never prompt leak)
+  // Short, punchy opening headline (never cliché, never cut mid-word, never prompt leak)
   let shortHeadline = '';
   const nonClicheAction = actionPoints.find((ap) => !isClicheTurkishCopy(ap));
   if (nonClicheAction) {
     shortHeadline = compactDisplayText(nonClicheAction, isShort ? 48 : 66);
   } else if (keywords.length >= 2) {
-    shortHeadline = compactDisplayText(`${capitalizeTr(keywords[0])} ve ${keywords[1].toLocaleLowerCase('tr-TR')}`, isShort ? 44 : 60);
+    shortHeadline = compactDisplayText(
+      isEn
+        ? `${capitalizeTr(keywords[0])} and ${keywords[1].toLowerCase()}`
+        : `${capitalizeTr(keywords[0])} ve ${keywords[1].toLocaleLowerCase('tr-TR')}`,
+      isShort ? 44 : 60
+    );
   } else if (keywords.length === 1) {
-    shortHeadline = compactDisplayText(`${capitalizeTr(keywords[0])} Hikâyesi`, isShort ? 44 : 60);
+    shortHeadline = compactDisplayText(
+      isEn ? `The ${capitalizeTr(keywords[0])} Story` : `${capitalizeTr(keywords[0])} Hikâyesi`,
+      isShort ? 44 : 60
+    );
   } else {
-    shortHeadline =
-      videoStyle === 'shorts_fast'
+    shortHeadline = isEn
+      ? videoStyle === 'shorts_fast'
+        ? 'Catch the Key Moment'
+        : videoStyle === 'tutorial'
+          ? 'Clear Step-by-Step Guide'
+          : videoStyle === 'documentary'
+            ? 'Featured Case Study'
+            : 'Detail Worth Noting'
+      : videoStyle === 'shorts_fast'
         ? 'Kilit Anı Yakala'
         : videoStyle === 'tutorial'
           ? 'Adım Adım Net Anlatım'
@@ -276,65 +311,112 @@ export function buildLocalCopyInsights(params: {
     transcriptText: transcriptFull,
     fallbacks: contentCards.map((c) => c.summary || c.contentTag),
     maxLen: isShort ? 52 : 68,
-    defaultFallback: isShort ? 'Kilit Anı Yakala' : 'Dikkat Çeken Ayrıntı',
+    defaultFallback: isEn
+      ? isShort
+        ? 'Catch the Key Moment'
+        : 'Detail Worth Noting'
+      : isShort
+        ? 'Kilit Anı Yakala'
+        : 'Dikkat Çeken Ayrıntı',
     kind: 'scene_title',
+    outputLanguage,
   });
 
-  // Crisp, natural Turkish sub-headline honoring required prompt words
+  // Crisp, natural sub-headline honoring required prompt words
   let subHeadline = '';
   if (rulebook.requiredWords.length > 0) {
-    subHeadline = `${rulebook.requiredWords.slice(0, 3).join(', ')} vurgusuyla`;
+    subHeadline = isEn
+      ? `Featuring ${rulebook.requiredWords.slice(0, 3).join(', ')}`
+      : `${rulebook.requiredWords.slice(0, 3).join(', ')} vurgusuyla`;
   } else if (stats.length > 0) {
     subHeadline = `${stats[0].value}${stats[0].suffix} ${compactDisplayText(stats[0].label, 36)}`;
   } else if (actionPoints.length > 1) {
     subHeadline = actionPoints[1];
   } else if (keywords.length >= 2) {
-    subHeadline = `${capitalizeTr(keywords[0])} ve ${keywords[1].toLocaleLowerCase('tr-TR')} odaklı akıcı kurgu`;
+    subHeadline = isEn
+      ? `Focused look at ${capitalizeTr(keywords[0])} and ${keywords[1].toLowerCase()}`
+      : `${capitalizeTr(keywords[0])} ve ${keywords[1].toLocaleLowerCase('tr-TR')} odaklı akıcı kurgu`;
   } else {
-    subHeadline = isShort ? 'Hızlı ve net akış' : 'Adım adım akıcı anlatım';
+    subHeadline = isEn
+      ? isShort
+        ? 'Fast and clear pacing'
+        : 'Clear step-by-step breakdown'
+      : isShort
+        ? 'Hızlı ve net akış'
+        : 'Adım adım akıcı anlatım';
   }
+  const defaultSubFallback = isEn
+    ? isShort
+      ? 'Fast and clear pacing'
+      : 'Clear step-by-step breakdown'
+    : isShort
+      ? 'Hızlı ve net akış'
+      : 'Adım adım akıcı anlatım';
   subHeadline = sanitizePromptLeak({
     candidate: sanitizeForbiddenWords(compactDisplayText(subHeadline, 90), rulebook),
     userPrompt,
     rulebook,
     transcriptText: transcriptFull,
-    fallbacks: [isShort ? 'Hızlı ve net akış' : 'Adım adım akıcı anlatım'],
+    fallbacks: [defaultSubFallback],
     maxLen: 90,
-    defaultFallback: isShort ? 'Hızlı ve net akış' : 'Adım adım akıcı anlatım',
+    defaultFallback: defaultSubFallback,
     kind: 'scene_subtitle',
+    outputLanguage,
   });
 
-  // Prompt-aware CTA
+  // Prompt-aware CTA (zero banned closing clichés in either TR or EN)
   const wantsSubscribe = /abone|subscribe/i.test(userPrompt);
   const wantsComment = /yorum|comment/i.test(userPrompt);
   const wantsFollow = /takip|follow/i.test(userPrompt);
   const wantsLike = /beğen|like/i.test(userPrompt);
 
   const ctaTitle = sanitizeForbiddenWords(
-    wantsComment
-      ? 'Sence En İyisi Hangisi?'
-      : wantsSubscribe
-        ? 'Devamı İçin Abone Ol'
-        : wantsFollow
-          ? 'Yeni İçerikler İçin Takip Et'
-          : 'İzlediğin İçin Teşekkürler',
+    isEn
+      ? wantsComment
+        ? 'Which Take Stands Out?'
+        : wantsSubscribe
+          ? 'Subscribe for Part Two'
+          : wantsFollow
+            ? 'Follow for More Stories'
+            : 'Watch the Next Chapter'
+      : wantsComment
+        ? 'Sence En İyisi Hangisi?'
+        : wantsSubscribe
+          ? 'Devamı İçin Abone Ol'
+          : wantsFollow
+            ? 'Yeni İçerikler İçin Takip Et'
+            : 'İzlediğin İçin Teşekkürler',
     rulebook
   );
   const ctaSubtitle = sanitizeForbiddenWords(
-    wantsComment
-      ? 'Düşünceni yorumlara yaz, sıradaki bölümü belirle'
-      : wantsLike && wantsSubscribe
-        ? 'Beğenmeyi ve yeni videolar için abone olmayı unutma'
-        : 'Beğendiysen destek ol ve sıradaki bölümü kaçırma',
+    isEn
+      ? wantsComment
+        ? 'Share your thoughts below to shape the next episode'
+        : wantsLike && wantsSubscribe
+          ? 'Like and subscribe so you do not miss the next story'
+          : 'The next chapter is waiting right below'
+      : wantsComment
+        ? 'Düşünceni yorumlara yaz, sıradaki bölümü belirle'
+        : wantsLike && wantsSubscribe
+          ? 'Beğenmeyi ve yeni videolar için abone olmayı unutma'
+          : 'Beğendiysen destek ol ve sıradaki bölümü kaçırma',
     rulebook
   );
-  const ctaButton = wantsSubscribe
-    ? 'Abone Ol'
-    : wantsComment
-      ? 'Yorum Yaz'
-      : wantsFollow
-        ? 'Takip Et'
-        : 'Beğen';
+  const ctaButton = isEn
+    ? wantsSubscribe
+      ? 'Subscribe'
+      : wantsComment
+        ? 'Comment'
+        : wantsFollow
+          ? 'Follow'
+          : 'Like'
+    : wantsSubscribe
+      ? 'Abone Ol'
+      : wantsComment
+        ? 'Yorum Yaz'
+        : wantsFollow
+          ? 'Takip Et'
+          : 'Beğen';
 
   return {
     keywords,
@@ -387,8 +469,10 @@ export function enrichLocalSceneCopy(params: {
   insights: LocalCopyInsights;
   rulebook: PromptRulebook;
   isShort: boolean;
+  outputLanguage?: OutputLanguage;
 }): DirectorPlanSceneRaw[] {
   const { scenes, insights, rulebook, isShort } = params;
+  const isEn = params.outputLanguage === 'en';
   const maxTitle = isShort ? 56 : 74;
   const maxSub = isShort ? 110 : 140;
 
@@ -408,7 +492,15 @@ export function enrichLocalSceneCopy(params: {
     if (sc.type === 'title') {
       if (!sc.title) sc.title = insights.shortHeadline;
       if (!sc.subtitle) sc.subtitle = insights.subHeadline;
-      if (!sc.kicker) sc.kicker = idx === 0 ? 'BAŞLIYORUZ' : 'YENİ BÖLÜM';
+      if (!sc.kicker) {
+        sc.kicker = isEn
+          ? idx === 0
+            ? 'STARTING NOW'
+            : 'NEXT CHAPTER'
+          : idx === 0
+            ? 'BAŞLIYORUZ'
+            : 'YENİ BÖLÜM';
+      }
       sc.aiEnhanceCandidate = true;
     } else if (sc.type === 'cta') {
       if (!sc.title) sc.title = insights.ctaTitle;
@@ -417,44 +509,54 @@ export function enrichLocalSceneCopy(params: {
       if (!sc.channelName) sc.channelName = rulebook.channelHandle || 'Wero Studio';
       sc.aiEnhanceCandidate = true;
     } else if (sc.type === 'cards') {
-      if (!sc.title) sc.title = 'Öne Çıkan Noktalar';
+      if (!sc.title) sc.title = isEn ? 'Key Takeaways' : 'Öne Çıkan Noktalar';
       if (!sc.subtitle) sc.subtitle = insights.subHeadline;
       if (!Array.isArray(sc.cards) || sc.cards.length === 0) {
         const pts = insights.actionPoints.length >= 2
           ? insights.actionPoints.slice(0, 3)
-          : ['Güçlü Açılış', 'Öne Çıkan Anlar', 'Net Sonuç'];
+          : isEn
+            ? ['Strong Hook', 'Core Highlights', 'Clear Takeaway']
+            : ['Güçlü Açılış', 'Öne Çıkan Anlar', 'Net Sonuç'];
         sc.cards = pts.map((p, i) => ({
           label: `0${i + 1}`,
           title: compactDisplayText(p, 48),
           description: compactDisplayText(
-            insights.keywords[i] ? `${capitalizeTr(insights.keywords[i])} üzerine öne çıkan detay` : 'Anlatımın temel vurgusu',
+            insights.keywords[i]
+              ? isEn
+                ? `${capitalizeTr(insights.keywords[i])} key highlight`
+                : `${capitalizeTr(insights.keywords[i])} üzerine öne çıkan detay`
+              : isEn
+                ? 'Core story takeaway'
+                : 'Anlatımın temel vurgusu',
             96
           ),
         }));
       }
       sc.aiEnhanceCandidate = true;
     } else if (sc.type === 'list') {
-      if (!sc.title) sc.title = 'Öne Çıkan Adımlar';
+      if (!sc.title) sc.title = isEn ? 'Key Steps' : 'Öne Çıkan Adımlar';
       if (!sc.subtitle) sc.subtitle = insights.subHeadline;
       if (!Array.isArray(sc.items) || sc.items.length === 0) {
         const pts = insights.actionPoints.length >= 2
           ? insights.actionPoints.slice(0, 4)
-          : ['Hızlı giriş ve kanca', 'Kritik aksiyon sahneleri', 'Temiz kapanış'];
+          : isEn
+            ? ['Fast hook & context', 'Key action moments', 'Clean wrap-up']
+            : ['Hızlı giriş ve kanca', 'Kritik aksiyon sahneleri', 'Temiz kapanış'];
         sc.items = pts.map((p, i) => ({
           title: compactDisplayText(p, 64),
           value: `#${i + 1}`,
         }));
       }
     } else if (sc.type === 'stat') {
-      if (!sc.title) sc.title = insights.stats[0]?.label || 'Öne Çıkan Değer';
+      if (!sc.title) sc.title = insights.stats[0]?.label || (isEn ? 'Key Metric' : 'Öne Çıkan Değer');
       if (!sc.subtitle) sc.subtitle = insights.subHeadline;
       if (typeof sc.value !== 'number' || !Number.isFinite(sc.value)) {
         sc.value = insights.stats[0]?.value ?? scenes.length;
       }
-      if (!sc.unitLabel) sc.unitLabel = insights.stats[0]?.label || 'Sahne';
+      if (!sc.unitLabel) sc.unitLabel = insights.stats[0]?.label || (isEn ? 'Scene' : 'Sahne');
       if (!sc.suffix && insights.stats[0]?.suffix) sc.suffix = insights.stats[0].suffix;
     } else if (sc.type === 'media') {
-      if (!sc.title) sc.title = capitalizeTr(sc.topicTag || 'Öne Çıkan Kesit');
+      if (!sc.title) sc.title = capitalizeTr(sc.topicTag || (isEn ? 'Featured Clip' : 'Öne Çıkan Kesit'));
       if (!sc.subtitle) sc.subtitle = compactDisplayText(sc.speechMatch || insights.subHeadline, maxSub);
       if (sc.matchConfidence === 'uncertain') {
         sc.aiEnhanceCandidate = true;

@@ -1558,7 +1558,8 @@ function mediaReviewScoreCard(scene: MediaScene, sctx: SceneRenderContext): void
     ctx.fillStyle = hexToRgba(ink, 0.85);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText('İNCELEME PUANI', sx + scoreW / 2, sy + 48);
+    const isEn = sctx.outputLanguage === 'en';
+    ctx.fillText(isEn ? 'REVIEW SCORE' : 'İNCELEME PUANI', sx + scoreW / 2, sy + 48);
     ctx.font = `800 76px ${FONT_DISPLAY}`;
     ctx.fillStyle = ink;
     ctx.fillText(`${score}/10`, sx + scoreW / 2, sy + 82);
@@ -1577,11 +1578,17 @@ function mediaReviewScoreCard(scene: MediaScene, sctx: SceneRenderContext): void
       }
     }
 
-    const metrics = [
-      { label: 'OYNANIŞ', pct: 0.94 },
-      { label: 'GRAFİK', pct: 0.88 },
-      { label: 'AKICILIK', pct: 0.96 },
-    ];
+    const metrics = isEn
+      ? [
+          { label: 'GAMEPLAY', pct: 0.94 },
+          { label: 'VISUALS', pct: 0.88 },
+          { label: 'FLUIDITY', pct: 0.96 },
+        ]
+      : [
+          { label: 'OYNANIŞ', pct: 0.94 },
+          { label: 'GRAFİK', pct: 0.88 },
+          { label: 'AKICILIK', pct: 0.96 },
+        ];
     metrics.forEach((m, idx) => {
       const my = sy + sh - 196 + idx * 58;
       ctx.font = `700 16px ${FONT_MONO}`;
@@ -1619,7 +1626,7 @@ function mediaReviewScoreCard(scene: MediaScene, sctx: SceneRenderContext): void
     ctx.textBaseline = 'middle';
     ctx.fillText(score, pad + 24 + badgeW / 2, cy + ch / 2 - 14);
     ctx.font = `700 19px ${FONT_MONO}`;
-    ctx.fillText('/ 10 PUAN', pad + 24 + badgeW / 2, cy + ch / 2 + 42);
+    ctx.fillText(sctx.outputLanguage === 'en' ? '/ 10 SCORE' : '/ 10 PUAN', pad + 24 + badgeW / 2, cy + ch / 2 + 42);
 
     const tx = pad + badgeW + 50;
     const tw = width - pad * 2 - badgeW - 76;
@@ -1658,16 +1665,18 @@ function mediaThreeStepShowcase(scene: MediaScene, sctx: SceneRenderContext): vo
   ctx.save();
   ctx.globalAlpha = clamp(p * 1.4) * (1 - exit * 0.82);
 
+  const isEn = sctx.outputLanguage === 'en';
   // Header bar with active step indicator
   const headH = scene.showCaption ? (isPortrait ? 136 : 96) : 52;
   if (scene.showCaption) {
-    drawCornerBadgeTag(ctx, '3 ADIMDA', padX, topY, palette.accent, getContrastText(palette.accent), isPortrait ? 20 : 18);
-    const tLayout = fitTextLayout(ctx, scene.title || 'Adım Adım Kurulum', maxW - 190, isPortrait ? 42 : 38, 24, 800, FONT_DISPLAY, 1);
+    drawCornerBadgeTag(ctx, isEn ? '3 STEPS' : '3 ADIMDA', padX, topY, palette.accent, getContrastText(palette.accent), isPortrait ? 20 : 18);
+    const stepHeadingFallback = isEn ? 'Step-by-Step Setup' : 'Adım Adım Kurulum';
+    const tLayout = fitTextLayout(ctx, scene.title || stepHeadingFallback, maxW - 190, isPortrait ? 42 : 38, 24, 800, FONT_DISPLAY, 1);
     ctx.font = `800 ${tLayout.fontSize}px ${FONT_DISPLAY}`;
     ctx.fillStyle = palette.text;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(tLayout.lines[0] || scene.title || 'Adım Adım Kurulum', padX + 168, topY + 21, maxW - 180);
+    ctx.fillText(tLayout.lines[0] || scene.title || stepHeadingFallback, padX + 168, topY + 21, maxW - 180);
     if (scene.subtitle.trim()) {
       ctx.font = `500 ${isPortrait ? 25 : 22}px ${FONT_BODY}`;
       ctx.fillStyle = palette.muted;
@@ -1725,7 +1734,7 @@ function mediaThreeStepShowcase(scene: MediaScene, sctx: SceneRenderContext): vo
     ctx.fillStyle = isLit ? getContrastText(palette.accent) : palette.accent;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`ADIM 0${i + 1}`, cardBox.x + 66, cardBox.y + topStrip / 2 + 1);
+    ctx.fillText(`${isEn ? 'STEP' : 'ADIM'} 0${i + 1}`, cardBox.x + 66, cardBox.y + topStrip / 2 + 1);
 
     drawRawSlot(
       sctx,

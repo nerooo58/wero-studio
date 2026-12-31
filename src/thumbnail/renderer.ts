@@ -1004,8 +1004,134 @@ export function renderThumbnailToCanvas(
     }
   }
 
+  if (state.focusOverlay) {
+    drawFocusOverlays(ctx, state.focusOverlay);
+  }
+
   if (options?.includeSafeArea) {
     drawSafeAreaGuide(ctx);
+  }
+}
+
+function clampNorm(val: number | undefined, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(0.08, Math.min(0.92, val));
+}
+
+/**
+ * Draws optional viral focus overlays (Before/After split, high-contrast red arrow, giant "?")
+ * purely on top of the canvas with ZERO color filters on underlying user media.
+ */
+function drawFocusOverlays(
+  ctx: CanvasRenderingContext2D,
+  overlay: NonNullable<ThumbnailDraftState['focusOverlay']>
+): void {
+  const W = THUMBNAIL_WIDTH;
+  const H = THUMBNAIL_HEIGHT;
+  ctx.filter = 'none';
+
+  // 1) "Öncesi / Sonrası" vertical split divider + clean high-contrast labels
+  if (overlay.showBeforeAfter) {
+    ctx.save();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 6;
+    ctx.shadowColor = 'rgba(0,0,0,0.75)';
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.moveTo(W / 2, 0);
+    ctx.lineTo(W / 2, H);
+    ctx.stroke();
+    ctx.shadowColor = 'transparent';
+
+    const drawSplitBadge = (label: string, centerX: number, bg: string, fg: string) => {
+      const clean = sanitizeThumbnailText(label, 14).toLocaleUpperCase('tr-TR');
+      if (!clean) return;
+      ctx.font = `900 32px ${DISPLAY_FONT}`;
+      const padX = 24;
+      const bw = Math.max(150, ctx.measureText(clean).width + padX * 2);
+      const bh = 54;
+      const bx = centerX - bw / 2;
+      const by = H - bh - 110; // Keep well clear of YouTube bottom-right duration badge
+      ctx.shadowColor = 'rgba(0,0,0,0.65)';
+      ctx.shadowBlur = 14;
+      roundedRectPath(ctx, bx, by, bw, bh, 12);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(clean, centerX, by + bh / 2 + 2);
+    };
+
+    drawSplitBadge(overlay.beforeLabel || 'ÖNCESİ', W * 0.25, '#EF4444', '#FFFFFF');
+    drawSplitBadge(overlay.afterLabel || 'SONRASI', W * 0.75, '#10B981', '#05140F');
+    ctx.restore();
+  }
+
+  // 2) Big high-contrast red focus arrow (respecting bottom-right duration safe-zone)
+  if (overlay.showArrow) {
+    let ax = clampNorm(overlay.arrowPos?.x, 0.56) * W;
+    let ay = clampNorm(overlay.arrowPos?.y, 0.46) * H;
+    if (ax > W - 210 && ay > H - 115) {
+      ay = H - 140;
+    }
+    const angleRad = (((overlay.arrowPos?.angleDeg ?? -28) * Math.PI) / 180);
+
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(angleRad);
+    ctx.shadowColor = 'rgba(0,0,0,0.72)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 5;
+
+    ctx.beginPath();
+    ctx.moveTo(-98, -20);
+    ctx.lineTo(18, -20);
+    ctx.lineTo(18, -50);
+    ctx.lineTo(96, 0);
+    ctx.lineTo(18, 50);
+    ctx.lineTo(18, 20);
+    ctx.lineTo(-98, 20);
+    ctx.closePath();
+
+    ctx.fillStyle = '#EF4444';
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 3) Giant high-contrast question mark "?"
+  if (overlay.showQuestionMark) {
+    let qx = clampNorm(overlay.questionPos?.x, 0.78) * W;
+    let qy = clampNorm(overlay.questionPos?.y, 0.34) * H;
+    if (qx > W - 210 && qy > H - 120) {
+      qy = H - 150;
+    }
+
+    ctx.save();
+    ctx.translate(qx, qy);
+    ctx.rotate((8 * Math.PI) / 180);
+    ctx.font = `900 220px ${DISPLAY_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,0.78)';
+    ctx.shadowBlur = 22;
+    ctx.lineWidth = 18;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#08090B';
+    ctx.strokeText('?', 0, 0);
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#FACC15';
+    ctx.fillText('?', 0, 0);
+    ctx.restore();
   }
 }
 

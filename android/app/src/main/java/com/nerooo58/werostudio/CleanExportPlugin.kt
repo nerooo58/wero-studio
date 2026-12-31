@@ -43,9 +43,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
 
 /**
  * Wero Studio CleanExportPlugin (v1.0.64)
@@ -601,6 +605,7 @@ class CleanExportPlugin : Plugin() {
     fun finishSession(call: PluginCall) {
         val sessionId = call.getString("sessionId")?.trim().orEmpty()
         val audioTracksArr = call.getArray("audioTracks")
+        val sfxEventsArr = call.getArray("sfxEvents")
 
         workerHandler.post {
             val session = activeSession
@@ -639,10 +644,11 @@ class CleanExportPlugin : Plugin() {
                     session.totalDurationMs
                 }
 
-                // 2) Native streaming PCM mix -> AAC-LC -> mux with lossless H.264 copy
+                // 2) Native streaming PCM mix (tracks + offline synthesized SFX) -> AAC-LC -> mux with lossless H.264 copy
                 val audioSpecs = parseAudioTrackSpecs(session, audioTracksArr)
+                val sfxEvents = parseSfxEventSpecs(sfxEventsArr)
                 var audioIncluded = false
-                if (audioSpecs.isNotEmpty() && !session.cancelled.get()) {
+                if ((audioSpecs.isNotEmpty() || sfxEvents.isNotEmpty()) && !session.cancelled.get()) {
                     CrashLogManager.setExportContext(
                         "CleanExport Native",
                         "${session.actualWidth}x${session.actualHeight} @${session.actualFps}fps",
@@ -654,6 +660,7 @@ class CleanExportPlugin : Plugin() {
                             videoOnlyMp4 = session.tempVideoFile,
                             outputMp4 = mixedFile,
                             tracks = audioSpecs,
+                            sfxEvents = sfxEvents,
                             totalDurationMs = alignedVideoDurationMs,
                             cancelled = session.cancelled
                         )
@@ -1142,14 +1149,128 @@ class CleanExportPlugin : Plugin() {
         val lastAudioPtsUs: Long
     )
 
+    private data class SfxEventSpec(
+        val type: String,
+        val startFrame: Long,
+        val gainLinear: Float
+    )
+
+    private fun parseSfxEventSpecs(arr: JSArray?): List<SfxEventSpec> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val list = mutableListOf<SfxEventSpec>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val type = obj.optString("type", "").trim().lowercase()
+            if (type !in setOf("whoosh", "pop", "click", "impact")) continue
+            val startSec = obj.optDouble("startSec", -1.0)
+            if (startSec < 0.0 || !startSec.isFinite()) continue
+            val gainDb = obj.optDouble("gainDb", -21.0).coerceIn(-48.0, -6.0)
+            val gainLinear = 10.0.pow(gainDb / 20.0).toFloat().coerceIn(0f, 1f)
+            val startFrame = Math.round(startSec * TARGET_SAMPLE_RATE.toDouble()).coerceAtLeast(0L)
+            list.add(SfxEventSpec(type = type, startFrame = startFrame, gainLinear = gainLinear))
+        }
+        return list.sortedBy { it.startFrame }
+    }
+
+    private fun synthesizeSfxWaveform(type: String, sampleRate: Int): FloatArray {
+        val sr = sampleRate.coerceIn(8000, 96000)
+        var rng = when (type) {
+            "whoosh" -> 0x57484F4FL
+            "click" -> 0x434C4943L
+            else -> 0x494D5041L
+        } and 0xFFFFFFFFL
+        fun nextNoise(): Float {
+            rng = (rng xor ((rng shl 13) and 0xFFFFFFFFL)) and 0xFFFFFFFFL
+            rng = (rng xor (rng ushr 17)) and 0xFFFFFFFFL
+            rng = (rng xor ((rng shl 5) and 0xFFFFFFFFL)) and 0xFFFFFFFFL
+            return ((rng.toDouble() / 0xFFFFFFFFL.toDouble()) * 2.0 - 1.0).toFloat()
+        }
+
+        val samples: FloatArray = when (type) {
+            "whoosh" -> {
+                val len = max(1, Math.round(sr * 0.30).toInt())
+                val out = FloatArray(len)
+                var lp1 = 0f
+                var lp2 = 0f
+                for (i in 0 until len) {
+                    val t = i.toDouble() / len.toDouble()
+                    val env = (sin(PI * t.pow(0.72)) * (1.0 - t).pow(0.45)).toFloat()
+                    val cutoff = (0.04 + 0.32 * sin(PI * t)).toFloat()
+                    val n = nextNoise()
+                    lp1 += cutoff * (n - lp1)
+                    lp2 += cutoff * 0.65f * (lp1 - lp2)
+                    out[i] = (lp1 - lp2 * 0.78f) * env * 2.2f
+                }
+                out
+            }
+            "pop" -> {
+                val len = max(1, Math.round(sr * 0.11).toInt())
+                val out = FloatArray(len)
+                var phase = 0.0
+                for (i in 0 until len) {
+                    val t = i.toDouble() / len.toDouble()
+                    val env = (min(1.0, t / 0.06) * exp(-t * 6.2)).toFloat()
+                    val freq = 440.0 - 290.0 * t.pow(0.55)
+                    phase += (2.0 * PI * freq) / sr.toDouble()
+                    out[i] = (sin(phase) * env).toFloat()
+                }
+                out
+            }
+            "click" -> {
+                val len = max(1, Math.round(sr * 0.045).toInt())
+                val out = FloatArray(len)
+                var phase = 0.0
+                for (i in 0 until len) {
+                    val t = i.toDouble() / len.toDouble()
+                    val env = (min(1.0, t / 0.03) * exp(-t * 11.5)).toFloat()
+                    val freq = 1950.0 - 750.0 * t
+                    phase += (2.0 * PI * freq) / sr.toDouble()
+                    out[i] = ((sin(phase) * 0.78 + nextNoise() * 0.22) * env).toFloat()
+                }
+                out
+            }
+            else -> {
+                val len = max(1, Math.round(sr * 0.42).toInt())
+                val out = FloatArray(len)
+                var phase = 0.0
+                var thumpLp = 0f
+                for (i in 0 until len) {
+                    val t = i.toDouble() / len.toDouble()
+                    val subEnv = (min(1.0, t / 0.018) * exp(-t * 4.8)).toFloat()
+                    val freq = 128.0 * exp(-t * 3.1) + 34.0
+                    phase += (2.0 * PI * freq) / sr.toDouble()
+                    val noiseEnv = exp(-t * 16.0).toFloat()
+                    thumpLp += 0.14f * (nextNoise() - thumpLp)
+                    out[i] = (sin(phase).toFloat() * subEnv * 0.85f) + (thumpLp * noiseEnv * 1.4f)
+                }
+                out
+            }
+        }
+
+        var maxAbs = 0f
+        for (s in samples) {
+            val a = abs(s)
+            if (a > maxAbs) maxAbs = a
+        }
+        if (maxAbs > 0.0001f) {
+            val scale = 0.92f / maxAbs
+            for (i in samples.indices) {
+                samples[i] = (samples[i] * scale).coerceIn(-1f, 1f)
+            }
+        }
+        return samples
+    }
+
     private fun muxVideoWithMixedAudioStreaming(
         videoOnlyMp4: File,
         outputMp4: File,
         tracks: List<AudioTrackSpec>,
+        sfxEvents: List<SfxEventSpec>,
         totalDurationMs: Long,
         cancelled: AtomicBoolean
     ): AudioMuxResult {
         val readers = mutableListOf<StreamingPcmReader>()
+        val sfxBuffers = HashMap<String, FloatArray>()
         var videoExtractor: MediaExtractor? = null
         var aacCodec: MediaCodec? = null
         var muxer: MediaMuxer? = null
@@ -1164,7 +1285,14 @@ class CleanExportPlugin : Plugin() {
                     readers.add(r)
                 }
             }
-            if (readers.isEmpty()) {
+            if (sfxEvents.isNotEmpty()) {
+                for (ev in sfxEvents) {
+                    if (!sfxBuffers.containsKey(ev.type)) {
+                        sfxBuffers[ev.type] = synthesizeSfxWaveform(ev.type, TARGET_SAMPLE_RATE)
+                    }
+                }
+            }
+            if (readers.isEmpty() && sfxEvents.isEmpty()) {
                 return AudioMuxResult(success = false, lastVideoPtsUs = -1L, lastAudioPtsUs = -1L)
             }
 
@@ -1272,6 +1400,27 @@ class CleanExportPlugin : Plugin() {
                     if (chunkEndMs <= spec.timelineStartMs || chunkStartMs >= trackEndMs) continue
                     val envGain = evaluateEnvelopeGain(spec.envelope, chunkStartSec, spec.gain)
                     reader.readStereoResampled(mixFloat, chunkFrames, envGain)
+                }
+
+                // Mix synthesized offline royalty-free SFX events directly into PCM chunk (zero OfflineAudioContext)
+                if (sfxEvents.isNotEmpty()) {
+                    val chunkStartFrame = writtenSamples
+                    val chunkEndFrame = writtenSamples + chunkFrames.toLong()
+                    for (ev in sfxEvents) {
+                        val buf = sfxBuffers[ev.type] ?: continue
+                        val evEndFrame = ev.startFrame + buf.size.toLong()
+                        if (evEndFrame <= chunkStartFrame || ev.startFrame >= chunkEndFrame) continue
+                        val overlapStart = max(chunkStartFrame, ev.startFrame)
+                        val overlapEnd = min(chunkEndFrame, evEndFrame)
+                        val gain = ev.gainLinear
+                        for (f in overlapStart until overlapEnd) {
+                            val outIdx = (f - chunkStartFrame).toInt() * TARGET_CHANNELS
+                            val srcIdx = (f - ev.startFrame).toInt()
+                            val sample = buf[srcIdx] * gain
+                            mixFloat[outIdx] += sample
+                            mixFloat[outIdx + 1] += sample
+                        }
+                    }
                 }
 
                 // Soft limiter / clamp to Int16 LE

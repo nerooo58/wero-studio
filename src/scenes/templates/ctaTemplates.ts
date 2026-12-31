@@ -1653,9 +1653,10 @@ function ctaScrollingMarquee(scene: CtaScene, sctx: SceneRenderContext): void {
   ctx.globalAlpha = anim.masterAlpha;
   ctx.translate(0, anim.exitLift);
 
+  const isEn = sctx.outputLanguage === 'en';
   // Dual angled counter-scrolling kinetic bands
-  const bandA = `${safeUpperTr(scene.title || 'TEŞEKKÜRLER')}   ✦   `;
-  const bandB = `${safeUpperTr(scene.channelName || 'ABONE OL')}   ●   `;
+  const bandA = `${safeUpperTr(scene.title || (isEn ? 'THANK YOU' : 'TEŞEKKÜRLER'))}   ✦   `;
+  const bandB = `${safeUpperTr(scene.channelName || (isEn ? 'SUBSCRIBE' : 'ABONE OL'))}   ●   `;
   const drawBand = (y: number, text: string, dir: number, angle: number, speed: number) => {
     ctx.save();
     ctx.translate(cx, y);
@@ -1699,7 +1700,7 @@ function ctaScrollingMarquee(scene: CtaScene, sctx: SceneRenderContext): void {
   });
   drawBorderBeam(ctx, cx - cardW / 2, cy - cardH / 2, cardW, cardH, 32, anim.holdT * 0.18, palette.accent, 3);
 
-  drawPill(ctx, scene.handle || 'YENİ BÖLÜMLER YAKINDA', cx, cy - cardH / 2 + 58, cardW - 80, palette.accent, palette, {
+  drawPill(ctx, scene.handle || (isEn ? 'NEW EPISODES SOON' : 'YENİ BÖLÜMLER YAKINDA'), cx, cy - cardH / 2 + 58, cardW - 80, palette.accent, palette, {
     dot: true,
     mono: !!scene.handle.trim(),
     uppercase: !scene.handle.trim(),
@@ -1712,7 +1713,7 @@ function ctaScrollingMarquee(scene: CtaScene, sctx: SceneRenderContext): void {
   ctx.fillStyle = palette.text;
   drawFittedLines(ctx, cl, cx, cy - 18, 'center', 'middle');
 
-  drawGlowingCtaButton(sctx, scene.buttonText || 'Abone Ol', cx, cy + cardH / 2 - 86, {
+  drawGlowingCtaButton(sctx, scene.buttonText || (isEn ? 'Subscribe' : 'Abone Ol'), cx, cy + cardH / 2 - 86, {
     showPlayIcon: true,
   });
   ctx.restore();
@@ -2425,24 +2426,25 @@ function ctaCountdownNextClosing(scene: CtaScene, sctx: SceneRenderContext): voi
   ctx.fillText(String(rem), 0, 4);
   ctx.restore();
 
+  const isEn = sctx.outputLanguage === 'en';
   if (!isPortrait) {
     const rightX = width * 0.5;
     const slotW = Math.min(640, width - rightX - 96);
     const slotH = Math.round(slotW * 9 / 16);
     const slotY = ringCy - slotH / 2 - 42;
-    drawPill(ctx, 'SIRADAKİ BÖLÜM BAŞLIYOR', rightX, slotY - 40, slotW, palette.accent, palette, {
+    drawPill(ctx, isEn ? 'NEXT EPISODE STARTING' : 'SIRADAKİ BÖLÜM BAŞLIYOR', rightX, slotY - 40, slotW, palette.accent, palette, {
       align: 'left',
       dot: true,
     });
-    drawEndScreenSlot(ctx, rightX, slotY, slotW, slotH, scene.title || 'Bir Sonraki Videoyu Kaçırma', 'UP NEXT', palette, anim.holdT, 0);
-    drawGlowingCtaButton(sctx, scene.buttonText || 'Abone Ol', rightX + slotW / 2, slotY + slotH + 74, {
+    drawEndScreenSlot(ctx, rightX, slotY, slotW, slotH, scene.title || (isEn ? "Don't Miss the Next Video" : 'Bir Sonraki Videoyu Kaçırma'), 'UP NEXT', palette, anim.holdT, 0);
+    drawGlowingCtaButton(sctx, scene.buttonText || (isEn ? 'Subscribe' : 'Abone Ol'), rightX + slotW / 2, slotY + slotH + 74, {
       showPlayIcon: true,
     });
   } else {
-    drawPill(ctx, 'SIRADAKİ BÖLÜM BAŞLIYOR', cx, ringCy - r - 64, width - 120, palette.accent, palette, {
+    drawPill(ctx, isEn ? 'NEXT EPISODE STARTING' : 'SIRADAKİ BÖLÜM BAŞLIYOR', cx, ringCy - r - 64, width - 120, palette.accent, palette, {
       dot: true,
     });
-    const tl = fitTextLayout(ctx, scene.title || 'Bir Sonraki Videoyu Kaçırma', width - 110, 46, 26, {
+    const tl = fitTextLayout(ctx, scene.title || (isEn ? "Don't Miss the Next Video" : 'Bir Sonraki Videoyu Kaçırma'), width - 110, 46, 26, {
       weight: 900,
       maxLines: 2,
     });
@@ -2453,9 +2455,9 @@ function ctaCountdownNextClosing(scene: CtaScene, sctx: SceneRenderContext): voi
     const slotH = Math.min(340, Math.round(slotW * 9 / 16));
     const slotY = ringCy + r + 158;
     if (slotY + slotH + 100 < anim.safeBottomY) {
-      drawEndScreenSlot(ctx, cx - slotW / 2, slotY, slotW, slotH, 'ÖNERİLEN VİDEO', 'UP NEXT', palette, anim.holdT, 0);
+      drawEndScreenSlot(ctx, cx - slotW / 2, slotY, slotW, slotH, isEn ? 'RECOMMENDED VIDEO' : 'ÖNERİLEN VİDEO', 'UP NEXT', palette, anim.holdT, 0);
     }
-    drawGlowingCtaButton(sctx, scene.buttonText || 'Abone Ol', cx, anim.safeBottomY - 76, {
+    drawGlowingCtaButton(sctx, scene.buttonText || (isEn ? 'Subscribe' : 'Abone Ol'), cx, anim.safeBottomY - 76, {
       showPlayIcon: true,
     });
   }
@@ -2477,13 +2479,22 @@ function ctaPlayerCreditsRoll(scene: CtaScene, sctx: SceneRenderContext): void {
   const boxBot = anim.safeBottomY - 148;
   const boxH = Math.max(260, boxBot - boxTop);
 
-  const lines = [
-    { role: 'HAZIRLAYAN', text: scene.channelName || 'Wero Studio' },
-    { role: 'KANAL & HESAP', text: scene.handle || '@werostudio' },
-    { role: 'TEŞEKKÜRLER', text: scene.title || 'İzlediğiniz İçin Teşekkürler' },
-    { role: 'ÖZEL NOT', text: scene.subtitle || 'Yeni bölümlerde görüşmek üzere!' },
-    { role: 'SONRAKİ ADIM', text: 'Abone Ol · Beğen · Yorum Yap' },
-  ];
+  const isEn = sctx.outputLanguage === 'en';
+  const lines = isEn
+    ? [
+        { role: 'PRODUCED BY', text: scene.channelName || 'Wero Studio' },
+        { role: 'CHANNEL & HANDLE', text: scene.handle || '@werostudio' },
+        { role: 'FEATURED', text: scene.title || 'Continue Watching Next' },
+        { role: 'NEXT UP', text: scene.subtitle || 'Watch the next chapter right here' },
+        { role: 'NEXT STEP', text: 'Subscribe · Like · Comment' },
+      ]
+    : [
+        { role: 'HAZIRLAYAN', text: scene.channelName || 'Wero Studio' },
+        { role: 'KANAL & HESAP', text: scene.handle || '@werostudio' },
+        { role: 'TEŞEKKÜRLER', text: scene.title || 'İzlediğiniz İçin Teşekkürler' },
+        { role: 'ÖZEL NOT', text: scene.subtitle || 'Yeni bölümlerde görüşmek üzere!' },
+        { role: 'SONRAKİ ADIM', text: 'Abone Ol · Beğen · Yorum Yap' },
+      ];
 
   ctx.save();
   ctx.globalAlpha = anim.masterAlpha;
@@ -2537,7 +2548,7 @@ function ctaPlayerCreditsRoll(scene: CtaScene, sctx: SceneRenderContext): void {
   ctx.lineTo(width * 0.84, boxBot);
   ctx.stroke();
 
-  drawGlowingCtaButton(sctx, scene.buttonText || 'Abone Ol', cx, anim.safeBottomY - 68, {
+  drawGlowingCtaButton(sctx, scene.buttonText || (isEn ? 'Subscribe' : 'Abone Ol'), cx, anim.safeBottomY - 68, {
     showPlayIcon: true,
   });
 
@@ -2566,19 +2577,26 @@ function ctaThreeTakeawaysClosing(scene: CtaScene, sctx: SceneRenderContext): vo
   ctx.globalAlpha = anim.masterAlpha;
   ctx.translate(0, anim.exitLift);
 
-  drawPill(ctx, 'HIZLI ÖZET', cx, topY + 20, maxW * 0.5, sem.emerald, palette, { dot: true });
-  const tl = fitTextLayout(ctx, scene.title || 'Özetle 3 Önemli Nokta', maxW, isPortrait ? 52 : 52, 26, {
+  const isEn = sctx.outputLanguage === 'en';
+  drawPill(ctx, isEn ? 'QUICK RECAP' : 'HIZLI ÖZET', cx, topY + 20, maxW * 0.5, sem.emerald, palette, { dot: true });
+  const tl = fitTextLayout(ctx, scene.title || (isEn ? '3 Key Takeaways' : 'Özetle 3 Önemli Nokta'), maxW, isPortrait ? 52 : 52, 26, {
     weight: 900,
     maxLines: 1,
   });
   ctx.fillStyle = palette.text;
   drawFittedLines(ctx, tl, cx, topY + 76, 'center', 'middle');
 
-  const takeaways = [
-    scene.subtitle.trim() || 'Doğru ayarlarla maksimum akıcılık elde et',
-    `${scene.channelName || 'Kanalımız'} ile yeni rehberleri takip et`,
-    scene.handle.trim() || 'Abone olup bildirim zilini açık tut',
-  ];
+  const takeaways = isEn
+    ? [
+        scene.subtitle.trim() || 'Dial in these settings for peak performance',
+        `Follow ${scene.channelName || 'our channel'} for more deep dives`,
+        scene.handle.trim() || 'Subscribe and turn on notifications',
+      ]
+    : [
+        scene.subtitle.trim() || 'Doğru ayarlarla maksimum akıcılık elde et',
+        `${scene.channelName || 'Kanalımız'} ile yeni rehberleri takip et`,
+        scene.handle.trim() || 'Abone olup bildirim zilini açık tut',
+      ];
   const startY = topY + (isPortrait ? 156 : 144);
   const availForRows = Math.max(260, anim.safeBottomY - 140 - startY);
   const rowGap = isPortrait ? 24 : 20;
@@ -2638,7 +2656,7 @@ function ctaThreeTakeawaysClosing(scene: CtaScene, sctx: SceneRenderContext): vo
     ctx.restore();
   });
 
-  drawGlowingCtaButton(sctx, scene.buttonText || 'Abone Ol', cx, anim.safeBottomY - 68, {
+  drawGlowingCtaButton(sctx, scene.buttonText || (isEn ? 'Subscribe' : 'Abone Ol'), cx, anim.safeBottomY - 68, {
     showPlayIcon: true,
   });
 
@@ -2665,8 +2683,10 @@ function ctaGuessYourScoreCard(scene: CtaScene, sctx: SceneRenderContext): void 
   const activeScore = (Math.floor(anim.holdT * 2.2) % 10) + 1;
   const scoreColor =
     activeScore >= 9 ? sem.emerald : activeScore >= 7 ? palette.accent : activeScore >= 4 ? sem.amber : sem.crimson;
-  const reaction =
-    activeScore >= 9 ? 'EFSANE!' : activeScore >= 7 ? 'ÇOK İYİ!' : activeScore >= 4 ? 'ORTA' : 'ZORLU!';
+  const isEn = sctx.outputLanguage === 'en';
+  const reaction = isEn
+    ? activeScore >= 9 ? 'LEGENDARY!' : activeScore >= 7 ? 'GREAT!' : activeScore >= 4 ? 'SOLID' : 'TOUGH!'
+    : activeScore >= 9 ? 'EFSANE!' : activeScore >= 7 ? 'ÇOK İYİ!' : activeScore >= 4 ? 'ORTA' : 'ZORLU!';
 
   ctx.save();
   ctx.globalAlpha = anim.masterAlpha;
@@ -2682,9 +2702,9 @@ function ctaGuessYourScoreCard(scene: CtaScene, sctx: SceneRenderContext): void 
   });
   drawBorderBeam(ctx, x, y, cardW, cardH, 34, anim.holdT * 0.16, scoreColor, 2.8);
 
-  drawPill(ctx, 'SENİN PUANIN KAÇ?', cx, y + 52, cardW * 0.65, scoreColor, palette, { dot: true });
+  drawPill(ctx, isEn ? "WHAT'S YOUR SCORE?" : 'SENİN PUANIN KAÇ?', cx, y + 52, cardW * 0.65, scoreColor, palette, { dot: true });
 
-  const tl = fitTextLayout(ctx, scene.title || 'Sen Olsan Kaç Verirdin?', cardW - 96, isPortrait ? 52 : 58, 28, {
+  const tl = fitTextLayout(ctx, scene.title || (isEn ? 'How Would You Rate This?' : 'Sen Olsan Kaç Verirdin?'), cardW - 96, isPortrait ? 52 : 58, 28, {
     weight: 900,
     maxLines: 2,
   });
@@ -2736,7 +2756,7 @@ function ctaGuessYourScoreCard(scene: CtaScene, sctx: SceneRenderContext): void 
     height: 28,
   });
 
-  drawGlowingCtaButton(sctx, scene.buttonText || 'Yorumda Paylaş', cx, y + cardH - (isPortrait ? 84 : 74), {
+  drawGlowingCtaButton(sctx, scene.buttonText || (isEn ? 'Drop Your Score' : 'Yorumda Paylaş'), cx, y + cardH - (isPortrait ? 84 : 74), {
     scale: easeOutBack(progress(localTime, 0.3, 0.56), 1.18),
     color: scoreColor,
   });
@@ -2759,7 +2779,8 @@ function ctaDualVideoCenterLogo(scene: CtaScene, sctx: SceneRenderContext): void
   ctx.globalAlpha = anim.masterAlpha;
   ctx.translate(0, anim.exitLift);
 
-  const tl = fitTextLayout(ctx, scene.title || 'İzlemeye Devam Et', width - 120, isPortrait ? 52 : 50, 26, {
+  const isEn = sctx.outputLanguage === 'en';
+  const tl = fitTextLayout(ctx, scene.title || (isEn ? 'Keep Watching' : 'İzlemeye Devam Et'), width - 120, isPortrait ? 52 : 50, 26, {
     weight: 900,
     maxLines: 1,
   });
@@ -2774,8 +2795,8 @@ function ctaDualVideoCenterLogo(scene: CtaScene, sctx: SceneRenderContext): void
     const sy = topY + 132;
     logoY = sy + slotH / 2;
 
-    drawEndScreenSlot(ctx, cx - gap / 2 - slotW, sy, slotW, slotH, 'ÖNCEKİ BÖLÜM', 'BÖLÜM 1', palette, anim.holdT, 0);
-    drawEndScreenSlot(ctx, cx + gap / 2, sy, slotW, slotH, 'SIRADAKİ VİDEO', 'YENİ', palette, anim.holdT, 1.4);
+    drawEndScreenSlot(ctx, cx - gap / 2 - slotW, sy, slotW, slotH, isEn ? 'PREVIOUS VIDEO' : 'ÖNCEKİ BÖLÜM', isEn ? 'PART 1' : 'BÖLÜM 1', palette, anim.holdT, 0);
+    drawEndScreenSlot(ctx, cx + gap / 2, sy, slotW, slotH, isEn ? 'NEXT VIDEO' : 'SIRADAKİ VİDEO', isEn ? 'NEW' : 'YENİ', palette, anim.holdT, 1.4);
   } else {
     const slotW = width - 152;
     const slotH = Math.min(390, Math.round(slotW * 9 / 16));
@@ -2783,8 +2804,8 @@ function ctaDualVideoCenterLogo(scene: CtaScene, sctx: SceneRenderContext): void
     const sy2 = sy1 + slotH + 108;
     logoY = sy1 + slotH + 54;
 
-    drawEndScreenSlot(ctx, cx - slotW / 2, sy1, slotW, slotH, 'ÖNCEKİ BÖLÜM', 'BÖLÜM 1', palette, anim.holdT, 0);
-    drawEndScreenSlot(ctx, cx - slotW / 2, sy2, slotW, slotH, 'SIRADAKİ VİDEO', 'YENİ', palette, anim.holdT, 1.4);
+    drawEndScreenSlot(ctx, cx - slotW / 2, sy1, slotW, slotH, isEn ? 'PREVIOUS VIDEO' : 'ÖNCEKİ BÖLÜM', isEn ? 'PART 1' : 'BÖLÜM 1', palette, anim.holdT, 0);
+    drawEndScreenSlot(ctx, cx - slotW / 2, sy2, slotW, slotH, isEn ? 'NEXT VIDEO' : 'SIRADAKİ VİDEO', isEn ? 'NEW' : 'YENİ', palette, anim.holdT, 1.4);
   }
 
   // Bridging central logo medallion with orbiting accent arc

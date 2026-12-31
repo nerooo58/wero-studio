@@ -1528,7 +1528,7 @@ function titleProBreakingNews(scene: TitleScene, sctx: SceneRenderContext): void
   ctx.globalAlpha = tickIn * masterAlpha;
 
   // Scrolling text segment
-  const unit = `${tickerText || 'CANLI YAYIN'}     ◆     `;
+  const unit = `${tickerText || (sctx.outputLanguage === 'en' ? 'LIVE STREAM' : 'CANLI YAYIN')}     ◆     `;
   ctx.font = `800 ${isPortrait ? 28 : 26}px ${FONT_MONO}`;
   const unitW = Math.max(240, ctx.measureText(unit).width);
   const speed = isPortrait ? 135 : 155;

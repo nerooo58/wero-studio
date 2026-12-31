@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -25,6 +26,7 @@ import {
 import { Scene, SceneTiming, SceneType } from '../types';
 import { SCENE_TYPE_META } from '../presets';
 import { formatTime } from '../engine/easing';
+import { formatMidRollMarkersCopyText } from '../engine/horizontalYouTubeProfile';
 import { getTemplateMeta } from '../scenes/templates/catalog';
 
 interface TimelineProps {
@@ -83,6 +85,7 @@ export function Timeline({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [midRollCopied, setMidRollCopied] = useState(false);
 
   const safeTotal = Math.max(
     totalDuration || 0,
@@ -217,6 +220,76 @@ export function Timeline({
                   }`}
                 >
                   <span>Tekrarlanan yazı: {aiDiagnosticSummary.repeatedTextCount}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Horizontal YouTube Profile Badges & Copyable Mid-Roll Markers */}
+          {aiDiagnosticSummary.horizontalProfile?.applied && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border bg-[#10B981]/15 border-[#10B981]/40 text-[#A7F3D0]">
+                  <span>
+                    Yatay YouTube Standart: Hazır (Dil:{' '}
+                    {aiDiagnosticSummary.horizontalProfile.outputLanguage === 'en' ? 'EN' : 'TR'})
+                  </span>
+                </div>
+                {aiDiagnosticSummary.horizontalProfile.rules.map((r) => (
+                  <div
+                    key={r.id}
+                    title={r.detail}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${
+                      r.status === 'ok'
+                        ? 'bg-[#10B981]/12 border-[#10B981]/30 text-[#A7F3D0]'
+                        : r.status === 'patched'
+                          ? 'bg-[#06B6D4]/12 border-[#06B6D4]/35 text-[#A5F3FC]'
+                          : 'bg-[#13161C] border-[#252A34] text-[#CBD5E1]'
+                    }`}
+                  >
+                    <span>
+                      {r.label}: {r.detail}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {(aiDiagnosticSummary.midRollMarkers ?? aiDiagnosticSummary.horizontalProfile.midRollMarkers)
+                .length > 0 && (
+                <div className="rounded-lg bg-[#0D0F13] border border-[#1E222B] p-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-[#E2E8F0] font-mono">
+                    {(aiDiagnosticSummary.midRollMarkers ?? aiDiagnosticSummary.horizontalProfile.midRollMarkers)
+                      .map((m) => `${m.timestamp} (${m.reason})`)
+                      .join(' · ')}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const list =
+                        aiDiagnosticSummary.midRollMarkers ??
+                        aiDiagnosticSummary.horizontalProfile?.midRollMarkers ??
+                        [];
+                      try {
+                        await navigator.clipboard.writeText(formatMidRollMarkersCopyText(list));
+                        setMidRollCopied(true);
+                        setTimeout(() => setMidRollCopied(false), 1800);
+                      } catch {
+                        // ignore clipboard failures in restricted webviews
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#13161C] hover:bg-[#1E222B] border border-[#252A34] text-[10px] font-semibold text-[#67E8F9] cursor-pointer shrink-0"
+                  >
+                    {midRollCopied ? (
+                      <>
+                        <Check className="w-3 h-3 text-[#34D399]" />
+                        <span>Kopyalandı</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Mid-Roll Kopyala</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               )}
             </div>

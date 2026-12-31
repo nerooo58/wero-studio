@@ -2,9 +2,24 @@ import {
   enforceTransitionFamilyOnDraftScenes,
   inferBestTransitionFamilyFromScenes,
 } from '../engine/transitionFamilies';
+import { buildSceneTimings } from '../engine/timeline';
+import { applyHorizontalYouTubeProfile } from '../engine/horizontalYouTubeProfile';
+import {
+  BG_MUSIC_AUTO_BASE_VOLUME,
+  detectMusicDropWindows,
+  generateTimelineSfxEvents,
+} from '../audio/sfxEngine';
 import { createId } from '../presets';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
-import { MediaItem, SceneType, StockMediaAttribution, VideoFormat } from '../types';
+import {
+  HorizontalYouTubeReport,
+  MediaItem,
+  MidRollMarker,
+  OutputLanguage,
+  SceneType,
+  StockMediaAttribution,
+  VideoFormat,
+} from '../types';
 import { fetchZeroFactResearch, needsFactualResearch } from '../zero/factResearch';
 import {
   MISSING_STOCK_KEY_MESSAGE,
@@ -232,6 +247,7 @@ function buildDirectorPrompt(params: {
   rulebook?: PromptRulebook;
   evidenceGraph?: SceneEvidenceGraph;
 }): { systemInstruction: string; userPrompt: string } {
+  const isEn = (params.options.wizardConfig?.outputLanguage ?? params.options.outputLanguage) === 'en';
   const styleOption =
     DIRECTOR_VIDEO_STYLES.find((s) => s.id === params.options.videoStyle) ??
     DIRECTOR_VIDEO_STYLES[0];
@@ -259,10 +275,17 @@ function buildDirectorPrompt(params: {
   const systemInstruction = [
     'Sen Wero Studio 6 ajanlı kurgu ekibinin merkezindeki ANA KURGU YÖNETMENİ ajanısın.',
     formatRulePriorityForPrompt(true),
+    ...(isEn
+      ? [
+          'CRITICAL OUTPUT LANGUAGE RULE (ENGLISH CHANNEL MODE): Write ALL viewer-facing on-screen text ("title", "subtitle", "kicker", "cards", "items", "extraFields", "unitLabel", "buttonText", "channelName") strictly in natural, crisp ENGLISH. ZERO Turkish words, translations, or filler labels anywhere on screen. Never use banned English closing clichés ("bye", "thanks for watching", "see you in the next one", "see you", "video is over").',
+        ]
+      : []),
     'Görevin: Ses Çözümleyici ve Kesit Çıkarıcı ajanlardan gelen çıktıları, kullanıcının görsellerini ve kurgu promptunu birleştirip EKSİKSİZ, DOĞAL DİLLİ ve DOĞRULANABİLİR bir JSON kurgu planı kurmak.',
     ...(params.directorWritesCopy
       ? [
-          'ÖNEMLİ NOT: Metin & Kanca Yazarı kapalı/devredilmiş durumda. TÜM sahne kancalarını, başlıklarını, alt başlıklarını ve çoklu extraFields alanlarını vurucu, merak uyandıran ve okunaklı Türkçeyle doğrudan SEN eksiksiz doldur.',
+          isEn
+            ? 'IMPORTANT NOTE: The Copywriter agent is disabled. Fill ALL scene hooks, titles, subtitles, and extraFields directly in natural, punchy ENGLISH.'
+            : 'ÖNEMLİ NOT: Metin & Kanca Yazarı kapalı/devredilmiş durumda. TÜM sahne kancalarını, başlıklarını, alt başlıklarını ve çoklu extraFields alanlarını vurucu, merak uyandıran ve okunaklı Türkçeyle doğrudan SEN eksiksiz doldur.',
         ]
       : []),
     'KURALLAR:',
@@ -551,11 +574,14 @@ export async function runAIDirectorPipeline(
   let imageItems = visualItems.filter((m) => m.kind === 'image');
 
   const authoritativeFormat: VideoFormat = options.wizardConfig?.format ?? options.format;
+  const pipelineOutputLanguage: OutputLanguage =
+    options.wizardConfig?.outputLanguage ?? options.outputLanguage ?? 'tr';
   const explicitTargetSec =
     options.wizardConfig?.targetDurationSec ?? options.targetDurationSec ?? null;
   const effectiveOptions: DirectorGenerateOptions = {
     ...options,
     format: authoritativeFormat,
+    outputLanguage: pipelineOutputLanguage,
     targetDurationSec: explicitTargetSec,
   };
 
@@ -960,6 +986,7 @@ export async function runAIDirectorPipeline(
         legacyKeys,
         apiPool,
         format: authoritativeFormat,
+        outputLanguage: pipelineOutputLanguage,
         rulebook,
         existingSubtitles: options.existingSubtitles,
         cachedTranscripts: options.cachedTranscripts,
@@ -1484,6 +1511,7 @@ export async function runAIDirectorPipeline(
       evidenceGraph,
       beatTimesSec: bgMusicBeatsSec,
       existingSubtitles: allSubtitles,
+      outputLanguage: pipelineOutputLanguage,
     });
 
   if (isLocalOnly || !hasHealthyPoolForPlanning) {
@@ -1550,6 +1578,7 @@ export async function runAIDirectorPipeline(
         mediaNotes: options.mediaNotes,
         userPrompt: options.prompt,
         format: authoritativeFormat,
+        outputLanguage: pipelineOutputLanguage,
         rulebook,
         evidenceGraph,
         configs,
@@ -1605,6 +1634,7 @@ export async function runAIDirectorPipeline(
         userPrompt: options.prompt,
         videoStyle: options.videoStyle,
         format: authoritativeFormat,
+        outputLanguage: pipelineOutputLanguage,
         bgMusicName: bgMusicItem?.name,
         rulebook,
         evidenceGraph,
@@ -1834,6 +1864,7 @@ export async function runAIDirectorPipeline(
       evidenceGraph,
       intentSpec,
       userPrompt: options.prompt,
+      outputLanguage: pipelineOutputLanguage,
     });
     parsedRaw = preHybridQa.draft;
     allSubtitles = preHybridQa.subtitles;
@@ -1886,6 +1917,7 @@ export async function runAIDirectorPipeline(
       evidenceGraph,
       intentSpec,
       userPrompt: options.prompt,
+      outputLanguage: pipelineOutputLanguage,
     });
     parsedRaw = localQa.draft;
     allSubtitles = localQa.subtitles;
@@ -2079,6 +2111,7 @@ export async function runAIDirectorPipeline(
           userPrompt: options.prompt,
           format: authoritativeFormat,
           videoStyle: options.videoStyle,
+          outputLanguage: pipelineOutputLanguage,
         });
         parsedRaw = autoRepaired.draft;
         repairPassUsed = true;
@@ -2172,6 +2205,7 @@ export async function runAIDirectorPipeline(
                 userPrompt: options.prompt,
                 videoStyle: options.videoStyle,
                 format: authoritativeFormat,
+                outputLanguage: pipelineOutputLanguage,
                 bgMusicName: bgMusicItem?.name,
                 rulebook,
                 evidenceGraph,
@@ -2282,6 +2316,7 @@ export async function runAIDirectorPipeline(
           userPrompt: options.prompt,
           format: authoritativeFormat,
           videoStyle: options.videoStyle,
+          outputLanguage: pipelineOutputLanguage,
         });
         parsedRaw = safetyFixed.draft;
         if (safetyFixed.fixesApplied.length > 0) {
@@ -2321,6 +2356,7 @@ export async function runAIDirectorPipeline(
       const copyRes = await runCopywriterAgent({
         draft: parsedRaw,
         format: authoritativeFormat,
+        outputLanguage: pipelineOutputLanguage,
         videoStyle: options.videoStyle,
         userPrompt: options.prompt,
         transcripts,
@@ -2447,6 +2483,7 @@ export async function runAIDirectorPipeline(
       virtualClips,
       speechClips: preAuditPlaced.speechClips,
       subtitles: preAuditPlaced.subtitles,
+      outputLanguage: pipelineOutputLanguage,
     });
     parsedRaw = coherenceRes.plan;
     coherenceEditorialNotes = coherenceRes.editorialNotes;
@@ -2498,6 +2535,7 @@ export async function runAIDirectorPipeline(
       virtualClips,
       userPrompt: options.prompt,
       researchFacts,
+      outputLanguage: pipelineOutputLanguage,
       maxRounds: 2,
     });
     parsedRaw = complianceRes.draft;
@@ -2518,6 +2556,7 @@ export async function runAIDirectorPipeline(
       subtitles: allSubtitles,
       contentCards,
       mediaNotes: options.mediaNotes,
+      outputLanguage: pipelineOutputLanguage,
     });
   }
 
@@ -2643,6 +2682,7 @@ export async function runAIDirectorPipeline(
         : placementResult.appliedCount > 0,
     contentCards,
     rulebook,
+    outputLanguage: pipelineOutputLanguage,
   });
 
   // ===== STEP 6.5: Mandatory Final Slot Hydration & Zero-Repeat Integrity Gate =====
@@ -2657,6 +2697,7 @@ export async function runAIDirectorPipeline(
     rulebook,
     targetTemplatesCount: finalTargetTemplatesCount,
     heroMediaId: zeroHeroMediaId,
+    outputLanguage: pipelineOutputLanguage,
   });
   result.scenes = integrityRes.scenes;
   const integrityAudit = integrityRes.audit;
@@ -2694,6 +2735,74 @@ export async function runAIDirectorPipeline(
         : result.recommendedBgMusicAutoDuck;
   const finalRecommendedSubtitlesEnabled =
     options.wizardConfig?.subtitlesEnabled ?? options.subtitlesEnabled ?? true;
+  const finalRecommendedSfxEnabled =
+    options.wizardConfig?.sfxEnabled ?? options.sfxEnabled ?? true;
+
+  const finalEndScreenSafeZoneEnabled =
+    authoritativeFormat === '16:9'
+      ? (options.wizardConfig?.endScreenSafeZoneEnabled ??
+          options.endScreenSafeZoneEnabled ??
+          true)
+      : false;
+  const finalCustomEndScreenBridge =
+    options.wizardConfig?.customEndScreenBridgeText ?? options.customEndScreenBridgeText;
+
+  // Apply shared HorizontalYouTubeProfile across ALL 4 modes for 16:9 projects
+  const horizontalRes = applyHorizontalYouTubeProfile({
+    format: authoritativeFormat,
+    outputLanguage: pipelineOutputLanguage,
+    scenes: result.scenes,
+    subtitles: result.subtitles,
+    speechClips: result.speechClips,
+    topicTitle: rulebook.mainTopic || options.prompt,
+    intentSpec,
+    evidenceGraph,
+    endScreenSafeZoneEnabled: finalEndScreenSafeZoneEnabled,
+    customEndScreenBridgeText: finalCustomEndScreenBridge,
+  });
+  result.scenes = horizontalRes.scenes;
+  result.subtitles = horizontalRes.subtitles;
+  const horizontalProfile = horizontalRes.report;
+
+  // Compute offline royalty-free SFX events & dramatic Music Drop windows for ALL 4 modes
+  const builtTimings = buildSceneTimings(result.scenes);
+  const totalDurSec =
+    builtTimings.length > 0 ? builtTimings[builtTimings.length - 1].end : result.stats.totalDurationSec;
+  result.stats.sceneCount = result.scenes.length;
+  result.stats.totalDurationSec = Math.round(totalDurSec * 10) / 10;
+  if (horizontalProfile.applied) {
+    pushHandoffNote(
+      `Yatay YouTube Profili uygulandı: kanca uyumu %${horizontalProfile.hookPromiseScore}` +
+        (horizontalProfile.staticSegmentsPatched > 0
+          ? ` · ${horizontalProfile.staticSegmentsPatched} uzun sahne hareketlendirildi`
+          : '') +
+        (horizontalProfile.endScreenSafeZoneEnabled
+          ? ` · Bitiş Ekranı Safe-Zone (${horizontalProfile.endScreenDurationSec} sn)`
+          : '') +
+        (horizontalProfile.midRollMarkers.length > 0
+          ? ` · ${horizontalProfile.midRollMarkers.length} mid-roll noktası önerildi`
+          : '')
+    );
+  }
+  const plannedSfxEvents = finalRecommendedSfxEnabled
+    ? generateTimelineSfxEvents({
+        timings: builtTimings,
+        speechClips: result.speechClips,
+        evidenceGraph,
+        sfxEnabled: true,
+      })
+    : [];
+  const plannedMusicDrops = options.bgMusicMediaId
+    ? detectMusicDropWindows({
+        timings: builtTimings,
+        totalDurationSec: totalDurSec,
+        evidenceGraph,
+      })
+    : [];
+  const calibratedBgMusicVol =
+    options.bgMusicMediaId && result.speechClips.length > 0
+      ? Math.min(result.recommendedBgMusicVolume ?? BG_MUSIC_AUTO_BASE_VOLUME, 0.26)
+      : (result.recommendedBgMusicVolume ?? BG_MUSIC_AUTO_BASE_VOLUME);
 
   agentStatuses.director = 'done';
   agentsSummary.director = `${result.stats.sceneCount} sahne, ${result.stats.totalDurationSec} sn proje uygulandı`;
@@ -2740,12 +2849,24 @@ export async function runAIDirectorPipeline(
     repeatedTemplatesCount: integrityAudit.repeatedTemplatesCount,
     adjacentRepeatedMediaCount: integrityAudit.adjacentRepeatedMediaCount,
     repeatedTextCount: integrityAudit.repeatedTextCount,
+    horizontalProfile: horizontalProfile.applied ? horizontalProfile : undefined,
+    midRollMarkers:
+      horizontalProfile.midRollMarkers.length > 0 ? horizontalProfile.midRollMarkers : undefined,
   });
 
   const finalResult: DirectorPlanResult = {
     ...result,
     format: authoritativeFormat,
+    recommendedBgMusicVolume: calibratedBgMusicVol,
     recommendedBgMusicAutoDuck: finalRecommendedAutoDuck,
+    recommendedSfxEnabled: finalRecommendedSfxEnabled,
+    sfxEvents: plannedSfxEvents,
+    musicDrops: plannedMusicDrops.length > 0 ? plannedMusicDrops : undefined,
+    midRollMarkers:
+      horizontalProfile.midRollMarkers.length > 0 ? horizontalProfile.midRollMarkers : undefined,
+    horizontalProfile: horizontalProfile.applied ? horizontalProfile : undefined,
+    recommendedEndScreenSafeZoneEnabled: finalEndScreenSafeZoneEnabled,
+    recommendedEndScreenBridgeText: horizontalProfile.endScreenBridgeText,
     recommendedSubtitlesEnabled: finalRecommendedSubtitlesEnabled,
     wizardConfig: options.wizardConfig,
     virtualClips,
@@ -2882,6 +3003,8 @@ function buildDiagnosticSummary(params: {
   repeatedTemplatesCount?: number;
   adjacentRepeatedMediaCount?: number;
   repeatedTextCount?: number;
+  horizontalProfile?: HorizontalYouTubeReport;
+  midRollMarkers?: MidRollMarker[];
 }): AIDiagnosticSummary {
   const {
     mode,
@@ -2903,6 +3026,8 @@ function buildDiagnosticSummary(params: {
     repeatedTemplatesCount,
     adjacentRepeatedMediaCount,
     repeatedTextCount,
+    horizontalProfile,
+    midRollMarkers,
   } = params;
   const mediaTags: AIDiagnosticMediaEntry[] = [];
   const seenMedia = new Set<string>();
@@ -3015,5 +3140,7 @@ function buildDiagnosticSummary(params: {
     ...(repeatedTemplatesCount !== undefined ? { repeatedTemplatesCount } : {}),
     ...(adjacentRepeatedMediaCount !== undefined ? { adjacentRepeatedMediaCount } : {}),
     ...(repeatedTextCount !== undefined ? { repeatedTextCount } : {}),
+    ...(horizontalProfile ? { horizontalProfile } : {}),
+    ...(midRollMarkers && midRollMarkers.length > 0 ? { midRollMarkers } : {}),
   };
 }

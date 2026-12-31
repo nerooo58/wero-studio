@@ -868,7 +868,7 @@ function listChecklist(scene: ListScene, sctx: SceneRenderContext): void {
 function listVerticalTimeline(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   drawListAtmosphere(sctx, 'grid');
-  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: 'SÜREÇ ÇİZELGESİ' });
+  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: sctx.outputLanguage === 'en' ? 'PROCESS TIMELINE' : 'SÜREÇ ÇİZELGESİ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1055,7 +1055,7 @@ function listTagCloud(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const light = isLightPalette(palette);
   drawListAtmosphere(sctx, 'radial');
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'ANAHTAR BAŞLIKLAR' });
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: sctx.outputLanguage === 'en' ? 'KEY HEADINGS' : 'ANAHTAR BAŞLIKLAR' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1163,7 +1163,7 @@ function listTagCloud(scene: ListScene, sctx: SceneRenderContext): void {
 function listProgressBars(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   drawListAtmosphere(sctx, 'grid');
-  const headBottom = drawListHeader(scene, sctx, { center: isPortrait, kicker: 'DAĞILIM ANALİZİ' });
+  const headBottom = drawListHeader(scene, sctx, { center: isPortrait, kicker: sctx.outputLanguage === 'en' ? 'BREAKDOWN ANALYSIS' : 'DAĞILIM ANALİZİ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1238,7 +1238,7 @@ function listProgressBars(scene: ListScene, sctx: SceneRenderContext): void {
 function listIconFeatureTable(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   drawListAtmosphere(sctx, 'minimal');
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'ÖZELLİK TABLOSU' });
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: sctx.outputLanguage === 'en' ? 'FEATURE MATRIX' : 'ÖZELLİK TABLOSU' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1335,7 +1335,7 @@ function listIconFeatureTable(scene: ListScene, sctx: SceneRenderContext): void 
 function listStairSteps(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   drawListAtmosphere(sctx, 'grid');
-  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: 'ADIM ADIM YÜKSELİŞ' });
+  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: sctx.outputLanguage === 'en' ? 'STEP BY STEP' : 'ADIM ADIM YÜKSELİŞ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1430,7 +1430,7 @@ function listTop5Ribbons(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const sem = getSemanticColors(palette);
   drawListAtmosphere(sctx, 'minimal', sem.gold);
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'SIRALAMA TABLOSU', kickerColor: sem.gold });
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: sctx.outputLanguage === 'en' ? 'RANKINGS TABLE' : 'SIRALAMA TABLOSU', kickerColor: sem.gold });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1497,7 +1497,8 @@ function listComparisonTable(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const light = isLightPalette(palette);
   drawListAtmosphere(sctx, 'grid');
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'KRİTER MATRİSİ' });
+  const isEn = sctx.outputLanguage === 'en';
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: isEn ? 'CRITERIA MATRIX' : 'KRİTER MATRİSİ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1530,9 +1531,9 @@ function listComparisonTable(scene: ListScene, sctx: SceneRenderContext): void {
   ctx.fillStyle = hInk;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText('BAŞLIK / KRİTER', padX + 28, startY + headerH / 2 + 1);
+  ctx.fillText(isEn ? 'TITLE / CRITERION' : 'BAŞLIK / KRİTER', padX + 28, startY + headerH / 2 + 1);
   ctx.textAlign = 'right';
-  ctx.fillText('DEĞER', padX + w - 28, startY + headerH / 2 + 1);
+  ctx.fillText(isEn ? 'VALUE' : 'DEĞER', padX + w - 28, startY + headerH / 2 + 1);
 
   items.forEach((item, i) => {
     const rp = easeOutCubic(progress(localTime, 0.14 + i * 0.1, 0.45));
@@ -1582,7 +1583,7 @@ function listCountdownTop5(scene: ListScene, sctx: SceneRenderContext): void {
   drawListAtmosphere(sctx, 'radial', sem.gold);
   const headBottom = drawListHeader(scene, sctx, {
     center: true,
-    kicker: '5 → 1 GERİ SAYIM',
+    kicker: sctx.outputLanguage === 'en' ? '5 → 1 COUNTDOWN' : '5 → 1 GERİ SAYIM',
     kickerColor: sem.gold,
   });
   const safeBottom = getWaveformSafeBottom(sctx);
@@ -1683,17 +1684,18 @@ function listCountdownTop5(scene: ListScene, sctx: SceneRenderContext): void {
 function listTierRanks(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   drawListAtmosphere(sctx, 'grid');
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'TIER LİSTESİ' });
+  const isEn = sctx.outputLanguage === 'en';
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: isEn ? 'TIER LIST' : 'TIER LİSTESİ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
 
   const tiers = [
-    { letter: 'S', label: 'ZİRVE', color: '#EF4444' },
-    { letter: 'A', label: 'GÜÇLÜ', color: '#F97316' },
-    { letter: 'B', label: 'İYİ', color: '#F59E0B' },
-    { letter: 'C', label: 'ORTA', color: '#10B981' },
-    { letter: 'D', label: 'DÜŞÜK', color: '#38BDF8' },
+    { letter: 'S', label: isEn ? 'PEAK' : 'ZİRVE', color: '#EF4444' },
+    { letter: 'A', label: isEn ? 'STRONG' : 'GÜÇLÜ', color: '#F97316' },
+    { letter: 'B', label: isEn ? 'GOOD' : 'İYİ', color: '#F59E0B' },
+    { letter: 'C', label: isEn ? 'SOLID' : 'ORTA', color: '#10B981' },
+    { letter: 'D', label: isEn ? 'LOW' : 'DÜŞÜK', color: '#38BDF8' },
   ];
 
   const padX = isPortrait ? 54 : 112;
@@ -1757,7 +1759,8 @@ function listInstallSteps(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const sem = getSemanticColors(palette);
   drawListAtmosphere(sctx, 'minimal', sem.emerald);
-  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: 'KURULUM REHBERİ' });
+  const isEn = sctx.outputLanguage === 'en';
+  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: isEn ? 'SETUP GUIDE' : 'KURULUM REHBERİ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1838,7 +1841,7 @@ function listInstallSteps(scene: ListScene, sctx: SceneRenderContext): void {
       ctx.fillText(String(i + 1), lineX, midY + 1);
     }
 
-    const statusLabel = item.value.trim() || (isDone ? 'HAZIR' : isCurrent ? 'AKTİF' : 'SIRADA');
+    const statusLabel = item.value.trim() || (isEn ? (isDone ? 'DONE' : isCurrent ? 'ACTIVE' : 'NEXT') : (isDone ? 'HAZIR' : isCurrent ? 'AKTİF' : 'SIRADA'));
     const pillColor = isDone ? sem.emerald : isCurrent ? palette.accent : palette.muted;
     const pillW = drawValuePill(ctx, statusLabel, cardX + (1 - enterP) * 38 + cardW - 22, midY, pillColor, 160, 34, isDone);
 
@@ -1857,7 +1860,7 @@ function listFpsPerformance(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const sem = getSemanticColors(palette);
   drawListAtmosphere(sctx, 'grid', sem.cyan);
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'PERFORMANS / FPS', kickerColor: sem.cyan });
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: sctx.outputLanguage === 'en' ? 'PERFORMANCE / FPS' : 'PERFORMANS / FPS', kickerColor: sem.cyan });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -1938,7 +1941,8 @@ function listStarRatings(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const sem = getSemanticColors(palette);
   drawListAtmosphere(sctx, 'minimal', sem.gold);
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'PUANLAMA TABLOSU', kickerColor: sem.gold });
+  const isEn = sctx.outputLanguage === 'en';
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: isEn ? 'SCORECARD' : 'PUANLAMA TABLOSU', kickerColor: sem.gold });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -2023,7 +2027,7 @@ function listStarRatings(scene: ListScene, sctx: SceneRenderContext): void {
   ctx.fillStyle = '#0F172A';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`ORTALAMA  ${avg.toFixed(1)} / 5.0`, width / 2 + 12, footY + 1);
+  ctx.fillText(`${isEn ? 'AVERAGE' : 'ORTALAMA'}  ${avg.toFixed(1)} / 5.0`, width / 2 + 12, footY + 1);
   ctx.restore();
 }
 
@@ -2035,7 +2039,8 @@ function listDosAndDonts(scene: ListScene, sctx: SceneRenderContext): void {
   const sem = getSemanticColors(palette);
   const light = isLightPalette(palette);
   drawListAtmosphere(sctx, 'grid');
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'YAP / YAPMA REHBERİ' });
+  const isEn = sctx.outputLanguage === 'en';
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: isEn ? "DO / DON'T GUIDE" : 'YAP / YAPMA REHBERİ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 6);
   const dos = items.filter((_, i) => i % 2 === 0);
@@ -2117,15 +2122,15 @@ function listDosAndDonts(scene: ListScene, sctx: SceneRenderContext): void {
     const cw = (width - padX * 2 - gap) / 2;
     const ch = Math.min(480, availH);
     const y = headBottom + 24;
-    drawCol(padX, y, cw, ch, 'YAPILACAKLAR', sem.emerald, true, dos, -1);
-    drawCol(padX + cw + gap, y, cw, ch, 'YAPILMAYACAKLAR', sem.crimson, false, safeDonts, 1);
+    drawCol(padX, y, cw, ch, isEn ? "DO'S" : 'YAPILACAKLAR', sem.emerald, true, dos, -1);
+    drawCol(padX + cw + gap, y, cw, ch, isEn ? "DON'TS" : 'YAPILMAYACAKLAR', sem.crimson, false, safeDonts, 1);
   } else {
     const gap = 22;
     const cw = width - padX * 2;
     const ch = Math.min(420, (availH - gap) / 2);
     const y = headBottom + 22;
-    drawCol(padX, y, cw, ch, 'YAPILACAKLAR', sem.emerald, true, dos, -1);
-    drawCol(padX, y + ch + gap, cw, ch, 'YAPILMAYACAKLAR', sem.crimson, false, safeDonts, 1);
+    drawCol(padX, y, cw, ch, isEn ? "DO'S" : 'YAPILACAKLAR', sem.emerald, true, dos, -1);
+    drawCol(padX, y + ch + gap, cw, ch, isEn ? "DON'TS" : 'YAPILMAYACAKLAR', sem.crimson, false, safeDonts, 1);
   }
 }
 
@@ -2135,7 +2140,7 @@ function listDosAndDonts(scene: ListScene, sctx: SceneRenderContext): void {
 function listTimestampsChapters(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   drawListAtmosphere(sctx, 'minimal');
-  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: 'BÖLÜMLER & SÜRE' });
+  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: sctx.outputLanguage === 'en' ? 'CHAPTERS & DURATION' : 'BÖLÜMLER & SÜRE' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -2213,7 +2218,8 @@ function listTimestampsChapters(scene: ListScene, sctx: SceneRenderContext): voi
 function listMiniGlossary(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   drawListAtmosphere(sctx, 'grid');
-  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: 'TERİM SÖZLÜĞÜ' });
+  const isEn = sctx.outputLanguage === 'en';
+  const headBottom = drawListHeader(scene, sctx, { center: true, kicker: isEn ? 'GLOSSARY' : 'TERİM SÖZLÜĞÜ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -2255,7 +2261,7 @@ function listMiniGlossary(scene: ListScene, sctx: SceneRenderContext): void {
     ctx.closePath();
     ctx.fill();
 
-    const termText = safeUpperTr(item.value.trim() || `TERİM ${i + 1}`);
+    const termText = safeUpperTr(item.value.trim() || `${isEn ? 'TERM' : 'TERİM'} ${i + 1}`);
     const termFit = fitTextLayout(ctx, termText, termW - 30, rowH - 20, isPortrait ? 24 : 23, 14, 900, FONT_DISPLAY, 2, 1.12);
     drawFittedTextCenteredY(ctx, termFit, padX + termW / 2, y + rowH / 2, getContrastText(palette.accent), 900, FONT_DISPLAY, 'center');
 
@@ -2275,7 +2281,8 @@ function listQuestTracker(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const sem = getSemanticColors(palette);
   drawListAtmosphere(sctx, 'radial', sem.emerald);
-  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: 'GÖREV TAKİBİ', kickerColor: sem.emerald });
+  const isEn = sctx.outputLanguage === 'en';
+  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: isEn ? 'QUEST TRACKER' : 'GÖREV TAKİBİ', kickerColor: sem.emerald });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;
@@ -2298,7 +2305,7 @@ function listQuestTracker(scene: ListScene, sctx: SceneRenderContext): void {
   ctx.fillStyle = sem.emeraldSoft;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`İLERLEME  ${doneCount}/${n}`, padX, startY + 12);
+  ctx.fillText(`${isEn ? 'PROGRESS' : 'İLERLEME'}  ${doneCount}/${n}`, padX, startY + 12);
   ctx.fillStyle = hexToRgba(palette.text, 0.12);
   drawSafeRoundRect(ctx, padX, startY + 26, maxW, 10, 5);
   ctx.fill();
@@ -2336,7 +2343,7 @@ function listQuestTracker(scene: ListScene, sctx: SceneRenderContext): void {
       drawVectorCheck(ctx, bx + boxS / 2, by + boxS / 2, 13, '#FFFFFF', checkP);
     }
 
-    const statusText = safeUpperTr(item.value.trim() || (done ? 'TAMAMLANDI' : 'DEVAM'));
+    const statusText = safeUpperTr(item.value.trim() || (isEn ? (done ? 'COMPLETED' : 'ACTIVE') : (done ? 'TAMAMLANDI' : 'DEVAM')));
     const pillW = drawValuePill(ctx, statusText, padX + maxW - 24, midY, done ? sem.emerald : palette.accent, 185, 34, done);
 
     const tx = bx + boxS + 24;
@@ -2354,7 +2361,7 @@ function listPatchChangelog(scene: ListScene, sctx: SceneRenderContext): void {
   const { ctx, width, height, palette, localTime, isPortrait, phase } = sctx;
   const sem = getSemanticColors(palette);
   drawListAtmosphere(sctx, 'minimal');
-  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: 'SÜRÜM DEĞİŞİKLİKLERİ' });
+  const headBottom = drawListHeader(scene, sctx, { center: false, kicker: sctx.outputLanguage === 'en' ? 'RELEASE NOTES' : 'SÜRÜM DEĞİŞİKLİKLERİ' });
   const safeBottom = getWaveformSafeBottom(sctx);
   const items = getSafeItems(scene, 5);
   const n = items.length;

@@ -1,9 +1,14 @@
 import {
   BackgroundMotion,
+  HorizontalYouTubeReport,
   MediaItem,
+  MidRollMarker,
   MotionStyle,
+  MusicDropWindow,
+  OutputLanguage,
   Scene,
   SceneType,
+  SfxEvent,
   StockMediaAttribution,
   TextAnimation,
   TransitionDirection,
@@ -15,12 +20,14 @@ import { YouTubePrepOptions } from '../youtube/types';
 
 export interface AIWizardConfig {
   format: VideoFormat;
+  outputLanguage?: OutputLanguage;
   targetDurationSec: number | null;
   videoStyle: DirectorVideoStyle;
   runMode: DirectorRunMode;
   prompt: string;
   bgMusicMediaId?: string;
   bgMusicAutoDuck: boolean;
+  sfxEnabled?: boolean;
   subtitlesEnabled: boolean;
   keepCurrentTheme: boolean;
   activeAgents: Record<AgentId, boolean>;
@@ -29,6 +36,8 @@ export interface AIWizardConfig {
   voiceoverSource?: 'none' | 'user' | 'tts';
   includeStockAttribution?: boolean;
   autoCleanupTempStock?: boolean;
+  endScreenSafeZoneEnabled?: boolean;
+  customEndScreenBridgeText?: string;
 }
 
 export type DirectorVideoStyle =
@@ -580,6 +589,13 @@ export interface DirectorPlanResult {
   recommendedShowWaveform?: boolean;
   recommendedBgMusicVolume?: number;
   recommendedBgMusicAutoDuck?: boolean;
+  recommendedSfxEnabled?: boolean;
+  sfxEvents?: SfxEvent[];
+  musicDrops?: MusicDropWindow[];
+  midRollMarkers?: MidRollMarker[];
+  horizontalProfile?: HorizontalYouTubeReport;
+  recommendedEndScreenSafeZoneEnabled?: boolean;
+  recommendedEndScreenBridgeText?: string;
   recommendedSubtitleStyle?: Partial<SubtitleStyle>;
   recommendedSubtitlesEnabled?: boolean;
   bgMusicMediaId?: string;
@@ -767,6 +783,8 @@ export interface AIDiagnosticSummary {
   repeatedTemplatesCount?: number;
   adjacentRepeatedMediaCount?: number;
   repeatedTextCount?: number;
+  horizontalProfile?: HorizontalYouTubeReport;
+  midRollMarkers?: MidRollMarker[];
 }
 
 export interface DirectorGenerateOptions {
@@ -774,9 +792,13 @@ export interface DirectorGenerateOptions {
   videoStyle: DirectorVideoStyle;
   runMode?: DirectorRunMode;
   format: VideoFormat;
+  outputLanguage?: OutputLanguage;
   targetDurationSec?: number | null;
   bgMusicAutoDuck?: boolean;
+  sfxEnabled?: boolean;
   subtitlesEnabled?: boolean;
+  endScreenSafeZoneEnabled?: boolean;
+  customEndScreenBridgeText?: string;
   wizardConfig?: AIWizardConfig;
   primaryProvider: DirectorProvider;
   allowFallback: boolean;

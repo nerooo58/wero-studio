@@ -1401,10 +1401,11 @@ function listCauseEffectChainStudio(scene: ListScene, sctx: SceneRenderContext):
   drawFineGrid(ctx, width, height, palette.text, 0.035, 68);
 
   const title = getListFieldValue(scene, 'title');
+  const isEn = sctx.outputLanguage === 'en';
   const chains = [1, 2, 3].map((i) => ({
-    cLbl: getListFieldValue(scene, `z${i}CauseLbl`) || 'SEBEP',
+    cLbl: getListFieldValue(scene, `z${i}CauseLbl`) || (isEn ? 'CAUSE' : 'SEBEP'),
     cText: getListFieldValue(scene, `z${i}Cause`),
-    eLbl: getListFieldValue(scene, `z${i}EffectLbl`) || 'SONUÇ',
+    eLbl: getListFieldValue(scene, `z${i}EffectLbl`) || (isEn ? 'EFFECT' : 'SONUÇ'),
     eText: getListFieldValue(scene, `z${i}Effect`),
   }));
 

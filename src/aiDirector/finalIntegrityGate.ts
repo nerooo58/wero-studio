@@ -1,4 +1,4 @@
-import { MediaItem, MediaScene, MediaSlot, Scene, SceneType } from '../types';
+import { MediaItem, MediaScene, MediaSlot, OutputLanguage, Scene, SceneType } from '../types';
 import { SubtitleSegment } from '../subtitles/types';
 import { getMediaSlotCount } from '../scenes/mediaSlots';
 import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
@@ -29,6 +29,7 @@ export interface RunFinalIntegrityGateParams {
   rulebook?: PromptRulebook;
   targetTemplatesCount?: number;
   heroMediaId?: string;
+  outputLanguage?: OutputLanguage;
 }
 
 export interface RunFinalIntegrityGateResult {
@@ -97,6 +98,25 @@ const EDITORIAL_ANGLE_TITLES: readonly string[] = [
   'Sonraki Aşama',
 ];
 
+const EDITORIAL_ANGLE_TITLES_EN: readonly string[] = [
+  'Critical Turning Point',
+  'Key Evidence',
+  'Chain Reaction',
+  'Traces in Time',
+  'Major Breakthrough',
+  'Overlooked Detail',
+  'Changing Balance',
+  'Real-World Impact',
+  'Silent Shift',
+  'Historic Crossroads',
+  'A New Chapter',
+  'Closer Look',
+  'Why It Matters',
+  'Standout Finding',
+  'The Bigger Picture',
+  'What Comes Next',
+];
+
 const EDITORIAL_ANGLE_SUBTITLES: readonly string[] = [
   'Farklı kaynaklardan derlenen temel bulgular akışı netleştiriyor.',
   'Olayların sırası neden ve sonuç ilişkisini görünür kılıyor.',
@@ -114,6 +134,25 @@ const EDITORIAL_ANGLE_SUBTITLES: readonly string[] = [
   'Bu bölüm anlatımın en kritik ayrıntısını odak noktasına alıyor.',
   'Fosil ve kayıt verileri aynı noktada birleşiyor.',
   'Özet tablo tüm süreci sade ve anlaşılır kılıyor.',
+];
+
+const EDITORIAL_ANGLE_SUBTITLES_EN: readonly string[] = [
+  'Key findings from multiple records bring the timeline into sharp focus.',
+  'The sequence of events reveals how cause and effect connected.',
+  'Rapid shifts across the system reshaped everything that followed.',
+  'Hidden patterns quickly turned into an unexpected turning point.',
+  'Recorded evidence points to this moment as the decisive catalyst.',
+  'What started in one place soon rippled across the wider story.',
+  'Physical traces left behind carry clear clues about the past.',
+  'That structural break laid the groundwork for what exists today.',
+  'Comparing each stage side by side highlights the real shift.',
+  'On a second look, the main driving factor stands out clearly.',
+  'The pace of change created entirely new conditions overnight.',
+  'Step by step, the transformation left a lasting mark.',
+  'Side-by-side data fills in the missing piece of the timeline.',
+  'This section zooms in on the most overlooked turning point.',
+  'Independent records point back to the very same conclusion.',
+  'A clear overview ties every detail of the story together.',
 ];
 
 /**
@@ -225,6 +264,7 @@ export function buildDistinctCopyPair(params: {
   userPrompt: string;
   rulebook?: PromptRulebook;
   isCta?: boolean;
+  outputLanguage?: OutputLanguage;
 }): { title: string; subtitle: string } {
   const {
     seedIndex,
@@ -236,6 +276,10 @@ export function buildDistinctCopyPair(params: {
     rulebook,
     isCta,
   } = params;
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
+  const isEn = outputLanguage === 'en';
+  const titlePool = isEn ? EDITORIAL_ANGLE_TITLES_EN : EDITORIAL_ANGLE_TITLES;
+  const subPool = isEn ? EDITORIAL_ANGLE_SUBTITLES_EN : EDITORIAL_ANGLE_SUBTITLES;
 
   const sanitize = (raw: string, fallback: string, kind: 'scene_title' | 'scene_subtitle') =>
     sanitizePromptLeak({
@@ -244,12 +288,19 @@ export function buildDistinctCopyPair(params: {
       rulebook,
       defaultFallback: fallback,
       kind,
+      outputLanguage,
     });
 
   if (isCta) {
-    const ctaTitle = 'Bir Sonraki Bölümde Görüşelim';
-    const ctaSub = 'Düşüncelerini yorumlarda paylaşabilirsin.';
-    return { title: ctaTitle, subtitle: ctaSub };
+    return isEn
+      ? {
+          title: 'Next Chapter Starts Below',
+          subtitle: 'Share your thoughts in the comments and watch the next story.',
+        }
+      : {
+          title: 'Bir Sonraki Bölümde Görüşelim',
+          subtitle: 'Düşüncelerini yorumlarda paylaşabilirsin.',
+        };
   }
 
   // 1. Prefer unused researchFact sentence
@@ -258,8 +309,8 @@ export function buildDistinctCopyPair(params: {
     factCursor.value += 1;
     const words = sentence.split(/\s+/);
     const shortTitle = compactDisplayText(words.slice(0, Math.min(4, words.length)).join(' '), 44);
-    const safeTitle = sanitize(shortTitle, EDITORIAL_ANGLE_TITLES[seedIndex % EDITORIAL_ANGLE_TITLES.length], 'scene_title');
-    const safeSub = sanitize(compactDisplayText(sentence, 108), EDITORIAL_ANGLE_SUBTITLES[seedIndex % EDITORIAL_ANGLE_SUBTITLES.length], 'scene_subtitle');
+    const safeTitle = sanitize(shortTitle, titlePool[seedIndex % titlePool.length], 'scene_title');
+    const safeSub = sanitize(compactDisplayText(sentence, 108), subPool[seedIndex % subPool.length], 'scene_subtitle');
     if (
       safeTitle &&
       !isDuplicateNormalizedText(safeTitle, usedNormalizedTexts, 0.65) &&
@@ -285,10 +336,10 @@ export function buildDistinctCopyPair(params: {
   }
 
   // 3. Cycle through clean editorial angles until guaranteed unique
-  for (let offset = 0; offset < EDITORIAL_ANGLE_TITLES.length; offset += 1) {
-    const i = (seedIndex + offset) % EDITORIAL_ANGLE_TITLES.length;
-    const candidateTitle = EDITORIAL_ANGLE_TITLES[i];
-    const candidateSub = EDITORIAL_ANGLE_SUBTITLES[i];
+  for (let offset = 0; offset < titlePool.length; offset += 1) {
+    const i = (seedIndex + offset) % titlePool.length;
+    const candidateTitle = titlePool[i];
+    const candidateSub = subPool[i];
     if (!isDuplicateNormalizedText(candidateTitle, usedNormalizedTexts, 0.65)) {
       return {
         title: sanitize(candidateTitle, candidateTitle, 'scene_title'),
@@ -297,10 +348,14 @@ export function buildDistinctCopyPair(params: {
     }
   }
 
-  const numberedTitle = `Bölüm ${seedIndex + 1} · Yeni Açı`;
+  const numberedTitle = isEn
+    ? `Part ${seedIndex + 1} · New Angle`
+    : `Bölüm ${seedIndex + 1} · Yeni Açı`;
   return {
     title: numberedTitle,
-    subtitle: `Anlatımın ${seedIndex + 1}. aşamasındaki öne çıkan detay.`,
+    subtitle: isEn
+      ? `Key detail from stage ${seedIndex + 1} of the story.`
+      : `Anlatımın ${seedIndex + 1}. aşamasındaki öne çıkan detay.`,
   };
 }
 
@@ -526,6 +581,8 @@ export function runFinalIntegrityGate(
     targetTemplatesCount,
     heroMediaId,
   } = params;
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
+  const isEn = outputLanguage === 'en';
 
   const validVisualMap = new Map<string, MediaItem>();
   for (const v of visualItems) {
@@ -582,6 +639,7 @@ export function runFinalIntegrityGate(
         subtitles,
         userPrompt,
         rulebook,
+        outputLanguage,
       });
       sc = {
         id: sc.id,
@@ -598,9 +656,9 @@ export function runFinalIntegrityGate(
           ? { cards: [{ id: `card_${sceneIdx}_1`, label: '01', title: copy.title, description: copy.subtitle }] }
           : {}),
         ...(pick.type === 'list'
-          ? { style: 'numbered' as const, items: [{ id: `item_${sceneIdx}_1`, title: copy.title, value: 'Önemli' }] }
+          ? { style: 'numbered' as const, items: [{ id: `item_${sceneIdx}_1`, title: copy.title, value: isEn ? 'Key' : 'Önemli' }] }
           : {}),
-        ...(pick.type === 'title' ? { kicker: 'ÖNE ÇIKAN' } : {}),
+        ...(pick.type === 'title' ? { kicker: isEn ? 'FEATURED' : 'ÖNE ÇIKAN' } : {}),
       } as Scene;
       replacedTemplatesCount += 1;
     } else if (hasTemplateCollision || shouldDowngradeMultiSlot) {
@@ -641,7 +699,7 @@ export function runFinalIntegrityGate(
           mediaSlots: [],
         } as MediaScene;
       } else {
-        const safeSub = sc.subtitle || sc.title || 'Öne çıkan bilgi.';
+        const safeSub = sc.subtitle || sc.title || (isEn ? 'Key highlight.' : 'Öne çıkan bilgi.');
         sc = {
           id: sc.id,
           type: pick.type,
@@ -656,8 +714,8 @@ export function runFinalIntegrityGate(
           ...(pick.type === 'cards'
             ? {
                 cards: [
-                  { id: `card_${sceneIdx}_1`, label: '01', title: compactDisplayText(sc.title || 'Detay', 40), description: safeSub },
-                  { id: `card_${sceneIdx}_2`, label: '02', title: 'Ek Not', description: compactDisplayText(safeSub, 72) },
+                  { id: `card_${sceneIdx}_1`, label: '01', title: compactDisplayText(sc.title || (isEn ? 'Detail' : 'Detay'), 40), description: safeSub },
+                  { id: `card_${sceneIdx}_2`, label: '02', title: isEn ? 'Extra Note' : 'Ek Not', description: compactDisplayText(safeSub, 72) },
                 ],
               }
             : {}),
@@ -665,12 +723,12 @@ export function runFinalIntegrityGate(
             ? {
                 style: 'numbered' as const,
                 items: [
-                  { id: `item_${sceneIdx}_1`, title: compactDisplayText(sc.title || 'Madde', 42), value: 'Ana Nokta' },
-                  { id: `item_${sceneIdx}_2`, title: 'Önemli Detay', value: 'Kanıt' },
+                  { id: `item_${sceneIdx}_1`, title: compactDisplayText(sc.title || (isEn ? 'Point' : 'Madde'), 42), value: isEn ? 'Key Point' : 'Ana Nokta' },
+                  { id: `item_${sceneIdx}_2`, title: isEn ? 'Key Detail' : 'Önemli Detay', value: isEn ? 'Proof' : 'Kanıt' },
                 ],
               }
             : {}),
-          ...(pick.type === 'title' ? { kicker: 'BÖLÜM' } : {}),
+          ...(pick.type === 'title' ? { kicker: isEn ? 'CHAPTER' : 'BÖLÜM' } : {}),
         } as Scene;
       }
       replacedTemplatesCount += 1;
@@ -787,6 +845,7 @@ export function runFinalIntegrityGate(
         userPrompt,
         rulebook,
         isCta: sc.type === 'cta',
+        outputLanguage,
       });
       if (titleDuplicate || !rawTitle) {
         sc = { ...sc, title: replacement.title };

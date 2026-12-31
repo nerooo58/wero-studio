@@ -1,3 +1,4 @@
+import { OutputLanguage } from '../types';
 import { SubtitleSegment } from '../subtitles/types';
 import {
   DirectorMediaNote,
@@ -24,6 +25,16 @@ const DEFAULT_FALLBACK_BY_KIND: Record<PromptLeakTextKind, string> = {
   youtube_desc: 'Bu videoda öne çıkan sahneleri ve kilit anları bir arada izleyebilirsiniz.',
   youtube_tag: 'video',
   thumbnail: 'ÖNE ÇIKANLAR',
+};
+
+const DEFAULT_FALLBACK_BY_KIND_EN: Record<PromptLeakTextKind, string> = {
+  scene_title: 'Featured Moments',
+  scene_subtitle: 'Highlighted clips from the video',
+  scene_card: 'Featured detail',
+  youtube_title: 'Featured Video Highlights',
+  youtube_desc: 'Watch the key moments and highlights featured in this video.',
+  youtube_tag: 'video',
+  thumbnail: 'HIGHLIGHTS',
 };
 
 const TR_STOP_WORDS = new Set([
@@ -266,6 +277,7 @@ export function sanitizePromptLeak(params: {
   maxLen?: number;
   defaultFallback?: string;
   kind?: PromptLeakTextKind;
+  outputLanguage?: OutputLanguage;
 }): string {
   const maxLen = params.maxLen ?? 80;
   const checkOpts = {
@@ -288,9 +300,10 @@ export function sanitizePromptLeak(params: {
     return trimToWordBoundary(cleaned, maxLen);
   }
 
+  const fallbackTable =
+    params.outputLanguage === 'en' ? DEFAULT_FALLBACK_BY_KIND_EN : DEFAULT_FALLBACK_BY_KIND;
   const kindFallback =
-    params.defaultFallback ??
-    DEFAULT_FALLBACK_BY_KIND[params.kind ?? 'scene_title'];
+    params.defaultFallback ?? fallbackTable[params.kind ?? 'scene_title'];
   return trimToWordBoundary(kindFallback, maxLen);
 }
 
@@ -309,11 +322,34 @@ function getCleanMediaName(rawName?: string): string {
   return base;
 }
 
-function defaultLabelForScene(scene: DirectorPlanSceneRaw, index: number, total: number): {
+function defaultLabelForScene(
+  scene: DirectorPlanSceneRaw,
+  index: number,
+  total: number,
+  outputLanguage: OutputLanguage = 'tr'
+): {
   title: string;
   subtitle: string;
 } {
   const t = (scene.type || 'media').toLowerCase();
+  if (outputLanguage === 'en') {
+    if (index === 0 || t === 'title') {
+      return { title: 'Featured Moments', subtitle: 'The story begins' };
+    }
+    if (t === 'cta' || index === total - 1) {
+      return { title: 'Watch the Next Chapter', subtitle: 'The next part is waiting right below' };
+    }
+    if (t === 'stat') {
+      return { title: 'Key Metric', subtitle: 'Notable highlight' };
+    }
+    if (t === 'list') {
+      return { title: 'Key Highlights', subtitle: 'Section overview' };
+    }
+    if (t === 'cards') {
+      return { title: 'Key Takeaways', subtitle: 'Summary cards' };
+    }
+    return { title: 'Featured Clip', subtitle: 'Visual highlights' };
+  }
   if (index === 0 || t === 'title') {
     return { title: 'Öne Çıkan Anlar', subtitle: 'Akış başlıyor' };
   }
@@ -344,8 +380,10 @@ export function sweepPlanPromptLeaks(params: {
   contentCards?: MediaContentCard[];
   mediaNotes?: Record<string, DirectorMediaNote>;
   fallbackTitle?: string;
+  outputLanguage?: OutputLanguage;
 }): DirectorPlanRaw {
   const { raw, userPrompt, rulebook, subtitles = [], contentCards = [], mediaNotes = {} } = params;
+  const outputLanguage: OutputLanguage = params.outputLanguage === 'en' ? 'en' : 'tr';
   const promptText = (userPrompt || '').trim();
   if (!raw || !Array.isArray(raw.scenes)) return raw;
 
@@ -397,7 +435,7 @@ export function sweepPlanPromptLeaks(params: {
       if (slot.fileName) slotFallbacks.push(getCleanMediaName(slot.fileName));
     }
 
-    const defaults = defaultLabelForScene(scene, idx, raw.scenes!.length);
+    const defaults = defaultLabelForScene(scene, idx, raw.scenes!.length, outputLanguage);
     const fallbacks = [
       winSubText,
       ...slotFallbacks,
@@ -417,6 +455,7 @@ export function sweepPlanPromptLeaks(params: {
         maxLen: 72,
         defaultFallback: defaults.title,
         kind: 'scene_title',
+        outputLanguage,
       });
     }
 
@@ -430,6 +469,7 @@ export function sweepPlanPromptLeaks(params: {
         maxLen: 95,
         defaultFallback: defaults.subtitle,
         kind: 'scene_subtitle',
+        outputLanguage,
       });
       // Avoid exact duplicate with title
       next.subtitle =
@@ -446,15 +486,23 @@ export function sweepPlanPromptLeaks(params: {
           rulebook,
           transcriptText: fullTranscriptText,
           maxLen: 28,
-          defaultFallback: idx === 0 ? 'BAŞLANGIÇ' : 'ÖNE ÇIKAN',
+          defaultFallback:
+            outputLanguage === 'en'
+              ? idx === 0
+                ? 'OPENING'
+                : 'FEATURED'
+              : idx === 0
+                ? 'BAŞLANGIÇ'
+                : 'ÖNE ÇIKAN',
           kind: 'thumbnail',
+          outputLanguage,
         });
       }
     }
 
     if (typeof next.unitLabel === 'string' && next.unitLabel.trim().length > 0) {
       if (isPromptCommandOrLeak(next.unitLabel, promptText, { transcriptText: fullTranscriptText })) {
-        next.unitLabel = 'Ölçüm';
+        next.unitLabel = outputLanguage === 'en' ? 'Metric' : 'Ölçüm';
       }
     }
 
@@ -467,8 +515,9 @@ export function sweepPlanPromptLeaks(params: {
           transcriptText: fullTranscriptText,
           fallbacks: [slotFallbacks[cIdx], cleanCardLabels[cIdx]],
           maxLen: 42,
-          defaultFallback: `Adım ${cIdx + 1}`,
+          defaultFallback: outputLanguage === 'en' ? `Step ${cIdx + 1}` : `Adım ${cIdx + 1}`,
           kind: 'scene_card',
+          outputLanguage,
         });
         const cleanCardDesc =
           typeof card.description === 'string' && card.description.trim().length > 0
@@ -479,8 +528,9 @@ export function sweepPlanPromptLeaks(params: {
                 transcriptText: fullTranscriptText,
                 fallbacks: [winSubText],
                 maxLen: 72,
-                defaultFallback: 'Öne çıkan detay',
+                defaultFallback: outputLanguage === 'en' ? 'Key highlight' : 'Öne çıkan detay',
                 kind: 'scene_card',
+                outputLanguage,
               })
             : card.description;
         return {
@@ -504,11 +554,12 @@ export function sweepPlanPromptLeaks(params: {
           transcriptText: fullTranscriptText,
           fallbacks: [slotFallbacks[iIdx], cleanCardLabels[iIdx]],
           maxLen: 48,
-          defaultFallback: `Madde ${iIdx + 1}`,
+          defaultFallback: outputLanguage === 'en' ? `Point ${iIdx + 1}` : `Madde ${iIdx + 1}`,
           kind: 'scene_card',
+          outputLanguage,
         }),
         ...(typeof item.value === 'string' && isPromptCommandOrLeak(item.value, promptText)
-          ? { value: 'Önemli' }
+          ? { value: outputLanguage === 'en' ? 'Key' : 'Önemli' }
           : {}),
       }));
     }
@@ -531,6 +582,7 @@ export function sweepPlanPromptLeaks(params: {
               maxLen: 56,
               defaultFallback: defaults.subtitle,
               kind: 'scene_card',
+              outputLanguage,
             });
           }
         }
@@ -544,7 +596,9 @@ export function sweepPlanPromptLeaks(params: {
   const cleanSummary =
     typeof raw.summary === 'string' &&
     isPromptCommandOrLeak(raw.summary, promptText, { transcriptText: fullTranscriptText })
-      ? 'Konuşma ve medya içeriklerinden kurgulanan video akışı.'
+      ? outputLanguage === 'en'
+        ? 'Curated video timeline built from speech and media highlights.'
+        : 'Konuşma ve medya içeriklerinden kurgulanan video akışı.'
       : raw.summary;
 
   return {

@@ -75,10 +75,65 @@ export interface YouTubeThumbnailBundle {
   savedGalleryUri?: string | null;
 }
 
+export type YouTubeCategoryId = '20' | '24' | '27' | '28';
+
 export interface YouTubeTitleStrategyEntry {
   strategy: 'curiosity' | 'value' | 'story';
   label: string;
   title: string;
+  score?: number;
+  lengthStatus?: 'short' | 'ideal' | 'long';
+}
+
+export interface YouTubePlanB {
+  backupTitle: string;
+  backupStrategy: 'curiosity' | 'value' | 'story';
+  backupStrategyLabel: string;
+  backupCoverText: string;
+  backupTemplateId: ThumbnailLayoutId;
+  backupTemplateName: string;
+  reason: string;
+}
+
+export interface YouTubeTitleScoreResult {
+  score: number; // 0..100
+  length: number;
+  status: 'short' | 'ideal' | 'long';
+  message: string;
+}
+
+export interface YouTubeCoverTitleOverlapResult {
+  hasOverlap: boolean;
+  overlapRatio: number; // 0..1
+  sharedWords: string[];
+  warning?: string;
+}
+
+export interface YouTubeChapterValidationResult {
+  valid: boolean;
+  startsAtZero: boolean;
+  strictlyAscending: boolean;
+  issues: string[];
+}
+
+export interface YouTubeOriginalityCheckResult {
+  allClear: boolean;
+  audioOk: boolean;
+  audioLabel: string;
+  stockAttributionOk: boolean;
+  stockAttributionLabel: string;
+  promptLeakCount: number;
+  promptLeakLabel: string;
+}
+
+export interface YouTubeMobileReadabilityResult {
+  score: number; // 0..100
+  level: 'good' | 'fair' | 'poor';
+  coverWordCount: number;
+  contrastRatio: number;
+  minSceneFontPx?: number;
+  summary: string;
+  warnings: string[];
 }
 
 export interface YouTubePackageDraft {
@@ -93,6 +148,12 @@ export interface YouTubePackageDraft {
   scheduledLocalIso: string;
   source: 'ai' | 'local';
   aiNote?: string;
+  categoryId?: YouTubeCategoryId;
+  containsSyntheticMedia?: boolean;
+  pinnedCommentDraft?: string;
+  planB?: YouTubePlanB;
+  seoNotes?: string[];
+  titleScore?: number;
 }
 
 export interface YouTubeUploadProgress {
@@ -169,10 +230,28 @@ export const YOUTUBE_APP_PACKAGE = 'com.nerooo58.werostudio';
 export const YOUTUBE_APP_REDIRECT_URI = 'com.nerooo58.werostudio:/oauth2redirect';
 
 export const YOUTUBE_MAX_TITLE_LENGTH = 100;
+export const YOUTUBE_IDEAL_TITLE_MIN = 50;
+export const YOUTUBE_IDEAL_TITLE_MAX = 60;
+export const YOUTUBE_TITLE_HARD_SOFT_CAP = 65;
 export const YOUTUBE_MAX_DESCRIPTION_LENGTH = 5000;
 export const YOUTUBE_MAX_TAGS_TOTAL_LENGTH = 500;
 export const YOUTUBE_MAX_TAG_LENGTH = 30;
-export const YOUTUBE_MAX_TAGS_COUNT = 25;
+export const YOUTUBE_MIN_TAGS_COUNT = 5;
+export const YOUTUBE_MAX_TAGS_COUNT = 8;
+
+export const YOUTUBE_CATEGORY_OPTIONS: ReadonlyArray<{
+  id: YouTubeCategoryId;
+  label: string;
+  hint: string;
+}> = [
+  { id: '20', label: 'Oyun', hint: 'Oynanış, inceleme, esports ve oyun videoları' },
+  { id: '28', label: 'Bilim ve Teknoloji', hint: 'Yazılım, yapay zekâ, devlog, donanım ve rehberler' },
+  { id: '24', label: 'Eğlence', hint: 'Vlog, meydan okuma, hikâye ve eğlence içerikleri' },
+  { id: '27', label: 'Eğitim', hint: 'Anlatım, adım adım ders ve öğretici içerikler' },
+];
+
+export const YOUTUBE_SYNTHETIC_MEDIA_NOTICE =
+  'Videoda gerçekçi yapay zekâ üretimi/değiştirilmiş ses, görüntü veya sahne varsa YouTube şeffaflık kuralları gereği bu seçeneği açık tutun.';
 
 export const YOUTUBE_VISIBILITY_OPTIONS: ReadonlyArray<{
   id: YouTubeVisibility;
