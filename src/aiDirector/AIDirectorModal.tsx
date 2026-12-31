@@ -1443,6 +1443,15 @@ export function AIDirectorModal({
                   </p>
                 )}
 
+                {apiPool.some((e) => e.enabled && e.provider === 'groq' && e.lastTestStatus === 'invalid') && (
+                  <div className="rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 px-3.5 py-2.5 text-xs text-[#FCA5A5] flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#F87171]" />
+                    <span>
+                      Bozuk veya yetkisiz bir Groq anahtarı algılandı. Diğer sağlıklı anahtarlar öncelikli kullanıldığı için akış yavaşlamaz; hatalı anahtarı yenileyebilir veya kapatabilirsiniz.
+                    </span>
+                  </div>
+                )}
+
                 {/* Pool Keys List */}
                 <div className="space-y-2.5 pt-1">
                   {apiPool.length === 0 ? (

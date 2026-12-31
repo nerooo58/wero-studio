@@ -30,11 +30,14 @@ import {
   StockMediaAttribution,
   VideoFormat,
 } from '../types';
+import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 import { fetchZeroFactResearch, needsFactualResearch } from '../zero/factResearch';
 import {
   MISSING_STOCK_KEY_MESSAGE,
   cleanupTemporaryStockMedia,
+  extractTranscriptWindowsForStockQueries,
   fetchStockMediaForZeroMode,
+  matchStockMediaToSceneWindows,
 } from '../zero/stockMediaFetcher';
 import {
   AgentSessionContext,
@@ -315,7 +318,7 @@ function buildDirectorPrompt(params: {
     params.virtualClips.length > 0
       ? '   - Kesit Çıkarıcı ajanının verdiği sanal video kesitlerindeki `startOffset` ve `duration` değerlerini birebir uygula (videoların bitim süresini aşma). Video içinde konuşma varsa ve dış ses yoksa `muteVideo: false`, dış ses konuşuyorsa `muteVideo: true` yap.'
       : '   - Uzun videolarda `startOffset` ile en vurucu ana atla; dış ses konuşuyorsa `muteVideo: true` yap.',
-    '   - Ham kamera/telefon dosya adlarını ("IMG_1234", "VID_2025...", "Screenshot_...") ASLA sahne başlığı olarak yazma.',
+    '   - Medya dosya adlarını yalnızca hangi klibin ne olduğunu anlamak için oku; hiçbir dosya adını, uzantıyı (.mp4, .jpg, .png, .mp3, .wav) veya teknik kimliği ekrana, başlığa, alt başlığa, karta, açıklamaya veya sabit yoruma ASLA yazma.',
     '   - SIFIR PROMPT SIZINTISI: KULLANICININ KURGU PROMPTU YALNIZCA TEKNİK/YARATICI YÖNERGEDİR; EKRAN METİNLERİNE ("title", "subtitle", "kicker", "cards", "items", "extraFields") ASLA KOPYALAMA! ("Bu bir denemedir", "arka plan kırmızı olsun", "hızlı geçiş yap", "Shorts olsun" gibi komutları asla ekrana yazma.)',
     '   - Ekran görüntüsü/arayüz/yazı içeren veya hedef oranla ters yönelimli medyalarda `layout: "framed"`, `fit: "contain"` kullan; aynı yönelimli sinematik görsel/videolarda `layout: "fullscreen"`, `fit: "cover"` kullan (altyazı varsa `showCaption: false`).',
     '5. SÜRE, GÖRSEL CANLILIK, DİKKAT EĞRİSİ VE KONUŞMA UYUMU:',
@@ -898,10 +901,15 @@ export async function runAIDirectorPipeline(
           directorCred?.provider === 'gemini'
             ? directorCred.apiKey
             : (options.geminiApiKey ?? '').trim();
+        const existingTranscriptWindows = extractTranscriptWindowsForStockQueries(
+          options.existingSubtitles,
+          stockNeeded
+        );
         const stockRes = await fetchStockMediaForZeroMode({
           prompt: options.prompt,
           intentSpec,
           researchFacts,
+          transcriptWindows: existingTranscriptWindows.length > 0 ? existingTranscriptWindows : undefined,
           targetFormat: authoritativeFormat,
           targetCount: stockNeeded,
           pexelsApiKey: pexelsKey,
@@ -1449,6 +1457,43 @@ export async function runAIDirectorPipeline(
     agentsSummary.clipExtractor = 'Video veya görsel eklenmedi (atlandı).';
   }
 
+  // Zero Mod audio-visual sync: when fresh transcripts exist after Step 1, align stock media order to [startSec..endSec] narration windows
+  if (isZeroMode && addedMediaItems.length > 1 && allSubtitles.length > 0) {
+    const syncWindows = extractTranscriptWindowsForStockQueries(allSubtitles, addedMediaItems.length);
+    const matches = matchStockMediaToSceneWindows({
+      stockItems: addedMediaItems,
+      windows: syncWindows,
+    });
+    if (matches.length > 0) {
+      const byId = new Map(addedMediaItems.map((it) => [it.id, it]));
+      const orderedIds: string[] = [];
+      const seenIds = new Set<string>();
+      for (const m of matches) {
+        if (!seenIds.has(m.mediaId) && byId.has(m.mediaId)) {
+          seenIds.add(m.mediaId);
+          orderedIds.push(m.mediaId);
+        }
+      }
+      for (const it of addedMediaItems) {
+        if (!seenIds.has(it.id)) orderedIds.push(it.id);
+      }
+      const userVisuals = visualItems.filter((v) => !v.isTemporaryStock);
+      const reorderedStock = orderedIds.map((id) => byId.get(id)!).filter(Boolean);
+      visualItems = [...userVisuals, ...reorderedStock];
+      videoItems = visualItems.filter((m) => m.kind === 'video');
+      imageItems = visualItems.filter((m) => m.kind === 'image');
+      pushDiagnosticLog(
+        'INFO',
+        'AIDirector',
+        `zero_mod_window_sync matched=${matches.length} windows=${syncWindows.length}`
+      );
+    }
+  }
+
+  // Yield to main thread between Stage 02 and Stage 03 so scrolling & Cancel stay responsive on long videos
+  await yieldToMain();
+  const evidenceStartMs = Date.now();
+
   // Build shared canonical SceneEvidenceGraph & load bg music beat timestamps before Stage 3 & 4
   const bgMusicBeatsSec = bgMusicItem
     ? getCachedBeatMap(buildMediaFingerprint(bgMusicItem))?.beatsSec
@@ -1466,9 +1511,20 @@ export async function runAIDirectorPipeline(
     beatTimesSec: bgMusicBeatsSec,
     researchFacts,
   });
+  pushDiagnosticLog(
+    'INFO',
+    'AIDirector',
+    `evidence_graph_build (${Date.now() - evidenceStartMs}ms, nodes=${evidenceGraph.nodes.length})`
+  );
+  await yieldToMain();
 
   // ===== STEP 3 & 4: Kurgu Tasarımcısı (Designer) ⇄ Kalite Kontrol & Senkron Döngüsü =====
   throwIfAborted(options.signal);
+  pushDiagnosticLog(
+    'INFO',
+    'AIDirector',
+    `director_start (visuals=${visualItems.length}, clips=${virtualClips.length}, subs=${allSubtitles.length})`
+  );
   let parsedRaw: DirectorPlanRaw | null = null;
   let providerUsed: DirectorProvider = directorCred?.provider ?? 'gemini';
   let modelUsed = '';
@@ -2557,7 +2613,7 @@ export async function runAIDirectorPipeline(
     }
   }
 
-  // Final Zero-Prompt-Leak sweep across all scenes & screen copy before building validated plan
+  // Final Zero-Prompt-Leak & Zero-Filename-Leak sweep across all scenes & screen copy before building validated plan
   if (parsedRaw) {
     parsedRaw = sweepPlanPromptLeaks({
       raw: parsedRaw,
@@ -2566,6 +2622,7 @@ export async function runAIDirectorPipeline(
       subtitles: allSubtitles,
       contentCards,
       mediaNotes: options.mediaNotes,
+      mediaFilenames: mediaItems.map((m) => m.name),
       outputLanguage: pipelineOutputLanguage,
     });
   }
@@ -2696,6 +2753,8 @@ export async function runAIDirectorPipeline(
   });
 
   // ===== STEP 6.5: Mandatory Final Slot Hydration & Zero-Repeat Integrity Gate =====
+  await yieldToMain();
+  const integrityStartMs = Date.now();
   const finalTargetTemplatesCount =
     intentSpec.minTemplates ?? intentSpec.targetTemplates ?? undefined;
   const integrityRes = runFinalIntegrityGate({
@@ -2709,6 +2768,11 @@ export async function runAIDirectorPipeline(
     heroMediaId: zeroHeroMediaId,
     outputLanguage: pipelineOutputLanguage,
   });
+  pushDiagnosticLog(
+    'INFO',
+    'AIDirector',
+    `integrity_gate (${Date.now() - integrityStartMs}ms, scenes=${integrityRes.scenes.length})`
+  );
   result.scenes = integrityRes.scenes;
   const integrityAudit = integrityRes.audit;
   result.stats.sceneCount = integrityRes.scenes.length;

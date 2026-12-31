@@ -618,7 +618,11 @@ export function buildAgentCredentialPool(
   };
 
   const apiPool = explicitApiPool ?? loadApiPool();
-  const enabledPool = apiPool.filter((e) => e.enabled && e.apiKey.trim().length > 0);
+  const statusRank = (s?: ApiPoolKeyEntry['lastTestStatus']): number =>
+    s === 'invalid' ? 2 : s === 'limited' ? 1 : 0;
+  const enabledPool = apiPool
+    .filter((e) => e.enabled && e.apiKey.trim().length > 0)
+    .sort((a, b) => statusRank(a.lastTestStatus) - statusRank(b.lastTestStatus));
   const cfg = configs[agentId];
   const primaryProvider: DirectorProvider =
     agentId === 'transcriber' ? 'groq' : cfg?.provider ?? 'gemini';

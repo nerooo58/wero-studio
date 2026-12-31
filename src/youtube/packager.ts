@@ -3,7 +3,9 @@ import {
   sanitizeWithRulebookDeep,
 } from '../aiDirector/editorialGuards';
 import {
+  containsMediaFilenameLeak,
   isPromptCommandOrLeak,
+  sanitizeMediaFilenameLeak,
   sanitizePromptLeak,
   stripPromptCommandSentences,
 } from '../aiDirector/promptLeakSanitizer';
@@ -1038,7 +1040,8 @@ export function sanitizeYouTubePackage(
   rulebook?: PromptRulebook,
   userPrompt?: string,
   transcriptText?: string,
-  outputLanguage?: OutputLanguage
+  outputLanguage?: OutputLanguage,
+  mediaFilenames?: string[]
 ): YouTubePackageDraft {
   const isEn = outputLanguage === 'en';
   const locale = isEn ? 'en-US' : 'tr-TR';
@@ -1079,6 +1082,7 @@ export function sanitizeYouTubePackage(
         maxLen: YOUTUBE_MAX_TITLE_LENGTH,
         defaultFallback: fallbackTitle,
         kind: 'youtube_title',
+        mediaFilenames,
       }),
       fallbackTitle
     );
@@ -1086,10 +1090,11 @@ export function sanitizeYouTubePackage(
   const cleanSuggestions = Array.from(
     new Set(
       (sanitized.titleSuggestions || [])
-        .map((t) => sanitizeYouTubeTitle(t, ''))
+        .map((t) => sanitizeYouTubeTitle(sanitizeMediaFilenameLeak(t, mediaFilenames, { fallback: '' }), ''))
         .filter(
           (t) =>
             t.length >= 2 &&
+            !containsMediaFilenameLeak(t, mediaFilenames) &&
             !isPromptCommandOrLeak(t, userPrompt, {
               transcriptText,
               allowedRequiredWords: rulebook?.requiredWords,
@@ -1140,9 +1145,11 @@ export function sanitizeYouTubePackage(
     };
   });
 
-  // Strip prompt-command intro lines from description while keeping chapters intact
+  // Strip prompt-command & media-filename leaks from description while keeping chapters intact
   const descSections = (sanitized.description || '').split('\n\n');
-  const firstDesc = descSections[0] || '';
+  const firstDesc = sanitizeMediaFilenameLeak(descSections[0] || '', mediaFilenames, {
+    fallback: '',
+  });
   const cleanedIntro = stripPromptCommandSentences(firstDesc, userPrompt, {
     transcriptText,
     allowedRequiredWords: rulebook?.requiredWords,
@@ -1154,17 +1161,28 @@ export function sanitizeYouTubePackage(
         ? `${primaryTitle} — watch the key highlights and step-by-step breakdown in this video.`
         : `${primaryTitle} — videodaki öne çıkan bölümleri ve kilit anları izleyebilirsiniz.`;
   const cleanDescription = sanitizeYouTubeDescription(
-    [finalIntro, ...descSections.slice(1)].filter(Boolean).join('\n\n')
+    [
+      finalIntro,
+      ...descSections
+        .slice(1)
+        .map((sec) => sanitizeMediaFilenameLeak(sec, mediaFilenames, { fallback: sec })),
+    ]
+      .filter(Boolean)
+      .join('\n\n')
   );
 
   const safeTags = sanitizeYouTubeTags(
-    (sanitized.tags || []).filter(
-      (tag) =>
-        !isPromptCommandOrLeak(tag, userPrompt, {
-          transcriptText,
-          allowedRequiredWords: rulebook?.requiredWords,
-        })
-    )
+    (sanitized.tags || [])
+      .map((tag) => sanitizeMediaFilenameLeak(tag, mediaFilenames, { fallback: '' }))
+      .filter(
+        (tag) =>
+          tag.length >= 2 &&
+          !containsMediaFilenameLeak(tag, mediaFilenames) &&
+          !isPromptCommandOrLeak(tag, userPrompt, {
+            transcriptText,
+            allowedRequiredWords: rulebook?.requiredWords,
+          })
+      )
   );
 
   const categoryId: YouTubeCategoryId =
@@ -1186,6 +1204,7 @@ export function sanitizeYouTubePackage(
           ? 'Which moment stood out most to you? Share your thoughts and rate this video out of 10 in the comments!'
           : 'Videoda en çok dikkatini çeken an hangisiydi? Düşünceni ve 10 üzerinden puanını yorumlarda paylaş!',
         kind: 'youtube_desc',
+        mediaFilenames,
       })
     : buildPinnedCommentDraft({
         title: primaryTitle,
@@ -1196,7 +1215,7 @@ export function sanitizeYouTubePackage(
         outputLanguage,
       });
 
-  const planB =
+  const rawPlanB =
     pkg.planB ||
     buildYouTubePlanB({
       primaryTitle,
@@ -1204,6 +1223,17 @@ export function sanitizeYouTubePackage(
       topic: chapterTitles[0] || primaryTitle,
       outputLanguage,
     });
+  const planB: YouTubePlanB = {
+    ...rawPlanB,
+    backupTitle: sanitizeMediaFilenameLeak(rawPlanB.backupTitle, mediaFilenames, {
+      fallback: primaryTitle,
+      maxLen: YOUTUBE_MAX_TITLE_LENGTH,
+    }),
+    backupCoverText: sanitizeMediaFilenameLeak(rawPlanB.backupCoverText, mediaFilenames, {
+      fallback: isEn ? 'KEY MOMENT' : 'ÖNE ÇIKAN',
+      maxLen: 36,
+    }),
+  };
 
   return {
     ...pkg,

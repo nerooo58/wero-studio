@@ -100,6 +100,201 @@ function normalizeTr(input: string): string {
     .trim();
 }
 
+// =========================================================================
+// v1.0.78: Deterministic Zero-Filename-Leak Filter
+// =========================================================================
+
+export const MEDIA_EXT_PATTERN_SOURCE =
+  '(?:mp4|mov|mkv|webm|avi|m4v|flv|wmv|jpg|jpeg|png|webp|gif|bmp|heic|mp3|wav|m4a|aac|ogg|flac)';
+
+const MEDIA_FILENAME_TOKEN_RE = new RegExp(
+  `(?:^|[\\s(\\[{"'«“])([\\w\\-.çğıöşüÇĞİÖŞÜ]+\\.${MEDIA_EXT_PATTERN_SOURCE})(?=$|[\\s)\\]}"'»”,.!?;:])`,
+  'gi'
+);
+
+const BARE_MEDIA_EXT_RE = new RegExp(`\\.${MEDIA_EXT_PATTERN_SOURCE}\\b`, 'gi');
+
+const STOCK_OR_CAMERA_SLUG_RE =
+  /^(?:pexels|pixabay|vid|img|pxl|dji|mvimg|screenshot|screen|record|audio|rec|clip|untitled|media|werostudio|stock)[_\-.][a-z0-9_\-.]+$/i;
+
+const KNOWN_INTERNAL_SLUG_RE =
+  /\b(?:werostudio(?:_?video)?(?:_?editleme\w*)?|googleaistudio|github[_\s-]?actions|pastaruletimenu)\b/gi;
+
+function foldAsciiAlnum(input: string): string {
+  return (input || '')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function buildFilenameMatchSet(mediaFilenames?: string[]): Set<string> {
+  const keys = new Set<string>();
+  if (!Array.isArray(mediaFilenames)) return keys;
+  for (const rawName of mediaFilenames) {
+    if (typeof rawName !== 'string') continue;
+    const trimmed = rawName.trim();
+    if (!trimmed) continue;
+    const base = trimmed.replace(new RegExp(`\\.${MEDIA_EXT_PATTERN_SOURCE}$`, 'i'), '');
+    const foldedFull = foldAsciiAlnum(trimmed);
+    const foldedBase = foldAsciiAlnum(base);
+    if (foldedFull.length >= 6) keys.add(foldedFull);
+    if (foldedBase.length >= 6) keys.add(foldedBase);
+    // Also register long underscore/hyphen separated chunks (e.g. "werostudio_video_editlemeani")
+    for (const part of base.split(/[_\-.]+/)) {
+      const fp = foldAsciiAlnum(part);
+      if (fp.length >= 9) keys.add(fp);
+    }
+  }
+  return keys;
+}
+
+function isSlugOrTechnicalToken(token: string, filenameKeys: Set<string>): boolean {
+  const stripped = token.replace(/^[^\wçğıöşüÇĞİÖŞÜ]+|[^\wçğıöşüÇĞİÖŞÜ]+$/g, '');
+  if (!stripped) return false;
+
+  if (BARE_MEDIA_EXT_RE.test(stripped)) {
+    BARE_MEDIA_EXT_RE.lastIndex = 0;
+    return true;
+  }
+  BARE_MEDIA_EXT_RE.lastIndex = 0;
+
+  if (STOCK_OR_CAMERA_SLUG_RE.test(stripped)) return true;
+
+  // Underscore-heavy technical slug (e.g. "werostudio_video_editlemeani", "github_actions")
+  if (/[_]{1,}/.test(stripped) && stripped.length >= 6 && /^[a-z0-9_çğıöşüÇĞİÖŞÜ.-]+$/i.test(stripped)) {
+    return true;
+  }
+
+  // Known concatenated slug patterns
+  if (KNOWN_INTERNAL_SLUG_RE.test(stripped)) {
+    KNOWN_INTERNAL_SLUG_RE.lastIndex = 0;
+    return true;
+  }
+  KNOWN_INTERNAL_SLUG_RE.lastIndex = 0;
+
+  // Very long single unspaced lowercase/alnum slug without Turkish spaces (e.g. "werostudioeditlemevideosu")
+  const folded = foldAsciiAlnum(stripped);
+  if (filenameKeys.size > 0 && folded.length >= 6) {
+    if (filenameKeys.has(folded)) return true;
+    for (const fk of filenameKeys) {
+      if (fk.length >= 8 && (folded.includes(fk) || (folded.length >= 8 && fk.includes(folded)))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Returns true if `text` contains any raw media filename, file extension,
+ * underscore slug, or collapsed match against `mediaFilenames`.
+ */
+export function containsMediaFilenameLeak(
+  text?: string | null,
+  mediaFilenames?: string[]
+): boolean {
+  if (!text || typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+
+  if (new RegExp(`\\.${MEDIA_EXT_PATTERN_SOURCE}(?:$|[\\s)\\]}"'»”,.!?;:])`, 'i').test(trimmed)) {
+    return true;
+  }
+  KNOWN_INTERNAL_SLUG_RE.lastIndex = 0;
+  if (KNOWN_INTERNAL_SLUG_RE.test(trimmed)) {
+    KNOWN_INTERNAL_SLUG_RE.lastIndex = 0;
+    return true;
+  }
+  KNOWN_INTERNAL_SLUG_RE.lastIndex = 0;
+
+  const filenameKeys = buildFilenameMatchSet(mediaFilenames);
+  const foldedWhole = foldAsciiAlnum(trimmed);
+  for (const fk of filenameKeys) {
+    if (fk.length >= 8 && foldedWhole.includes(fk)) {
+      return true;
+    }
+  }
+
+  const tokens = trimmed.split(/\s+/);
+  for (const tok of tokens) {
+    if (isSlugOrTechnicalToken(tok, filenameKeys)) return true;
+  }
+  return false;
+}
+
+/**
+ * Deterministically removes or replaces raw media filenames, extensions (.mp4, .jpg, .png,
+ * .mp3, .wav, ...), underscore slugs, and collapsed filename echoes from viewer-facing copy.
+ */
+export function sanitizeMediaFilenameLeak(
+  text?: string | null,
+  mediaFilenames?: string[],
+  options?: {
+    fallback?: string;
+    maxLen?: number;
+  }
+): string {
+  const fallback = options?.fallback ?? '';
+  if (!text || typeof text !== 'string') return fallback;
+  let working = text.replace(/\s+/g, ' ').trim();
+  if (!working) return fallback;
+
+  const filenameKeys = buildFilenameMatchSet(mediaFilenames);
+
+  // 1. Strip full tokens ending in media extensions (e.g. "werostudioeditlemevideosu.mp4")
+  working = working.replace(MEDIA_FILENAME_TOKEN_RE, ' ');
+  working = working.replace(BARE_MEDIA_EXT_RE, '');
+
+  // 2. Strip known internal slugs (e.g. "googleaistudio", "github_actions", "pastaruletimenu")
+  KNOWN_INTERNAL_SLUG_RE.lastIndex = 0;
+  working = working.replace(KNOWN_INTERNAL_SLUG_RE, ' ');
+  KNOWN_INTERNAL_SLUG_RE.lastIndex = 0;
+
+  // 3. Remove any explicit filename (with/without ext, with spaces or collapsed) from mediaFilenames
+  if (Array.isArray(mediaFilenames) && mediaFilenames.length > 0) {
+    for (const rawName of mediaFilenames) {
+      if (typeof rawName !== 'string' || !rawName.trim()) continue;
+      const base = rawName.trim().replace(new RegExp(`\\.${MEDIA_EXT_PATTERN_SOURCE}$`, 'i'), '');
+      const escapedRaw = rawName.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (escapedRaw.length >= 4) {
+        working = working.replace(new RegExp(escapedRaw, 'gi'), ' ');
+      }
+      if (escapedBase.length >= 6) {
+        working = working.replace(new RegExp(escapedBase, 'gi'), ' ');
+      }
+    }
+  }
+
+  // 4. Filter out individual slug / underscore / filename-matching tokens
+  const keptTokens: string[] = [];
+  for (const tok of working.split(/\s+/)) {
+    if (!tok) continue;
+    if (isSlugOrTechnicalToken(tok, filenameKeys)) continue;
+    keptTokens.push(tok);
+  }
+  working = keptTokens
+    .join(' ')
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/^[\s.,!?;:\-–—•|]+|[\s.,!?;:\-–—•|]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // If stripping left almost nothing meaningful (e.g. string was just a filename), use fallback
+  if (working.length < 3 || !/[a-zA-ZçğıöşüÇĞİÖŞÜ0-9]{2,}/.test(working)) {
+    return fallback ? (options?.maxLen ? trimToWordBoundary(fallback, options.maxLen) : fallback) : '';
+  }
+
+  return options?.maxLen ? trimToWordBoundary(working, options.maxLen) : working;
+}
+
 function tokenizeContentWords(input: string): string[] {
   return normalizeTr(input)
     .split(/\s+/)
@@ -278,6 +473,7 @@ export function sanitizePromptLeak(params: {
   defaultFallback?: string;
   kind?: PromptLeakTextKind;
   outputLanguage?: OutputLanguage;
+  mediaFilenames?: string[];
 }): string {
   const maxLen = params.maxLen ?? 80;
   const checkOpts = {
@@ -292,8 +488,14 @@ export function sanitizePromptLeak(params: {
 
   for (const raw of candidates) {
     if (typeof raw !== 'string') continue;
-    const cleaned = raw.replace(/\s+/g, ' ').trim();
+    const cleanedNoFile = sanitizeMediaFilenameLeak(raw, params.mediaFilenames, {
+      fallback: '',
+    });
+    const cleaned = cleanedNoFile.replace(/\s+/g, ' ').trim();
     if (cleaned.length < 2) continue;
+    if (containsMediaFilenameLeak(cleaned, params.mediaFilenames)) {
+      continue;
+    }
     if (isPromptCommandOrLeak(cleaned, params.userPrompt, checkOpts)) {
       continue;
     }
@@ -309,16 +511,20 @@ export function sanitizePromptLeak(params: {
 
 function getCleanMediaName(rawName?: string): string {
   if (!rawName) return '';
+  // Never emit raw filenames/slugs/extensions into viewer-facing titles or subtitles
+  if (containsMediaFilenameLeak(rawName, [rawName])) return '';
   const base = rawName.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').trim();
   if (
     !base ||
-    /^(?:vid|img|pxl|dji|mvimg|screenshot|screen|record|audio|rec|clip|untitled|media)[\s_0-9]*$/i.test(
+    /^(?:vid|img|pxl|dji|mvimg|screenshot|screen|record|audio|rec|clip|untitled|media|pexels|pixabay)[\s_0-9]*$/i.test(
       base
     ) ||
     /^\d{4,}$/.test(base)
   ) {
     return '';
   }
+  // Reject long single unspaced lowercase slugs (e.g. "werostudioeditlemevideosu")
+  if (!base.includes(' ') && base.length >= 16) return '';
   return base;
 }
 
@@ -379,6 +585,7 @@ export function sweepPlanPromptLeaks(params: {
   subtitles?: SubtitleSegment[];
   contentCards?: MediaContentCard[];
   mediaNotes?: Record<string, DirectorMediaNote>;
+  mediaFilenames?: string[];
   fallbackTitle?: string;
   outputLanguage?: OutputLanguage;
 }): DirectorPlanRaw {
@@ -387,18 +594,42 @@ export function sweepPlanPromptLeaks(params: {
   const promptText = (userPrompt || '').trim();
   if (!raw || !Array.isArray(raw.scenes)) return raw;
 
+  // Collect every known media filename across parameters, notes, content cards & slots
+  const collectedFilenames = new Set<string>(params.mediaFilenames ?? []);
+  for (const note of Object.values(mediaNotes)) {
+    if (note?.displayName) collectedFilenames.add(note.displayName);
+  }
+  for (const c of contentCards) {
+    if (c?.displayName) collectedFilenames.add(c.displayName);
+  }
+  for (const sc of raw.scenes) {
+    for (const sl of sc.mediaSlots ?? []) {
+      if (sl?.fileName) collectedFilenames.add(sl.fileName);
+    }
+  }
+  const mediaFilenames = Array.from(collectedFilenames);
+
   const fullTranscriptText = subtitles
     .map((s) => s.words.map((w) => w.text).join(' ').trim())
     .filter(Boolean)
     .join(' ');
 
-  // Build non-leaking pool from transcript & content cards
+  // Build non-leaking pool from transcript & content cards (no raw filenames!)
   const cleanCardLabels = contentCards
     .map((c) => {
-      const summary = c.summary && !isPromptCommandOrLeak(c.summary, promptText) ? c.summary : '';
-      const tag = c.contentTag && !isPromptCommandOrLeak(c.contentTag, promptText) ? c.contentTag : '';
-      const name = getCleanMediaName(c.displayName);
-      return [summary, tag, name].filter(Boolean);
+      const summary =
+        c.summary &&
+        !isPromptCommandOrLeak(c.summary, promptText) &&
+        !containsMediaFilenameLeak(c.summary, mediaFilenames)
+          ? c.summary
+          : '';
+      const tag =
+        c.contentTag &&
+        !isPromptCommandOrLeak(c.contentTag, promptText) &&
+        !containsMediaFilenameLeak(c.contentTag, mediaFilenames)
+          ? c.contentTag
+          : '';
+      return [summary, tag].filter(Boolean);
     })
     .flat();
 
@@ -456,6 +687,7 @@ export function sweepPlanPromptLeaks(params: {
         defaultFallback: defaults.title,
         kind: 'scene_title',
         outputLanguage,
+        mediaFilenames,
       });
     }
 
@@ -470,6 +702,7 @@ export function sweepPlanPromptLeaks(params: {
         defaultFallback: defaults.subtitle,
         kind: 'scene_subtitle',
         outputLanguage,
+        mediaFilenames,
       });
       // Avoid exact duplicate with title
       next.subtitle =
@@ -479,7 +712,10 @@ export function sweepPlanPromptLeaks(params: {
     }
 
     if (typeof next.kicker === 'string' && next.kicker.trim().length > 0) {
-      if (isPromptCommandOrLeak(next.kicker, promptText, { transcriptText: fullTranscriptText, allowedRequiredWords: rulebook?.requiredWords })) {
+      if (
+        containsMediaFilenameLeak(next.kicker, mediaFilenames) ||
+        isPromptCommandOrLeak(next.kicker, promptText, { transcriptText: fullTranscriptText, allowedRequiredWords: rulebook?.requiredWords })
+      ) {
         next.kicker = sanitizePromptLeak({
           candidate: slotFallbacks[0] || next.topicTag,
           userPrompt: promptText,
@@ -496,12 +732,16 @@ export function sweepPlanPromptLeaks(params: {
                 : 'ÖNE ÇIKAN',
           kind: 'thumbnail',
           outputLanguage,
+          mediaFilenames,
         });
       }
     }
 
     if (typeof next.unitLabel === 'string' && next.unitLabel.trim().length > 0) {
-      if (isPromptCommandOrLeak(next.unitLabel, promptText, { transcriptText: fullTranscriptText })) {
+      if (
+        containsMediaFilenameLeak(next.unitLabel, mediaFilenames) ||
+        isPromptCommandOrLeak(next.unitLabel, promptText, { transcriptText: fullTranscriptText })
+      ) {
         next.unitLabel = outputLanguage === 'en' ? 'Metric' : 'Ölçüm';
       }
     }
@@ -518,6 +758,7 @@ export function sweepPlanPromptLeaks(params: {
           defaultFallback: outputLanguage === 'en' ? `Step ${cIdx + 1}` : `Adım ${cIdx + 1}`,
           kind: 'scene_card',
           outputLanguage,
+          mediaFilenames,
         });
         const cleanCardDesc =
           typeof card.description === 'string' && card.description.trim().length > 0
@@ -531,11 +772,13 @@ export function sweepPlanPromptLeaks(params: {
                 defaultFallback: outputLanguage === 'en' ? 'Key highlight' : 'Öne çıkan detay',
                 kind: 'scene_card',
                 outputLanguage,
+                mediaFilenames,
               })
             : card.description;
         return {
           ...card,
-          ...(typeof card.label === 'string' && isPromptCommandOrLeak(card.label, promptText)
+          ...(typeof card.label === 'string' &&
+          (containsMediaFilenameLeak(card.label, mediaFilenames) || isPromptCommandOrLeak(card.label, promptText))
             ? { label: `${cIdx + 1}` }
             : {}),
           title: cleanCardTitle,
@@ -557,8 +800,10 @@ export function sweepPlanPromptLeaks(params: {
           defaultFallback: outputLanguage === 'en' ? `Point ${iIdx + 1}` : `Madde ${iIdx + 1}`,
           kind: 'scene_card',
           outputLanguage,
+          mediaFilenames,
         }),
-        ...(typeof item.value === 'string' && isPromptCommandOrLeak(item.value, promptText)
+        ...(typeof item.value === 'string' &&
+        (containsMediaFilenameLeak(item.value, mediaFilenames) || isPromptCommandOrLeak(item.value, promptText))
           ? { value: outputLanguage === 'en' ? 'Key' : 'Önemli' }
           : {}),
       }));
@@ -569,6 +814,7 @@ export function sweepPlanPromptLeaks(params: {
       for (const [key, val] of Object.entries(cleanedExtra)) {
         if (typeof val === 'string' && val.trim().length > 0) {
           if (
+            containsMediaFilenameLeak(val, mediaFilenames) ||
             isPromptCommandOrLeak(val, promptText, {
               transcriptText: fullTranscriptText,
               allowedRequiredWords: rulebook?.requiredWords,
@@ -583,6 +829,7 @@ export function sweepPlanPromptLeaks(params: {
               defaultFallback: defaults.subtitle,
               kind: 'scene_card',
               outputLanguage,
+              mediaFilenames,
             });
           }
         }
@@ -595,7 +842,8 @@ export function sweepPlanPromptLeaks(params: {
 
   const cleanSummary =
     typeof raw.summary === 'string' &&
-    isPromptCommandOrLeak(raw.summary, promptText, { transcriptText: fullTranscriptText })
+    (containsMediaFilenameLeak(raw.summary, mediaFilenames) ||
+      isPromptCommandOrLeak(raw.summary, promptText, { transcriptText: fullTranscriptText }))
       ? outputLanguage === 'en'
         ? 'Curated video timeline built from speech and media highlights.'
         : 'Konuşma ve medya içeriklerinden kurgulanan video akışı.'

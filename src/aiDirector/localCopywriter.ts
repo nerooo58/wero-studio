@@ -13,7 +13,9 @@ import {
 } from './types';
 import { sanitizeWithRulebookDeep } from './editorialGuards';
 import {
+  containsMediaFilenameLeak,
   isPromptCommandOrLeak,
+  sanitizeMediaFilenameLeak,
   sanitizePromptLeak,
   stripPromptCommandSentences,
 } from './promptLeakSanitizer';
@@ -232,10 +234,17 @@ export function buildLocalCopyInsights(params: {
       }
     }
   } else {
-    // When no speech transcript exists, rely ONLY on media cards / tags / non-command topic info — never echo raw prompt commands!
+    // When no speech transcript exists, rely ONLY on semantic card summaries/tags — never raw filenames or prompt commands!
     for (const card of contentCards) {
-      const candidate = card.summary || card.contentTag || card.displayName;
-      if (candidate && !isPromptCommandOrLeak(candidate, userPrompt)) {
+      const rawCandidate = card.summary || card.contentTag || '';
+      const candidate = rawCandidate
+        ? sanitizeMediaFilenameLeak(rawCandidate, [card.displayName], { fallback: '' })
+        : '';
+      if (
+        candidate &&
+        !containsMediaFilenameLeak(candidate, [card.displayName]) &&
+        !isPromptCommandOrLeak(candidate, userPrompt)
+      ) {
         const clean = compactDisplayText(sanitizeForbiddenWords(candidate, rulebook), isShort ? 58 : 74);
         if (
           clean.length >= 4 &&

@@ -81,10 +81,17 @@ export interface ThumbnailPixelAnalysis {
   contrastScore: number;
 }
 
+export interface TranscriptWindowForStock {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
 export interface BuildStockQueriesOptions {
   prompt: string;
   intentSpec?: EditingIntentSpec;
   researchFacts?: ResearchFact[];
+  transcriptWindows?: TranscriptWindowForStock[];
   targetCount: number;
   geminiApiKey?: string;
   signal?: AbortSignal;
@@ -95,6 +102,7 @@ export interface FetchStockMediaOptions {
   prompt: string;
   intentSpec?: EditingIntentSpec;
   researchFacts?: ResearchFact[];
+  transcriptWindows?: TranscriptWindowForStock[];
   targetFormat: VideoFormat;
   targetCount: number;
   pexelsApiKey?: string;
@@ -122,29 +130,29 @@ export interface FetchStockMediaResult {
 }
 
 const TR_TO_EN_DICT: Array<[RegExp, string]> = [
-  [/\b(dinozor|jurassic|tarih\s*öncesi|fosil|t-?rex)\b/gi, 'prehistoric volcano forest fog'],
-  [/\b(uzay|evren|galaksi|cosmos)\b/gi, 'deep space galaxy stars'],
-  [/\b(kara\s*delik)\b/gi, 'black hole nebula space'],
-  [/\b(gezegen|mars|dünya|ay)\b/gi, 'planet earth dramatic space'],
-  [/\b(bilim|bilimsel|laboratuvar|deney)\b/gi, 'realistic science laboratory cinematic'],
-  [/\b(yapay\s*zeka|robot|otomasyon)\b/gi, 'futuristic technology servers cinematic'],
-  [/\b(teknoloji|bilgisayar|yazılım|kod)\b/gi, 'modern technology workspace realistic'],
-  [/\b(tarih|tarihi|antik|müze|osmanlı|roma)\b/gi, 'ancient stone ruins documentary'],
-  [/\b(doğa|orman|ağaç|dağ|nehir|şelale)\b/gi, 'dramatic landscape clouds forest'],
-  [/\b(deniz|okyanus|sahil|dalga|su)\b/gi, 'dramatic ocean waves cinematic'],
-  [/\b(şehir|istanbul|sokak|gece|bina)\b/gi, 'city skyline night cinematic'],
-  [/\b(yemek|mutfak|kahve|tarif|aşçı)\b/gi, 'realistic cooking kitchen cinematic'],
-  [/\b(spor|fitness|koşu|antrenman|gym)\b/gi, 'athlete running training dramatic'],
-  [/\b(para|finans|ekonomi|borsa|yatırım|kripto)\b/gi, 'modern finance city skyline'],
-  [/\b(kitap|eğitim|ders|okul|öğren)\b/gi, 'library books warm light documentary'],
-  [/\b(müzik|konser|stüdyo|gitar|piyano)\b/gi, 'music studio stage lights realistic'],
-  [/\b(araba|otomobil|trafik|yol|seyahat|gezi)\b/gi, 'scenic mountain road dramatic'],
-  [/\b(oyun|gamer|e-spor)\b/gi, 'dark desk monitor lights realistic'],
-  [/\b(sağlık|tıp|doktor|hastane|beyin|kalp)\b/gi, 'medical research microscope realistic'],
-  [/\b(iklim|küresel|ısınma|enerji|güneş)\b/gi, 'dramatic sky solar wind landscape'],
-  [/\b(güneş|gün\s*batımı|gün\s*doğumu|gökyüzü|bulut)\b/gi, 'dramatic sunset clouds landscape'],
-  [/\b(hayvan|kedi|köpek|kuş|vahşi)\b/gi, 'wildlife nature documentary realistic'],
-  [/\b(insan|ekip|çalışma|ofis|toplantı)\b/gi, 'office teamwork realistic lighting'],
+  [/(?:^|[^a-zçğıöşü])(dinozor|jurassic|tarih\s*öncesi|fosil|t-?rex)/i, 'prehistoric volcano forest fog'],
+  [/(?:^|[^a-zçğıöşü])(uzay|evren|galaksi|cosmos)/i, 'deep space galaxy stars'],
+  [/(?:^|[^a-zçğıöşü])(kara\s*delik)/i, 'black hole nebula space'],
+  [/(?:^|[^a-zçğıöşü])(gezegen|mars|dünya|\bay\b)/i, 'planet earth dramatic space'],
+  [/(?:^|[^a-zçğıöşü])(bilim|bilimsel|laboratuvar|deney)/i, 'realistic science laboratory cinematic'],
+  [/(?:^|[^a-zçğıöşü])(yapay\s*zeka|robot|otomasyon)/i, 'futuristic technology servers cinematic'],
+  [/(?:^|[^a-zçğıöşü])(teknoloji|bilgisayar|yazılım|\bkod\b)/i, 'modern technology workspace realistic'],
+  [/(?:^|[^a-zçğıöşü])(tarih|tarihi|antik|müze|osmanlı|roma)/i, 'ancient stone ruins documentary'],
+  [/(?:^|[^a-zçğıöşü])(doğa|orman|ağaç|dağ|nehir|şelale)/i, 'dramatic landscape clouds forest'],
+  [/(?:^|[^a-zçğıöşü])(deniz|okyanus|sahil|dalga|\bsu\b)/i, 'dramatic ocean waves cinematic'],
+  [/(?:^|[^a-zçğıöşü])(şehir|istanbul|sokak|gece|bina)/i, 'city skyline night cinematic'],
+  [/(?:^|[^a-zçğıöşü])(yemek|mutfak|kahve|tarif|aşçı)/i, 'realistic cooking kitchen cinematic'],
+  [/(?:^|[^a-zçğıöşü])(spor|fitness|koşu|antrenman|gym)/i, 'athlete running training dramatic'],
+  [/(?:^|[^a-zçğıöşü])(para|finans|ekonomi|borsa|yatırım|kripto)/i, 'modern finance city skyline'],
+  [/(?:^|[^a-zçğıöşü])(kitap|eğitim|ders|okul|öğren)/i, 'library books warm light documentary'],
+  [/(?:^|[^a-zçğıöşü])(müzik|konser|stüdyo|gitar|piyano)/i, 'music studio stage lights realistic'],
+  [/(?:^|[^a-zçğıöşü])(araba|otomobil|trafik|yol|seyahat|gezi)/i, 'scenic mountain road dramatic'],
+  [/(?:^|[^a-zçğıöşü])(oyun|gamer|e-spor)/i, 'dark desk monitor lights realistic'],
+  [/(?:^|[^a-zçğıöşü])(sağlık|tıp|doktor|hastane|beyin|kalp)/i, 'medical research microscope realistic'],
+  [/(?:^|[^a-zçğıöşü])(iklim|küresel|ısınma|enerji|güneş)/i, 'dramatic sky solar wind landscape'],
+  [/(?:^|[^a-zçğıöşü])(güneş|gün\s*batımı|gün\s*doğumu|gökyüzü|bulut)/i, 'dramatic sunset clouds landscape'],
+  [/(?:^|[^a-zçğıöşü])(hayvan|kedi|köpek|kuş|vahşi)/i, 'wildlife nature documentary realistic'],
+  [/(?:^|[^a-zçğıöşü])(insan|ekip|çalışma|ofis|toplantı)/i, 'office teamwork realistic lighting'],
 ];
 
 const MOOD_FALLBACK_QUERIES: Array<[RegExp, string]> = [
@@ -473,12 +481,119 @@ export function getTier3MoodFallbackQuery(prompt: string, researchFacts?: Resear
 }
 
 /**
+ * Groups spoken subtitle/transcript segments into evenly distributed `[startSec..endSec]`
+ * narration windows so Zero Mod fetches & matches stock visuals to the actual spoken story.
+ */
+export function extractTranscriptWindowsForStockQueries(
+  subtitles?: Array<{ startSec: number; endSec: number; words: Array<{ text: string }> }>,
+  targetCount = 6
+): TranscriptWindowForStock[] {
+  if (!Array.isArray(subtitles) || subtitles.length === 0) return [];
+  const cleanSegs = subtitles
+    .map((s) => ({
+      startSec: Number(s.startSec) || 0,
+      endSec: Math.max(Number(s.startSec) || 0, Number(s.endSec) || 0),
+      text: (s.words ?? []).map((w) => w.text).join(' ').replace(/\s+/g, ' ').trim(),
+    }))
+    .filter((s) => s.text.length >= 6);
+  if (cleanSegs.length === 0) return [];
+
+  const desired = Math.max(1, Math.min(16, Math.round(targetCount)));
+  if (cleanSegs.length <= desired) return cleanSegs;
+
+  const chunkSize = cleanSegs.length / desired;
+  const windows: TranscriptWindowForStock[] = [];
+  for (let i = 0; i < desired; i += 1) {
+    const startIdx = Math.floor(i * chunkSize);
+    const endIdx = Math.min(cleanSegs.length, Math.max(startIdx + 1, Math.floor((i + 1) * chunkSize)));
+    const slice = cleanSegs.slice(startIdx, endIdx);
+    if (slice.length === 0) continue;
+    windows.push({
+      startSec: slice[0].startSec,
+      endSec: slice[slice.length - 1].endSec,
+      text: slice.map((x) => x.text).join(' ').slice(0, 220).trim(),
+    });
+  }
+  return windows;
+}
+
+/**
+ * Matches downloaded stock media items directly to each `[startSec..endSec]` narration window
+ * using semantic Turkish/English keyword alignment so images match what is actually spoken.
+ */
+export function matchStockMediaToSceneWindows(params: {
+  stockItems: MediaItem[];
+  windows: TranscriptWindowForStock[];
+}): Array<{ window: TranscriptWindowForStock; mediaId: string; queryHint: string }> {
+  const { stockItems, windows } = params;
+  if (stockItems.length === 0 || windows.length === 0) return [];
+
+  const tokenize = (text: string): Set<string> => {
+    const tokens = (text || '')
+      .toLocaleLowerCase('tr-TR')
+      .replace(/ğ/g, 'g')
+      .replace(/ü/g, 'u')
+      .replace(/ş/g, 's')
+      .replace(/ı/g, 'i')
+      .replace(/ö/g, 'o')
+      .replace(/ç/g, 'c')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3);
+    return new Set(tokens);
+  };
+
+  const itemHints = stockItems.map((it) => {
+    const translatedTerms: string[] = [];
+    const baseText = `${it.name || ''} ${it.stockAttribution?.author || ''}`;
+    const hintText = baseText;
+    return { item: it, tokens: tokenize(hintText), raw: translatedTerms.join(' ') || hintText };
+  });
+
+  const results: Array<{ window: TranscriptWindowForStock; mediaId: string; queryHint: string }> = [];
+  let prevMediaId = '';
+
+  for (let i = 0; i < windows.length; i += 1) {
+    const win = windows[i];
+    const mappedEn = buildDeterministicStockQueries(win.text, undefined, 2).join(' ');
+    const winTokens = tokenize(`${win.text} ${mappedEn}`);
+
+    let bestIdx = i % stockItems.length;
+    let bestScore = -1;
+    for (let j = 0; j < itemHints.length; j += 1) {
+      const candidate = itemHints[j];
+      if (stockItems.length > 1 && candidate.item.id === prevMediaId) continue;
+      let score = 0;
+      for (const tok of winTokens) {
+        if (candidate.tokens.has(tok)) score += 3;
+      }
+      // Gentle positional preference when scores tie so clips flow chronologically
+      if (j === i % stockItems.length) score += 0.5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = j;
+      }
+    }
+    const chosen = stockItems[bestIdx];
+    prevMediaId = chosen.id;
+    results.push({
+      window: win,
+      mediaId: chosen.id,
+      queryHint: mappedEn,
+    });
+  }
+
+  return results;
+}
+
+/**
  * Deterministic local Turkish-to-English query builder used when Gemini key is absent or fails.
  */
 export function buildDeterministicStockQueries(
   prompt: string,
   researchFacts: ResearchFact[] | undefined,
-  targetCount: number
+  targetCount: number,
+  transcriptWindows?: TranscriptWindowForStock[]
 ): string[] {
   const queries: string[] = [];
   const seen = new Set<string>();
@@ -490,8 +605,34 @@ export function buildDeterministicStockQueries(
     queries.push(enhanced);
   };
 
+  // Prefer exact per-window [startSec..endSec] narration queries when transcript exists
+  if (Array.isArray(transcriptWindows) && transcriptWindows.length > 0) {
+    for (const win of transcriptWindows) {
+      if (queries.length >= Math.max(2, Math.min(16, targetCount))) break;
+      let matched = false;
+      for (const [pattern, enQuery] of TR_TO_EN_DICT) {
+        pattern.lastIndex = 0;
+        if (pattern.test(win.text)) {
+          add(enQuery);
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        const asciiWords = win.text
+          .replace(/[^a-zA-Z\s]/g, ' ')
+          .split(/\s+/)
+          .filter((w) => w.length >= 4);
+        if (asciiWords.length >= 2) {
+          add(asciiWords.slice(0, 3).join(' '));
+        }
+      }
+    }
+  }
+
   const combined = `${prompt} ${(researchFacts ?? []).map((f) => f.title).join(' ')}`;
   for (const [pattern, enQuery] of TR_TO_EN_DICT) {
+    pattern.lastIndex = 0;
     if (pattern.test(combined)) {
       add(enQuery);
     }
@@ -531,9 +672,14 @@ export function buildDeterministicStockQueries(
 export async function buildStockSearchQueries(
   options: BuildStockQueriesOptions
 ): Promise<string[]> {
-  const { prompt, researchFacts, targetCount, geminiApiKey, signal } = options;
+  const { prompt, researchFacts, transcriptWindows, targetCount, geminiApiKey, signal } = options;
   const maxQueries = Math.max(2, Math.min(16, targetCount));
-  const fallback = buildDeterministicStockQueries(prompt, researchFacts, maxQueries);
+  const fallback = buildDeterministicStockQueries(
+    prompt,
+    researchFacts,
+    maxQueries,
+    transcriptWindows
+  );
 
   const key = (geminiApiKey ?? '').trim();
   const fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
@@ -549,14 +695,24 @@ export async function buildStockSearchQueries(
           .join('\n')
       : 'Yok';
 
+  const windowLines =
+    transcriptWindows && transcriptWindows.length > 0
+      ? transcriptWindows
+          .slice(0, maxQueries)
+          .map((w) => `[${w.startSec.toFixed(1)}-${w.endSec.toFixed(1)}s] ${w.text.slice(0, 120)}`)
+          .join('\n')
+      : '';
+
   const instruction = [
-    'Sen bir sinematik stok medya arama uzmanısın. Aşağıdaki Türkçe video fikri ve araştırma özetine göre Pexels/Pixabay araması için gerçekçi, atmosferik İNGİLİZCE arama terimleri üret.',
+    'Sen bir sinematik stok medya arama uzmanısın. Aşağıdaki Türkçe video fikri, sahne zaman aralıklarındaki anlatım cümleleri ve araştırma özetine göre Pexels/Pixabay araması için gerçekçi, atmosferik İNGİLİZCE arama terimleri üret.',
+    windowLines ? 'HER zaman aralığı ([startSec..endSec]) için birebir o cümlede anlatılan görseli yansıtan sorgu üret; rastgele genel sorgu üretme.' : '',
     'KESİN YASAK: ASLA green screen, chroma key, blue screen, isolated, transparent, 3d render isolated, mockup, white background tarzı terimler kullanma.',
     'TERCİH: Uygun olduğunda cinematic, documentary, realistic, landscape, dramatic gibi doğal atmosfer kelimelerini kullan.',
     `Tam olarak ${maxQueries} kısa İngilizce arama ifadesi döndür (her biri 2-4 kelime, yalnızca JSON dizisi: ["query 1","query 2"]). Açıklama yazma.`,
     `Video fikri: ${prompt.slice(0, 400)}`,
+    windowLines ? `Anlatım zaman aralıkları:\n${windowLines}` : '',
     `Araştırma özeti:\n${factsText}`,
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
   const controller = new AbortController();
@@ -1106,6 +1262,7 @@ export async function fetchStockMediaForZeroMode(
     prompt: options.prompt,
     intentSpec: options.intentSpec,
     researchFacts: options.researchFacts,
+    transcriptWindows: options.transcriptWindows,
     targetCount,
     geminiApiKey: options.geminiApiKey,
     signal,
@@ -1336,9 +1493,10 @@ export async function fetchStockMediaForZeroMode(
       };
 
       const ext = cand.kind === 'video' ? 'mp4' : 'jpg';
+      const cleanLabel = (cand.tags || '').replace(/[^a-zA-Z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 28);
       const item: MediaItem = {
         id: `stock_${cand.provider}_${cand.id}_${Date.now()}_${i}`,
-        name: `${cand.provider}_${cand.tags.slice(0, 24).replace(/[^a-zA-Z0-9]+/g, '_')}.${ext}`,
+        name: cleanLabel ? `${cleanLabel}.${ext}` : `Stok Sahne ${i + 1}.${ext}`,
         kind: cand.kind,
         mimeType: cand.mimeType || blob.type || (cand.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
         url: objectUrl,

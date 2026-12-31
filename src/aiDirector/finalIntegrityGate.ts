@@ -3,7 +3,11 @@ import { SubtitleSegment } from '../subtitles/types';
 import { getMediaSlotCount } from '../scenes/mediaSlots';
 import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
 import { compactDisplayText } from './localCopywriter';
-import { sanitizePromptLeak } from './promptLeakSanitizer';
+import {
+  containsMediaFilenameLeak,
+  sanitizeMediaFilenameLeak,
+  sanitizePromptLeak,
+} from './promptLeakSanitizer';
 import { PromptRulebook, ResearchFact } from './types';
 
 export interface FinalIntegrityAudit {
@@ -203,8 +207,65 @@ export function computeWordOverlapRatio(a: string, b: string): number {
 }
 
 /**
+ * Pre-tokenized index for fast duplicate/overlap checking without O(n^2)
+ * regex + Set allocations on long timelines (10:11+ videos).
+ */
+class NormalizedTextIndex {
+  private readonly exact = new Set<string>();
+  private readonly entries: Array<{ norm: string; words: Set<string>; size: number }> = [];
+  private readonly maxScanned: number;
+
+  constructor(maxScanned = 64) {
+    this.maxScanned = maxScanned;
+  }
+
+  add(rawOrNorm: string): void {
+    const norm = normalizeTurkishTextForDedup(rawOrNorm);
+    if (!norm || this.exact.has(norm)) return;
+    this.exact.add(norm);
+    const words = new Set(getMeaningfulWords(norm));
+    this.entries.push({ norm, words, size: words.size });
+  }
+
+  hasDuplicate(candidate: string, threshold = 0.65): boolean {
+    const norm = normalizeTurkishTextForDedup(candidate);
+    if (!norm) return false;
+    if (this.exact.has(norm)) return true;
+
+    const candWords = new Set(getMeaningfulWords(norm));
+    const candSize = candWords.size;
+    if (candSize === 0) return false;
+
+    const startIdx = Math.max(0, this.entries.length - this.maxScanned);
+    for (let i = this.entries.length - 1; i >= startIdx; i -= 1) {
+      const entry = this.entries[i];
+      if (entry.size === 0) continue;
+      // Fast early exit when token counts cannot meet overlap threshold
+      const minSize = Math.min(candSize, entry.size);
+      if (minSize === 0) continue;
+      let shared = 0;
+      const iterSet = candSize <= entry.size ? candWords : entry.words;
+      const checkSet = candSize <= entry.size ? entry.words : candWords;
+      const needed = Math.ceil(minSize * threshold);
+      let checked = 0;
+      for (const w of iterSet) {
+        if (checkSet.has(w)) {
+          shared += 1;
+          if (shared >= needed) return true;
+        }
+        checked += 1;
+        // Early exit if remaining tokens cannot possibly reach `needed`
+        if (shared + (minSize - checked) < needed) break;
+      }
+    }
+    return false;
+  }
+}
+
+/**
  * Returns true if candidate text matches an already-used normalized text exactly
  * OR has meaningful word overlap >= threshold (default 0.65).
+ * Uses token-set caching and early exit to prevent O(n^2) main-thread stalls.
  */
 export function isDuplicateNormalizedText(
   candidate: string,
@@ -215,10 +276,32 @@ export function isDuplicateNormalizedText(
   if (!norm) return false;
   if (usedNormalizedTexts.has(norm)) return true;
 
+  const candWords = new Set(getMeaningfulWords(norm));
+  const candSize = candWords.size;
+  if (candSize === 0) return false;
+
+  // Bounded scan cap protects 2 GB RAM devices from O(n^2) stalls on 100+ scene videos
+  let scanned = 0;
   for (const existing of usedNormalizedTexts) {
     if (!existing) continue;
-    if (computeWordOverlapRatio(norm, existing) >= threshold) {
-      return true;
+    scanned += 1;
+    if (scanned > 80) break;
+    const existWords = new Set(getMeaningfulWords(existing));
+    const existSize = existWords.size;
+    if (existSize === 0) continue;
+    const minSize = Math.min(candSize, existSize);
+    const needed = Math.ceil(minSize * threshold);
+    let shared = 0;
+    let checked = 0;
+    const iterSet = candSize <= existSize ? candWords : existWords;
+    const checkSet = candSize <= existSize ? existWords : candWords;
+    for (const w of iterSet) {
+      if (checkSet.has(w)) {
+        shared += 1;
+        if (shared >= needed) return true;
+      }
+      checked += 1;
+      if (shared + (minSize - checked) < needed) break;
     }
   }
   return false;
@@ -472,8 +555,14 @@ export function pickHardUniqueTemplate(params: {
     }
   }
 
-  // Pass 3: Safe ultimate fallback
-  return { type: hasVisuals && preferredType === 'media' ? 'media' : 'cards', templateId: 1 };
+  // Pass 3: Safe ultimate fallback — strictly avoid repeating the immediately preceding scene's templateId
+  const prevKey = recentTemplateKeys[recentTemplateKeys.length - 1] ?? '';
+  const prevTplIdStr = prevKey.split(':')[1];
+  const prevTplId = prevTplIdStr ? Number(prevTplIdStr) : -1;
+  const fallbackType: SceneType = hasVisuals && preferredType === 'media' ? 'media' : 'cards';
+  const fallbackIds = (TEMPLATE_CATALOG[fallbackType] ?? []).map((m) => m.id);
+  const nonPrevId = fallbackIds.find((id) => id !== prevTplId) ?? (prevTplId === 1 ? 2 : 1);
+  return { type: fallbackType, templateId: nonPrevId };
 }
 
 function chooseMediaForSlot(params: {
@@ -590,11 +679,14 @@ export function runFinalIntegrityGate(
   }
   const hasVisuals = visualItems.length > 0;
 
+  const mediaFilenames = visualItems.map((v) => v.name).filter((n): n is string => Boolean(n && n.trim()));
+
   const usedTemplateIds = new Set<string>();
   const recentTemplateKeys: string[] = [];
   const usedMediaIds = new Set<string>();
   const lastUsedMediaSceneIndex = new Map<string, number>();
   const usedNormalizedTexts = new Set<string>();
+  const textIndex = new NormalizedTextIndex(72);
   const factSentences = extractDistinctFactSentences(researchFacts);
   const factCursor = { value: 0 };
 
@@ -603,6 +695,7 @@ export function runFinalIntegrityGate(
   let replacedMediaCount = 0;
   let rewrittenTextsCount = 0;
   let prevSceneMediaIds = new Set<string>();
+  let prevTemplateId: number | null = null;
   let firstMediaSceneDone = false;
 
   const outputScenes: Scene[] = params.scenes.map((origScene, sceneIdx) => {
@@ -617,7 +710,8 @@ export function runFinalIntegrityGate(
       (!hasVisuals || (currentSlotsNeeded > 1 && unusedVisualRemaining < currentSlotsNeeded));
 
     const currentKey = getSceneTemplateKey(sc.type, sc.templateId);
-    const hasTemplateCollision = usedTemplateIds.has(currentKey);
+    const hasAdjacentTemplateIdRepeat = prevTemplateId !== null && sc.templateId === prevTemplateId;
+    const hasTemplateCollision = usedTemplateIds.has(currentKey) || hasAdjacentTemplateIdRepeat;
     const hasRealNumbers =
       sc.type === 'stat' && typeof sc.value === 'number' && Number.isFinite(sc.value);
 
@@ -734,9 +828,20 @@ export function runFinalIntegrityGate(
       replacedTemplatesCount += 1;
     }
 
+    // Hard guard: never let consecutive scenes share the exact same numeric templateId
+    if (prevTemplateId !== null && sc.templateId === prevTemplateId) {
+      const catIds = (TEMPLATE_CATALOG[sc.type] ?? []).map((m) => m.id);
+      const altId = catIds.find((id) => id !== prevTemplateId && !usedTemplateIds.has(getSceneTemplateKey(sc.type, id)))
+        ?? catIds.find((id) => id !== prevTemplateId)
+        ?? (prevTemplateId === 1 ? 2 : 1);
+      sc = { ...sc, templateId: altId };
+      replacedTemplatesCount += 1;
+    }
+
     const finalTplKey = getSceneTemplateKey(sc.type, sc.templateId);
     usedTemplateIds.add(finalTplKey);
     recentTemplateKeys.push(finalTplKey);
+    prevTemplateId = sc.templateId;
 
     // ---------- GATE B: Hard Zero Empty Media Slots & Non-Adjacent Media ----------
     const thisSceneMediaIds = new Set<string>();
@@ -825,17 +930,32 @@ export function runFinalIntegrityGate(
     }
     prevSceneMediaIds = thisSceneMediaIds;
 
-    // ---------- GATE C: Hard Text Uniqueness (>=65% overlap & exact dedup) ----------
+    // ---------- GATE C: Hard Text Uniqueness + Zero Filename Leaks ----------
+    const cleanTitle = sc.title
+      ? sanitizeMediaFilenameLeak(sc.title, mediaFilenames, { fallback: '' })
+      : '';
+    const cleanSub = sc.subtitle
+      ? sanitizeMediaFilenameLeak(sc.subtitle, mediaFilenames, { fallback: '' })
+      : '';
+    const titleHadFileLeak = Boolean(sc.title && containsMediaFilenameLeak(sc.title, mediaFilenames));
+    const subHadFileLeak = Boolean(sc.subtitle && containsMediaFilenameLeak(sc.subtitle, mediaFilenames));
+    if (cleanTitle !== (sc.title || '').trim()) {
+      sc = { ...sc, title: cleanTitle };
+    }
+    if (cleanSub !== (sc.subtitle || '').trim()) {
+      sc = { ...sc, subtitle: cleanSub };
+    }
+
     const rawTitle = (sc.title || '').trim();
     const rawSub = (sc.subtitle || '').trim();
     const titleDuplicate =
-      Boolean(rawTitle) && isDuplicateNormalizedText(rawTitle, usedNormalizedTexts, 0.65);
+      Boolean(rawTitle) && textIndex.hasDuplicate(rawTitle, 0.65);
     const subDuplicate =
       Boolean(rawSub) &&
-      (isDuplicateNormalizedText(rawSub, usedNormalizedTexts, 0.65) ||
+      (textIndex.hasDuplicate(rawSub, 0.65) ||
         (Boolean(rawTitle) && computeWordOverlapRatio(rawTitle, rawSub) >= 0.85));
 
-    if (titleDuplicate || subDuplicate || (!rawTitle && sc.type !== 'media')) {
+    if (titleDuplicate || subDuplicate || titleHadFileLeak || subHadFileLeak || (!rawTitle && sc.type !== 'media')) {
       const replacement = buildDistinctCopyPair({
         seedIndex: sceneIdx,
         usedNormalizedTexts,
@@ -847,19 +967,67 @@ export function runFinalIntegrityGate(
         isCta: sc.type === 'cta',
         outputLanguage,
       });
-      if (titleDuplicate || !rawTitle) {
+      if (titleDuplicate || titleHadFileLeak || !rawTitle) {
         sc = { ...sc, title: replacement.title };
       }
-      if (subDuplicate || !rawSub) {
+      if (subDuplicate || subHadFileLeak || !rawSub) {
         sc = { ...sc, subtitle: replacement.subtitle };
       }
       rewrittenTextsCount += 1;
     }
 
+    // Sweep nested cards/items/kicker for filename leaks as well
+    if (sc.type === 'title' && sc.kicker && containsMediaFilenameLeak(sc.kicker, mediaFilenames)) {
+      sc = {
+        ...sc,
+        kicker: sanitizeMediaFilenameLeak(sc.kicker, mediaFilenames, {
+          fallback: isEn ? 'FEATURED' : 'ÖNE ÇIKAN',
+        }),
+      };
+    }
+    if (sc.type === 'cards' && Array.isArray(sc.cards)) {
+      sc = {
+        ...sc,
+        cards: sc.cards.map((c, ci) => ({
+          ...c,
+          title: sanitizeMediaFilenameLeak(c.title, mediaFilenames, {
+            fallback: isEn ? `Step ${ci + 1}` : `Adım ${ci + 1}`,
+          }),
+          description: c.description
+            ? sanitizeMediaFilenameLeak(c.description, mediaFilenames, {
+                fallback: isEn ? 'Key highlight' : 'Öne çıkan detay',
+              })
+            : c.description,
+        })),
+      };
+    }
+    if (sc.type === 'list' && Array.isArray(sc.items)) {
+      sc = {
+        ...sc,
+        items: sc.items.map((it, ii) => ({
+          ...it,
+          title: sanitizeMediaFilenameLeak(it.title, mediaFilenames, {
+            fallback: isEn ? `Point ${ii + 1}` : `Madde ${ii + 1}`,
+          }),
+          value: it.value
+            ? sanitizeMediaFilenameLeak(it.value, mediaFilenames, {
+                fallback: isEn ? 'Key' : 'Önemli',
+              })
+            : it.value,
+        })),
+      };
+    }
+
     const finalTitleNorm = normalizeTurkishTextForDedup(sc.title || '');
     const finalSubNorm = normalizeTurkishTextForDedup(sc.subtitle || '');
-    if (finalTitleNorm) usedNormalizedTexts.add(finalTitleNorm);
-    if (finalSubNorm && finalSubNorm !== finalTitleNorm) usedNormalizedTexts.add(finalSubNorm);
+    if (finalTitleNorm) {
+      usedNormalizedTexts.add(finalTitleNorm);
+      textIndex.add(finalTitleNorm);
+    }
+    if (finalSubNorm && finalSubNorm !== finalTitleNorm) {
+      usedNormalizedTexts.add(finalSubNorm);
+      textIndex.add(finalSubNorm);
+    }
 
     return sc;
   });

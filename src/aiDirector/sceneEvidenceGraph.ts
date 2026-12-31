@@ -14,6 +14,7 @@ import {
   SceneEvidenceVisualRole,
   VirtualVideoClip,
 } from './types';
+import { sanitizeMediaFilenameLeak } from './promptLeakSanitizer';
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -217,13 +218,20 @@ export function buildSceneEvidenceGraph(params: {
     return a.startSec - b.startSec;
   });
 
+  const mediaFilenames = params.visualItems.map((v) => v.name).filter(Boolean);
+  const cardsByMediaId = new Map<string, MediaContentCard[]>();
+  for (const c of params.contentCards) {
+    const arr = cardsByMediaId.get(c.mediaId) ?? [];
+    arr.push(c);
+    cardsByMediaId.set(c.mediaId, arr);
+  }
+
   for (const vc of sortedVClips) {
     coveredVideoIds.add(vc.mediaId);
     const item = visualById.get(vc.mediaId);
-    const card = params.contentCards.find(
-      (c) =>
-        c.mediaId === vc.mediaId &&
-        (c.startSec === undefined || Math.abs(c.startSec - vc.startSec) < 1.5)
+    const mediaCards = cardsByMediaId.get(vc.mediaId) ?? [];
+    const card = mediaCards.find(
+      (c) => c.startSec === undefined || Math.abs(c.startSec - vc.startSec) < 1.5
     );
     const tags = Array.from(
       new Set(
@@ -261,7 +269,11 @@ export function buildSceneEvidenceGraph(params: {
       visionTags: tags,
       motionLevel,
       energyLevel: vc.energyLevel ?? card?.energyLevel,
-      contentSummary: vc.description || card?.summary || mediaNotes[vc.mediaId]?.note,
+      contentSummary: sanitizeMediaFilenameLeak(
+        vc.description || card?.summary || mediaNotes[vc.mediaId]?.note || '',
+        mediaFilenames,
+        { fallback: '' }
+      ) || undefined,
     });
   }
 
@@ -269,7 +281,7 @@ export function buildSceneEvidenceGraph(params: {
   let nonClipCursor = 0;
   for (const item of params.visualItems) {
     if (item.kind === 'video' && coveredVideoIds.has(item.id)) continue;
-    const card = params.contentCards.find((c) => c.mediaId === item.id);
+    const card = (cardsByMediaId.get(item.id) ?? [])[0];
     const tags = Array.from(
       new Set(
         [card?.contentTag, ...(card?.keywords ?? [])]
@@ -312,7 +324,11 @@ export function buildSceneEvidenceGraph(params: {
       visionTags: tags,
       motionLevel: inferMotionLevel(undefined, card, energyScore),
       energyLevel: card?.energyLevel,
-      contentSummary: card?.summary || mediaNotes[item.id]?.note,
+      contentSummary: sanitizeMediaFilenameLeak(
+        card?.summary || mediaNotes[item.id]?.note || '',
+        mediaFilenames,
+        { fallback: '' }
+      ) || undefined,
     });
   }
 
@@ -357,7 +373,9 @@ export function buildSceneEvidenceGraph(params: {
           emotionText: tr?.fullText || '',
           visionTags: [],
           motionLevel: 'low',
-          contentSummary: tr?.fullText?.slice(0, 120) || clip.name,
+          contentSummary: sanitizeMediaFilenameLeak(tr?.fullText?.slice(0, 120) || '', [clip.name], {
+            fallback: 'Ses kaydı bölümü',
+          }),
         });
       }
     }

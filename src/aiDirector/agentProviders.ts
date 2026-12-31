@@ -1271,9 +1271,8 @@ export async function renderImageUrlToJpegBase64(url: string, maxDim = 360): Pro
       cleanupImg();
       resolve(res);
     };
-    const timer = window.setTimeout(() => finish(null), 2000);
+    const timer = window.setTimeout(() => finish(null), 4000);
     img.onload = () => {
-      window.clearTimeout(timer);
       void (async () => {
         const canvas = document.createElement('canvas');
         try {

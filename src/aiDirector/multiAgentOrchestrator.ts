@@ -33,8 +33,13 @@ import {
   buildUltraCompactCatalogPromptBlock,
   getTemplateMultiFieldSchema,
 } from './catalogSummary';
+import { pushDiagnosticLog } from '../diagnostics/crashLogger';
 import { sanitizeForbiddenWords } from './localCopywriter';
-import { isPromptCommandOrLeak } from './promptLeakSanitizer';
+import {
+  containsMediaFilenameLeak,
+  isPromptCommandOrLeak,
+  sanitizeMediaFilenameLeak,
+} from './promptLeakSanitizer';
 import {
   applyMinorInPlacePolishes,
   auditAssembledProjectPlan,
@@ -95,6 +100,112 @@ const VISION_JUNK_VALUES = new Set([
   '-',
   '—',
 ]);
+
+// =========================================================================
+// v1.0.78: Vision Group Timeout, Representative Frame Cap & Main-Thread Yield
+// =========================================================================
+
+export const VISION_GROUP_TIMEOUT_MS = 25_000;
+export const MAX_LONG_VIDEO_VISION_FRAMES = 12;
+
+/**
+ * Evenly samples at most `maxCount` representative items so long videos (e.g. 10:11 with 14–18 clips)
+ * stay within 2×6 Vision batches and never freeze low-RAM tablets.
+ */
+export function selectEvenlySampledItems<T>(items: T[], maxCount = MAX_LONG_VIDEO_VISION_FRAMES): T[] {
+  if (!Array.isArray(items) || items.length <= maxCount) return items;
+  if (maxCount <= 0) return [];
+  if (maxCount === 1) return [items[0]];
+  const out: T[] = [];
+  const step = (items.length - 1) / (maxCount - 1);
+  const seen = new Set<number>();
+  for (let i = 0; i < maxCount; i += 1) {
+    const idx = Math.min(items.length - 1, Math.round(i * step));
+    if (!seen.has(idx)) {
+      seen.add(idx);
+      out.push(items[idx]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Runs a single Vision batch with a strict AbortController timeout (default 25 s)
+ * and logs duration in ms to the diagnostic ring buffer under `[AIDirector]`.
+ */
+export async function runVisionGroupWithTimeout<T>(params: {
+  groupLabel: string;
+  timeoutMs?: number;
+  parentSignal?: AbortSignal;
+  task: (signal: AbortSignal) => Promise<T>;
+}): Promise<{ ok: true; value: T; durationMs: number } | { ok: false; timedOut: boolean; error: unknown; durationMs: number }> {
+  const timeoutMs = params.timeoutMs ?? VISION_GROUP_TIMEOUT_MS;
+  const startMs = Date.now();
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => controller.abort();
+  if (params.parentSignal?.aborted) {
+    return {
+      ok: false,
+      timedOut: false,
+      error: new Error('İşlem iptal edildi.'),
+      durationMs: 0,
+    };
+  }
+  params.parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(new Error(`Vision grubu zaman aşımına uğradı (${Math.round(timeoutMs / 1000)} sn)`));
+    }, timeoutMs);
+  });
+
+  try {
+    const value = await Promise.race([params.task(controller.signal), timeoutPromise]);
+    const durationMs = Date.now() - startMs;
+    if (timedOut) {
+      pushDiagnosticLog(
+        'WARN',
+        'AIDirector',
+        `${params.groupLabel} timeout (${durationMs}ms)`
+      );
+      return {
+        ok: false,
+        timedOut: true,
+        error: new Error(`Vision grubu zaman aşımına uğradı (${Math.round(timeoutMs / 1000)} sn)`),
+        durationMs,
+      };
+    }
+    pushDiagnosticLog('INFO', 'AIDirector', `${params.groupLabel} ok (${durationMs}ms)`);
+    return { ok: true, value, durationMs };
+  } catch (error) {
+    const durationMs = Date.now() - startMs;
+    if (params.parentSignal?.aborted) {
+      return { ok: false, timedOut: false, error, durationMs };
+    }
+    pushDiagnosticLog(
+      'WARN',
+      'AIDirector',
+      `${params.groupLabel} ${timedOut ? 'timeout' : 'error'} (${durationMs}ms): ${error instanceof Error ? error.message : String(error)}`
+    );
+    return { ok: false, timedOut, error, durationMs };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    params.parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+function getSafeVisualFallbackSummary(kind: 'video' | 'image', tag?: string): string {
+  const cleanTag = tag && !containsMediaFilenameLeak(tag) ? tag.trim() : '';
+  if (cleanTag) {
+    return kind === 'video' ? `${cleanTag} sahnesi` : `${cleanTag} görseli`;
+  }
+  return kind === 'video' ? 'Videodan öne çıkan kesit' : 'Görsel içerik detayı';
+}
 
 function compactDisplayText(raw: string, maxLen: number): string {
   const s = raw.replace(/\s+/g, ' ').trim();
@@ -1631,40 +1742,50 @@ export async function runClipExtractorAgent(params: {
         fullVisionCacheHits += 1;
         fullCachedLabels.push(`${dName} (Vision)`);
         params.session?.usageTracker?.recordCacheHit(1);
+        const safeSummary =
+          cached.summary && !containsMediaFilenameLeak(cached.summary, [img.name, dName])
+            ? cached.summary
+            : meta?.note?.trim() && !containsMediaFilenameLeak(meta.note, [img.name, dName])
+              ? meta.note.trim()
+              : getSafeVisualFallbackSummary('image', cached.contentTag);
         allContentCards.push({
           id: createId('card'),
           mediaId: img.id,
           kind: 'image',
           displayName: dName,
           contentTag: cached.contentTag,
-          summary: cached.summary || meta?.note?.trim() || dName,
+          summary: safeSummary,
           keywords: cached.keywords,
           energyLevel: cached.energyLevel,
           emotion: cached.emotion,
           keepOriginalAudio: false,
           confidenceLevel: cached.confidenceLevel,
           confidenceScore: cached.confidenceScore,
-          visualKindHint: cached.visualKindHint ?? inferVisualKindHintFromTag(`${cached.contentTag} ${cached.summary}`),
+          visualKindHint: cached.visualKindHint ?? inferVisualKindHintFromTag(`${cached.contentTag} ${safeSummary}`),
         });
       } else {
         uncachedImageItems.push(img);
       }
+      await yieldToMain();
     }
 
+    // Cap uncached Vision frames to 12 evenly spaced representative images (2×6 batches)
+    // so long projects (10:11 / 14-18 images) never stall low-RAM tablets on group 3/3.
+    const visionImageQueue = selectEvenlySampledItems(uncachedImageItems, MAX_LONG_VIDEO_VISION_FRAMES);
     const IMAGE_BATCH_SIZE = 6;
-    const IMAGE_BATCH_CONCURRENCY = 2;
-    const totalBatches = Math.ceil(uncachedImageItems.length / IMAGE_BATCH_SIZE);
+    const IMAGE_BATCH_CONCURRENCY = 1; // Sequential groups prevent 2 GB RAM spikes & UI freezes
+    const totalBatches = Math.ceil(visionImageQueue.length / IMAGE_BATCH_SIZE);
     let completedBatches = 0;
     let nextBatchIdx = 0;
 
     const processImageBatch = async (bIdx: number): Promise<void> => {
       throwIfAborted(params.signal);
-      const batch = uncachedImageItems.slice(bIdx * IMAGE_BATCH_SIZE, (bIdx + 1) * IMAGE_BATCH_SIZE);
+      const batch = visionImageQueue.slice(bIdx * IMAGE_BATCH_SIZE, (bIdx + 1) * IMAGE_BATCH_SIZE);
       params.onVideoProgress?.({
         index: params.videoItems.length + 1,
         total: params.videoItems.length + 1,
         displayName: `${imageItems.length} görsel`,
-        detail: `${imageItems.length} görsel Vision ile inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
+        detail: `${visionImageQueue.length} temsilci görsel Vision ile inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
         fraction: 0.85 + 0.14 * ((completedBatches + 0.4) / Math.max(1, totalBatches)),
       });
 
@@ -1676,7 +1797,7 @@ export async function runClipExtractorAgent(params: {
           if (!base64Jpeg) continue;
           const dispName = params.mediaNotes[item.id]?.displayName?.trim() || item.name;
           imgFrames.push({
-            label: `[Görsel mediaId="${item.id}" | ad="${dispName}"]`,
+            label: `[Görsel mediaId="${item.id}" | ipucu="${dispName}"]`,
             base64Jpeg,
           });
         } catch {
@@ -1694,35 +1815,53 @@ export async function runClipExtractorAgent(params: {
         const imgListLines = batch.map((it) => {
           const meta = params.mediaNotes[it.id];
           const dName = meta?.displayName?.trim() || it.name;
-          return `- mediaId="${it.id}" | ad="${dName}"${meta?.note?.trim() ? ` | not="${meta.note.trim()}"` : ''}`;
+          return `- mediaId="${it.id}"${meta?.note?.trim() ? ` | not="${meta.note.trim()}"` : ''} | iç_referans="${dName}"`;
         });
-        const llmRes = await invokeAgentLLM({
-          agentId: 'clipExtractor',
-          configs: params.configs,
-          allowFallback: params.allowFallback,
-          legacyKeys: params.legacyKeys,
-          apiPool: params.apiPool,
-          rotationKey: `clipExtractor:images:${bIdx}`,
-          systemInstruction: [
-            'Sen Wero Studio Görsel Vision Etiketleyici Ajanısın.',
-            'Sana gönderilen HER görsel karesine bizzat bak! Dosya adına göre tahmin yürütme.',
-            'Görselin içinde gerçekten ne olduğunu (menü/lobi, oyun oynanışı, kod/AI geliştirme, karakter, ürün, yazı/ekran görüntüsü, komik tepki vb.) belirle ve kısa net Türkçe `contentTag`, 1 cümle `summary`, `keywords` (2-5 kelime), `energyLevel` ("low"|"medium"|"high") ve `emotion` döndür.',
-            'SADECE geçerli JSON döndür:',
-            '{ "tags": [ { "mediaId": "...", "contentTag": "menü/lobi", "summary": "Ana menü ekranı ve mod seçimi görünüyor", "keywords": ["menü", "lobi", "arayüz"], "energyLevel": "medium", "emotion": "bilgilendirici" } ] }',
-          ].join('\n'),
-          userPrompt: [
-            `KONU: ${compactDisplayText(params.userPrompt || 'Görselleri içindekilere bakarak etiketle.', 240)}`,
-            `GÖRSELLER (${batch.length} adet):\n${imgListLines.join('\n')}`,
-          ].join('\n'),
-          compactUserPrompt: `Görselleri görerek etiketle:\n${imgListLines.join('\n')}`,
-          frames: imgFrames,
-          frameIntro: `Aşağıdaki ${imgFrames.length} görseli inceleyip HER BİRİ için gerçek görsel içeriğine dayalı etiket ve kısa özet döndür.`,
-          modelTier: AGENT_CONTRACTS.clipExtractor.modelTier,
-          temperature: 0.2,
-          session: params.session,
-          signal: params.signal,
+        const batchFilenames = batch.flatMap((it) => [it.name, params.mediaNotes[it.id]?.displayName ?? '']);
+
+        const groupRes = await runVisionGroupWithTimeout({
+          groupLabel: `vision_group_${bIdx + 1}`,
+          timeoutMs: VISION_GROUP_TIMEOUT_MS,
+          parentSignal: params.signal,
+          task: (groupSignal) =>
+            invokeAgentLLM({
+              agentId: 'clipExtractor',
+              configs: params.configs,
+              allowFallback: params.allowFallback,
+              legacyKeys: params.legacyKeys,
+              apiPool: params.apiPool,
+              rotationKey: `clipExtractor:images:${bIdx}`,
+              systemInstruction: [
+                'Sen Wero Studio Görsel Vision Etiketleyici Ajanısın.',
+                'Sana gönderilen HER görsel karesine bizzat bak! Dosya adına göre tahmin yürütme.',
+                'KESİN KURAL: Medya dosya adlarını yalnızca referans için oku; hiçbir dosya adını, uzantıyı (.mp4, .jpg, .png) veya teknik kimliği `contentTag`, `summary` veya `keywords` içine ASLA yazma.',
+                'Görselin içinde gerçekten ne olduğunu belirle ve kısa net Türkçe `contentTag`, 1 cümle `summary`, `keywords` (2-5 kelime), `energyLevel` ("low"|"medium"|"high") ve `emotion` döndür.',
+                'SADECE geçerli JSON döndür:',
+                '{ "tags": [ { "mediaId": "...", "contentTag": "menü/lobi", "summary": "Ana menü ekranı ve mod seçimi görünüyor", "keywords": ["menü", "lobi", "arayüz"], "energyLevel": "medium", "emotion": "bilgilendirici" } ] }',
+              ].join('\n'),
+              userPrompt: [
+                `KONU: ${compactDisplayText(params.userPrompt || 'Görselleri içindekilere bakarak etiketle.', 240)}`,
+                `GÖRSELLER (${batch.length} adet):\n${imgListLines.join('\n')}`,
+              ].join('\n'),
+              compactUserPrompt: `Görselleri görerek etiketle:\n${imgListLines.join('\n')}`,
+              frames: imgFrames,
+              frameIntro: `Aşağıdaki ${imgFrames.length} görseli inceleyip HER BİRİ için gerçek görsel içeriğine dayalı etiket ve kısa özet döndür.`,
+              modelTier: AGENT_CONTRACTS.clipExtractor.modelTier,
+              temperature: 0.2,
+              session: params.session,
+              signal: groupSignal,
+            }),
         });
 
+        if (!groupRes.ok) {
+          if (params.signal?.aborted) {
+            throw new Error('İşlem iptal edildi.');
+          }
+          // Safe fallback: leave this group for local clean labels below so Stage 03 proceeds immediately
+          return;
+        }
+
+        const llmRes = groupRes.value;
         if (llmRes.borrowedNote && !borrowedNote) {
           borrowedNote = llmRes.borrowedNote;
         }
@@ -1735,11 +1874,13 @@ export async function runClipExtractorAgent(params: {
           taggedIds.add(target.id);
           const meta = params.mediaNotes[target.id];
           const dName = meta?.displayName?.trim() || target.name;
-          const summary =
-            sanitizeVisionField(rt?.summary, 140) || meta?.note?.trim() || dName;
-          const tag =
-            sanitizeVisionField(rt?.contentTag, 40) ||
-            inferFallbackContentTag(`${dName} ${summary}`, 'image');
+          const rawTag = sanitizeMediaFilenameLeak(sanitizeVisionField(rt?.contentTag, 40), batchFilenames);
+          const tag = rawTag || inferFallbackContentTag(`${meta?.note ?? ''}`, 'image');
+          const rawSummary = sanitizeMediaFilenameLeak(sanitizeVisionField(rt?.summary, 140), batchFilenames);
+          const cleanNote = meta?.note?.trim()
+            ? sanitizeMediaFilenameLeak(meta.note.trim(), batchFilenames)
+            : '';
+          const summary = rawSummary || cleanNote || getSafeVisualFallbackSummary('image', tag);
           const kws = Array.isArray(rt?.keywords)
             ? rt!.keywords!
                 .map((k) => sanitizeVisionField(k, 32))
@@ -1806,13 +1947,16 @@ export async function runClipExtractorAgent(params: {
       );
     }
 
-    // Ensure every uploaded image gets a clean semantic card even if Vision missed or failed
+    // Ensure every uploaded image gets a clean semantic card even if Vision missed/timed out (NO raw filenames!)
     for (const it of imageItems) {
       if (taggedIds.has(it.id)) continue;
       const meta = params.mediaNotes[it.id];
       const dName = meta?.displayName?.trim() || it.name;
-      const summary = meta?.note?.trim() || dName;
-      const tag = inferFallbackContentTag(`${dName} ${summary}`, 'image');
+      const cleanNote = meta?.note?.trim()
+        ? sanitizeMediaFilenameLeak(meta.note.trim(), [it.name, dName])
+        : '';
+      const tag = inferFallbackContentTag(`${cleanNote}`, 'image');
+      const summary = cleanNote || getSafeVisualFallbackSummary('image', tag);
       allContentCards.push({
         id: createId('card'),
         mediaId: it.id,
@@ -1828,6 +1972,7 @@ export async function runClipExtractorAgent(params: {
         confidenceScore: 0.45,
         visualKindHint: inferVisualKindHintFromTag(`${tag} ${summary}`),
       });
+      await yieldToMain();
     }
   }
 
@@ -3270,8 +3415,11 @@ export async function runHybridClipEnricherAgent(params: {
     };
   }
 
+  // Cap representative uncached Vision items to 12 (2×6 batches) on long videos (10:11+)
+  // so Stage 02 never stalls on group 3/3 on 2 GB RAM devices.
+  const sampledWorkItems = selectEvenlySampledItems(workItems, MAX_LONG_VIDEO_VISION_FRAMES);
   const BATCH_SIZE = 6;
-  const totalBatches = Math.ceil(workItems.length / BATCH_SIZE);
+  const totalBatches = Math.ceil(sampledWorkItems.length / BATCH_SIZE);
   const compactTopicCue = compactDisplayText(
     params.userPrompt.trim() ||
       (params.transcripts.length > 0 ? params.transcripts[0].fullText : ''),
@@ -3282,6 +3430,7 @@ export async function runHybridClipEnricherAgent(params: {
     'Sen Wero Studio Gerçek Görsel Okuyucu (Gemini Vision) Etiketleyici Ajanısın.',
     formatRulePriorityForPrompt(true),
     'Sana verilen HER video kesiti karesine ve HER görsele bizzat bak! Dosya adına veya sadece hareket skoruna göre ASLA tahmin yürütme.',
+    'KESİN KURAL: Medya dosya adlarını yalnızca hangi klibin ne olduğunu anlamak için oku; hiçbir dosya adını, uzantıyı (.mp4, .jpg, .png) veya teknik kimliği `contentTag`, `summary` veya `keywords` içine ASLA yazma.',
     'Gördüğün içeriğe göre her biri için: net Türkçe `contentTag` (örn. "menü/lobi", "AI/geliştirme", "oynanış", "komik tepki", "bomba anı", "ekran görüntüsü", "kod/ayar", "kapanış"), 1 cümle `summary`, `keywords` (2-5 kelime), `visualType` ("oynanış"|"arayüz"|"görsel"), `energyLevel` ("low"|"medium"|"high"), `emotion`, video ise `hasSpeech` ve `keepOriginalAudio` döndür.',
     'SADECE geçerli JSON nesnesi döndür:',
     `{
@@ -3301,7 +3450,7 @@ export async function runHybridClipEnricherAgent(params: {
 
   for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
     throwIfAborted(params.signal);
-    const batch = workItems.slice(bIdx * BATCH_SIZE, (bIdx + 1) * BATCH_SIZE);
+    const batch = sampledWorkItems.slice(bIdx * BATCH_SIZE, (bIdx + 1) * BATCH_SIZE);
     const batchClips = batch
       .filter((w): w is { kind: 'clip'; clip: VirtualVideoClip } => w.kind === 'clip')
       .map((w) => w.clip);
@@ -3311,8 +3460,8 @@ export async function runHybridClipEnricherAgent(params: {
 
     params.onBatchProgress?.({
       done: bIdx * BATCH_SIZE,
-      total: workItems.length,
-      detail: `Vision ile ${workItems.length} görsel/kesit inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
+      total: sampledWorkItems.length,
+      detail: `Vision ile ${sampledWorkItems.length} görsel/kesit inceleniyor (grup ${bIdx + 1}/${totalBatches})`,
     });
 
     const batchFrames: MultimodalFrame[] = [];
@@ -3396,25 +3545,47 @@ export async function runHybridClipEnricherAgent(params: {
       .filter(Boolean)
       .join('\n\n');
 
+    const batchFilenames = [
+      ...batchClips.map((c) => c.displayName),
+      ...batchImages.map((c) => c.displayName),
+    ];
+
     try {
-      const llmRes = await invokeAgentLLM({
-        agentId: 'clipExtractor',
-        configs: params.configs,
-        allowFallback: params.allowFallback,
-        legacyKeys: params.legacyKeys,
-        apiPool: params.apiPool,
-        rotationKey: `clipExtractor:hybrid:${bIdx}`,
-        systemInstruction,
-        userPrompt,
-        compactUserPrompt: userPrompt,
-        frames: batchFrames,
-        frameIntro: `Grup ${bIdx + 1}/${totalBatches}: Aşağıdaki gerçek kareleri bizzat görerek her birini doğru etiketle.`,
-        modelTier: AGENT_CONTRACTS.clipExtractor.modelTier,
-        temperature: 0.2,
-        session: params.session,
-        signal: params.signal,
+      const groupRes = await runVisionGroupWithTimeout({
+        groupLabel: `vision_group_${bIdx + 1}`,
+        timeoutMs: VISION_GROUP_TIMEOUT_MS,
+        parentSignal: params.signal,
+        task: (groupSignal) =>
+          invokeAgentLLM({
+            agentId: 'clipExtractor',
+            configs: params.configs,
+            allowFallback: params.allowFallback,
+            legacyKeys: params.legacyKeys,
+            apiPool: params.apiPool,
+            rotationKey: `clipExtractor:hybrid:${bIdx}`,
+            systemInstruction,
+            userPrompt,
+            compactUserPrompt: userPrompt,
+            frames: batchFrames,
+            frameIntro: `Grup ${bIdx + 1}/${totalBatches}: Aşağıdaki gerçek kareleri bizzat görerek her birini doğru etiketle.`,
+            modelTier: AGENT_CONTRACTS.clipExtractor.modelTier,
+            temperature: 0.2,
+            session: params.session,
+            signal: groupSignal,
+          }),
       });
 
+      if (groupRes.ok === false) {
+        if (params.signal?.aborted) {
+          throw new Error('İşlem iptal edildi.');
+        }
+        const errObj = 'error' in groupRes ? groupRes.error : undefined;
+        throw errObj instanceof Error
+          ? errObj
+          : new Error(`Vision grup ${bIdx + 1}/${totalBatches} zaman aşımına uğradı.`);
+      }
+
+      const llmRes = groupRes.value;
       if (llmRes.borrowedNote && !borrowedNote) {
         borrowedNote = llmRes.borrowedNote;
       }
@@ -3425,11 +3596,11 @@ export async function runHybridClipEnricherAgent(params: {
           if (!item?.clipId) continue;
           const clip = nextClips.find((c) => c.id === item.clipId);
           if (!clip) continue;
-          const tag = sanitizeVisionField(item.contentTag, 40);
-          const summary = sanitizeVisionField(item.summary, 140);
+          const tag = sanitizeMediaFilenameLeak(sanitizeVisionField(item.contentTag, 40), batchFilenames);
+          const summary = sanitizeMediaFilenameLeak(sanitizeVisionField(item.summary, 140), batchFilenames);
           const keywords = Array.isArray(item.keywords)
             ? item.keywords
-                .map((k) => sanitizeVisionField(k, 32))
+                .map((k) => sanitizeMediaFilenameLeak(sanitizeVisionField(k, 32), batchFilenames))
                 .filter((k) => k.length > 1)
                 .slice(0, 5)
             : [];
@@ -3501,11 +3672,11 @@ export async function runHybridClipEnricherAgent(params: {
           if (!item?.mediaId) continue;
           const imgCard = nextCards.find((c) => c.mediaId === item.mediaId && c.kind === 'image');
           if (!imgCard) continue;
-          const tag = sanitizeVisionField(item.contentTag, 40);
-          const summary = sanitizeVisionField(item.summary, 140);
+          const tag = sanitizeMediaFilenameLeak(sanitizeVisionField(item.contentTag, 40), batchFilenames);
+          const summary = sanitizeMediaFilenameLeak(sanitizeVisionField(item.summary, 140), batchFilenames);
           const keywords = Array.isArray(item.keywords)
             ? item.keywords
-                .map((k) => sanitizeVisionField(k, 32))
+                .map((k) => sanitizeMediaFilenameLeak(sanitizeVisionField(k, 32), batchFilenames))
                 .filter((k) => k.length > 1)
                 .slice(0, 5)
             : [];

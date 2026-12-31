@@ -343,10 +343,10 @@ describe('Wero Studio v1.0.66 — Akıllı Prompt Anlama, Uyum Denetimi, Metin v
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
     const latest = JSON.parse(fs.readFileSync(path.join(root, 'latest.json'), 'utf-8'));
 
-    assert.equal(pkg.version, '1.0.77');
-    assert.equal(pkg.versionCode, 78);
-    assert.equal(latest.version, '1.0.77');
-    assert.equal(latest.versionCode, 78);
+    assert.equal(pkg.version, '1.0.78');
+    assert.equal(pkg.versionCode, 79);
+    assert.equal(latest.version, '1.0.78');
+    assert.equal(latest.versionCode, 79);
     assert.equal(
       latest.sha256,
       '0a0936529e6ef23a3e1398facfc114dadb228e8d66abd54262bfccc8488272cf'
