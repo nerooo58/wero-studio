@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.68",
-  "versionCode": 69,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.68+69/wero-studio-1.0.68-69.apk",
-  "sha256": "94929c07aa349c63239587a3f44190e9e06c23fc8966e32ef9fccdac410b22ee",
-  "releaseNotes": "feat(ai): add Zero mode and stock media integration for AI Director"
+  "version": "1.0.69",
+  "versionCode": 70,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.69+70/wero-studio-1.0.69-70.apk",
+  "sha256": "2c170413a8126cb693e507c0261f6089e0bdcab16988f591ccd4f0b16b474690",
+  "releaseNotes": "feat(aiDirector): enhance Zero Mod and template extraction"
 }
