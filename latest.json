@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.78",
-  "versionCode": 79,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.78+79/wero-studio-1.0.78-79.apk",
-  "sha256": "3ba71f03005096e5527c1cf647bbaab2efc4dcc9ab9c52eb8aeb07c2b6c79eea",
-  "releaseNotes": "fix(ai): enhance AI director safeguards and media handling"
+  "version": "1.0.79",
+  "versionCode": 80,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.79+80/wero-studio-1.0.79-80.apk",
+  "sha256": "6b7a122600140ae70d8963adb75b943c60e6a992316642e5a05de9c2c6e0a4ec",
+  "releaseNotes": "feat(ai-director): add skip vision option and pipeline timeouts"
 }
