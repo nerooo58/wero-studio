@@ -521,7 +521,7 @@ export function buildDeterministicStockQueries(
     add('dramatic sunset clouds landscape');
   }
 
-  return queries.slice(0, Math.max(2, Math.min(8, targetCount)));
+  return queries.slice(0, Math.max(2, Math.min(16, targetCount)));
 }
 
 /**
@@ -532,7 +532,7 @@ export async function buildStockSearchQueries(
   options: BuildStockQueriesOptions
 ): Promise<string[]> {
   const { prompt, researchFacts, targetCount, geminiApiKey, signal } = options;
-  const maxQueries = Math.max(2, Math.min(8, targetCount));
+  const maxQueries = Math.max(2, Math.min(16, targetCount));
   const fallback = buildDeterministicStockQueries(prompt, researchFacts, maxQueries);
 
   const key = (geminiApiKey ?? '').trim();
@@ -1097,7 +1097,7 @@ export async function fetchStockMediaForZeroMode(
     };
   }
 
-  const targetCount = Math.max(1, Math.min(10, Math.round(options.targetCount || 4)));
+  const targetCount = Math.max(1, Math.min(24, Math.round(options.targetCount || 4)));
   const timeoutMs = options.timeoutMs ?? 12_000;
   const { signal } = options;
   const pixelCheck = options.pixelCheckImpl ?? inspectCandidateThumbnailPixels;

@@ -1,0 +1,868 @@
+import { MediaItem, MediaScene, MediaSlot, Scene, SceneType } from '../types';
+import { SubtitleSegment } from '../subtitles/types';
+import { getMediaSlotCount } from '../scenes/mediaSlots';
+import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
+import { compactDisplayText } from './localCopywriter';
+import { sanitizePromptLeak } from './promptLeakSanitizer';
+import { PromptRulebook, ResearchFact } from './types';
+
+export interface FinalIntegrityAudit {
+  requiredMediaSlots: number;
+  emptyMediaSlots: number;
+  uniqueTemplatesUsed: number;
+  targetTemplatesCount?: number;
+  repeatedTemplatesCount: number;
+  adjacentRepeatedMediaCount: number;
+  repeatedTextCount: number;
+  hydratedSlotsCount: number;
+  replacedTemplatesCount: number;
+  replacedMediaCount: number;
+  rewrittenTextsCount: number;
+}
+
+export interface RunFinalIntegrityGateParams {
+  scenes: Scene[];
+  visualItems: MediaItem[];
+  researchFacts?: ResearchFact[];
+  subtitles?: SubtitleSegment[];
+  userPrompt: string;
+  rulebook?: PromptRulebook;
+  targetTemplatesCount?: number;
+  heroMediaId?: string;
+}
+
+export interface RunFinalIntegrityGateResult {
+  scenes: Scene[];
+  audit: FinalIntegrityAudit;
+}
+
+const TR_STOP_WORDS = new Set([
+  've',
+  'ile',
+  'bir',
+  'bu',
+  'su',
+  'şu',
+  'da',
+  'de',
+  'ki',
+  'mi',
+  'mu',
+  'mü',
+  'icin',
+  'gibi',
+  'ama',
+  'fakat',
+  'ancak',
+  'olarak',
+  'daha',
+  'cok',
+  'en',
+  'her',
+  'ya',
+  'veya',
+  'hem',
+  'ise',
+  'ne',
+  'var',
+  'yok',
+]);
+
+export const FOCAL_CROP_PRESETS: ReadonlyArray<{ x: number; y: number }> = [
+  { x: 0.5, y: 0.45 },
+  { x: 0.32, y: 0.4 },
+  { x: 0.68, y: 0.55 },
+  { x: 0.5, y: 0.3 },
+  { x: 0.5, y: 0.68 },
+  { x: 0.36, y: 0.62 },
+  { x: 0.64, y: 0.35 },
+];
+
+const EDITORIAL_ANGLE_TITLES: readonly string[] = [
+  'Kritik Dönüm Noktası',
+  'Bilimsel Kanıtlar',
+  'Zincirleme Etki',
+  'Zamanın İzleri',
+  'Büyük Kırılma Anı',
+  'Gözden Kaçan Detay',
+  'İklim ve Doğa Dengesi',
+  'Hayatta Kalma Mücadelesi',
+  'Sessiz Dönüşüm',
+  'Tarihin Dönemeci',
+  'Yeni Bir Çağ',
+  'Derinlemesine Bakış',
+  'Neden Önemli?',
+  'Öne Çıkan Bulgu',
+  'Gerçek Tablo',
+  'Sonraki Aşama',
+];
+
+const EDITORIAL_ANGLE_SUBTITLES: readonly string[] = [
+  'Farklı kaynaklardan derlenen temel bulgular akışı netleştiriyor.',
+  'Olayların sırası neden ve sonuç ilişkisini görünür kılıyor.',
+  'Küresel ölçekteki değişim ekosistemin tamamını etkiledi.',
+  'Doğadaki denge kısa sürede beklenmedik bir yöne evrildi.',
+  'Araştırma verileri bu anın belirleyici olduğunu gösteriyor.',
+  'Süreç yalnızca tek bir olayla sınırlı kalmadan yayıldı.',
+  'Katmanlardaki izler geçmişe dair somut ipuçları taşıyor.',
+  'Bu kırılma günümüzdeki yapının temelini hazırladı.',
+  'Zaman içinde oluşan farklar net bir tablo ortaya koyuyor.',
+  'İkinci bakışta asıl belirleyici etkenler öne çıkıyor.',
+  'Değişimin hızı tüm canlılar için yeni şartlar yarattı.',
+  'Adım adım ilerleyen süreç kalıcı bir iz bıraktı.',
+  'Karşılaştırmalı veriler hikâyenin eksik parçasını tamamlıyor.',
+  'Bu bölüm anlatımın en kritik ayrıntısını odak noktasına alıyor.',
+  'Fosil ve kayıt verileri aynı noktada birleşiyor.',
+  'Özet tablo tüm süreci sade ve anlaşılır kılıyor.',
+];
+
+/**
+ * Normalizes Turkish text for reliable duplicate & overlap detection:
+ * lowercase tr-TR, diacritic folding, punctuation strip, whitespace collapse.
+ */
+export function normalizeTurkishTextForDedup(text: string): string {
+  return (text || '')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getMeaningfulWords(normalizedText: string): string[] {
+  return normalizedText
+    .split(' ')
+    .filter((w) => w.length >= 2 && !TR_STOP_WORDS.has(w));
+}
+
+/**
+ * Computes word overlap ratio (0..1) using min-set containment so short cloned
+ * titles/sentences are caught reliably even when one side has a few extra words.
+ */
+export function computeWordOverlapRatio(a: string, b: string): number {
+  const normA = normalizeTurkishTextForDedup(a);
+  const normB = normalizeTurkishTextForDedup(b);
+  if (!normA || !normB) return 0;
+  if (normA === normB) return 1;
+
+  const wordsA = new Set(getMeaningfulWords(normA));
+  const wordsB = new Set(getMeaningfulWords(normB));
+  if (wordsA.size === 0 || wordsB.size === 0) return normA === normB ? 1 : 0;
+
+  let shared = 0;
+  for (const w of wordsA) {
+    if (wordsB.has(w)) shared += 1;
+  }
+  const denom = Math.min(wordsA.size, wordsB.size);
+  return denom > 0 ? shared / denom : 0;
+}
+
+/**
+ * Returns true if candidate text matches an already-used normalized text exactly
+ * OR has meaningful word overlap >= threshold (default 0.65).
+ */
+export function isDuplicateNormalizedText(
+  candidate: string,
+  usedNormalizedTexts: Set<string>,
+  threshold = 0.65
+): boolean {
+  const norm = normalizeTurkishTextForDedup(candidate);
+  if (!norm) return false;
+  if (usedNormalizedTexts.has(norm)) return true;
+
+  for (const existing of usedNormalizedTexts) {
+    if (!existing) continue;
+    if (computeWordOverlapRatio(norm, existing) >= threshold) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extracts distinct, clean, short Turkish sentences from Wikipedia / research facts.
+ */
+export function extractDistinctFactSentences(
+  researchFacts: ResearchFact[] | undefined
+): string[] {
+  if (!Array.isArray(researchFacts) || researchFacts.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  for (const fact of researchFacts) {
+    const rawParts = [
+      ...(fact.summary || '').split(/(?<=[.!?])\s+/),
+      ...(fact.numbers || []).map((n) => (typeof n === 'string' ? n : n.sourceText || n.raw)),
+    ];
+    for (const part of rawParts) {
+      const cleaned = part.replace(/\s+/g, ' ').trim();
+      if (cleaned.length < 18 || cleaned.length > 140) continue;
+      if (!isDuplicateNormalizedText(cleaned, seen, 0.7)) {
+        seen.add(normalizeTurkishTextForDedup(cleaned));
+        out.push(cleaned);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds a distinct title and subtitle pair that does NOT collide with `usedNormalizedTexts`
+ * and strictly passes `sanitizePromptLeak`.
+ */
+export function buildDistinctCopyPair(params: {
+  seedIndex: number;
+  usedNormalizedTexts: Set<string>;
+  factSentences: string[];
+  factCursor: { value: number };
+  subtitles?: SubtitleSegment[];
+  userPrompt: string;
+  rulebook?: PromptRulebook;
+  isCta?: boolean;
+}): { title: string; subtitle: string } {
+  const {
+    seedIndex,
+    usedNormalizedTexts,
+    factSentences,
+    factCursor,
+    subtitles,
+    userPrompt,
+    rulebook,
+    isCta,
+  } = params;
+
+  const sanitize = (raw: string, fallback: string, kind: 'scene_title' | 'scene_subtitle') =>
+    sanitizePromptLeak({
+      candidate: raw,
+      userPrompt,
+      rulebook,
+      defaultFallback: fallback,
+      kind,
+    });
+
+  if (isCta) {
+    const ctaTitle = 'Bir Sonraki Bölümde Görüşelim';
+    const ctaSub = 'Düşüncelerini yorumlarda paylaşabilirsin.';
+    return { title: ctaTitle, subtitle: ctaSub };
+  }
+
+  // 1. Prefer unused researchFact sentence
+  while (factCursor.value < factSentences.length) {
+    const sentence = factSentences[factCursor.value];
+    factCursor.value += 1;
+    const words = sentence.split(/\s+/);
+    const shortTitle = compactDisplayText(words.slice(0, Math.min(4, words.length)).join(' '), 44);
+    const safeTitle = sanitize(shortTitle, EDITORIAL_ANGLE_TITLES[seedIndex % EDITORIAL_ANGLE_TITLES.length], 'scene_title');
+    const safeSub = sanitize(compactDisplayText(sentence, 108), EDITORIAL_ANGLE_SUBTITLES[seedIndex % EDITORIAL_ANGLE_SUBTITLES.length], 'scene_subtitle');
+    if (
+      safeTitle &&
+      !isDuplicateNormalizedText(safeTitle, usedNormalizedTexts, 0.65) &&
+      !isDuplicateNormalizedText(safeSub, usedNormalizedTexts, 0.65)
+    ) {
+      return { title: safeTitle, subtitle: safeSub };
+    }
+  }
+
+  // 2. Try unused subtitle segment copy
+  if (Array.isArray(subtitles) && subtitles.length > 0) {
+    for (let i = 0; i < subtitles.length; i += 1) {
+      const idx = (seedIndex + i) % subtitles.length;
+      const text = subtitles[idx].words.map((w) => w.text).join(' ').trim();
+      if (text.length < 10) continue;
+      const words = text.split(/\s+/);
+      const t = sanitize(compactDisplayText(words.slice(0, 4).join(' '), 42), '', 'scene_title');
+      const s = sanitize(compactDisplayText(text, 104), '', 'scene_subtitle');
+      if (t && !isDuplicateNormalizedText(t, usedNormalizedTexts, 0.65)) {
+        return { title: t, subtitle: s };
+      }
+    }
+  }
+
+  // 3. Cycle through clean editorial angles until guaranteed unique
+  for (let offset = 0; offset < EDITORIAL_ANGLE_TITLES.length; offset += 1) {
+    const i = (seedIndex + offset) % EDITORIAL_ANGLE_TITLES.length;
+    const candidateTitle = EDITORIAL_ANGLE_TITLES[i];
+    const candidateSub = EDITORIAL_ANGLE_SUBTITLES[i];
+    if (!isDuplicateNormalizedText(candidateTitle, usedNormalizedTexts, 0.65)) {
+      return {
+        title: sanitize(candidateTitle, candidateTitle, 'scene_title'),
+        subtitle: sanitize(candidateSub, candidateSub, 'scene_subtitle'),
+      };
+    }
+  }
+
+  const numberedTitle = `Bölüm ${seedIndex + 1} · Yeni Açı`;
+  return {
+    title: numberedTitle,
+    subtitle: `Anlatımın ${seedIndex + 1}. aşamasındaki öne çıkan detay.`,
+  };
+}
+
+/**
+ * Returns the canonical uniqueness key for a scene template.
+ */
+export function getSceneTemplateKey(type: SceneType, templateId?: number): string {
+  const tid =
+    typeof templateId === 'number' && Number.isFinite(templateId) && templateId >= 1
+      ? Math.round(templateId)
+      : 1;
+  return `${type}:${tid}`;
+}
+
+/**
+ * Counts how many distinct media slots are required across the entire scene list,
+ * accounting for multi-slot templates (2, 3, or 4 media boxes).
+ */
+export function computeRequiredMediaSlots(
+  scenes: Array<{ type?: string; templateId?: number }>
+): number {
+  let total = 0;
+  for (const sc of scenes) {
+    if (sc.type === 'media') {
+      total += Math.max(1, getMediaSlotCount(sc.templateId ?? 1));
+    }
+  }
+  return total;
+}
+
+/**
+ * Picks an unused template from the 240-template catalog (`TEMPLATE_CATALOG`):
+ * - Strictly avoids `usedTemplateIds` across the whole video.
+ * - For `media`, prefers 1-slot templates when `availableUniqueMedia <= 1` or multi-slot supply is low
+ *   so NO empty placeholder slot is ever introduced.
+ * - Never picks `stat` without real numeric values.
+ * - If all candidates are exhausted, strictly avoids the last 5 scenes (`recentKeys`).
+ */
+export function pickHardUniqueTemplate(params: {
+  preferredType: SceneType;
+  allowedTypes?: SceneType[];
+  usedTemplateIds: Set<string>;
+  recentTemplateKeys: string[];
+  hasVisuals: boolean;
+  availableUniqueMediaCount: number;
+  hasRealNumbers: boolean;
+  preferSingleSlotMedia?: boolean;
+}): { type: SceneType; templateId: number } {
+  const {
+    preferredType,
+    usedTemplateIds,
+    recentTemplateKeys,
+    hasVisuals,
+    availableUniqueMediaCount,
+    hasRealNumbers,
+    preferSingleSlotMedia,
+  } = params;
+
+  const recentSet = new Set(recentTemplateKeys.slice(-5));
+  const candidateTypes: SceneType[] =
+    params.allowedTypes ??
+    (preferredType === 'cta'
+      ? ['cta', 'title']
+      : preferredType === 'media'
+        ? hasVisuals
+          ? ['media', 'cards', 'list', 'title']
+          : ['cards', 'list', 'title']
+        : preferredType === 'stat' && hasRealNumbers
+          ? ['stat', 'cards', 'list', 'title']
+          : hasVisuals
+            ? [preferredType === 'stat' ? 'cards' : preferredType, 'media', 'cards', 'list', 'title']
+            : [preferredType === 'stat' ? 'cards' : preferredType, 'cards', 'list', 'title']);
+
+  // Pass 1: Strictly unused across the entire video
+  for (const t of candidateTypes) {
+    if (t === 'media' && !hasVisuals) continue;
+    if (t === 'stat' && !hasRealNumbers) continue;
+    const allIds = (TEMPLATE_CATALOG[t] ?? []).map((m) => m.id);
+    const orderedIds =
+      t === 'media'
+        ? [
+            ...allIds.filter((id) => getMediaSlotCount(id) === 1),
+            ...(preferSingleSlotMedia || availableUniqueMediaCount < 2
+              ? []
+              : allIds.filter(
+                  (id) => getMediaSlotCount(id) > 1 && getMediaSlotCount(id) <= availableUniqueMediaCount
+                )),
+            ...allIds.filter((id) => getMediaSlotCount(id) > 1),
+          ]
+        : allIds;
+    const seenOrder = new Set<number>();
+    for (const tid of orderedIds) {
+      if (seenOrder.has(tid)) continue;
+      seenOrder.add(tid);
+      if (t === 'media' && preferSingleSlotMedia && getMediaSlotCount(tid) > 1) continue;
+      const key = getSceneTemplateKey(t, tid);
+      if (!usedTemplateIds.has(key) && !recentSet.has(key)) {
+        return { type: t, templateId: tid };
+      }
+    }
+  }
+
+  // Pass 2: Pool exhausted — at minimum avoid the last 5 scenes
+  for (const t of candidateTypes) {
+    if (t === 'media' && !hasVisuals) continue;
+    if (t === 'stat' && !hasRealNumbers) continue;
+    const allIds = (TEMPLATE_CATALOG[t] ?? []).map((m) => m.id);
+    for (const tid of allIds) {
+      if (t === 'media' && preferSingleSlotMedia && getMediaSlotCount(tid) > 1) continue;
+      const key = getSceneTemplateKey(t, tid);
+      if (!recentSet.has(key)) {
+        return { type: t, templateId: tid };
+      }
+    }
+  }
+
+  // Pass 3: Safe ultimate fallback
+  return { type: hasVisuals && preferredType === 'media' ? 'media' : 'cards', templateId: 1 };
+}
+
+function chooseMediaForSlot(params: {
+  sceneIndex: number;
+  slotIndex: number;
+  visualItems: MediaItem[];
+  usedMediaIds: Set<string>;
+  lastUsedSceneIndex: Map<string, number>;
+  forbiddenInThisScene: Set<string>;
+  prevSceneMediaIds: Set<string>;
+  heroMediaId?: string;
+  isFirstMediaScene: boolean;
+}): { item: MediaItem; reused: boolean; focal: { x: number; y: number } } {
+  const {
+    sceneIndex,
+    slotIndex,
+    visualItems,
+    usedMediaIds,
+    lastUsedSceneIndex,
+    forbiddenInThisScene,
+    prevSceneMediaIds,
+    heroMediaId,
+    isFirstMediaScene,
+  } = params;
+
+  const focal = FOCAL_CROP_PRESETS[(sceneIndex * 2 + slotIndex) % FOCAL_CROP_PRESETS.length];
+
+  // 0. First media slot of opening scene prefers highest-contrast hero media if not forbidden
+  if (isFirstMediaScene && slotIndex === 0 && heroMediaId) {
+    const hero = visualItems.find((v) => v.id === heroMediaId);
+    if (hero && !forbiddenInThisScene.has(hero.id) && !prevSceneMediaIds.has(hero.id)) {
+      return { item: hero, reused: usedMediaIds.has(hero.id), focal };
+    }
+  }
+
+  // 1. Strictly unused media across entire timeline (and not in prev scene / this scene)
+  const unused = visualItems.find(
+    (v) =>
+      !usedMediaIds.has(v.id) &&
+      !forbiddenInThisScene.has(v.id) &&
+      !prevSceneMediaIds.has(v.id)
+  );
+  if (unused) {
+    return { item: unused, reused: false, focal };
+  }
+
+  // 2. Any unused media not in this scene (fallback if prevSceneMediaIds somehow held everything)
+  const anyUnused = visualItems.find(
+    (v) => !usedMediaIds.has(v.id) && !forbiddenInThisScene.has(v.id)
+  );
+  if (anyUnused) {
+    return { item: anyUnused, reused: false, focal };
+  }
+
+  // 3. Pool exhausted: pick media used >= 3 scenes ago AND NOT in previous scene AND NOT in this scene
+  const coolDownCandidates = visualItems
+    .filter((v) => {
+      if (forbiddenInThisScene.has(v.id) || prevSceneMediaIds.has(v.id)) return false;
+      const lastIdx = lastUsedSceneIndex.get(v.id);
+      return lastIdx === undefined || sceneIndex - lastIdx >= 3;
+    })
+    .sort((a, b) => (lastUsedSceneIndex.get(a.id) ?? -99) - (lastUsedSceneIndex.get(b.id) ?? -99));
+
+  if (coolDownCandidates.length > 0) {
+    return { item: coolDownCandidates[0], reused: true, focal };
+  }
+
+  // 4. Least recently used media NOT in previous scene AND NOT in this scene
+  const nonAdjacent = visualItems
+    .filter((v) => !forbiddenInThisScene.has(v.id) && !prevSceneMediaIds.has(v.id))
+    .sort((a, b) => (lastUsedSceneIndex.get(a.id) ?? -99) - (lastUsedSceneIndex.get(b.id) ?? -99));
+
+  if (nonAdjacent.length > 0) {
+    return { item: nonAdjacent[0], reused: true, focal };
+  }
+
+  // 5. Extreme case (e.g. only 1-2 files in whole project): pick least recently used not in this scene
+  const nonSame = visualItems
+    .filter((v) => !forbiddenInThisScene.has(v.id))
+    .sort((a, b) => (lastUsedSceneIndex.get(a.id) ?? -99) - (lastUsedSceneIndex.get(b.id) ?? -99));
+
+  const picked = nonSame[0] ?? visualItems[sceneIndex % visualItems.length];
+  return { item: picked, reused: true, focal };
+}
+
+/**
+ * Mandatory Final Integrity & Slot Hydration Gate executed immediately before returning
+ * the finished timeline (`DirectorPlanResult.scenes`).
+ *
+ * Enforces:
+ * 1. Zero empty "Medya İçeriği" slots across ALL media scenes and multi-slot templates.
+ * 2. Hard unique templates (`usedTemplateIds`, or >=5 scene separation if catalog exhausted).
+ * 3. Hard non-adjacent media (`scene[i].mediaId !== scene[i-1].mediaId`) + global reuse minimization.
+ * 4. Hard unique normalized text (`usedNormalizedTexts`, word overlap < 65%) with zero prompt leaks.
+ */
+export function runFinalIntegrityGate(
+  params: RunFinalIntegrityGateParams
+): RunFinalIntegrityGateResult {
+  const {
+    visualItems,
+    researchFacts,
+    subtitles,
+    userPrompt,
+    rulebook,
+    targetTemplatesCount,
+    heroMediaId,
+  } = params;
+
+  const validVisualMap = new Map<string, MediaItem>();
+  for (const v of visualItems) {
+    if (v?.id) validVisualMap.set(v.id, v);
+  }
+  const hasVisuals = visualItems.length > 0;
+
+  const usedTemplateIds = new Set<string>();
+  const recentTemplateKeys: string[] = [];
+  const usedMediaIds = new Set<string>();
+  const lastUsedMediaSceneIndex = new Map<string, number>();
+  const usedNormalizedTexts = new Set<string>();
+  const factSentences = extractDistinctFactSentences(researchFacts);
+  const factCursor = { value: 0 };
+
+  let hydratedSlotsCount = 0;
+  let replacedTemplatesCount = 0;
+  let replacedMediaCount = 0;
+  let rewrittenTextsCount = 0;
+  let prevSceneMediaIds = new Set<string>();
+  let firstMediaSceneDone = false;
+
+  const outputScenes: Scene[] = params.scenes.map((origScene, sceneIdx) => {
+    let sc: Scene = { ...origScene };
+
+    // ---------- GATE A: Template Uniqueness + Multi-Slot Media Budget ----------
+    const isMedia = sc.type === 'media';
+    const currentSlotsNeeded = isMedia ? Math.max(1, getMediaSlotCount(sc.templateId)) : 0;
+    const unusedVisualRemaining = visualItems.filter((v) => !usedMediaIds.has(v.id)).length;
+    const shouldDowngradeMultiSlot =
+      isMedia &&
+      (!hasVisuals || (currentSlotsNeeded > 1 && unusedVisualRemaining < currentSlotsNeeded));
+
+    const currentKey = getSceneTemplateKey(sc.type, sc.templateId);
+    const hasTemplateCollision = usedTemplateIds.has(currentKey);
+    const hasRealNumbers =
+      sc.type === 'stat' && typeof sc.value === 'number' && Number.isFinite(sc.value);
+
+    if (!hasVisuals && sc.type === 'media') {
+      const pick = pickHardUniqueTemplate({
+        preferredType: 'cards',
+        allowedTypes: ['cards', 'list', 'title'],
+        usedTemplateIds,
+        recentTemplateKeys,
+        hasVisuals: false,
+        availableUniqueMediaCount: 0,
+        hasRealNumbers: false,
+      });
+      const copy = buildDistinctCopyPair({
+        seedIndex: sceneIdx,
+        usedNormalizedTexts,
+        factSentences,
+        factCursor,
+        subtitles,
+        userPrompt,
+        rulebook,
+      });
+      sc = {
+        id: sc.id,
+        type: pick.type,
+        templateId: pick.templateId,
+        title: copy.title,
+        subtitle: copy.subtitle,
+        duration: sc.duration,
+        transition: sc.transition,
+        transitionDuration: sc.transitionDuration,
+        motionStyle: sc.motionStyle,
+        textAnimation: sc.textAnimation,
+        ...(pick.type === 'cards'
+          ? { cards: [{ id: `card_${sceneIdx}_1`, label: '01', title: copy.title, description: copy.subtitle }] }
+          : {}),
+        ...(pick.type === 'list'
+          ? { style: 'numbered' as const, items: [{ id: `item_${sceneIdx}_1`, title: copy.title, value: 'Önemli' }] }
+          : {}),
+        ...(pick.type === 'title' ? { kicker: 'ÖNE ÇIKAN' } : {}),
+      } as Scene;
+      replacedTemplatesCount += 1;
+    } else if (hasTemplateCollision || shouldDowngradeMultiSlot) {
+      const pick = pickHardUniqueTemplate({
+        preferredType: sc.type,
+        allowedTypes:
+          sc.type === 'media'
+            ? ['media', 'cards', 'list', 'title']
+            : sc.type === 'cta'
+              ? ['cta', 'title']
+              : undefined,
+        usedTemplateIds,
+        recentTemplateKeys,
+        hasVisuals,
+        availableUniqueMediaCount: unusedVisualRemaining,
+        hasRealNumbers,
+        preferSingleSlotMedia: shouldDowngradeMultiSlot || unusedVisualRemaining <= 2,
+      });
+      if (pick.type === sc.type) {
+        sc = { ...sc, templateId: pick.templateId };
+      } else if (pick.type === 'media' && hasVisuals) {
+        sc = {
+          id: sc.id,
+          type: 'media',
+          templateId: pick.templateId,
+          title: sc.title,
+          subtitle: sc.subtitle,
+          duration: sc.duration,
+          transition: sc.transition,
+          transitionDuration: sc.transitionDuration,
+          motionStyle: sc.motionStyle,
+          textAnimation: sc.textAnimation,
+          layout: 'fullscreen',
+          fit: 'cover',
+          showCaption: true,
+          muteVideo: true,
+          mediaStartOffset: 0,
+          mediaSlots: [],
+        } as MediaScene;
+      } else {
+        const safeSub = sc.subtitle || sc.title || 'Öne çıkan bilgi.';
+        sc = {
+          id: sc.id,
+          type: pick.type,
+          templateId: pick.templateId,
+          title: sc.title,
+          subtitle: safeSub,
+          duration: sc.duration,
+          transition: sc.transition,
+          transitionDuration: sc.transitionDuration,
+          motionStyle: sc.motionStyle,
+          textAnimation: sc.textAnimation,
+          ...(pick.type === 'cards'
+            ? {
+                cards: [
+                  { id: `card_${sceneIdx}_1`, label: '01', title: compactDisplayText(sc.title || 'Detay', 40), description: safeSub },
+                  { id: `card_${sceneIdx}_2`, label: '02', title: 'Ek Not', description: compactDisplayText(safeSub, 72) },
+                ],
+              }
+            : {}),
+          ...(pick.type === 'list'
+            ? {
+                style: 'numbered' as const,
+                items: [
+                  { id: `item_${sceneIdx}_1`, title: compactDisplayText(sc.title || 'Madde', 42), value: 'Ana Nokta' },
+                  { id: `item_${sceneIdx}_2`, title: 'Önemli Detay', value: 'Kanıt' },
+                ],
+              }
+            : {}),
+          ...(pick.type === 'title' ? { kicker: 'BÖLÜM' } : {}),
+        } as Scene;
+      }
+      replacedTemplatesCount += 1;
+    }
+
+    const finalTplKey = getSceneTemplateKey(sc.type, sc.templateId);
+    usedTemplateIds.add(finalTplKey);
+    recentTemplateKeys.push(finalTplKey);
+
+    // ---------- GATE B: Hard Zero Empty Media Slots & Non-Adjacent Media ----------
+    const thisSceneMediaIds = new Set<string>();
+    if (sc.type === 'media' && hasVisuals) {
+      const slotCount = Math.max(1, getMediaSlotCount(sc.templateId));
+      const rawSlots = Array.isArray(sc.mediaSlots) ? sc.mediaSlots : [];
+      const nextSlots: MediaSlot[] = [];
+      let hasStockPhoto = false;
+
+      for (let si = 0; si < slotCount; si += 1) {
+        const rawSlot = rawSlots[si];
+        const candidateId = rawSlot?.mediaId ?? (si === 0 ? sc.mediaId : undefined);
+        const existingValid = candidateId ? validVisualMap.get(candidateId) : undefined;
+        const violatesAdjacent = Boolean(existingValid && prevSceneMediaIds.has(existingValid.id));
+        const violatesSameScene = Boolean(existingValid && thisSceneMediaIds.has(existingValid.id));
+        const violatesGlobalWhenUnusedExists = Boolean(
+          existingValid &&
+            usedMediaIds.has(existingValid.id) &&
+            visualItems.some(
+              (v) =>
+                !usedMediaIds.has(v.id) &&
+                !prevSceneMediaIds.has(v.id) &&
+                !thisSceneMediaIds.has(v.id)
+            )
+        );
+
+        let chosenItem: MediaItem;
+        let wasReused = false;
+        let focal = FOCAL_CROP_PRESETS[(sceneIdx * 2 + si) % FOCAL_CROP_PRESETS.length];
+
+        if (!existingValid || violatesAdjacent || violatesSameScene || violatesGlobalWhenUnusedExists) {
+          const picked = chooseMediaForSlot({
+            sceneIndex: sceneIdx,
+            slotIndex: si,
+            visualItems,
+            usedMediaIds,
+            lastUsedSceneIndex: lastUsedMediaSceneIndex,
+            forbiddenInThisScene: thisSceneMediaIds,
+            prevSceneMediaIds,
+            heroMediaId,
+            isFirstMediaScene: !firstMediaSceneDone,
+          });
+          chosenItem = picked.item;
+          wasReused = picked.reused;
+          focal = picked.focal;
+          if (!existingValid) {
+            hydratedSlotsCount += 1;
+          } else {
+            replacedMediaCount += 1;
+          }
+        } else {
+          chosenItem = existingValid;
+          wasReused = usedMediaIds.has(existingValid.id);
+          if (typeof rawSlot?.focusX === 'number' && typeof rawSlot?.focusY === 'number') {
+            focal = { x: rawSlot.focusX, y: rawSlot.focusY };
+          }
+        }
+
+        usedMediaIds.add(chosenItem.id);
+        thisSceneMediaIds.add(chosenItem.id);
+        lastUsedMediaSceneIndex.set(chosenItem.id, sceneIdx);
+
+        const isStockPhoto = Boolean(chosenItem.isTemporaryStock && chosenItem.kind === 'image');
+        if (isStockPhoto) hasStockPhoto = true;
+
+        nextSlots.push({
+          mediaId: chosenItem.id,
+          muteVideo: rawSlot?.muteVideo ?? sc.muteVideo ?? true,
+          startOffset: chosenItem.kind === 'video' ? (rawSlot?.startOffset ?? 0) : 0,
+          focusX: wasReused ? focal.x : (rawSlot?.focusX ?? focal.x),
+          focusY: wasReused ? focal.y : (rawSlot?.focusY ?? focal.y),
+          ...(isStockPhoto || rawSlot?.kenBurns ? { kenBurns: true } : {}),
+        });
+      }
+
+      firstMediaSceneDone = true;
+      sc = {
+        ...sc,
+        mediaId: nextSlots[0]?.mediaId,
+        mediaStartOffset: nextSlots[0]?.startOffset ?? 0,
+        focusX: nextSlots[0]?.focusX,
+        focusY: nextSlots[0]?.focusY,
+        ...(hasStockPhoto || sc.kenBurns ? { kenBurns: true } : {}),
+        mediaSlots: nextSlots,
+      };
+    }
+    prevSceneMediaIds = thisSceneMediaIds;
+
+    // ---------- GATE C: Hard Text Uniqueness (>=65% overlap & exact dedup) ----------
+    const rawTitle = (sc.title || '').trim();
+    const rawSub = (sc.subtitle || '').trim();
+    const titleDuplicate =
+      Boolean(rawTitle) && isDuplicateNormalizedText(rawTitle, usedNormalizedTexts, 0.65);
+    const subDuplicate =
+      Boolean(rawSub) &&
+      (isDuplicateNormalizedText(rawSub, usedNormalizedTexts, 0.65) ||
+        (Boolean(rawTitle) && computeWordOverlapRatio(rawTitle, rawSub) >= 0.85));
+
+    if (titleDuplicate || subDuplicate || (!rawTitle && sc.type !== 'media')) {
+      const replacement = buildDistinctCopyPair({
+        seedIndex: sceneIdx,
+        usedNormalizedTexts,
+        factSentences,
+        factCursor,
+        subtitles,
+        userPrompt,
+        rulebook,
+        isCta: sc.type === 'cta',
+      });
+      if (titleDuplicate || !rawTitle) {
+        sc = { ...sc, title: replacement.title };
+      }
+      if (subDuplicate || !rawSub) {
+        sc = { ...sc, subtitle: replacement.subtitle };
+      }
+      rewrittenTextsCount += 1;
+    }
+
+    const finalTitleNorm = normalizeTurkishTextForDedup(sc.title || '');
+    const finalSubNorm = normalizeTurkishTextForDedup(sc.subtitle || '');
+    if (finalTitleNorm) usedNormalizedTexts.add(finalTitleNorm);
+    if (finalSubNorm && finalSubNorm !== finalTitleNorm) usedNormalizedTexts.add(finalSubNorm);
+
+    return sc;
+  });
+
+  // ---------- FINAL VERIFICATION AUDIT PASS (Exact Metrics) ----------
+  const auditTemplates = new Set<string>();
+  let repeatedTemplatesCount = 0;
+  let emptyMediaSlots = 0;
+  let adjacentRepeatedMediaCount = 0;
+  let requiredMediaSlots = 0;
+  const auditPrevMedia = new Set<string>();
+  const auditTexts = new Set<string>();
+  let repeatedTextCount = 0;
+
+  for (const sc of outputScenes) {
+    const tk = getSceneTemplateKey(sc.type, sc.templateId);
+    if (auditTemplates.has(tk)) repeatedTemplatesCount += 1;
+    auditTemplates.add(tk);
+
+    const curMediaSet = new Set<string>();
+    if (sc.type === 'media') {
+      const slotCount = Math.max(1, getMediaSlotCount(sc.templateId));
+      requiredMediaSlots += slotCount;
+      const slots = Array.isArray(sc.mediaSlots) ? sc.mediaSlots : [];
+      for (let si = 0; si < slotCount; si += 1) {
+        const mid = slots[si]?.mediaId ?? (si === 0 ? sc.mediaId : undefined);
+        if (!mid || !validVisualMap.has(mid)) {
+          emptyMediaSlots += 1;
+        } else {
+          curMediaSet.add(mid);
+          if (auditPrevMedia.has(mid)) {
+            adjacentRepeatedMediaCount += 1;
+          }
+        }
+      }
+    }
+    auditPrevMedia.clear();
+    curMediaSet.forEach((id) => auditPrevMedia.add(id));
+
+    const tn = normalizeTurkishTextForDedup(sc.title || '');
+    if (tn) {
+      if (isDuplicateNormalizedText(tn, auditTexts, 0.65)) {
+        repeatedTextCount += 1;
+      }
+      auditTexts.add(tn);
+    }
+  }
+
+  return {
+    scenes: outputScenes,
+    audit: {
+      requiredMediaSlots,
+      emptyMediaSlots,
+      uniqueTemplatesUsed: auditTemplates.size,
+      ...(targetTemplatesCount !== undefined ? { targetTemplatesCount } : {}),
+      repeatedTemplatesCount,
+      adjacentRepeatedMediaCount,
+      repeatedTextCount,
+      hydratedSlotsCount,
+      replacedTemplatesCount,
+      replacedMediaCount,
+      rewrittenTextsCount,
+    },
+  };
+}

@@ -161,23 +161,64 @@ export function Timeline({
       {/* Collapsible Compact AI Kurgu Özeti Drawer */}
       {summaryOpen && aiDiagnosticSummary && (
         <div className="border-b border-[#1E222B] bg-[#08090B] px-3 sm:px-4 py-3 max-h-[240px] overflow-y-auto space-y-2.5">
-          {aiDiagnosticSummary.uniqueTemplatesUsed !== undefined && (
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
-              <div
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-semibold tabular-nums ${
-                  aiDiagnosticSummary.targetTemplatesCount !== undefined &&
-                  aiDiagnosticSummary.uniqueTemplatesUsed < aiDiagnosticSummary.targetTemplatesCount
-                    ? 'bg-[#F59E0B]/12 border-[#F59E0B]/35 text-[#FDE68A]'
-                    : 'bg-[#10B981]/12 border-[#10B981]/30 text-[#A7F3D0]'
-                }`}
-              >
-                <span>
-                  Kullanılan farklı şablon: {aiDiagnosticSummary.uniqueTemplatesUsed}
-                  {aiDiagnosticSummary.targetTemplatesCount !== undefined
-                    ? ` / Hedef: ${aiDiagnosticSummary.targetTemplatesCount}`
-                    : ''}
-                </span>
-              </div>
+          {(aiDiagnosticSummary.uniqueTemplatesUsed !== undefined ||
+            aiDiagnosticSummary.emptyMediaSlots !== undefined) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold tabular-nums">
+              {aiDiagnosticSummary.emptyMediaSlots !== undefined && (
+                <div
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${
+                    aiDiagnosticSummary.emptyMediaSlots === 0
+                      ? 'bg-[#10B981]/12 border-[#10B981]/30 text-[#A7F3D0]'
+                      : 'bg-[#F59E0B]/12 border-[#F59E0B]/35 text-[#FDE68A]'
+                  }`}
+                >
+                  <span>Boş medya slotu: {aiDiagnosticSummary.emptyMediaSlots}</span>
+                </div>
+              )}
+              {aiDiagnosticSummary.uniqueTemplatesUsed !== undefined && (
+                <div
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${
+                    (aiDiagnosticSummary.targetTemplatesCount !== undefined &&
+                      aiDiagnosticSummary.uniqueTemplatesUsed <
+                        aiDiagnosticSummary.targetTemplatesCount) ||
+                    (aiDiagnosticSummary.repeatedTemplatesCount ?? 0) > 0
+                      ? 'bg-[#F59E0B]/12 border-[#F59E0B]/35 text-[#FDE68A]'
+                      : 'bg-[#10B981]/12 border-[#10B981]/30 text-[#A7F3D0]'
+                  }`}
+                >
+                  <span>
+                    Kullanılan farklı şablon: {aiDiagnosticSummary.uniqueTemplatesUsed}
+                    {aiDiagnosticSummary.targetTemplatesCount !== undefined
+                      ? ` / Hedef: ${aiDiagnosticSummary.targetTemplatesCount}`
+                      : ''}
+                    {` (Tekrar: ${aiDiagnosticSummary.repeatedTemplatesCount ?? 0})`}
+                  </span>
+                </div>
+              )}
+              {aiDiagnosticSummary.adjacentRepeatedMediaCount !== undefined && (
+                <div
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${
+                    aiDiagnosticSummary.adjacentRepeatedMediaCount === 0
+                      ? 'bg-[#10B981]/12 border-[#10B981]/30 text-[#A7F3D0]'
+                      : 'bg-[#F59E0B]/12 border-[#F59E0B]/35 text-[#FDE68A]'
+                  }`}
+                >
+                  <span>
+                    Ardışık tekrarlanan medya: {aiDiagnosticSummary.adjacentRepeatedMediaCount}
+                  </span>
+                </div>
+              )}
+              {aiDiagnosticSummary.repeatedTextCount !== undefined && (
+                <div
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${
+                    aiDiagnosticSummary.repeatedTextCount === 0
+                      ? 'bg-[#10B981]/12 border-[#10B981]/30 text-[#A7F3D0]'
+                      : 'bg-[#F59E0B]/12 border-[#F59E0B]/35 text-[#FDE68A]'
+                  }`}
+                >
+                  <span>Tekrarlanan yazı: {aiDiagnosticSummary.repeatedTextCount}</span>
+                </div>
+              )}
             </div>
           )}
 

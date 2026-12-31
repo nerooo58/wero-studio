@@ -763,6 +763,10 @@ export interface AIDiagnosticSummary {
   runUsage?: RunUsageSummary;
   uniqueTemplatesUsed?: number;
   targetTemplatesCount?: number;
+  emptyMediaSlots?: number;
+  repeatedTemplatesCount?: number;
+  adjacentRepeatedMediaCount?: number;
+  repeatedTextCount?: number;
 }
 
 export interface DirectorGenerateOptions {

@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.69",
-  "versionCode": 70,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.69+70/wero-studio-1.0.69-70.apk",
+  "version": "1.0.70",
+  "versionCode": 71,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.70+71/wero-studio-1.0.70-71.apk",
   "sha256": "2c170413a8126cb693e507c0261f6089e0bdcab16988f591ccd4f0b16b474690",
-  "releaseNotes": "feat(aiDirector): enhance Zero Mod and template extraction"
+  "releaseNotes": "Wero Studio v1.0.70: Final Slot Hydration Gate (sıfır boş Medya İçeriği slotu), hard usedTemplateIds/usedMediaIds/usedNormalizedTexts tekrarsızlık kapısı, split-scene kopyalama hatasının kesin düzeltmesi ve AI Kurgu Özeti 4 satırlı doğrulama."
 }

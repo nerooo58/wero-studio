@@ -80,6 +80,7 @@ import {
   parseEditingIntentSpec,
   runIntentCompliancePatchLoop,
 } from './intentAudit';
+import { runFinalIntegrityGate } from './finalIntegrityGate';
 import {
   AGENT_CONTRACTS,
   enforceCentralRulePriorities,
@@ -833,10 +834,18 @@ export async function runAIDirectorPipeline(
       throwIfAborted(options.signal);
     }
 
-    const desiredTotalVisuals = explicitTargetSec
-      ? Math.max(3, Math.min(7, Math.round(explicitTargetSec / 9)))
-      : 4;
-    const stockNeeded = Math.max(0, desiredTotalVisuals - visualItems.length);
+    const requestedTemplatesForBudget =
+      intentSpec.minTemplates ?? intentSpec.targetTemplates ?? 0;
+    const baseDesiredVisuals = explicitTargetSec
+      ? Math.max(4, Math.min(12, Math.round(explicitTargetSec / 6.5)))
+      : 6;
+    const requiredMediaSlots = Math.max(
+      baseDesiredVisuals,
+      requestedTemplatesForBudget > 0
+        ? Math.min(20, Math.ceil(requestedTemplatesForBudget * 0.9))
+        : 0
+    );
+    const stockNeeded = Math.max(0, requiredMediaSlots - visualItems.length);
 
     if (stockNeeded > 0) {
       if (!pexelsKey && !pixabayKey) {
@@ -2488,6 +2497,7 @@ export async function runAIDirectorPipeline(
       contentCards,
       virtualClips,
       userPrompt: options.prompt,
+      researchFacts,
       maxRounds: 2,
     });
     parsedRaw = complianceRes.draft;
@@ -2635,6 +2645,44 @@ export async function runAIDirectorPipeline(
     rulebook,
   });
 
+  // ===== STEP 6.5: Mandatory Final Slot Hydration & Zero-Repeat Integrity Gate =====
+  const finalTargetTemplatesCount =
+    intentSpec.minTemplates ?? intentSpec.targetTemplates ?? undefined;
+  const integrityRes = runFinalIntegrityGate({
+    scenes: result.scenes,
+    visualItems,
+    researchFacts,
+    subtitles: result.subtitles,
+    userPrompt: options.prompt,
+    rulebook,
+    targetTemplatesCount: finalTargetTemplatesCount,
+    heroMediaId: zeroHeroMediaId,
+  });
+  result.scenes = integrityRes.scenes;
+  const integrityAudit = integrityRes.audit;
+  result.stats.sceneCount = integrityRes.scenes.length;
+  result.stats.mediaSlotCount = integrityAudit.requiredMediaSlots;
+  result.stats.uniqueMediaUsed = new Set(
+    integrityRes.scenes.flatMap((sc) =>
+      sc.type === 'media'
+        ? (sc.mediaSlots ?? []).map((sl) => sl.mediaId).filter((id): id is string => Boolean(id))
+        : []
+    )
+  ).size;
+
+  const integrityNote = `Son Bütünlük Kapısı: ${integrityAudit.emptyMediaSlots} boş slot · ${integrityAudit.uniqueTemplatesUsed} farklı şablon (tekrar: ${integrityAudit.repeatedTemplatesCount}) · ${integrityAudit.adjacentRepeatedMediaCount} ardışık medya tekrarı · ${integrityAudit.repeatedTextCount} tekrarlanan yazı`;
+  coherenceEditorialNotes = [...coherenceEditorialNotes, integrityNote];
+  if (
+    integrityAudit.hydratedSlotsCount > 0 ||
+    integrityAudit.replacedTemplatesCount > 0 ||
+    integrityAudit.replacedMediaCount > 0 ||
+    integrityAudit.rewrittenTextsCount > 0
+  ) {
+    pushHandoffNote(
+      `Bütünlük Kapısı onarımı: ${integrityAudit.hydratedSlotsCount} boş slot dolduruldu, ${integrityAudit.replacedTemplatesCount} şablon, ${integrityAudit.replacedMediaCount} medya, ${integrityAudit.rewrittenTextsCount} metin benzersizleştirildi.`
+    );
+  }
+
   // Always honor explicit user music auto-duck toggle when bgMusic + speech coexist
   const explicitAutoDuck =
     options.wizardConfig?.bgMusicAutoDuck ?? options.bgMusicAutoDuck;
@@ -2671,11 +2719,6 @@ export async function runAIDirectorPipeline(
     0;
 
   const finalDisabledPoolKeys = getSessionDisabledKeyNotes(session);
-  const finalUniqueTemplateKeys = new Set(
-    result.scenes.map((sc) => `${sc.type}:${sc.templateId || 1}`)
-  );
-  const finalTargetTemplatesCount =
-    intentSpec.minTemplates ?? intentSpec.targetTemplates ?? undefined;
 
   const diagnosticSummary = buildDiagnosticSummary({
     mode: options.runMode ?? 'hybrid',
@@ -2691,8 +2734,12 @@ export async function runAIDirectorPipeline(
     fallbackNotices: fallbackNotices.length > 0 ? fallbackNotices : undefined,
     disabledPoolKeys: finalDisabledPoolKeys.length > 0 ? finalDisabledPoolKeys : undefined,
     runUsage: finalRunUsage,
-    uniqueTemplatesUsed: finalUniqueTemplateKeys.size,
+    uniqueTemplatesUsed: integrityAudit.uniqueTemplatesUsed,
     targetTemplatesCount: finalTargetTemplatesCount,
+    emptyMediaSlots: integrityAudit.emptyMediaSlots,
+    repeatedTemplatesCount: integrityAudit.repeatedTemplatesCount,
+    adjacentRepeatedMediaCount: integrityAudit.adjacentRepeatedMediaCount,
+    repeatedTextCount: integrityAudit.repeatedTextCount,
   });
 
   const finalResult: DirectorPlanResult = {
@@ -2831,6 +2878,10 @@ function buildDiagnosticSummary(params: {
   runUsage?: RunUsageSummary;
   uniqueTemplatesUsed?: number;
   targetTemplatesCount?: number;
+  emptyMediaSlots?: number;
+  repeatedTemplatesCount?: number;
+  adjacentRepeatedMediaCount?: number;
+  repeatedTextCount?: number;
 }): AIDiagnosticSummary {
   const {
     mode,
@@ -2848,6 +2899,10 @@ function buildDiagnosticSummary(params: {
     runUsage,
     uniqueTemplatesUsed,
     targetTemplatesCount,
+    emptyMediaSlots,
+    repeatedTemplatesCount,
+    adjacentRepeatedMediaCount,
+    repeatedTextCount,
   } = params;
   const mediaTags: AIDiagnosticMediaEntry[] = [];
   const seenMedia = new Set<string>();
@@ -2956,5 +3011,9 @@ function buildDiagnosticSummary(params: {
     ...(runUsage ? { runUsage } : {}),
     ...(uniqueTemplatesUsed !== undefined ? { uniqueTemplatesUsed } : {}),
     ...(targetTemplatesCount !== undefined ? { targetTemplatesCount } : {}),
+    ...(emptyMediaSlots !== undefined ? { emptyMediaSlots } : {}),
+    ...(repeatedTemplatesCount !== undefined ? { repeatedTemplatesCount } : {}),
+    ...(adjacentRepeatedMediaCount !== undefined ? { adjacentRepeatedMediaCount } : {}),
+    ...(repeatedTextCount !== undefined ? { repeatedTextCount } : {}),
   };
 }

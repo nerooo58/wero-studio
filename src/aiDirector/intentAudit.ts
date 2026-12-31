@@ -1,8 +1,16 @@
 import { MediaItem, SceneType, VideoFormat } from '../types';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
-import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
+import { getMediaSlotCount } from '../scenes/mediaSlots';
 import { callGeminiMultimodal } from './agentProviders';
 import { sanitizeWithRulebookDeep } from './editorialGuards';
+import {
+  FOCAL_CROP_PRESETS,
+  buildDistinctCopyPair,
+  extractDistinctFactSentences,
+  getSceneTemplateKey,
+  normalizeTurkishTextForDedup,
+  pickHardUniqueTemplate,
+} from './finalIntegrityGate';
 import { compactDisplayText } from './localCopywriter';
 import { sanitizePromptLeak, sweepPlanPromptLeaks } from './promptLeakSanitizer';
 import {
@@ -18,6 +26,7 @@ import {
   IntentComplianceItem,
   MediaContentCard,
   PromptRulebook,
+  ResearchFact,
   VirtualVideoClip,
 } from './types';
 
@@ -214,22 +223,6 @@ export function countUniqueTemplates(scenes: DirectorPlanSceneRaw[]): number {
     used.add(sceneTemplateKey(sc));
   }
   return used.size;
-}
-
-const FOCAL_PRESETS: ReadonlyArray<{ x: number; y: number }> = [
-  { x: 0.5, y: 0.45 },
-  { x: 0.34, y: 0.42 },
-  { x: 0.66, y: 0.54 },
-  { x: 0.5, y: 0.32 },
-  { x: 0.5, y: 0.66 },
-];
-
-function getPreferredTemplateIdsForType(type: SceneType): number[] {
-  const catalogList = TEMPLATE_CATALOG[type] ?? [];
-  if (catalogList.length > 0) {
-    return catalogList.map((m) => m.id);
-  }
-  return Array.from({ length: 40 }, (_, i) => i + 1);
 }
 
 /**
@@ -775,6 +768,7 @@ export function runIntentCompliancePatchLoop(params: {
   contentCards: MediaContentCard[];
   virtualClips: VirtualVideoClip[];
   userPrompt: string;
+  researchFacts?: ResearchFact[];
   maxRounds?: number;
 }): {
   draft: DirectorPlanRaw;
@@ -949,7 +943,41 @@ export function runIntentCompliancePatchLoop(params: {
         const goalCount =
           minReq !== null && minReq > 0 ? Math.min(minReq, maxFeasible) : scenes.length;
 
-        // 1. Split longest scenes (down to >= 1.8s each) until we have enough scenes for unique templates
+        // Shared global sets to guarantee ZERO duplicate templates, ZERO adjacent media repeats,
+        // and ZERO copied parent text during split-scene diversification.
+        const usedTemplateIds = new Set<string>();
+        const recentTemplateKeys: string[] = [];
+        const usedMediaIds = new Set<string>();
+        const usedNormalizedTexts = new Set<string>();
+        const factSentences = extractDistinctFactSentences(params.researchFacts);
+        const factCursor = { value: 0 };
+
+        for (const existingSc of scenes) {
+          usedTemplateIds.add(sceneTemplateKey(existingSc));
+          const tNorm = normalizeTurkishTextForDedup(existingSc.title || '');
+          const sNorm = normalizeTurkishTextForDedup(existingSc.subtitle || '');
+          if (tNorm) usedNormalizedTexts.add(tNorm);
+          if (sNorm) usedNormalizedTexts.add(sNorm);
+          for (const sl of existingSc.mediaSlots ?? []) {
+            if (sl?.mediaId) usedMediaIds.add(sl.mediaId);
+          }
+        }
+
+        const pickDistinctVisualForChild = (
+          parentMediaIds: Set<string>,
+          seedIdx: number
+        ): MediaItem | undefined => {
+          if (params.visualItems.length === 0 || params.rulebook.skipAllVisuals) return undefined;
+          const unused = params.visualItems.find(
+            (v) => !usedMediaIds.has(v.id) && !parentMediaIds.has(v.id)
+          );
+          if (unused) return unused;
+          const nonParent = params.visualItems.find((v) => !parentMediaIds.has(v.id));
+          if (nonParent) return nonParent;
+          return params.visualItems[seedIdx % params.visualItems.length];
+        };
+
+        // 1. Split longest scenes (down to >= 1.8s each) — NEVER cloning parent title, subtitle, templateId, or mediaId!
         let splitGuard = 0;
         while (scenes.length < goalCount && splitGuard < 40) {
           splitGuard += 1;
@@ -974,158 +1002,197 @@ export function runIntentCompliancePatchLoop(params: {
           const secondDur = Math.round((bestDur - firstDur) * 10) / 10;
           orig.duration = Math.max(1.8, firstDur);
 
-          const focal = FOCAL_PRESETS[(scenes.length + bestIdx) % FOCAL_PRESETS.length];
-          const clone: DirectorPlanSceneRaw = {
-            ...orig,
+          const parentMediaIds = new Set<string>(
+            (orig.mediaSlots ?? []).map((sl) => sl.mediaId).filter((id): id is string => Boolean(id))
+          );
+          const focal = FOCAL_CROP_PRESETS[(scenes.length + bestIdx) % FOCAL_CROP_PRESETS.length];
+          const unusedVisualRemaining = params.visualItems.filter((v) => !usedMediaIds.has(v.id)).length;
+          const preferredChildType: SceneType =
+            params.visualItems.length > 0 && !params.rulebook.skipAllVisuals && orig.type !== 'media'
+              ? 'media'
+              : orig.type === 'media'
+                ? unusedVisualRemaining > 0 || params.visualItems.length > 1
+                  ? 'media'
+                  : 'cards'
+                : 'cards';
+
+          const childTpl = pickHardUniqueTemplate({
+            preferredType: preferredChildType,
+            usedTemplateIds,
+            recentTemplateKeys: [sceneTemplateKey(orig), ...recentTemplateKeys],
+            hasVisuals: params.visualItems.length > 0 && !params.rulebook.skipAllVisuals,
+            availableUniqueMediaCount: Math.max(0, unusedVisualRemaining),
+            hasRealNumbers: false,
+            preferSingleSlotMedia: unusedVisualRemaining <= 2,
+          });
+          usedTemplateIds.add(getSceneTemplateKey(childTpl.type, childTpl.templateId));
+          recentTemplateKeys.push(getSceneTemplateKey(childTpl.type, childTpl.templateId));
+
+          const distinctCopy = buildDistinctCopyPair({
+            seedIndex: scenes.length + bestIdx + 1,
+            usedNormalizedTexts,
+            factSentences,
+            factCursor,
+            subtitles: params.subtitles,
+            userPrompt: params.userPrompt,
+            rulebook: params.rulebook,
+          });
+          const titleNorm = normalizeTurkishTextForDedup(distinctCopy.title);
+          const subNorm = normalizeTurkishTextForDedup(distinctCopy.subtitle);
+          if (titleNorm) usedNormalizedTexts.add(titleNorm);
+          if (subNorm) usedNormalizedTexts.add(subNorm);
+
+          const child: DirectorPlanSceneRaw = {
+            type: childTpl.type,
+            templateId: childTpl.templateId,
+            title: distinctCopy.title,
+            subtitle: distinctCopy.subtitle,
             duration: Math.max(1.8, secondDur),
-            speechClipId: undefined,
-            speechClipIds: undefined,
-            mediaSlots: Array.isArray(orig.mediaSlots)
-              ? orig.mediaSlots.map((sl) => ({
-                  ...sl,
-                  focusX: focal.x,
-                  focusY: focal.y,
-                }))
-              : undefined,
+            transition: orig.transition || 'fade',
+            templateReason: 'Bölünmüş alt sahneye benzersiz şablon ve yeni açı atandı',
           };
 
-          // If splitting a non-media scene while clean visuals exist, diversify the second half to media
-          if (
-            clone.type !== 'media' &&
-            clone.type !== 'cta' &&
-            params.visualItems.length > 0 &&
-            !params.rulebook.skipAllVisuals
-          ) {
-            const pickedVis =
-              params.visualItems[(scenes.length + bestIdx) % params.visualItems.length];
-            clone.type = 'media';
-            clone.mediaSlots = [
-              {
-                mediaId: pickedVis.id,
-                fileName: pickedVis.name,
-                startOffset: 0,
-                muteVideo: params.speechClips.length > 0,
-                focusX: focal.x,
-                focusY: focal.y,
-                kenBurns: pickedVis.kind === 'image',
-              },
+          if (child.type === 'media') {
+            const pickedVis = pickDistinctVisualForChild(parentMediaIds, scenes.length + bestIdx + 1);
+            if (pickedVis) {
+              usedMediaIds.add(pickedVis.id);
+              child.mediaSlots = [
+                {
+                  mediaId: pickedVis.id,
+                  fileName: pickedVis.name,
+                  startOffset: 0,
+                  muteVideo: params.speechClips.length > 0,
+                  focusX: focal.x,
+                  focusY: focal.y,
+                  kenBurns: pickedVis.kind === 'image',
+                },
+              ];
+              child.kenBurns = pickedVis.kind === 'image';
+            }
+          } else if (child.type === 'cards') {
+            child.cards = [
+              { label: '01', title: distinctCopy.title, description: distinctCopy.subtitle },
+              { label: '02', title: 'Önemli Ayrım', description: compactDisplayText(distinctCopy.subtitle, 84) },
             ];
-            clone.kenBurns = pickedVis.kind === 'image';
+          } else if (child.type === 'list') {
+            child.items = [
+              { title: distinctCopy.title, value: 'Yeni Açı' },
+              { title: compactDisplayText(distinctCopy.subtitle, 44), value: 'Kanıt' },
+            ];
           }
 
-          scenes.splice(bestIdx + 1, 0, clone);
+          scenes.splice(bestIdx + 1, 0, child);
           patchedIndices.add(bestIdx);
           patchedIndices.add(bestIdx + 1);
           touchedAny = true;
         }
 
-        // 2. Assign unused semantically appropriate templates from the 240-template catalog
-        //    and eliminate ALL duplicate / adjacent-duplicate (type, templateId) pairs.
-        const usedKeys = new Set<string>();
-        const hasRealNumbers = (sc: DirectorPlanSceneRaw): boolean =>
-          typeof sc.value === 'number' && Number.isFinite(sc.value);
-
-        const pickUnusedTemplateForScene = (
-          sc: DirectorPlanSceneRaw,
-          prevKey: string | null
-        ): { type: SceneType; templateId: number } | null => {
-          const curType = (sc.type || 'media') as SceneType;
-          const candidateTypes: SceneType[] =
-            curType === 'cta'
-              ? ['cta', 'title']
-              : curType === 'media'
-                ? ['media', 'cards', 'list', 'title']
-                : curType === 'title'
-                  ? params.visualItems.length > 0
-                    ? ['title', 'media', 'cards', 'list']
-                    : ['title', 'cards', 'list']
-                  : curType === 'stat' && hasRealNumbers(sc)
-                    ? ['stat', 'cards', 'list', 'title']
-                    : params.visualItems.length > 0
-                      ? [curType === 'stat' ? 'cards' : curType, 'media', 'cards', 'list', 'title']
-                      : [curType === 'stat' ? 'cards' : curType, 'cards', 'list', 'title'];
-
-          for (const t of candidateTypes) {
-            if (t === 'media' && params.visualItems.length === 0) continue;
-            if (t === 'stat' && !hasRealNumbers(sc)) continue;
-            const ids = getPreferredTemplateIdsForType(t);
-            // Prefer single-slot / clean templates for media when visual count is modest
-            const orderedIds =
-              t === 'media' && params.visualItems.length <= 2
-                ? [
-                    ...ids.filter((id) =>
-                      [1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 19, 26, 29, 30, 34, 37].includes(id)
-                    ),
-                    ...ids,
-                  ]
-                : ids;
-            for (const tid of orderedIds) {
-              const key = `${t}:${tid}`;
-              if (key !== prevKey && !usedKeys.has(key)) {
-                return { type: t, templateId: tid };
-              }
-            }
-          }
-          return null;
-        };
+        // 2. Final pass over ALL scenes: strictly enforce zero duplicate templates and zero adjacent/empty media slots
+        const assignedTplKeys = new Set<string>();
+        const assignedRecentTplKeys: string[] = [];
+        const assignedMediaIds = new Set<string>();
 
         for (let i = 0; i < scenes.length; i += 1) {
           const sc = scenes[i];
-          const prevKey = i > 0 ? sceneTemplateKey(scenes[i - 1]) : null;
+          const curType = (sc.type || 'media') as SceneType;
           const curKey = sceneTemplateKey(sc);
+          const unusedMediaLeft = params.visualItems.filter((v) => !assignedMediaIds.has(v.id)).length;
+          const isMultiSlotOverBudget =
+            curType === 'media' &&
+            getMediaSlotCount(sc.templateId || 1) > Math.max(1, unusedMediaLeft);
 
-          if (!usedKeys.has(curKey) && curKey !== prevKey) {
-            usedKeys.add(curKey);
-            continue;
+          if (assignedTplKeys.has(curKey) || isMultiSlotOverBudget) {
+            const hasRealNumbers = typeof sc.value === 'number' && Number.isFinite(sc.value);
+            const nextPick = pickHardUniqueTemplate({
+              preferredType: curType,
+              usedTemplateIds: assignedTplKeys,
+              recentTemplateKeys: assignedRecentTplKeys,
+              hasVisuals: params.visualItems.length > 0 && !params.rulebook.skipAllVisuals,
+              availableUniqueMediaCount: unusedMediaLeft,
+              hasRealNumbers,
+              preferSingleSlotMedia: isMultiSlotOverBudget || unusedMediaLeft <= 2,
+            });
+            sc.type = nextPick.type;
+            sc.templateId = nextPick.templateId;
+            sc.templateReason = 'Şablon çeşitliliği için katalogdan benzersiz düzen atandı';
+
+            if (nextPick.type === 'cards' && (!Array.isArray(sc.cards) || sc.cards.length === 0)) {
+              const baseTitle = compactDisplayText(sc.title || 'Öne Çıkan Detay', 48);
+              const baseSub = compactDisplayText(sc.subtitle || baseTitle, 90);
+              sc.cards = [
+                { label: '01', title: baseTitle, description: baseSub },
+                { label: '02', title: 'Kritik Nokta', description: baseSub },
+              ];
+            }
+            if (nextPick.type === 'list' && (!Array.isArray(sc.items) || sc.items.length === 0)) {
+              const baseTitle = compactDisplayText(sc.title || 'Temel Nokta', 48);
+              sc.items = [
+                { title: baseTitle, value: 'Önemli' },
+                { title: compactDisplayText(sc.subtitle || 'Ana Akış', 48), value: 'Detay' },
+              ];
+            }
+            patchedIndices.add(i);
+            touchedAny = true;
           }
 
-          const nextPick = pickUnusedTemplateForScene(sc, prevKey);
-          if (!nextPick) continue;
+          if (sc.type === 'media' && params.visualItems.length > 0) {
+            const neededSlots = Math.max(1, getMediaSlotCount(sc.templateId || 1));
+            const prevIds = new Set<string>(
+              i > 0
+                ? (scenes[i - 1].mediaSlots ?? []).map((sl) => sl.mediaId).filter((id): id is string => Boolean(id))
+                : []
+            );
+            const curSlots = Array.isArray(sc.mediaSlots) ? [...sc.mediaSlots] : [];
+            const nextSlots: NonNullable<DirectorPlanSceneRaw['mediaSlots']> = [];
+            const inThisScene = new Set<string>();
 
-          const focal = FOCAL_PRESETS[i % FOCAL_PRESETS.length];
-          sc.type = nextPick.type;
-          sc.templateId = nextPick.templateId;
-          sc.templateReason = 'Şablon çeşitliliği için katalogdan benzersiz düzen atandı';
-
-          if (
-            nextPick.type === 'media' &&
-            params.visualItems.length > 0 &&
-            (!Array.isArray(sc.mediaSlots) || sc.mediaSlots.length === 0 || !sc.mediaSlots[0]?.mediaId)
-          ) {
-            const pickedVis = params.visualItems[i % params.visualItems.length];
-            sc.mediaSlots = [
-              {
+            for (let si = 0; si < neededSlots; si += 1) {
+              const rawSlot = curSlots[si];
+              const validExisting = rawSlot?.mediaId
+                ? params.visualItems.find((v) => v.id === rawSlot.mediaId)
+                : undefined;
+              const mustReplace =
+                !validExisting ||
+                prevIds.has(validExisting.id) ||
+                inThisScene.has(validExisting.id) ||
+                (assignedMediaIds.has(validExisting.id) &&
+                  params.visualItems.some(
+                    (v) => !assignedMediaIds.has(v.id) && !prevIds.has(v.id) && !inThisScene.has(v.id)
+                  ));
+              const pickedVis = mustReplace
+                ? params.visualItems.find(
+                    (v) => !assignedMediaIds.has(v.id) && !prevIds.has(v.id) && !inThisScene.has(v.id)
+                  ) ??
+                  params.visualItems.find((v) => !prevIds.has(v.id) && !inThisScene.has(v.id)) ??
+                  params.visualItems.find((v) => !inThisScene.has(v.id)) ??
+                  params.visualItems[(i + si) % params.visualItems.length]
+                : validExisting;
+              const focal = FOCAL_CROP_PRESETS[(i * 2 + si) % FOCAL_CROP_PRESETS.length];
+              assignedMediaIds.add(pickedVis.id);
+              inThisScene.add(pickedVis.id);
+              nextSlots.push({
                 mediaId: pickedVis.id,
                 fileName: pickedVis.name,
-                startOffset: 0,
-                muteVideo: params.speechClips.length > 0,
-                focusX: focal.x,
-                focusY: focal.y,
-                kenBurns: pickedVis.kind === 'image',
-              },
-            ];
-            sc.kenBurns = pickedVis.kind === 'image';
+                startOffset: pickedVis.kind === 'video' ? (rawSlot?.startOffset ?? 0) : 0,
+                muteVideo: rawSlot?.muteVideo ?? (params.speechClips.length > 0),
+                focusX: mustReplace ? focal.x : (rawSlot?.focusX ?? focal.x),
+                focusY: mustReplace ? focal.y : (rawSlot?.focusY ?? focal.y),
+                ...(pickedVis.kind === 'image' && (pickedVis.isTemporaryStock || rawSlot?.kenBurns)
+                  ? { kenBurns: true }
+                  : {}),
+              });
+              if (mustReplace) {
+                patchedIndices.add(i);
+                touchedAny = true;
+              }
+            }
+            sc.mediaSlots = nextSlots;
+            if (nextSlots.some((sl) => sl.kenBurns)) sc.kenBurns = true;
           }
 
-          if (nextPick.type === 'cards' && (!Array.isArray(sc.cards) || sc.cards.length === 0)) {
-            const baseTitle = compactDisplayText(sc.title || 'Öne Çıkan Detay', 48);
-            const baseSub = compactDisplayText(sc.subtitle || baseTitle, 90);
-            sc.cards = [
-              { label: '01', title: baseTitle, description: baseSub },
-              { label: '02', title: 'Kritik Nokta', description: baseSub },
-            ];
-          }
-          if (nextPick.type === 'list' && (!Array.isArray(sc.items) || sc.items.length === 0)) {
-            const baseTitle = compactDisplayText(sc.title || 'Temel Nokta', 48);
-            sc.items = [
-              { title: baseTitle, value: 'Önemli' },
-              { title: compactDisplayText(sc.subtitle || 'Ana Akış', 48), value: 'Detay' },
-            ];
-          }
-
-          usedKeys.add(`${nextPick.type}:${nextPick.templateId}`);
-          patchedIndices.add(i);
-          touchedAny = true;
+          const finalKey = sceneTemplateKey(sc);
+          assignedTplKeys.add(finalKey);
+          assignedRecentTplKeys.push(finalKey);
         }
       }
     }

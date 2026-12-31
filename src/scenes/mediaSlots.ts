@@ -113,12 +113,30 @@ export function getResolvedMediaSlots(scene: MediaScene): MediaSlot[] {
         mediaId: raw?.mediaId ?? scene.mediaId,
         muteVideo: raw?.muteVideo ?? scene.muteVideo ?? true,
         startOffset: raw?.startOffset ?? scene.mediaStartOffset ?? 0,
+        ...(raw?.focusX !== undefined
+          ? { focusX: raw.focusX }
+          : scene.focusX !== undefined
+            ? { focusX: scene.focusX }
+            : {}),
+        ...(raw?.focusY !== undefined
+          ? { focusY: raw.focusY }
+          : scene.focusY !== undefined
+            ? { focusY: scene.focusY }
+            : {}),
+        ...(raw?.kenBurns !== undefined
+          ? { kenBurns: raw.kenBurns }
+          : scene.kenBurns !== undefined
+            ? { kenBurns: scene.kenBurns }
+            : {}),
       });
     } else {
       result.push({
         mediaId: raw?.mediaId,
         muteVideo: raw?.muteVideo ?? true,
         startOffset: raw?.startOffset ?? 0,
+        ...(raw?.focusX !== undefined ? { focusX: raw.focusX } : {}),
+        ...(raw?.focusY !== undefined ? { focusY: raw.focusY } : {}),
+        ...(raw?.kenBurns !== undefined ? { kenBurns: raw.kenBurns } : {}),
       });
     }
   }
