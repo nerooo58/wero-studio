@@ -117,6 +117,8 @@ export interface ExternalPlanScene {
   transition: string;
   text: ExternalPlanSceneText;
   media?: ExternalPlanSceneMedia;
+  /** Optional shorthand accepted when external AI places stockQuery directly on the scene instead of `scene.media.stockQuery`. */
+  stockQuery?: string;
   audio?: ExternalPlanSceneAudio;
 }
 
@@ -215,6 +217,8 @@ export interface ExternalPlanApplyOptions {
   currentSnapshot?: Omit<ExternalPlanProjectSnapshot, 'savedAt'>;
   /** Optional precomputed result from `resolveExternalPlanMedia` (preserves stock fetches, trim clamping & neutral card fallbacks). */
   mediaResolutionResult?: ExternalPlanMediaResolutionResult;
+  /** When false, `plan.subtitles[]` are still validated/read as timing reference but NOT written into the project subtitle layer. Default: true. */
+  includeSubtitles?: boolean;
   /** Optional explicit override; defaults to plan.meta.strictTiming (true). */
   strictTiming?: boolean;
 }
@@ -222,6 +226,7 @@ export interface ExternalPlanApplyOptions {
 export interface ExternalPlanApplyResult {
   ok: boolean;
   strictTiming: boolean;
+  subtitlesIncluded: boolean;
   plan: ExternalPlanSchemaV1 | null;
   scenes: Scene[];
   sceneTimings: ExternalPlanAppliedTiming[];
@@ -1186,6 +1191,24 @@ export function validateExternalPlanJson(
         }
       }
 
+      // Flexible top-level scene.stockQuery shorthand (fallback when omitted from scene.media.stockQuery)
+      let normalizedRootStockQuery: string | undefined;
+      if (rawScene.stockQuery !== undefined) {
+        if (typeof rawScene.stockQuery !== 'string') {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_STOCK_QUERY',
+            path: `${basePath}.stockQuery`,
+            sceneIndex: index,
+            sceneId: sceneId || undefined,
+            field: 'stockQuery',
+            message: `"stockQuery" metin (string) olmalıdır.`,
+          });
+        } else if (rawScene.stockQuery.trim()) {
+          normalizedRootStockQuery = rawScene.stockQuery;
+        }
+      }
+
       if (
         sceneId &&
         hasValidStart &&
@@ -1203,6 +1226,9 @@ export function validateExternalPlanJson(
           transition: rawScene.transition.trim(),
           text: normalizedText,
           ...(normalizedMedia ? { media: normalizedMedia } : {}),
+          ...(normalizedRootStockQuery !== undefined
+            ? { stockQuery: normalizedRootStockQuery }
+            : {}),
           ...(normalizedAudio ? { audio: normalizedAudio } : {}),
         });
       }
@@ -1672,10 +1698,13 @@ export function applyExternalPlanJson(
   );
   const baseSettings: ProjectSettings = safeCloneJson(options.currentSettings);
 
+  const includeSubtitles = options.includeSubtitles ?? true;
+
   if (!validation.valid || !validation.plan) {
     return {
       ok: false,
       strictTiming: true,
+      subtitlesIncluded: includeSubtitles,
       plan: null,
       scenes: [],
       sceneTimings: [],
@@ -1783,28 +1812,31 @@ export function applyExternalPlanJson(
     const effectiveTrimEnd =
       preResolved?.trimEnd !== undefined ? preResolved.trimEnd : sceneSpec.media?.trimEnd;
 
-    if (sceneSpec.media) {
+    const resolvedStockQuery =
+      (sceneSpec.media?.stockQuery ?? sceneSpec.stockQuery)?.trim() || undefined;
+
+    if (sceneSpec.media || resolvedStockQuery) {
       const behavior: ExternalPlanShortMediaBehavior =
-        sceneSpec.media.shortMediaBehavior ?? 'freeze';
-      const fit: ExternalPlanMediaFit = sceneSpec.media.fit ?? 'template';
+        sceneSpec.media?.shortMediaBehavior ?? 'freeze';
+      const fit: ExternalPlanMediaFit = sceneSpec.media?.fit ?? 'template';
 
       sceneMediaMeta.push({
         sceneId: sceneSpec.id,
-        refName: sceneSpec.media.refName,
+        refName: sceneSpec.media?.refName,
         resolvedMediaId: resolvedMedia?.id,
-        stockQuery: sceneSpec.media.stockQuery,
-        mediaType: sceneSpec.media.mediaType,
+        stockQuery: resolvedStockQuery,
+        mediaType: sceneSpec.media?.mediaType,
         trimStart: effectiveTrimStart,
         trimEnd: effectiveTrimEnd,
         shortMediaBehavior: behavior,
         fit,
       });
 
-      if (!resolvedMedia && sceneSpec.media.stockQuery?.trim()) {
+      if (!resolvedMedia && resolvedStockQuery) {
         unresolvedStockQueries.push({
           sceneId: sceneSpec.id,
-          stockQuery: sceneSpec.media.stockQuery.trim(),
-          mediaType: sceneSpec.media.mediaType,
+          stockQuery: resolvedStockQuery,
+          mediaType: sceneSpec.media?.mediaType,
           durationSec: duration,
         });
       }
@@ -1859,10 +1891,12 @@ export function applyExternalPlanJson(
     }
   });
 
-  // Subtitles applied verbatim (only filename leak guard)
-  const subtitles: SubtitleSegment[] = (plan.subtitles || []).map((sub, idx) =>
-    buildExactSubtitleSegment(sub, idx, mediaFilenames, bumpLeak)
-  );
+  // Subtitles applied verbatim only when includeSubtitles is enabled (otherwise read solely as validation/timing reference)
+  const subtitles: SubtitleSegment[] = includeSubtitles
+    ? (plan.subtitles || []).map((sub, idx) =>
+        buildExactSubtitleSegment(sub, idx, mediaFilenames, bumpLeak)
+      )
+    : [];
 
   // Subtitle style merged verbatim
   const nextSubtitleStyle: SubtitleStyle = {
@@ -1879,6 +1913,7 @@ export function applyExternalPlanJson(
     ...(plan.subtitleStyle?.position !== undefined
       ? { positionY: plan.subtitleStyle.position }
       : {}),
+    ...(includeSubtitles ? {} : { enabled: false }),
   };
 
   const hideSubtitlesInEndScreen = plan.subtitleStyle?.hideInEndScreen ?? false;
@@ -1939,6 +1974,7 @@ export function applyExternalPlanJson(
   return {
     ok: true,
     strictTiming,
+    subtitlesIncluded: includeSubtitles,
     plan,
     scenes,
     sceneTimings,
@@ -2240,17 +2276,19 @@ export async function resolveExternalPlanMedia(
 
   for (let sceneIndex = 0; sceneIndex < orderedScenes.length; sceneIndex++) {
     const sceneSpec = orderedScenes[sceneIndex];
-    if (!sceneSpec.media) {
+    const effectiveStockQuery =
+      (sceneSpec.media?.stockQuery ?? sceneSpec.stockQuery)?.trim() || undefined;
+    if (!sceneSpec.media && !effectiveStockQuery) {
       prevResolvedMediaKey = undefined;
       continue;
     }
 
     const durationSec = exactDiff(sceneSpec.start, sceneSpec.end);
     const parsedTemplate = parseExternalTemplateId(sceneSpec.templateId, true);
-    const refName = sceneSpec.media.refName?.trim() || undefined;
-    const stockQuery = sceneSpec.media.stockQuery?.trim() || undefined;
+    const refName = sceneSpec.media?.refName?.trim() || undefined;
+    const stockQuery = effectiveStockQuery;
     const shortBehavior: ExternalPlanShortMediaBehavior =
-      sceneSpec.media.shortMediaBehavior ?? 'freeze';
+      sceneSpec.media?.shortMediaBehavior ?? 'freeze';
 
     // Step 1: Local match (id -> exact name -> extensionless case-insensitive normalized name)
     const localMatch = resolveLocalMediaItem(refName, mediaItems);
@@ -2339,7 +2377,7 @@ export async function resolveExternalPlanMedia(
         } else if (stockRes.aborted) {
           stockFailureReason = 'Stok medya araması iptal edildi.';
         } else {
-          const desiredKind = sceneSpec.media.mediaType;
+          const desiredKind = sceneSpec.media?.mediaType;
           const candidate = desiredKind
             ? stockRes.items.find((item) => item.kind === desiredKind) ?? stockRes.items[0]
             : stockRes.items[0];

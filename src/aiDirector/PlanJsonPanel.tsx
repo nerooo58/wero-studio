@@ -136,6 +136,28 @@ export function PlanJsonPanel({
   const [copiedPrompt, setCopiedPrompt] = useState<boolean>(false);
   const [copiedExport, setCopiedExport] = useState<boolean>(false);
   const [backupAvailable, setBackupAvailable] = useState<boolean>(() => hasProjectBackup());
+  const [includeSubtitles, setIncludeSubtitles] = useState<boolean>(() => {
+    try {
+      const saved =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('wero_plan_json_include_subtitles_v1')
+          : null;
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleIncludeSubtitles = (next: boolean) => {
+    setIncludeSubtitles(next);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('wero_plan_json_include_subtitles_v1', String(next));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const resolvedSettings = useMemo<ProjectSettings>(
     () =>
@@ -309,6 +331,7 @@ export function PlanJsonPanel({
         currentSettings: resolvedSettings,
         currentSubtitleStyle: resolvedSubtitleStyle,
         mediaResolutionResult: mediaResolution,
+        includeSubtitles,
         currentSnapshot: {
           projectTitle: currentProjectTitle,
           scenes: currentScenes,
@@ -329,7 +352,9 @@ export function PlanJsonPanel({
       await onApplyExternalPlan?.(applied, mediaResolution.fetchedStockItems);
       setFeedback({
         kind: 'success',
-        text: `${applied.scenes.length} sahne ve ${applied.subtitles.length} altyazı birebir uygulandı. Önceki projeye tek tıkla dönebilirsiniz.`,
+        text: applied.subtitlesIncluded
+          ? `${applied.scenes.length} sahne ve ${applied.subtitles.length} altyazı birebir uygulandı. Önceki projeye tek tıkla dönebilirsiniz.`
+          : `${applied.scenes.length} sahne birebir uygulandı; altyazılar sadece zaman referansı olarak okundu ve videoya eklenmedi.`,
       });
     } finally {
       setApplying(false);
@@ -643,6 +668,37 @@ export function PlanJsonPanel({
               })}
             </div>
           )}
+
+          {/* Subtitle embed toggle */}
+          <div className="rounded-lg bg-[#13161C] border border-[#1E222B] px-3 py-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-[#E5E7EB]">
+                Altyazıları sahneye/export&apos;a ekle
+              </div>
+              <div className="text-[11px] text-[#8A92A2]">
+                {includeSubtitles
+                  ? 'JSON içindeki subtitles[] zamanları ve metinleri projeye birebir yazılır.'
+                  : 'Kapalı: subtitles[] sadece doğrulama/zaman referansı için okunur, videoya gömülmez.'}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={includeSubtitles}
+              aria-label="Altyazıları sahneye/export'a ekle"
+              onClick={() => handleToggleIncludeSubtitles(!includeSubtitles)}
+              className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
+                includeSubtitles ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
+                  includeSubtitles ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
 
           {/* Apply button */}
           <div className="flex items-center justify-end gap-2 pt-1">

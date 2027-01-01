@@ -193,16 +193,16 @@ describe('Kalite İyileştirme Adım 3 — Semantik Kapı, Slot Uyumu, Alan Kayn
     const latest = JSON.parse(readFileSync(resolve('latest.json'), 'utf8'));
     const gradle = readFileSync(resolve('android/app/build.gradle'), 'utf8');
 
-    assert.equal(pkg.version, '1.0.87');
-    assert.equal(pkg.versionCode, 88);
-    assert.equal(latest.version, '1.0.87');
-    assert.equal(latest.versionCode, 88);
+    assert.equal(pkg.version, '1.0.88');
+    assert.equal(pkg.versionCode, 89);
+    assert.equal(latest.version, '1.0.88');
+    assert.equal(latest.versionCode, 89);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.87+88/wero-studio-1.0.87-88.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.88+89/wero-studio-1.0.88-89.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.87',\s*versionCode:\s*88/);
-    assert.equal(getCurrentAppVersion(), '1.0.87');
+    assert.match(gradle, /version:\s*'1\.0\.88',\s*versionCode:\s*89/);
+    assert.equal(getCurrentAppVersion(), '1.0.88');
   });
 });
