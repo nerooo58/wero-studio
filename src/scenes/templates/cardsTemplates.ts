@@ -881,10 +881,10 @@ function extractSliderRatio(card: CardItem, index: number): { ratio: number; rea
 }
 
 function getSafeCards(scene: CardsScene): CardItem[] {
-  if (scene.cards && scene.cards.length > 0) return scene.cards.slice(0, 4);
-  return [
-    { id: 'c1', label: '01', title: 'Kart İçeriği', description: 'Kısa ve net vurgu açıklaması.' },
-  ];
+  if (!scene.cards || scene.cards.length === 0) return [];
+  return scene.cards
+    .filter((card) => Boolean(card.title?.trim() || card.description?.trim()))
+    .slice(0, 4);
 }
 
 /* ============================================================================

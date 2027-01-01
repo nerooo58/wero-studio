@@ -35,6 +35,8 @@ export interface RenderFrameOptions {
   subtitleStyle?: SubtitleStyle;
   /** STRICTLY editor-preview-only dashed End Screen safe-zone guides. Never pass true during export. */
   showEndScreenGuides?: boolean;
+  /** True during video export so missing-media placeholders & empty boxes never appear in output video. */
+  isExport?: boolean;
 }
 
 // Reusable scratch buffers for smooth transitions & phase transforms
@@ -274,6 +276,7 @@ export function renderFrame(opts: RenderFrameOptions): void {
     motionStyle: scene.motionStyle || 'smooth',
     textAnimation: scene.textAnimation || 'normal',
     backgroundMotion: settings.backgroundMotion || 'none',
+    isExport: opts.isExport === true,
   });
 
   const needsTransition =

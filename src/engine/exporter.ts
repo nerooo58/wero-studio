@@ -1395,6 +1395,7 @@ async function tryWebCodecsExport(
         isPlaying: true,
         subtitles,
         subtitleStyle,
+        isExport: true,
       });
       ctx.restore();
 
@@ -1671,6 +1672,7 @@ async function exportWithMediaRecorderFallback(
       isPlaying: true,
       subtitles,
       subtitleStyle,
+      isExport: true,
     });
     ctx.restore();
   };

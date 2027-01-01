@@ -206,6 +206,17 @@ function drawEmptySlotPlaceholder(
   ctx.shadowColor = 'transparent';
   ctx.shadowBlur = 0;
 
+  if (sctx.isExport) {
+    const grad = ctx.createLinearGradient(box.x, box.y, box.x + box.w, box.y + box.h);
+    grad.addColorStop(0, '#090C12');
+    grad.addColorStop(1, '#111827');
+    ctx.fillStyle = grad;
+    drawRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
   ctx.fillStyle = light ? hexToRgba('#F1F5F9', 0.96) : hexToRgba('#101725', 0.94);
   drawRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
   ctx.fill();

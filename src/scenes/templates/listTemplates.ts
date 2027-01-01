@@ -610,8 +610,10 @@ function drawPlayTriangle(ctx: CanvasRenderingContext2D, cx: number, cy: number,
 }
 
 function getSafeItems(scene: ListScene, maxCount = 5): ListItem[] {
-  if (scene.items && scene.items.length > 0) return scene.items.slice(0, maxCount);
-  return [{ id: 'l1', title: 'Örnek Liste Maddesi', value: '01' }];
+  if (!scene.items || scene.items.length === 0) return [];
+  return scene.items
+    .filter((item) => Boolean(item.title?.trim() || item.value?.trim()))
+    .slice(0, maxCount);
 }
 
 function extractPercentRatio(value: string, index: number, total: number): number {

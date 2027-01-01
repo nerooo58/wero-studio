@@ -1600,6 +1600,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
               isPlaying: true,
               subtitles: request.subtitles,
               subtitleStyle: request.subtitleStyle,
+              isExport: true,
             });
             ctx!.restore();
             base64Frame = stripDataUrlPrefix(canvas!.toDataURL('image/jpeg', JPEG_FRAME_QUALITY));

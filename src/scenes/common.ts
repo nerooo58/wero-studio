@@ -43,6 +43,7 @@ export interface SceneRenderContext {
   motionStyle: MotionStyle;
   textAnimation: TextAnimation;
   backgroundMotion: BackgroundMotion;
+  isExport?: boolean;
 }
 
 export function drawSceneText(

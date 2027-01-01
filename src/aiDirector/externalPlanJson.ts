@@ -41,6 +41,12 @@ import {
   FetchStockMediaResult,
   isIrrelevantStockCandidate,
 } from '../zero/stockMediaFetcher';
+import {
+  countPopulatedCardItems,
+  countPopulatedListItems,
+  extractExternalCardItems,
+  extractExternalListItems,
+} from '../scenes/sceneFallbacks';
 
 export const EXTERNAL_PLAN_SCHEMA_VERSION = '1.0' as const;
 export const EXTERNAL_PLAN_BACKUP_STORAGE_KEY = 'wero_external_plan_backup_v1';
@@ -70,7 +76,14 @@ const LANGUAGES = new Set<string>(['tr', 'en']);
 export type ExternalPlanShortMediaBehavior = 'freeze' | 'loop' | 'slowMo';
 export type ExternalPlanMediaFit = 'cover' | 'contain' | 'template';
 export type ExternalPlanAudioSource = 'user' | 'none';
-export type ExternalPlanExtraFieldValue = string | number | boolean | null | undefined;
+export type ExternalPlanExtraFieldValue =
+  | string
+  | number
+  | boolean
+  | unknown[]
+  | Record<string, unknown>
+  | null
+  | undefined;
 
 export interface ExternalPlanMeta {
   title: string;
@@ -846,12 +859,16 @@ export function validateExternalPlanJson(
         });
       }
 
+      const rawTemplateStr =
+        typeof rawScene.templateId === 'string' ? rawScene.templateId.trim() : '';
+      const isFlowTemplate = /^flow(?:\s*[:_\-/#]\s*\d*)?$/i.test(rawTemplateStr);
+
       const parsedTemplate = parseExternalTemplateId(
         typeof rawScene.templateId === 'string' ? rawScene.templateId : '',
         isPlainObject(rawScene.media)
       );
 
-      if (isNonEmptyString(rawScene.templateId) && !parsedTemplate.found) {
+      if (isNonEmptyString(rawScene.templateId) && !parsedTemplate.found && !isFlowTemplate) {
         pushIssue(issues, {
           severity: 'warning',
           code: 'UNKNOWN_TEMPLATE_ID',
@@ -959,6 +976,26 @@ export function validateExternalPlanJson(
             const allowedKeys = schema
               ? new Set(schema.map((entry) => entry.key))
               : new Set<string>();
+            if (parsedTemplate.type === 'list' && parsedTemplate.numericId <= 20) {
+              allowedKeys.add('items');
+              allowedKeys.add('style');
+            }
+            if (
+              ((parsedTemplate.type === 'cards' && parsedTemplate.numericId <= 20) ||
+                isFlowTemplate)
+            ) {
+              [
+                'cards',
+                'left',
+                'right',
+                'leftTitle',
+                'rightTitle',
+                'leftDesc',
+                'rightDesc',
+                'leftTag',
+                'rightTag',
+              ].forEach((k) => allowedKeys.add(k));
+            }
 
             for (const [key, val] of Object.entries(t.extraFields)) {
               if (!allowedKeys.has(key)) {
@@ -977,6 +1014,26 @@ export function validateExternalPlanJson(
           }
         }
 
+        // Preserve items/cards when supplied directly on text or scene root
+        if (parsedTemplate.type === 'list') {
+          const directItems = t.items ?? rawScene.items;
+          if (directItems !== undefined && normalizedExtraFields?.items === undefined) {
+            normalizedExtraFields = {
+              ...(normalizedExtraFields || {}),
+              items: directItems as ExternalPlanExtraFieldValue,
+            };
+          }
+        }
+        if (parsedTemplate.type === 'cards' || isFlowTemplate) {
+          const directCards = t.cards ?? rawScene.cards;
+          if (directCards !== undefined && normalizedExtraFields?.cards === undefined) {
+            normalizedExtraFields = {
+              ...(normalizedExtraFields || {}),
+              cards: directCards as ExternalPlanExtraFieldValue,
+            };
+          }
+        }
+
         if (
           typeof t.title === 'string' &&
           (t.subtitle === undefined || typeof t.subtitle === 'string') &&
@@ -989,6 +1046,71 @@ export function validateExternalPlanJson(
               ? { extraFields: normalizedExtraFields }
               : {}),
           };
+        }
+      }
+
+      // Paket C: Downgrade empty list:*, cards:*, or flow:* scenes automatically to title:1
+      let validatedTemplateId = rawTemplateStr;
+      if (normalizedText) {
+        const rawTextObj = isPlainObject(rawScene.text) ? rawScene.text : undefined;
+        if (parsedTemplate.type === 'list' && !parsedTemplate.usedFallback) {
+          const populatedItems = countPopulatedListItems(
+            parsedTemplate.numericId,
+            normalizedText.extraFields as Record<string, unknown> | undefined,
+            undefined,
+            rawTextObj,
+            rawScene
+          );
+          if (populatedItems < 2) {
+            validatedTemplateId = DEFAULT_FALLBACK_TEMPLATE_ID;
+            pushIssue(issues, {
+              severity: 'warning',
+              code: 'EMPTY_LIST_TEMPLATE_DOWNGRADED',
+              path: `${basePath}.templateId`,
+              sceneIndex: index,
+              sceneId: sceneId || undefined,
+              field: 'templateId',
+              message: `"${parsedTemplate.canonicalId}" liste şablonunda en az 2 geçerli madde bulunmadığı için otomatik olarak "${DEFAULT_FALLBACK_TEMPLATE_ID}" (başlık + alt başlık) şablonuna düşürüldü.`,
+            });
+          }
+        } else if (
+          (parsedTemplate.type === 'cards' && !parsedTemplate.usedFallback) ||
+          isFlowTemplate
+        ) {
+          const populatedCards = countPopulatedCardItems(
+            parsedTemplate.type === 'cards' ? parsedTemplate.numericId : 1,
+            normalizedText.extraFields as Record<string, unknown> | undefined,
+            undefined,
+            rawTextObj,
+            rawScene
+          );
+          if (populatedCards < 1) {
+            validatedTemplateId = DEFAULT_FALLBACK_TEMPLATE_ID;
+            pushIssue(issues, {
+              severity: 'warning',
+              code: isFlowTemplate
+                ? 'EMPTY_FLOW_TEMPLATE_DOWNGRADED'
+                : 'EMPTY_CARDS_TEMPLATE_DOWNGRADED',
+              path: `${basePath}.templateId`,
+              sceneIndex: index,
+              sceneId: sceneId || undefined,
+              field: 'templateId',
+              message: isFlowTemplate
+                ? `"${rawTemplateStr}" akış/karşılaştırma şablonunun içeriği boş olduğu için otomatik olarak "${DEFAULT_FALLBACK_TEMPLATE_ID}" şablonuna düşürüldü.`
+                : `"${parsedTemplate.canonicalId}" kart şablonunun içeriği boş olduğu için otomatik olarak "${DEFAULT_FALLBACK_TEMPLATE_ID}" şablonuna düşürüldü.`,
+            });
+          } else if (isFlowTemplate) {
+            validatedTemplateId = 'cards:1';
+            pushIssue(issues, {
+              severity: 'warning',
+              code: 'UNKNOWN_TEMPLATE_ID',
+              path: `${basePath}.templateId`,
+              sceneIndex: index,
+              sceneId: sceneId || undefined,
+              field: 'templateId',
+              message: `"${rawTemplateStr}" akış şablonu standart "cards:1" şablonuna eşlendi.`,
+            });
+          }
         }
       }
 
@@ -1226,7 +1348,7 @@ export function validateExternalPlanJson(
           id: sceneId,
           start: rawScene.start as number,
           end: rawScene.end as number,
-          templateId: rawScene.templateId.trim(),
+          templateId: validatedTemplateId || rawScene.templateId.trim(),
           transition: normalizedTransition,
           text: normalizedText,
           ...(normalizedMedia ? { media: normalizedMedia } : {}),
@@ -1534,6 +1656,7 @@ function buildExactExtraFields(
   for (const [key, val] of Object.entries(rawExtraFields)) {
     if (!allowedKeys.has(key)) continue;
     if (val === null || val === undefined) continue;
+    if (Array.isArray(val) || isPlainObject(val)) continue;
     const rawStr = typeof val === 'string' ? val : String(val);
     out[key] = guardFilenameLeakOnly(rawStr, mediaFilenames, onLeakStripped);
     hasAny = true;
@@ -1582,7 +1705,9 @@ function buildExactSceneObject(
   title: string,
   subtitle: string,
   extraFields: Record<string, string> | undefined,
-  resolvedMedia: MediaItem | undefined
+  resolvedMedia: MediaItem | undefined,
+  mediaFilenames: string[] = [],
+  onLeakStripped: () => void = () => {}
 ): Scene {
   const base = {
     id: sceneSpec.id,
@@ -1636,20 +1761,34 @@ function buildExactSceneObject(
       return scene;
     }
     case 'cards': {
+      const rawExtra = sceneSpec.text.extraFields as Record<string, unknown> | undefined;
+      const cards = extractExternalCardItems(
+        [rawExtra?.cards],
+        rawExtra,
+        (s) => guardFilenameLeakOnly(s, mediaFilenames, onLeakStripped)
+      );
       const scene: CardsScene = {
         ...base,
         type: 'cards',
-        cards: [],
+        cards,
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
     }
     case 'list': {
+      const rawExtra = sceneSpec.text.extraFields as Record<string, unknown> | undefined;
+      const items = extractExternalListItems(
+        [rawExtra?.items],
+        (s) => guardFilenameLeakOnly(s, mediaFilenames, onLeakStripped)
+      );
+      const rawStyle = typeof rawExtra?.style === 'string' ? rawExtra.style.trim() : '';
+      const style =
+        rawStyle === 'check' || rawStyle === 'comparison' ? rawStyle : 'numbered';
       const scene: ListScene = {
         ...base,
         type: 'list',
-        style: 'numbered',
-        items: [],
+        style,
+        items,
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
@@ -1763,12 +1902,18 @@ export function applyExternalPlanJson(
     }
   }
 
+  const recentAppliedMediaIds: string[] = [];
+  const pushAppliedMediaWindow = (mediaId: string | undefined) => {
+    recentAppliedMediaIds.push(mediaId ?? '');
+    if (recentAppliedMediaIds.length > 2) recentAppliedMediaIds.shift();
+  };
+
   orderedScenes.forEach((sceneSpec, index) => {
     const preResolved = resolutionBySceneId.get(sceneSpec.id);
     const shouldUseNeutralFallback =
       preResolved?.status === 'fallback_neutral_card' &&
       Boolean(preResolved.effectiveTemplateId);
-    const parsedTemplate = parseExternalTemplateId(
+    const initialParsedTemplate = parseExternalTemplateId(
       shouldUseNeutralFallback ? preResolved!.effectiveTemplateId : sceneSpec.templateId,
       Boolean(sceneSpec.media) && !shouldUseNeutralFallback
     );
@@ -1787,18 +1932,11 @@ export function applyExternalPlanJson(
       mediaFilenames,
       bumpLeak
     );
-    const extraFields = buildExactExtraFields(
-      parsedTemplate.type,
-      parsedTemplate.numericId,
-      sceneSpec.text.extraFields,
-      mediaFilenames,
-      bumpLeak
-    );
 
     const localMatch = preResolved?.mediaItem
       ? undefined
       : resolveLocalMediaItem(sceneSpec.media?.refName, mediaItems);
-    const resolvedMedia = preResolved?.mediaItem ?? localMatch?.item;
+    let resolvedMedia = preResolved?.mediaItem ?? localMatch?.item;
     if (sceneSpec.media?.refName && !resolvedMedia && !preResolved) {
       pushIssue(runtimeWarnings, {
         severity: 'warning',
@@ -1811,13 +1949,42 @@ export function applyExternalPlanJson(
       });
     }
 
-    const effectiveTrimStart =
+    const resolvedStockQuery =
+      sceneSpec.media?.stockQuery?.trim() || sceneSpec.stockQuery?.trim() || undefined;
+
+    // Record requested media metadata & unresolved stock before neutral-card downgrade
+    let effectiveTrimStart =
       preResolved?.trimStart !== undefined ? preResolved.trimStart : sceneSpec.media?.trimStart;
     const effectiveTrimEnd =
       preResolved?.trimEnd !== undefined ? preResolved.trimEnd : sceneSpec.media?.trimEnd;
 
-    const resolvedStockQuery =
-      sceneSpec.media?.stockQuery?.trim() || sceneSpec.stockQuery?.trim() || undefined;
+    // Paket C: When applying directly without pre-resolved media, assign unused local slice
+    // (not used in last 2 scenes) before falling back to title:1.
+    if (initialParsedTemplate.type === 'media' && !resolvedMedia && !preResolved && mediaItems.length > 0) {
+      const sliceCandidate = pickUnusedLocalFallbackSlice({
+        mediaItems,
+        recentMediaIds: recentAppliedMediaIds,
+        stockQuery: resolvedStockQuery,
+        sceneTitle: sceneSpec.text.title,
+        sceneIndex: index,
+        durationSec: duration,
+      });
+      if (sliceCandidate) {
+        resolvedMedia = sliceCandidate.item;
+        if (effectiveTrimStart === undefined && sliceCandidate.suggestedTrimStart > 0) {
+          effectiveTrimStart = sliceCandidate.suggestedTrimStart;
+        }
+        pushIssue(runtimeWarnings, {
+          severity: 'warning',
+          code: 'MEDIA_FALLBACK_LOCAL_SLICE',
+          path: `scenes[${index}].media`,
+          sceneIndex: index,
+          sceneId: sceneSpec.id,
+          field: 'stockQuery',
+          message: `Medya çözümlenemediği için son 2 sahnede kullanılmayan yerel medyadan kesit atandı: "${sliceCandidate.item.name}".`,
+        });
+      }
+    }
 
     if (sceneSpec.media || resolvedStockQuery) {
       const behavior: ExternalPlanShortMediaBehavior =
@@ -1846,12 +2013,39 @@ export function applyExternalPlanJson(
       }
     }
 
+    // Final safety downgrade if a media:* scene still has zero resolved media
+    let finalTemplate = initialParsedTemplate;
+    if (finalTemplate.type === 'media' && !resolvedMedia) {
+      finalTemplate = parseExternalTemplateId(DEFAULT_FALLBACK_TEMPLATE_ID, false);
+      if (!preResolved) {
+        pushIssue(runtimeWarnings, {
+          severity: 'warning',
+          code: 'MEDIA_FALLBACK_NEUTRAL_CARD',
+          path: `scenes[${index}].templateId`,
+          sceneIndex: index,
+          sceneId: sceneSpec.id,
+          field: 'templateId',
+          message: `"${sceneSpec.id}" medya sahnesi için medya bulunamadı; otomatik olarak "${DEFAULT_FALLBACK_TEMPLATE_ID}" şablonuna düşürüldü.`,
+        });
+      }
+    }
+
+    pushAppliedMediaWindow(resolvedMedia?.id);
+
+    const extraFields = buildExactExtraFields(
+      finalTemplate.type,
+      finalTemplate.numericId,
+      sceneSpec.text.extraFields,
+      mediaFilenames,
+      bumpLeak
+    );
+
     const effectiveSceneSpec: ExternalPlanScene =
-      effectiveTrimStart !== undefined && sceneSpec.media
+      effectiveTrimStart !== undefined
         ? {
             ...sceneSpec,
             media: {
-              ...sceneSpec.media,
+              ...(sceneSpec.media || {}),
               trimStart: effectiveTrimStart,
               ...(effectiveTrimEnd !== undefined ? { trimEnd: effectiveTrimEnd } : {}),
             },
@@ -1860,13 +2054,15 @@ export function applyExternalPlanJson(
 
     const sceneObj = buildExactSceneObject(
       effectiveSceneSpec,
-      parsedTemplate,
+      finalTemplate,
       transition,
       duration,
       exactTitle,
       exactSubtitle,
       extraFields,
-      resolvedMedia
+      resolvedMedia,
+      mediaFilenames,
+      bumpLeak
     );
 
     scenes.push(sceneObj);
@@ -2237,6 +2433,51 @@ function evaluateMediaPlaybackAndAspect(params: {
  * 4) Zero-toggle missing-media stock fetching via `src/zero/stockMediaFetcher.ts` (watermark-free, <=1080p,
  *    green-screen filtered, strict relevance; NEVER injects stock name/alt/description/tags into scene copy)
  */
+function pickUnusedLocalFallbackSlice(params: {
+  mediaItems: MediaItem[];
+  recentMediaIds: string[];
+  stockQuery?: string;
+  sceneTitle?: string;
+  sceneIndex: number;
+  durationSec: number;
+}): { item: MediaItem; suggestedTrimStart: number } | undefined {
+  const { mediaItems, recentMediaIds, stockQuery, sceneTitle, sceneIndex, durationSec } = params;
+  const recentSet = new Set(recentMediaIds.filter(Boolean));
+  const eligible = mediaItems.filter((item) => {
+    if (item.kind !== 'video' && item.kind !== 'image') return false;
+    if (recentSet.has(item.id)) return false;
+    const localName = String(item.name || '').toLowerCase();
+    if (isIrrelevantStockCandidate(localName, stockQuery)) return false;
+    return true;
+  });
+  if (eligible.length === 0) return undefined;
+
+  const hintTokens = buildSimplifiedStockQueries(`${stockQuery || ''} ${sceneTitle || ''}`)
+    .flatMap((q) => q.toLowerCase().split(/\s+/))
+    .filter((t) => t.length >= 3);
+
+  const keywordMatched =
+    hintTokens.length > 0
+      ? eligible.find((item) => {
+          const localName = String(item.name || '').toLowerCase();
+          return hintTokens.some((tok) => localName.includes(tok));
+        })
+      : undefined;
+
+  const chosen = keywordMatched ?? eligible[sceneIndex % eligible.length];
+  let suggestedTrimStart = 0;
+  if (
+    chosen.kind === 'video' &&
+    typeof chosen.duration === 'number' &&
+    Number.isFinite(chosen.duration) &&
+    chosen.duration > durationSec + 1.5
+  ) {
+    const slack = Math.max(0, chosen.duration - durationSec);
+    suggestedTrimStart = Number(((sceneIndex * 2.5) % slack).toFixed(2));
+  }
+  return { item: chosen, suggestedTrimStart };
+}
+
 export async function resolveExternalPlanMedia(
   planInput: ExternalPlanSchemaV1 | string | unknown,
   options: ExternalPlanMediaResolutionOptions
@@ -2275,6 +2516,11 @@ export async function resolveExternalPlanMedia(
   let fallbackNeutralCount = 0;
   let missingMediaCount = 0;
   let prevResolvedMediaKey: string | undefined;
+  const recentResolvedMediaIds: string[] = [];
+  const pushRecentMediaId = (id: string | undefined) => {
+    recentResolvedMediaIds.push(id ?? '');
+    if (recentResolvedMediaIds.length > 2) recentResolvedMediaIds.shift();
+  };
 
   const orderedScenes = [...plan.scenes].sort((a, b) => a.start - b.start);
 
@@ -2282,13 +2528,17 @@ export async function resolveExternalPlanMedia(
     const sceneSpec = orderedScenes[sceneIndex];
     const effectiveStockQuery =
       sceneSpec.media?.stockQuery?.trim() || sceneSpec.stockQuery?.trim() || undefined;
-    if (!sceneSpec.media && !effectiveStockQuery) {
+    const parsedTemplate = parseExternalTemplateId(
+      sceneSpec.templateId,
+      Boolean(sceneSpec.media)
+    );
+    if (parsedTemplate.type !== 'media' && !sceneSpec.media && !effectiveStockQuery) {
       prevResolvedMediaKey = undefined;
+      pushRecentMediaId(undefined);
       continue;
     }
 
     const durationSec = exactDiff(sceneSpec.start, sceneSpec.end);
-    const parsedTemplate = parseExternalTemplateId(sceneSpec.templateId, true);
     const refName = sceneSpec.media?.refName?.trim() || undefined;
     const stockQuery = effectiveStockQuery;
     const shortBehavior: ExternalPlanShortMediaBehavior =
@@ -2321,6 +2571,7 @@ export async function resolveExternalPlanMedia(
         });
       }
       prevResolvedMediaKey = currentKey;
+      pushRecentMediaId(localMatch.item.id);
       localMatchedCount += 1;
 
       const matchLabel =
@@ -2476,6 +2727,7 @@ export async function resolveExternalPlanMedia(
         });
       }
       prevResolvedMediaKey = currentKey;
+      pushRecentMediaId(fetchedItem.id);
       stockFetchedCount += 1;
 
       sceneResults.push({
@@ -2503,29 +2755,39 @@ export async function resolveExternalPlanMedia(
       continue;
     }
 
-    // Fallback when Zero toggle is ON and stock returned 0: try a relevant local visual media slice before title:1
-    if (autoFetchStock && mediaItems.length > 0 && parsedTemplate.type === 'media') {
-      const hintTokens = buildSimplifiedStockQueries(`${stockQuery || ''} ${sceneSpec.text.title || ''}`)
-        .flatMap((q) => q.toLowerCase().split(/\s+/))
-        .filter((t) => t.length >= 3);
-      const localFallback = mediaItems.find((item) => {
-        if (item.kind !== 'video' && item.kind !== 'image') return false;
-        const localName = String(item.name || '').toLowerCase();
-        if (isIrrelevantStockCandidate(localName, stockQuery)) return false;
-        if (prevResolvedMediaKey === `local:${item.id}`) return false;
-        return hintTokens.some((tok) => localName.includes(tok));
+    // Fallback when stock returned 0 or was unavailable: assign an eligible local visual slice
+    // strictly NOT used in the last 2 scenes, before downgrading to title:1.
+    if (mediaItems.length > 0 && parsedTemplate.type === 'media') {
+      const slicePick = pickUnusedLocalFallbackSlice({
+        mediaItems,
+        recentMediaIds: recentResolvedMediaIds,
+        stockQuery,
+        sceneTitle: sceneSpec.text.title,
+        sceneIndex,
+        durationSec,
       });
-      if (localFallback) {
+      if (slicePick) {
+        const slicedSceneSpec: ExternalPlanScene =
+          slicePick.suggestedTrimStart > 0 && sceneSpec.media?.trimStart === undefined
+            ? {
+                ...sceneSpec,
+                media: {
+                  ...(sceneSpec.media || {}),
+                  trimStart: slicePick.suggestedTrimStart,
+                },
+              }
+            : sceneSpec;
         const playback = evaluateMediaPlaybackAndAspect({
-          sceneSpec,
+          sceneSpec: slicedSceneSpec,
           sceneIndex,
           parsedTemplate,
           aspectRatio: plan.meta.aspectRatio,
-          mediaItem: localFallback,
+          mediaItem: slicePick.item,
           durationSec,
           warnings,
         });
-        prevResolvedMediaKey = `local:${localFallback.id}`;
+        prevResolvedMediaKey = `local:${slicePick.item.id}`;
+        pushRecentMediaId(slicePick.item.id);
         localMatchedCount += 1;
         pushIssue(warnings, {
           severity: 'warning',
@@ -2534,18 +2796,18 @@ export async function resolveExternalPlanMedia(
           sceneIndex,
           sceneId: sceneSpec.id,
           field: 'stockQuery',
-          message: `Stok medya bulunamadı; ilgili yerel medyadan kesit kullanıldı: "${localFallback.name}".`,
+          message: `Stok medya bulunamadı; son 2 sahnede kullanılmayan yerel medyadan kesit kullanıldı: "${slicePick.item.name}".`,
         });
         sceneResults.push({
           sceneId: sceneSpec.id,
           sceneIndex,
           status: 'local_matched',
           source: 'local',
-          message: `Stok bulunamadığı için yerel medyadan kesit kullanıldı: ${localFallback.name}.`,
-          refName: localFallback.name,
+          message: `Stok bulunamadığı için yerel medyadan kesit kullanıldı: ${slicePick.item.name}.`,
+          refName: slicePick.item.name,
           stockQuery,
-          resolvedMediaId: localFallback.id,
-          mediaItem: localFallback,
+          resolvedMediaId: slicePick.item.id,
+          mediaItem: slicePick.item,
           start: sceneSpec.start,
           end: sceneSpec.end,
           durationSec,
@@ -2559,8 +2821,9 @@ export async function resolveExternalPlanMedia(
       }
     }
 
-    // No local match and no confident stock -> neutral card fallback or missing_media report (NEVER blank/black or unrelated media)
+    // No local match, no confident stock, and no unused local clip -> title:1 fallback (NEVER empty media slot)
     prevResolvedMediaKey = undefined;
+    pushRecentMediaId(undefined);
     const isMediaTemplate = parsedTemplate.type === 'media';
     const finalStatus: 'fallback_neutral_card' | 'missing_media' = isMediaTemplate
       ? 'fallback_neutral_card'
