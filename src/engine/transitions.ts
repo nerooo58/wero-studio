@@ -1,5 +1,5 @@
 import { ThemePalette, TransitionDirection, TransitionType } from '../types';
-import { hexToRgba } from './canvasHelpers';
+import { hexToRgba, isDrawableSource } from './canvasHelpers';
 import {
   clamp01,
   easeCineInOut,
@@ -221,7 +221,7 @@ function drawSafeCover(
   rotation = 0,
   alpha = 1
 ): void {
-  if (alpha <= 0.004) return;
+  if (alpha <= 0.004 || !isDrawableSource(img)) return;
   ctx.save();
   ctx.globalAlpha = clamp01(alpha);
   ctx.translate(width / 2 + offsetX, height / 2 + offsetY);
@@ -245,7 +245,7 @@ function drawMotionGhostTrail(
   peakAlpha: number
 ): void {
   const mag = Math.hypot(trailX, trailY);
-  if (mag < 2 || peakAlpha <= 0.01) return;
+  if (mag < 2 || peakAlpha <= 0.01 || !isDrawableSource(img)) return;
   ctx.save();
   for (let i = 1; i <= samples; i++) {
     const f = i / samples;
@@ -452,6 +452,17 @@ export function renderTransitionFrame(
   const warmAccent = shiftHueWarm(palette.accent, 0.58);
   const coolAccent = shiftHueCool(palette.accent, 0.55);
 
+  const hasPrev = isDrawableSource(prevCanvas);
+  const hasCurr = isDrawableSource(currCanvas);
+  if (!hasPrev && !hasCurr) return;
+  if (!hasPrev) {
+    ctx.drawImage(currCanvas, 0, 0);
+    return;
+  }
+  if (!hasCurr) {
+    ctx.drawImage(prevCanvas, 0, 0);
+    return;
+  }
   if (transition === 'none' || rp >= 1) {
     ctx.drawImage(currCanvas, 0, 0);
     return;

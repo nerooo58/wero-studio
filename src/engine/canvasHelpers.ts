@@ -1,3 +1,7 @@
+import { isDrawableSource } from '../scenes/mediaGuard';
+
+export { isDrawableSource };
+
 export function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '').trim();
   const full =
@@ -270,6 +274,10 @@ export function sampleCanvasRegionLuminance(
     pCtx.save();
     pCtx.filter = 'none';
     pCtx.clearRect(0, 0, 12, 4);
+    if (!isDrawableSource(canvas)) {
+      pCtx.restore();
+      return null;
+    }
     pCtx.drawImage(canvas, sx, sy, sw, sh, 0, 0, 12, 4);
     pCtx.restore();
     const data = pCtx.getImageData(0, 0, 12, 4).data;
@@ -526,7 +534,7 @@ export function drawUnmodifiedMedia(
   focalPoint?: MediaFocalInput,
   kenBurns?: KenBurnsOptions
 ): DrawMediaRect {
-  if (srcW <= 0 || srcH <= 0 || box.w <= 0 || box.h <= 0) {
+  if (!isDrawableSource(source) || srcW <= 0 || srcH <= 0 || box.w <= 0 || box.h <= 0) {
     return box;
   }
 

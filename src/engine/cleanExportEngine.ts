@@ -343,6 +343,13 @@ export interface CleanExportTestAdapters {
   }) => Promise<string> | string;
   loadMediaBlobById?: (mediaId: string) => Promise<{ blob: Blob; mimeType?: string; kind?: 'image' | 'video' | 'audio' } | null>;
   decodeMediaItem?: (item: MediaItem, resolvedUrl: string) => Promise<MediaAssetEntry | null>;
+  media3Plugin?: import('./media3ExportBridge').Media3ExportPluginInterface;
+  preferMedia3?: boolean;
+  renderStaticScenePng?: (
+    scenePlan: import('./media3ExportBridge').PlannedMedia3Scene,
+    width: number,
+    height: number
+  ) => string;
 }
 
 export interface MediaReadinessGateResult {
@@ -1377,6 +1384,73 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       totalFrames: Math.max(1, Math.round(safeDuration * config.requestedFps)),
       audioIncluded: Boolean(request.hasAnyAudio),
     };
+  }
+
+  const shouldTryMedia3 =
+    request.adapters?.preferMedia3 === true ||
+    Boolean(request.adapters?.media3Plugin) ||
+    !request.adapters?.plugin;
+
+  if (shouldTryMedia3) {
+    try {
+      const { tryRunMedia3Export } = await import('./media3ExportBridge');
+      const media3Outcome = await tryRunMedia3Export({
+        pluginOverride: request.adapters?.media3Plugin,
+        config,
+        timings: request.timings,
+        totalDuration: safeDuration,
+        baseFileName,
+        activeMediaMap,
+        mediaItems: request.mediaItems,
+        speechClips: request.speechClips,
+        subtitles: request.subtitles,
+        subtitleStyle: request.subtitleStyle,
+        hasAnyAudio: Boolean(request.hasAnyAudio),
+        mediaGateWarning,
+        signal: request.signal,
+        loadMediaBlobById: request.adapters?.loadMediaBlobById,
+        onProgress: request.onProgress,
+        renderStaticScenePng: request.adapters?.renderStaticScenePng,
+      });
+      if (media3Outcome.ok && media3Outcome.result) {
+        if (gateResult.tempObjectUrls.length > 0 && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          for (const tempUrl of gateResult.tempObjectUrls) {
+            try {
+              URL.revokeObjectURL(tempUrl);
+            } catch {
+              // ignore revoke errors
+            }
+          }
+        }
+        return media3Outcome.result;
+      } else if (media3Outcome.cancelled) {
+        throw new Error(media3Outcome.reason || 'Dışa aktarma iptal edildi.');
+      } else {
+        pushDiagnosticLog(
+          'WARN',
+          'Media3Export',
+          `Media3 kullanılamadı / hata verdi, CleanExport fallback devreye alınıyor: ${media3Outcome.reason}`
+        );
+        request.onProgress?.({
+          progress: 3,
+          currentTime: 0,
+          stageLabel: 'Güvenli CleanExport motoruna geçiliyor...',
+          mimeType: 'video/mp4',
+          extension: 'mp4',
+          notice: 'Media3 GPU motoru yerine güvenli CleanExport kullanılıyor.',
+        });
+      }
+    } catch (media3Err) {
+      if (request.signal?.aborted) {
+        throw media3Err;
+      }
+      const msg = media3Err instanceof Error ? media3Err.message : String(media3Err);
+      pushDiagnosticLog(
+        'WARN',
+        'Media3Export',
+        `Media3 başlatma istisnası, CleanExport fallback devreye alınıyor: ${msg}`
+      );
+    }
   }
 
   const plugin = request.adapters?.plugin ?? CleanExportNative;

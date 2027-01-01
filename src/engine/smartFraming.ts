@@ -1,3 +1,5 @@
+import { isDrawableSource } from './canvasHelpers';
+
 export interface MediaFocalPoint {
   x: number;
   y: number;
@@ -123,6 +125,7 @@ export function detectMediaFocalPoint(
   const ctx = getFocalProbeCtx();
   if (!ctx) return { x: 0.5, y: 0.5, confidence: 0 };
 
+  if (!isDrawableSource(source)) return { x: 0.5, y: 0.5, confidence: 0 };
   try {
     ctx.save();
     ctx.filter = 'none';

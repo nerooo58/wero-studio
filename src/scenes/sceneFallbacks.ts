@@ -1,5 +1,5 @@
 import { CardItem, CardsScene, ListItem, ListScene, MediaScene, Scene } from '../types';
-import { hexToRgba, wrapTextLines } from '../engine/canvasHelpers';
+import { hexToRgba, isDrawableSource, wrapTextLines } from '../engine/canvasHelpers';
 import { clamp, easeOutQuint } from '../engine/easing';
 import {
   drawStudioBackground,
@@ -448,13 +448,16 @@ export function hasPopulatedCardsContent(scene: CardsScene): boolean {
  */
 export function hasAnyLoadedMedia(
   scene: MediaScene,
-  mediaMap: Map<string, MediaAssetEntry>
+  mediaMap: Map<string, MediaAssetEntry>,
+  allowPunchOutVideo = false
 ): boolean {
   const slots = getResolvedMediaSlots(scene);
   return slots.some((slot) => {
     if (!slot.mediaId) return false;
     const entry = mediaMap.get(slot.mediaId);
-    return Boolean(entry && entry.width > 0 && entry.height > 0);
+    if (!entry || entry.width <= 0 || entry.height <= 0) return false;
+    if (allowPunchOutVideo && entry.kind === 'video') return true;
+    return isDrawableSource(entry.element);
   });
 }
 

@@ -5,6 +5,7 @@ import {
   getContrastText,
   getLuminance,
   hexToRgba,
+  isDrawableSource,
   wrapTextLines,
 } from '../../engine/canvasHelpers';
 import {
@@ -336,6 +337,19 @@ function drawRawMediaSlot(
     ctx.save();
     ctx.globalCompositeOperation = 'destination-out';
     ctx.fillStyle = '#000000';
+    if (radius > 0) {
+      drawRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
+      ctx.fill();
+    } else {
+      ctx.fillRect(box.x, box.y, box.w, box.h);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (!isDrawableSource(entry.element)) {
+    ctx.save();
+    ctx.fillStyle = '#090C12';
     if (radius > 0) {
       drawRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
       ctx.fill();

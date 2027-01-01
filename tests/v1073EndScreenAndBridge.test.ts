@@ -210,18 +210,18 @@ describe('Wero Studio v1.0.73 — End Screen Safe-Zone, Görüşürüz Yasağı 
     const storage = readFileSync('src/storage/studioStorage.ts', 'utf-8');
     const logger = readFileSync('src/diagnostics/crashLogger.ts', 'utf-8');
 
-    assert.equal(pkg.version, '1.0.92');
-    assert.equal(pkg.versionCode, 93);
-    assert.equal(latest.version, '1.0.92');
-    assert.equal(latest.versionCode, 93);
+    assert.equal(pkg.version, '1.0.93');
+    assert.equal(pkg.versionCode, 94);
+    assert.equal(latest.version, '1.0.93');
+    assert.equal(latest.versionCode, 94);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.92+93/wero-studio-1.0.92-93.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.93+94/wero-studio-1.0.93-94.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.92',\s*versionCode:\s*93/);
-    assert.match(storage, /'1\.0\.92'/);
-    assert.match(logger, /'1\.0\.92'/);
+    assert.match(gradle, /version:\s*'1\.0\.93',\s*versionCode:\s*94/);
+    assert.match(storage, /'1\.0\.93'/);
+    assert.match(logger, /'1\.0\.93'/);
     assert.match(logger, /:\s*91;/);
   });
 });

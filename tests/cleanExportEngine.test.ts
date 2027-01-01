@@ -69,8 +69,9 @@ describe('Wero Studio v1.0.63 CleanExportEngine (sıfır Media3 / sıfır GLSL)'
     );
     const appTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
 
-    // No Media3 dependencies or imports
-    assert.equal(gradle.includes('androidx.media3'), false);
+    // CleanExportPlugin.kt remains strictly free of Media3/GLSL (safe fallback).
+    // Media3 dependencies live in build.gradle solely for the dedicated Media3ExportPlugin.kt.
+    assert.equal(gradle.includes('androidx.media3:media3-transformer'), true);
     assert.equal(/import\s+androidx\.media3/.test(cleanKt), false);
     assert.equal(/\bTransformer\b/.test(cleanKt), false);
     assert.equal(/\bGlEffect\b/.test(cleanKt), false);

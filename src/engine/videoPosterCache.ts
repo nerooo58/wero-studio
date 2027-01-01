@@ -1,5 +1,6 @@
 import { RefObject, useEffect, useState } from 'react';
 import { MediaItem } from '../types';
+import { isDrawableSource } from './canvasHelpers';
 
 interface PosterEntry {
   mediaId: string;
@@ -132,6 +133,10 @@ function capturePosterSequentially(job: PosterJob): Promise<PosterEntry | null> 
         return;
       }
 
+      if (!isDrawableSource(video)) {
+        finish(null);
+        return;
+      }
       try {
         ctx.drawImage(video, 0, 0, outW, outH);
       } catch {

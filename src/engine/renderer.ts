@@ -15,6 +15,7 @@ import {
   drawRoundedRect,
   getLuminance,
   hexToRgba,
+  isDrawableSource,
   setActiveWrappedTextHook,
 } from './canvasHelpers';
 import { resolveSceneAtTime } from './timeline';
@@ -260,7 +261,9 @@ function drawSceneWithPhase(
     ctx.rotate(choreo.rotation);
   }
   ctx.scale(choreo.scaleX, choreo.scaleY);
-  ctx.drawImage(scratchPhase, -width / 2, -height / 2);
+  if (isDrawableSource(scratchPhase)) {
+    ctx.drawImage(scratchPhase, -width / 2, -height / 2);
+  }
   ctx.restore();
 
   // Subtle subject-matched perimeter cue strictly along outer frame edges/corners

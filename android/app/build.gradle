@@ -8,16 +8,16 @@ def readPackageInfo() {
     if (pkgFile.exists()) {
         return new JsonSlurper().parseText(pkgFile.getText('UTF-8'))
     }
-    return [version: '1.0.92', versionCode: 93]
+    return [version: '1.0.93', versionCode: 94]
 }
 
 def pkg = readPackageInfo()
 def resolvedVersionName = project.hasProperty('versionName')
         ? project.property('versionName').toString()
-        : (pkg.version ?: '1.0.92').toString()
+        : (pkg.version ?: '1.0.93').toString()
 def resolvedVersionCode = project.hasProperty('versionCode')
         ? project.property('versionCode').toInteger()
-        : ((pkg.versionCode ?: 93) as int)
+        : ((pkg.versionCode ?: 94) as int)
 
 def envKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH') ?: 'release.keystore'
 def resolvedKeystoreFile = file(envKeystorePath)
@@ -88,6 +88,10 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
     implementation "com.google.android.gms:play-services-auth:21.2.0"
+    implementation "androidx.media3:media3-transformer:$androidxMedia3Version"
+    implementation "androidx.media3:media3-effect:$androidxMedia3Version"
+    implementation "androidx.media3:media3-common:$androidxMedia3Version"
+    implementation "androidx.media3:media3-exoplayer:$androidxMedia3Version"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

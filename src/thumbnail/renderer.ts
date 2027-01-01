@@ -11,6 +11,7 @@ import {
   getThumbnailTemplateById,
   sanitizeThumbnailText,
 } from './templates';
+import { isDrawableSource } from '../engine/canvasHelpers';
 
 export type LoadedThumbnailMediaMap = Record<string, HTMLImageElement | null>;
 
@@ -47,7 +48,7 @@ function drawCleanCoverImage(
   h: number,
   emptyLabel?: string
 ): void {
-  if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+  if (img && isDrawableSource(img) && img.naturalWidth > 0 && img.naturalHeight > 0) {
     const sw = img.naturalWidth;
     const sh = img.naturalHeight;
     const scale = Math.max(w / sw, h / sh);
@@ -86,7 +87,7 @@ function drawOptionalForegroundPng(
   img: HTMLImageElement | null | undefined,
   tpl: ThumbnailTemplateSpec
 ): void {
-  if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+  if (!img || !isDrawableSource(img) || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
 
   const bx = tpl.foreground.box.x * THUMBNAIL_WIDTH;
   const by = tpl.foreground.box.y * THUMBNAIL_HEIGHT;
@@ -1300,6 +1301,10 @@ export function captureVideoFrameBlobUrl(
         const ctx = tempCanvas.getContext('2d', { alpha: false });
         if (!ctx) {
           finishError('Kare yakalama tuvali açılamadı.');
+          return;
+        }
+        if (!isDrawableSource(video)) {
+          finishError('Video karesi henüz çizilebilir değil.');
           return;
         }
         ctx.drawImage(video, 0, 0, tw, th);

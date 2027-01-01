@@ -530,6 +530,11 @@ export async function inspectCandidateThumbnailPixels(
       return null;
     }
 
+    if (!img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return null;
+    }
     ctx.drawImage(img, 0, 0, THUMB_SAMPLE_WIDTH, THUMB_SAMPLE_HEIGHT);
     const pixels = ctx.getImageData(0, 0, THUMB_SAMPLE_WIDTH, THUMB_SAMPLE_HEIGHT).data;
     const analysis = analyzeThumbnailRgbaPixels(pixels, THUMB_SAMPLE_WIDTH, THUMB_SAMPLE_HEIGHT);

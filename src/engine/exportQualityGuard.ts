@@ -1,3 +1,5 @@
+import { isDrawableSource } from './canvasHelpers';
+
 export type ExportQualityLevel = 'ok' | 'warn' | 'error';
 
 export type ExportQualityCheckId =
@@ -591,6 +593,7 @@ export async function measureExportQuality(
         return createUnavailableQualityReport('İptal edildi');
       }
       await seekVideoElement(video, t);
+      if (!isDrawableSource(video)) continue;
       ctx.drawImage(video, 0, 0, sampleW, sampleH);
       const imageData = ctx.getImageData(0, 0, sampleW, sampleH);
       const { meanBrightness01, lumaBytes } = computeFrameLumaData(imageData.data);

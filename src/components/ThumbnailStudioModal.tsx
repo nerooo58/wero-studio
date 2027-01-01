@@ -509,7 +509,9 @@ export function ThumbnailStudioModal({
       const mctx = mini.getContext('2d', { alpha: false });
       if (mctx) {
         renderThumbnailToCanvas(ctx, draft, loadedImages, { includeSafeArea: false });
-        mctx.drawImage(canvas, 0, 0, mini.width, mini.height);
+        if (canvas.width > 0 && canvas.height > 0 && mini.width > 0 && mini.height > 0) {
+          mctx.drawImage(canvas, 0, 0, mini.width, mini.height);
+        }
       }
     }
 

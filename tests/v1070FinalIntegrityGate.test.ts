@@ -274,18 +274,18 @@ describe('Wero Studio v1.0.70 — Sıfır Boş Slot, Tekrarsız Şablon/Medya/Ya
     const storage = readFileSync(resolve('src/storage/studioStorage.ts'), 'utf8');
     const logger = readFileSync(resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-    assert.equal(pkg.version, '1.0.92');
-    assert.equal(pkg.versionCode, 93);
-    assert.equal(latest.version, '1.0.92');
-    assert.equal(latest.versionCode, 93);
+    assert.equal(pkg.version, '1.0.93');
+    assert.equal(pkg.versionCode, 94);
+    assert.equal(latest.version, '1.0.93');
+    assert.equal(latest.versionCode, 94);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.92+93/wero-studio-1.0.92-93.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.93+94/wero-studio-1.0.93-94.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.92',\s*versionCode:\s*93/);
-    assert.match(storage, /'1\.0\.92'/);
-    assert.match(logger, /'1\.0\.92'/);
+    assert.match(gradle, /version:\s*'1\.0\.93',\s*versionCode:\s*94/);
+    assert.match(storage, /'1\.0\.93'/);
+    assert.match(logger, /'1\.0\.93'/);
     assert.match(logger, /:\s*91;/);
   });
 });
