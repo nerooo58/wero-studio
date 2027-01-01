@@ -283,7 +283,7 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.equal(result.inputMode, 'media3_transformer');
     assert.equal(result.route, 'clean_native');
     assert.equal(result.sizeBytes, 512000);
-    assert.equal(pngRenderCount, 2); // 1 for title PNG + 1 for video overlay PNG (NOT per frame!)
+    assert.equal(pngRenderCount, 1); // Only 1 image scene JPEG; video overlay animates natively on GPU!
     assert.equal(fallbackCalls.length, 0);
     assert.ok(exportPayload);
     assert.equal(exportPayload!.videoItems.length, 2);
@@ -291,7 +291,12 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.equal(exportPayload!.videoItems[1].kind, 'video');
     assert.equal(exportPayload!.videoItems[1].trimStartMs, 2500);
     assert.equal(exportPayload!.videoItems[1].trimEndMs, 8500);
-    assert.ok(exportPayload!.videoItems[1].overlayPngPath);
+    assert.equal(exportPayload!.videoItems[1].overlayPngPath, undefined);
+    assert.ok(exportPayload!.videoItems[1].manifest);
+    assert.equal(exportPayload!.videoItems[1].manifest?.drawTextOverlay, true);
+    assert.equal(exportPayload!.videoItems[1].manifest?.text.title, 'Ana Video');
+    assert.equal(exportPayload!.animationManifest?.length, 2);
+    assert.equal(exportPayload!.animationManifest?.[0].drawTextOverlay, false);
   });
 
   it('Media3 hata verdiğinde kullanıcıya hata fırlatmadan otomatik olarak CleanExport fallback yapar', async () => {
@@ -384,6 +389,85 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.match(media3Kt, /transformer\.getProgress\(holder\)/);
     assert.match(media3Kt, /PROGRESS_POLL_INTERVAL_MS = 500L/);
     assert.match(media3Kt, /recycle\(\)/);
+    assert.match(media3Kt, /ImmutableList\.of<TextureOverlay>\(overlay\)/);
+    assert.match(media3Kt, /EditedMediaItemSequence\.Builder\(videoEditedItems\)\.build\(\)/);
+    assert.match(media3Kt, /@PluginMethod\s+fun writeSingleMediaFile/);
+    assert.match(media3Kt, /if \(sess == null \|\| sess\.sessionId != sessionId\) \{\s*cleanupOldDirs/);
+    assert.match(media3Kt, /class OverlayCanvasPool/);
+    assert.match(media3Kt, /class DynamicSceneCanvasOverlay/);
+    assert.match(media3Kt, /INVERSE_EVEN_ODD/);
+    assert.match(media3Kt, /stateKey == lastStateKey/);
     assert.doesNotMatch(cleanKt, /import\s+androidx\.media3/);
+  });
+
+  it('withTimeout takılan promise için kesin zaman aşımı hatası üretir ve bridge güvenlik kontrolleri mevcuttur', async () => {
+    const { withTimeout } = await import('../src/engine/media3ExportBridge');
+    const never = new Promise<string>(() => {});
+    await assert.rejects(() => withTimeout(never, 25, 'test-op'), /zaman aşımına uğradı/);
+
+    const bridgeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/engine/media3ExportBridge.ts'),
+      'utf-8'
+    );
+    assert.match(bridgeSrc, /AbortController/);
+    assert.match(bridgeSrc, /MEDIA3_FETCH_TIMEOUT_MS = 15_000/);
+    assert.match(bridgeSrc, /MEDIA3_IDB_TIMEOUT_MS = 12_000/);
+    assert.match(bridgeSrc, /MEDIA3_STAGE_IPC_TIMEOUT_MS = 10_000/);
+    assert.match(bridgeSrc, /failedVideoIds/);
+    assert.match(bridgeSrc, /toDataURL\('image\/jpeg', MEDIA3_OPAQUE_JPEG_QUALITY\)/);
+    assert.match(bridgeSrc, /if \(tempCanvas\.width !== plan\.width\) tempCanvas\.width = plan\.width/);
+    assert.match(bridgeSrc, /writeSingleMediaFile/);
+    assert.match(bridgeSrc, /buildSceneAnimationManifest/);
+    assert.match(bridgeSrc, /buildSceneSubtitleCues/);
+  });
+
+  it('buildSceneSubtitleCues ve normalizeMedia3Transition sahne-içi zaman damgalı manifest üretir', async () => {
+    const { buildSceneSubtitleCues, normalizeMedia3Transition } = await import(
+      '../src/engine/media3ExportBridge'
+    );
+    assert.equal(normalizeMedia3Transition('none'), 'none');
+    assert.equal(normalizeMedia3Transition('irisCircle'), 'irisCircle');
+    assert.equal(normalizeMedia3Transition('fade'), 'fade');
+    assert.equal(normalizeMedia3Transition('slideLeft'), 'fade');
+
+    const cues = buildSceneSubtitleCues(
+      3,
+      9,
+      [
+        {
+          id: 'seg-1',
+          startSec: 3.2,
+          endSec: 6.4,
+          words: [
+            { text: 'Merhaba', startSec: 3.2, endSec: 3.7 },
+            { text: 'Wero', startSec: 3.7, endSec: 4.2 },
+            { text: 'Studio', startSec: 4.2, endSec: 4.8 },
+            { text: 'GPU', startSec: 4.8, endSec: 5.5 },
+            { text: 'hızlı', startSec: 5.5, endSec: 6.4 },
+          ],
+        },
+      ],
+      {
+        enabled: true,
+        preset: 'box_highlight',
+        textColor: '#FFFFFF',
+        activeColor: '#FACC15',
+        boxColor: '#0F172A',
+        fontSize: 52,
+        positionY: 'bottom',
+        wordsPerLine: 3,
+        offsetSec: 0,
+      }
+    );
+
+    assert.equal(cues.length, 2);
+    assert.equal(cues[0].text, 'Merhaba Wero Studio');
+    assert.equal(cues[0].startMs, 200);
+    assert.equal(cues[0].endMs, 1800);
+    assert.equal(cues[0].preset, 'box_highlight');
+    assert.equal(cues[0].words?.length, 3);
+    assert.equal(cues[1].text, 'GPU hızlı');
+    assert.equal(cues[1].startMs, 1800);
+    assert.equal(cues[1].endMs, 3400);
   });
 });

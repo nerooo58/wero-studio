@@ -282,18 +282,18 @@ describe('Wero Studio v1.0.72 — Ortak HorizontalYouTubeProfile, Retention & Ma
     const wizard = readFileSync('src/aiDirector/AIDirectorModal.tsx', 'utf-8');
 
     assert.match(wizard, /8–12 dk \(Mid-Roll\)/);
-    assert.equal(pkg.version, '1.0.93');
-    assert.equal(pkg.versionCode, 94);
-    assert.equal(latest.version, '1.0.93');
-    assert.equal(latest.versionCode, 94);
+    assert.equal(pkg.version, '1.0.95');
+    assert.equal(pkg.versionCode, 96);
+    assert.equal(latest.version, '1.0.95');
+    assert.equal(latest.versionCode, 96);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.93+94/wero-studio-1.0.93-94.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.95+96/wero-studio-1.0.95-96.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.93',\s*versionCode:\s*94/);
-    assert.match(storage, /'1\.0\.93'/);
-    assert.match(logger, /'1\.0\.93'/);
+    assert.match(gradle, /version:\s*'1\.0\.95',\s*versionCode:\s*96/);
+    assert.match(storage, /'1\.0\.94'/);
+    assert.match(logger, /'1\.0\.94'/);
     assert.match(logger, /:\s*91;/);
   });
 });

@@ -23,7 +23,66 @@ import {
 } from './cleanExportEngine';
 
 const MEDIA_STAGE_CHUNK_BYTES = 256 * 1024;
+const BASE64_STAGE_CHUNK_CHARS = 512 * 1024;
+const SINGLE_FILE_MAX_BASE64_CHARS = 1_600_000;
 const MEDIA3_MIN_VALID_BYTES = 1024;
+const MEDIA3_FETCH_TIMEOUT_MS = 15_000;
+const MEDIA3_IDB_TIMEOUT_MS = 12_000;
+const MEDIA3_STAGE_IPC_TIMEOUT_MS = 10_000;
+const MEDIA3_OPAQUE_JPEG_QUALITY = 0.88;
+
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} zaman aşımına uğradı (${ms} ms).`));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function fetchBlobWithTimeout(
+  url: string,
+  timeoutMs: number,
+  outerSignal?: AbortSignal
+): Promise<Blob | null> {
+  if (typeof fetch !== 'function') return null;
+  if (outerSignal?.aborted) {
+    throw new Error('Dışa aktarma iptal edildi.');
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const onOuterAbort = () => controller?.abort();
+  outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
+  const timer = setTimeout(() => controller?.abort(), timeoutMs);
+  try {
+    const resp = await withTimeout(
+      fetch(url, controller ? { signal: controller.signal } : undefined),
+      timeoutMs,
+      `fetch(${url.slice(0, 64)})`
+    );
+    if (!resp.ok) return null;
+    const blob = await withTimeout(resp.blob(), timeoutMs, 'resp.blob()');
+    return blob && blob.size > 0 ? blob : null;
+  } catch (err) {
+    if (outerSignal?.aborted) {
+      throw new Error('Dışa aktarma iptal edildi.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    outerSignal?.removeEventListener('abort', onOuterAbort);
+  }
+}
 
 export interface Media3Capabilities {
   supported: boolean;
@@ -34,6 +93,62 @@ export interface Media3Capabilities {
   totalRamMb: number;
   availableRamMb: number;
   lowMemory: boolean;
+}
+
+export type Media3TransitionKind = 'none' | 'fade' | 'irisCircle';
+
+export interface Media3SubtitleWordPayload {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface Media3SubtitleCuePayload {
+  text: string;
+  startMs: number;
+  endMs: number;
+  color: string;
+  activeColor: string;
+  boxColor: string;
+  fontSize: number;
+  positionY: 'bottom' | 'center' | 'top';
+  preset: 'shorts_bold' | 'clean_bar' | 'box_highlight' | 'neon_pop';
+  words?: Media3SubtitleWordPayload[];
+}
+
+export interface Media3SubtitleStylePayload {
+  enabled: boolean;
+  preset: 'shorts_bold' | 'clean_bar' | 'box_highlight' | 'neon_pop';
+  textColor: string;
+  activeColor: string;
+  boxColor: string;
+  fontSize: number;
+  positionY: 'bottom' | 'center' | 'top';
+  wordsPerLine: number;
+  offsetSec: number;
+}
+
+export interface Media3SceneTextPayload {
+  title: string;
+  subtitle: string;
+  kicker?: string;
+}
+
+export interface Media3SceneManifestPayload {
+  sceneId: string;
+  templateId: number;
+  startMs: number;
+  endMs: number;
+  transition: Media3TransitionKind;
+  transitionDurationMs: number;
+  bgColor: string;
+  accentColor: string;
+  textColor: string;
+  mutedColor: string;
+  drawTextOverlay: boolean;
+  text: Media3SceneTextPayload;
+  subtitleStyle?: Media3SubtitleStylePayload;
+  subtitles: Media3SubtitleCuePayload[];
 }
 
 export interface Media3VideoScenePayload {
@@ -48,6 +163,7 @@ export interface Media3VideoScenePayload {
   overlayPngPath?: string;
   overlayStartMs?: number;
   overlayEndMs?: number;
+  manifest?: Media3SceneManifestPayload;
 }
 
 export interface Media3AudioTrackPayload {
@@ -102,6 +218,12 @@ export interface Media3ExportPluginInterface {
     sessionId: string;
     mediaId: string;
   }): Promise<{ mediaId: string; path: string; uri: string; sizeBytes: number }>;
+  writeSingleMediaFile?(options: {
+    sessionId: string;
+    mediaId: string;
+    extension: string;
+    data: string;
+  }): Promise<{ mediaId: string; path: string; uri: string; sizeBytes: number }>;
   exportWithMedia3(options: {
     sessionId: string;
     width: number;
@@ -114,6 +236,8 @@ export interface Media3ExportPluginInterface {
     keepPreviewCopy: boolean;
     videoItems: Media3VideoScenePayload[];
     audioTracks: Media3AudioTrackPayload[];
+    subtitleStyle?: Media3SubtitleStylePayload;
+    animationManifest?: Media3SceneManifestPayload[];
   }): Promise<Media3ExportResultPayload>;
   cancelMedia3Export(options?: { sessionId?: string }): Promise<{ cancelled: boolean }>;
   addListener?(
@@ -179,6 +303,142 @@ function sceneHasVisibleTextOverlay(
     return subtitles.some((sub) => sub.endSec > startSec + 0.05 && sub.startSec < endSec - 0.05);
   }
   return false;
+}
+
+export function normalizeMedia3Transition(raw?: string): Media3TransitionKind {
+  if (!raw || raw === 'none') return 'none';
+  if (
+    raw === 'irisCircle' ||
+    raw === 'diamondReveal' ||
+    raw === 'clockSweep' ||
+    raw === 'wedgeWipe'
+  ) {
+    return 'irisCircle';
+  }
+  return 'fade';
+}
+
+function buildSubtitleStylePayload(style?: SubtitleStyle): Media3SubtitleStylePayload | undefined {
+  if (!style) return undefined;
+  return {
+    enabled: Boolean(style.enabled),
+    preset: style.preset || 'shorts_bold',
+    textColor: style.textColor || '#FFFFFF',
+    activeColor: style.activeColor || '#FACC15',
+    boxColor: style.boxColor || '#0F172A',
+    fontSize: Math.max(24, Math.min(110, Math.round(style.fontSize || 54))),
+    positionY: style.positionY || 'bottom',
+    wordsPerLine: Math.max(2, Math.min(7, Math.round(style.wordsPerLine || 4))),
+    offsetSec: Number.isFinite(style.offsetSec) ? style.offsetSec : 0,
+  };
+}
+
+/**
+ * Slices subtitle segments intersecting a scene into paginated, scene-local cues
+ * so native Media3 CanvasOverlay renders smooth moving word-by-word captions on GPU
+ * without any per-frame PNG bridge overhead.
+ */
+export function buildSceneSubtitleCues(
+  sceneStartSec: number,
+  sceneEndSec: number,
+  subtitles?: SubtitleSegment[],
+  subtitleStyle?: SubtitleStyle
+): Media3SubtitleCuePayload[] {
+  if (!subtitleStyle?.enabled || !subtitles || subtitles.length === 0) return [];
+  const sceneDurMs = Math.max(100, Math.round((sceneEndSec - sceneStartSec) * 1000));
+  const offsetSec = Number.isFinite(subtitleStyle.offsetSec) ? subtitleStyle.offsetSec : 0;
+  const wordsPerLine = Math.max(2, Math.min(7, Math.round(subtitleStyle.wordsPerLine || 4)));
+  const cues: Media3SubtitleCuePayload[] = [];
+
+  for (const seg of subtitles) {
+    const segWords = seg.words ?? [];
+    if (segWords.length === 0) continue;
+    const segStart = seg.startSec + offsetSec;
+    const segEnd = seg.endSec + offsetSec;
+    if (segEnd <= sceneStartSec + 0.02 || segStart >= sceneEndSec - 0.02) continue;
+
+    for (let i = 0; i < segWords.length; i += wordsPerLine) {
+      const pageWords = segWords.slice(i, i + wordsPerLine);
+      if (pageWords.length === 0) continue;
+      const pageStartSec = pageWords[0].startSec + offsetSec;
+      const pageEndSec = pageWords[pageWords.length - 1].endSec + offsetSec;
+      if (pageEndSec <= sceneStartSec + 0.02 || pageStartSec >= sceneEndSec - 0.02) continue;
+
+      const startMs = Math.max(0, Math.round((pageStartSec - sceneStartSec) * 1000));
+      const endMs = Math.min(sceneDurMs, Math.round((pageEndSec - sceneStartSec) * 1000));
+      if (endMs <= startMs + 20) continue;
+
+      const wordsPayload: Media3SubtitleWordPayload[] = pageWords
+        .map((w) => {
+          const wStart = Math.max(startMs, Math.round((w.startSec + offsetSec - sceneStartSec) * 1000));
+          const wEnd = Math.min(endMs, Math.max(wStart + 20, Math.round((w.endSec + offsetSec - sceneStartSec) * 1000)));
+          return { text: w.text, startMs: wStart, endMs: wEnd };
+        })
+        .filter((w) => w.text.trim().length > 0);
+
+      if (wordsPayload.length === 0) continue;
+      cues.push({
+        text: wordsPayload.map((w) => w.text).join(' '),
+        startMs,
+        endMs,
+        color: subtitleStyle.textColor || '#FFFFFF',
+        activeColor: subtitleStyle.activeColor || '#FACC15',
+        boxColor: subtitleStyle.boxColor || '#0F172A',
+        fontSize: Math.max(24, Math.min(110, Math.round(subtitleStyle.fontSize || 54))),
+        positionY: subtitleStyle.positionY || 'bottom',
+        preset: subtitleStyle.preset || 'shorts_bold',
+        words: wordsPayload,
+      });
+    }
+  }
+
+  return cues;
+}
+
+export function buildSceneAnimationManifest(
+  scenePlan: PlannedMedia3Scene,
+  settings: ProjectSettings,
+  sceneIndex: number,
+  subtitles?: SubtitleSegment[],
+  subtitleStyle?: SubtitleStyle
+): Media3SceneManifestPayload {
+  const sc = scenePlan.scene;
+  const startMs = Math.max(0, Math.round(scenePlan.startSec * 1000));
+  const endMs = startMs + scenePlan.durationMs;
+  const transition: Media3TransitionKind =
+    sceneIndex === 0 ? 'none' : normalizeMedia3Transition(sc.transition);
+  const rawTransMs = Math.round((sc.transitionDuration || 0.5) * 1000);
+  const transitionDurationMs =
+    transition === 'none'
+      ? 0
+      : Math.max(250, Math.min(Math.min(850, Math.round(scenePlan.durationMs * 0.45)), rawTransMs || 500));
+  const titleText = (sc.title || '').trim();
+  const subtitleText = (sc.subtitle || '').trim();
+  const kickerText = 'kicker' in sc && typeof sc.kicker === 'string' ? sc.kicker.trim() : '';
+  const palette = settings.palette;
+  const drawTextOverlay =
+    scenePlan.kind === 'video' && (titleText.length > 0 || subtitleText.length > 0);
+
+  return {
+    sceneId: sc.id || `scene_${sceneIndex}`,
+    templateId: typeof sc.templateId === 'number' ? sc.templateId : 1,
+    startMs,
+    endMs,
+    transition,
+    transitionDurationMs,
+    bgColor: palette?.background || '#08090B',
+    accentColor: palette?.accent || '#06B6D4',
+    textColor: palette?.text || '#F2F4F7',
+    mutedColor: palette?.muted || '#8A92A2',
+    drawTextOverlay,
+    text: {
+      title: titleText,
+      subtitle: subtitleText,
+      ...(kickerText ? { kicker: kickerText } : {}),
+    },
+    subtitleStyle: buildSubtitleStylePayload(subtitleStyle),
+    subtitles: buildSceneSubtitleCues(scenePlan.startSec, scenePlan.endSec, subtitles, subtitleStyle),
+  };
 }
 
 /**
@@ -289,55 +549,99 @@ async function stageBlobToMedia3(args: {
   extension: string;
   signal?: AbortSignal;
 }): Promise<{ path: string; uri: string }> {
-  await args.plugin.openMediaStage({
-    sessionId: args.sessionId,
-    mediaId: args.mediaId,
-    extension: args.extension,
-  });
+  await withTimeout(
+    args.plugin.openMediaStage({
+      sessionId: args.sessionId,
+      mediaId: args.mediaId,
+      extension: args.extension,
+    }),
+    MEDIA3_STAGE_IPC_TIMEOUT_MS,
+    `openMediaStage(${args.mediaId})`
+  );
   const total = args.blob.size;
   for (let offset = 0; offset < total; offset += MEDIA_STAGE_CHUNK_BYTES) {
     if (args.signal?.aborted) {
       throw new Error('Dışa aktarma iptal edildi.');
     }
     const slice = args.blob.slice(offset, Math.min(total, offset + MEDIA_STAGE_CHUNK_BYTES));
-    const buf = new Uint8Array(await slice.arrayBuffer());
-    await args.plugin.writeMediaChunk({
+    const buf = new Uint8Array(await withTimeout(slice.arrayBuffer(), MEDIA3_STAGE_IPC_TIMEOUT_MS, `arrayBuffer(${args.mediaId})`));
+    await withTimeout(
+      args.plugin.writeMediaChunk({
+        sessionId: args.sessionId,
+        mediaId: args.mediaId,
+        data: uint8ToBase64(buf),
+      }),
+      MEDIA3_STAGE_IPC_TIMEOUT_MS,
+      `writeMediaChunk(${args.mediaId})`
+    );
+  }
+  const done = await withTimeout(
+    args.plugin.finishMediaStage({
       sessionId: args.sessionId,
       mediaId: args.mediaId,
-      data: uint8ToBase64(buf),
-    });
-  }
-  const done = await args.plugin.finishMediaStage({
-    sessionId: args.sessionId,
-    mediaId: args.mediaId,
-  });
+    }),
+    MEDIA3_STAGE_IPC_TIMEOUT_MS,
+    `finishMediaStage(${args.mediaId})`
+  );
   return { path: done.path, uri: done.uri };
 }
 
-async function stageBase64PngToMedia3(args: {
+async function stageBase64DataToMedia3(args: {
   plugin: Media3ExportPluginInterface;
   sessionId: string;
   mediaId: string;
-  base64Png: string;
+  extension: 'jpg' | 'png';
+  dataUrlOrBase64: string;
+  signal?: AbortSignal;
 }): Promise<{ path: string; uri: string }> {
-  await args.plugin.openMediaStage({
-    sessionId: args.sessionId,
-    mediaId: args.mediaId,
-    extension: 'png',
-  });
-  const raw = stripDataUrlPrefix(args.base64Png);
-  const step = 128 * 1024;
-  for (let offset = 0; offset < raw.length; offset += step) {
-    await args.plugin.writeMediaChunk({
+  if (args.signal?.aborted) {
+    throw new Error('Dışa aktarma iptal edildi.');
+  }
+  const raw = stripDataUrlPrefix(args.dataUrlOrBase64);
+  if (typeof args.plugin.writeSingleMediaFile === 'function' && raw.length <= SINGLE_FILE_MAX_BASE64_CHARS) {
+    const done = await withTimeout(
+      args.plugin.writeSingleMediaFile({
+        sessionId: args.sessionId,
+        mediaId: args.mediaId,
+        extension: args.extension,
+        data: raw,
+      }),
+      MEDIA3_STAGE_IPC_TIMEOUT_MS,
+      `writeSingleMediaFile(${args.mediaId})`
+    );
+    return { path: done.path, uri: done.uri };
+  }
+  await withTimeout(
+    args.plugin.openMediaStage({
       sessionId: args.sessionId,
       mediaId: args.mediaId,
-      data: raw.slice(offset, Math.min(raw.length, offset + step)),
-    });
+      extension: args.extension,
+    }),
+    MEDIA3_STAGE_IPC_TIMEOUT_MS,
+    `openMediaStage(${args.mediaId})`
+  );
+  for (let offset = 0; offset < raw.length; offset += BASE64_STAGE_CHUNK_CHARS) {
+    if (args.signal?.aborted) {
+      throw new Error('Dışa aktarma iptal edildi.');
+    }
+    await withTimeout(
+      args.plugin.writeMediaChunk({
+        sessionId: args.sessionId,
+        mediaId: args.mediaId,
+        data: raw.slice(offset, Math.min(raw.length, offset + BASE64_STAGE_CHUNK_CHARS)),
+      }),
+      MEDIA3_STAGE_IPC_TIMEOUT_MS,
+      `writeMediaChunk(${args.mediaId})`
+    );
   }
-  const done = await args.plugin.finishMediaStage({
-    sessionId: args.sessionId,
-    mediaId: args.mediaId,
-  });
+  const done = await withTimeout(
+    args.plugin.finishMediaStage({
+      sessionId: args.sessionId,
+      mediaId: args.mediaId,
+    }),
+    MEDIA3_STAGE_IPC_TIMEOUT_MS,
+    `finishMediaStage(${args.mediaId})`
+  );
   return { path: done.path, uri: done.uri };
 }
 
@@ -391,6 +695,7 @@ export async function tryRunMedia3Export(args: {
 
   let listenerHandle: PluginListenerHandle | null = null;
   let tempCanvas: HTMLCanvasElement | null = null;
+  let tempOverlayCanvas: HTMLCanvasElement | null = null;
 
   const abortHandler = () => {
     plugin.cancelMedia3Export({ sessionId }).catch(() => {});
@@ -432,24 +737,47 @@ export async function tryRunMedia3Export(args: {
     const scaleY = plan.height / Math.max(1, logicalDims.height);
     const emptyFreq = new Uint8Array(32);
 
-    const ensureCanvasCtx = (alpha: boolean): CanvasRenderingContext2D | null => {
+    let tempCtx: CanvasRenderingContext2D | null = null;
+    let tempOverlayCtx: CanvasRenderingContext2D | null = null;
+
+    const ensureCanvasCtx = (alpha: boolean): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null => {
       if (typeof document === 'undefined') return null;
+      if (alpha) {
+        if (!tempOverlayCanvas) {
+          tempOverlayCanvas = document.createElement('canvas');
+        }
+        if (tempOverlayCanvas.width !== plan.width) tempOverlayCanvas.width = plan.width;
+        if (tempOverlayCanvas.height !== plan.height) tempOverlayCanvas.height = plan.height;
+        if (!tempOverlayCtx) {
+          tempOverlayCtx = tempOverlayCanvas.getContext('2d', { alpha: true });
+        }
+        return tempOverlayCtx ? { canvas: tempOverlayCanvas, ctx: tempOverlayCtx } : null;
+      }
       if (!tempCanvas) {
         tempCanvas = document.createElement('canvas');
       }
-      tempCanvas.width = plan.width;
-      tempCanvas.height = plan.height;
-      return tempCanvas.getContext('2d', { alpha });
+      if (tempCanvas.width !== plan.width) tempCanvas.width = plan.width;
+      if (tempCanvas.height !== plan.height) tempCanvas.height = plan.height;
+      if (!tempCtx) {
+        tempCtx = tempCanvas.getContext('2d', { alpha: false });
+      }
+      return tempCtx ? { canvas: tempCanvas, ctx: tempCtx } : null;
     };
 
-    const renderScenePngOnce = (scenePlan: PlannedMedia3Scene, transparentBg: boolean): string => {
+    const renderSceneDataUrlOnce = (
+      scenePlan: PlannedMedia3Scene,
+      transparentBg: boolean
+    ): { dataUrl: string; ext: 'jpg' | 'png' } => {
       if (args.renderStaticScenePng) {
-        return args.renderStaticScenePng(scenePlan, plan.width, plan.height);
+        const custom = args.renderStaticScenePng(scenePlan, plan.width, plan.height);
+        const isJpeg = custom.startsWith('data:image/jpeg');
+        return { dataUrl: custom, ext: isJpeg ? 'jpg' : 'png' };
       }
-      const ctx = ensureCanvasCtx(transparentBg);
-      if (!ctx) {
+      const target = ensureCanvasCtx(transparentBg);
+      if (!target) {
         throw new Error('Canvas 2D bağlamı oluşturulamadı.');
       }
+      const { canvas: activeCanvas, ctx } = target;
       if (transparentBg) {
         ctx.clearRect(0, 0, plan.width, plan.height);
       }
@@ -465,19 +793,28 @@ export async function tryRunMedia3Export(args: {
         frequencyData: emptyFreq,
         hasAudioSource: args.hasAnyAudio,
         isPlaying: true,
-        subtitles: args.subtitles,
-        subtitleStyle: args.subtitleStyle,
+        // Subtitles animate dynamically on native Media3 GPU CanvasOverlay instead of baking statically into JPEGs
+        subtitles: undefined,
+        subtitleStyle: undefined,
         isExport: true,
         punchOutVideoSlot: transparentBg,
       });
       ctx.restore();
-      return tempCanvas!.toDataURL('image/png');
+      if (transparentBg) {
+        return { dataUrl: activeCanvas.toDataURL('image/png'), ext: 'png' };
+      }
+      return {
+        dataUrl: activeCanvas.toDataURL('image/jpeg', MEDIA3_OPAQUE_JPEG_QUALITY),
+        ext: 'jpg',
+      };
     };
 
     const stagedVideoUriCache = new Map<string, string>();
-    const resolveVideoUri = async (mediaId: string): Promise<string> => {
+    const failedVideoIds = new Set<string>();
+    const resolveVideoUri = async (mediaId: string): Promise<string | null> => {
       const cached = stagedVideoUriCache.get(mediaId);
       if (cached) return cached;
+      if (failedVideoIds.has(mediaId)) return null;
       const item = mediaById.get(mediaId);
       const directUrl = item?.url?.trim() || '';
       if (directUrl && isDirectAndroidUri(directUrl)) {
@@ -485,32 +822,62 @@ export async function tryRunMedia3Export(args: {
         return directUrl;
       }
       let blob: Blob | null = null;
-      if (directUrl && typeof fetch === 'function') {
+      if (directUrl) {
         try {
-          const resp = await fetch(directUrl);
-          if (resp.ok) blob = await resp.blob();
-        } catch {
+          blob = await fetchBlobWithTimeout(directUrl, MEDIA3_FETCH_TIMEOUT_MS, args.signal);
+        } catch (err) {
+          if (args.signal?.aborted) throw err;
+          pushDiagnosticLog(
+            'WARN',
+            'Media3Export',
+            `Video fetch atlandı (${mediaId}): ${err instanceof Error ? err.message : String(err)}`
+          );
           blob = null;
         }
       }
       if (!blob && args.loadMediaBlobById) {
-        const stored = await args.loadMediaBlobById(mediaId);
-        if (stored?.blob && stored.blob.size > 0) blob = stored.blob;
+        try {
+          const stored = await withTimeout(
+            args.loadMediaBlobById(mediaId),
+            MEDIA3_IDB_TIMEOUT_MS,
+            `loadMediaBlobById(${mediaId})`
+          );
+          if (stored?.blob && stored.blob.size > 0) blob = stored.blob;
+        } catch (err) {
+          pushDiagnosticLog(
+            'WARN',
+            'Media3Export',
+            `IndexedDB video okuma atlandı (${mediaId}): ${err instanceof Error ? err.message : String(err)}`
+          );
+          blob = null;
+        }
       }
       if (!blob || blob.size === 0) {
-        throw new Error(`Video kaynağı hazırlanamadı: ${mediaId}`);
+        failedVideoIds.add(mediaId);
+        return null;
       }
-      const ext = guessExtensionFromUrl(directUrl || item?.name || '', 'mp4');
-      const staged = await stageBlobToMedia3({
-        plugin,
-        sessionId,
-        mediaId: `vid_${mediaId}`,
-        blob,
-        extension: ext,
-        signal: args.signal,
-      });
-      stagedVideoUriCache.set(mediaId, staged.uri);
-      return staged.uri;
+      try {
+        const ext = guessExtensionFromUrl(directUrl || item?.name || '', 'mp4');
+        const staged = await stageBlobToMedia3({
+          plugin,
+          sessionId,
+          mediaId: `vid_${mediaId}`,
+          blob,
+          extension: ext,
+          signal: args.signal,
+        });
+        stagedVideoUriCache.set(mediaId, staged.uri);
+        return staged.uri;
+      } catch (err) {
+        if (args.signal?.aborted) throw err;
+        failedVideoIds.add(mediaId);
+        pushDiagnosticLog(
+          'WARN',
+          'Media3Export',
+          `Video staging başarısız (${mediaId}), sade kart kullanılacak: ${err instanceof Error ? err.message : String(err)}`
+        );
+        return null;
+      }
     };
 
     args.onProgress?.({
@@ -522,54 +889,86 @@ export async function tryRunMedia3Export(args: {
     });
 
     const videoItems: Media3VideoScenePayload[] = [];
+    const animationManifest: Media3SceneManifestPayload[] = [];
+    const subtitleStylePayload = buildSubtitleStylePayload(args.subtitleStyle);
+
     for (let i = 0; i < plan.scenes.length; i++) {
       if (args.signal?.aborted) {
         return { ok: false, cancelled: true, reason: 'Dışa aktarma iptal edildi.' };
       }
       const sc = plan.scenes[i];
+      const baseManifest = buildSceneAnimationManifest(
+        sc,
+        args.config.effectiveSettings,
+        i,
+        args.subtitles,
+        args.subtitleStyle
+      );
+
       if (sc.kind === 'video' && sc.mediaId) {
         const videoUri = await resolveVideoUri(sc.mediaId);
-        let overlayPngPath: string | undefined;
-        if (sc.needsOverlay) {
-          try {
-            const ovPng = renderScenePngOnce(sc, true);
-            const ovStaged = await stageBase64PngToMedia3({
-              plugin,
-              sessionId,
-              mediaId: `ov_${i}`,
-              base64Png: ovPng,
-            });
-            overlayPngPath = ovStaged.path;
-          } catch {
-            overlayPngPath = undefined;
-          }
+        if (videoUri) {
+          // Dynamic GPU CanvasOverlay renders animated titles, transitions, and moving subtitles natively.
+          // Zero static per-scene PNG overlay staging needed for video clips.
+          animationManifest.push(baseManifest);
+          videoItems.push({
+            id: sc.scene.id || `scene_${i}`,
+            kind: 'video',
+            uri: videoUri,
+            durationMs: sc.durationMs,
+            trimStartMs: sc.trimStartMs,
+            trimEndMs: sc.trimEndMs,
+            hasAudio: false,
+            muteVideoAudio: true,
+            manifest: baseManifest,
+          });
+        } else {
+          // Graceful fallback: render a clean static card when video source timed out or failed
+          pushDiagnosticLog(
+            'WARN',
+            'Media3Export',
+            `Sahne ${i + 1}/${plan.scenes.length} video kaynağı alınamadı (${sc.mediaId}); sade kart ile devam ediliyor.`
+          );
+          const fallbackImg = renderSceneDataUrlOnce(sc, false);
+          const imgStaged = await stageBase64DataToMedia3({
+            plugin,
+            sessionId,
+            mediaId: `img_${i}`,
+            extension: fallbackImg.ext,
+            dataUrlOrBase64: fallbackImg.dataUrl,
+            signal: args.signal,
+          });
+          // Fallback card already has template text baked into the JPEG; animate transitions & subtitles natively.
+          const imgManifest: Media3SceneManifestPayload = {
+            ...baseManifest,
+            drawTextOverlay: false,
+          };
+          animationManifest.push(imgManifest);
+          videoItems.push({
+            id: sc.scene.id || `scene_${i}`,
+            kind: 'image',
+            uri: imgStaged.uri,
+            durationMs: sc.durationMs,
+            manifest: imgManifest,
+          });
         }
-        videoItems.push({
-          id: sc.scene.id || `scene_${i}`,
-          kind: 'video',
-          uri: videoUri,
-          durationMs: sc.durationMs,
-          trimStartMs: sc.trimStartMs,
-          trimEndMs: sc.trimEndMs,
-          hasAudio: false,
-          muteVideoAudio: true,
-          overlayPngPath,
-          overlayStartMs: 0,
-          overlayEndMs: sc.durationMs,
-        });
       } else {
-        const scenePng = renderScenePngOnce(sc, false);
-        const imgStaged = await stageBase64PngToMedia3({
+        const sceneImg = renderSceneDataUrlOnce(sc, false);
+        const imgStaged = await stageBase64DataToMedia3({
           plugin,
           sessionId,
           mediaId: `img_${i}`,
-          base64Png: scenePng,
+          extension: sceneImg.ext,
+          dataUrlOrBase64: sceneImg.dataUrl,
+          signal: args.signal,
         });
+        animationManifest.push(baseManifest);
         videoItems.push({
           id: sc.scene.id || `scene_${i}`,
           kind: 'image',
           uri: imgStaged.uri,
           durationMs: sc.durationMs,
+          manifest: baseManifest,
         });
       }
 
@@ -583,11 +982,18 @@ export async function tryRunMedia3Export(args: {
       });
     }
 
-    // Free JS canvas backing store immediately before hardware Transformer starts (2 GB RAM safety)
+    // Free JS canvas backing stores immediately before hardware Transformer starts (2 GB RAM safety)
     if (tempCanvas) {
       tempCanvas.width = 0;
       tempCanvas.height = 0;
       tempCanvas = null;
+      tempCtx = null;
+    }
+    if (tempOverlayCanvas) {
+      tempOverlayCanvas.width = 0;
+      tempOverlayCanvas.height = 0;
+      tempOverlayCanvas = null;
+      tempOverlayCtx = null;
     }
     releaseRendererScratchBuffers();
 
@@ -601,25 +1007,28 @@ export async function tryRunMedia3Export(args: {
       let resolvedAudioUri = '';
       if (spec.uri && isDirectAndroidUri(spec.uri)) {
         resolvedAudioUri = spec.uri;
-      } else if (spec.sourceUrl && typeof fetch === 'function') {
+      } else if (spec.sourceUrl) {
         try {
-          const resp = await fetch(spec.sourceUrl);
-          if (resp.ok) {
-            const blob = await resp.blob();
-            if (blob.size > 0) {
-              const ext = guessExtensionFromUrl(spec.sourceUrl, 'mp3');
-              const staged = await stageBlobToMedia3({
-                plugin,
-                sessionId,
-                mediaId: `aud_${i}`,
-                blob,
-                extension: ext,
-                signal: args.signal,
-              });
-              resolvedAudioUri = staged.uri;
-            }
+          const blob = await fetchBlobWithTimeout(spec.sourceUrl, MEDIA3_FETCH_TIMEOUT_MS, args.signal);
+          if (blob && blob.size > 0) {
+            const ext = guessExtensionFromUrl(spec.sourceUrl, 'mp3');
+            const staged = await stageBlobToMedia3({
+              plugin,
+              sessionId,
+              mediaId: `aud_${i}`,
+              blob,
+              extension: ext,
+              signal: args.signal,
+            });
+            resolvedAudioUri = staged.uri;
           }
-        } catch {
+        } catch (err) {
+          if (args.signal?.aborted) throw err;
+          pushDiagnosticLog(
+            'WARN',
+            'Media3Export',
+            `Ses kaynağı atlandı (${spec.id}): ${err instanceof Error ? err.message : String(err)}`
+          );
           resolvedAudioUri = '';
         }
       }
@@ -671,6 +1080,8 @@ export async function tryRunMedia3Export(args: {
       keepPreviewCopy: args.config.keepPreviewCopy,
       videoItems,
       audioTracks,
+      subtitleStyle: subtitleStylePayload,
+      animationManifest,
     });
 
     if (!nativeRes || nativeRes.fileSizeBytes < MEDIA3_MIN_VALID_BYTES) {
@@ -746,6 +1157,11 @@ export async function tryRunMedia3Export(args: {
       tempCanvas.width = 0;
       tempCanvas.height = 0;
       tempCanvas = null;
+    }
+    if (tempOverlayCanvas) {
+      tempOverlayCanvas.width = 0;
+      tempOverlayCanvas.height = 0;
+      tempOverlayCanvas = null;
     }
   }
 }
