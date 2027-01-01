@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.88",
-  "versionCode": 89,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.88+89/wero-studio-1.0.88-89.apk",
-  "sha256": "05ec300509d9cccb91149ba5359bd19269e59bdd43b3cf2438ff85308d1a50cd",
-  "releaseNotes": "feat(export): optimize export profiles and video readiness gate"
+  "version": "1.0.89",
+  "versionCode": 90,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.89+90/wero-studio-1.0.89-90.apk",
+  "sha256": "498484210b4ec29e22235f5d1d0548b4d7c53d2a00e10f8d83b4860a14699b86",
+  "releaseNotes": "chore: bump application version to 1.0.89 and versionCode to 90"
 }
