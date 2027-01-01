@@ -5178,12 +5178,49 @@ export default function App() {
 
           if (addedStockItems.length > 0) {
             const existingIds = new Set(latestRef.current.mediaItems.map((m) => m.id));
-            const newItems = addedStockItems.filter((m) => !existingIds.has(m.id));
+            const newItems = addedStockItems.filter(
+              (m) =>
+                !existingIds.has(m.id) &&
+                typeof m.url === 'string' &&
+                m.url.trim().length > 0
+            );
             if (newItems.length > 0) {
               const merged = [...latestRef.current.mediaItems, ...newItems];
               latestRef.current = { ...latestRef.current, mediaItems: merged };
               setMediaItems(merged);
+              newItems.forEach((item) => hydrateMediaElement(item, false));
               setMediaVersion((v) => v + 1);
+              void (async () => {
+                for (const item of newItems) {
+                  try {
+                    const resp = await fetch(item.url);
+                    if (!resp.ok) continue;
+                    const blob = await resp.blob();
+                    if (!blob || blob.size === 0) continue;
+                    await saveMediaRecord({
+                      id: item.id,
+                      name: item.name,
+                      kind: item.kind,
+                      mimeType:
+                        item.mimeType ||
+                        blob.type ||
+                        (item.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+                      size: blob.size || item.size,
+                      duration: item.duration,
+                      width: item.width,
+                      height: item.height,
+                      blob,
+                      createdAt: Date.now(),
+                    });
+                  } catch (err) {
+                    console.warn(
+                      '[WeroPlanJson] Stok medya kalıcı depoya kaydedilemedi:',
+                      item.name,
+                      err
+                    );
+                  }
+                }
+              })();
             }
           }
 

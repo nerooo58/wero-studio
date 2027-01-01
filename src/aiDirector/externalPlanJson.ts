@@ -2658,6 +2658,17 @@ export async function resolveExternalPlanMedia(
     let stockFailureReason: string | undefined;
     let stockQueryUsed = stockQuery;
     let rejectedOffTopicCount = 0;
+    let rejectedInvalidMediaCount = 0;
+
+    const isValidStockCandidateItem = (item: MediaItem | undefined | null): item is MediaItem => {
+      if (!item || typeof item !== 'object') return false;
+      if (typeof item.id !== 'string' || !item.id.trim()) return false;
+      if (item.kind !== 'image' && item.kind !== 'video') return false;
+      if (typeof item.url !== 'string' || !item.url.trim()) return false;
+      if (item.width !== undefined && (!Number.isFinite(item.width) || item.width <= 0)) return false;
+      if (item.height !== undefined && (!Number.isFinite(item.height) || item.height <= 0)) return false;
+      return true;
+    };
 
     if (autoFetchStock && stockQuery) {
       const progressiveQueries = buildSimplifiedStockQueries(stockQuery);
@@ -2694,8 +2705,12 @@ export async function resolveExternalPlanMedia(
             break;
           }
 
-          // Reject off-topic stock candidates (cosmetics, beauty, makeup, portrait woman, cat, feline, pet)
+          // Reject off-topic stock candidates and candidates lacking a valid URL or positive dimensions
           const relevantItems = stockRes.items.filter((item) => {
+            if (!isValidStockCandidateItem(item)) {
+              rejectedInvalidMediaCount += 1;
+              return false;
+            }
             const haystack = [
               item.name || '',
               item.url || '',
@@ -2713,10 +2728,10 @@ export async function resolveExternalPlanMedia(
             ? relevantItems.find((item) => item.kind === desiredKind) ?? relevantItems[0]
             : relevantItems[0];
 
-          if (candidate) {
+          if (candidate && isValidStockCandidateItem(candidate)) {
             fetchedItem = candidate;
             stockQueryUsed = attemptQuery;
-            if (candidate.url) usedStockUrls.add(candidate.url);
+            usedStockUrls.add(candidate.url);
             fetchedStockItems.push(candidate);
             if (attemptQuery !== stockQuery) {
               pushIssue(warnings, {
@@ -2736,7 +2751,9 @@ export async function resolveExternalPlanMedia(
             stockRes.warning || `"${stockQuery}" sorgusu için güvenilir, filigransız stok medya bulunamadı.`;
         }
 
-        if (!fetchedItem && rejectedOffTopicCount > 0) {
+        if (!fetchedItem && rejectedInvalidMediaCount > 0 && rejectedOffTopicCount === 0) {
+          stockFailureReason = `"${stockQuery}" için dönen ${rejectedInvalidMediaCount} aday geçersiz URL veya boyut nedeniyle reddedildi.`;
+        } else if (!fetchedItem && rejectedOffTopicCount > 0) {
           stockFailureReason = `"${stockQuery}" için dönen ${rejectedOffTopicCount} aday konu dışı kara liste nedeniyle elendi.`;
         }
       } catch (err) {
@@ -2751,7 +2768,7 @@ export async function resolveExternalPlanMedia(
       stockFailureReason = 'Eksik medya için stockQuery tanımlanmadığından stok araması yapılamadı.';
     }
 
-    if (fetchedItem) {
+    if (fetchedItem && isValidStockCandidateItem(fetchedItem)) {
       const playback = evaluateMediaPlaybackAndAspect({
         sceneSpec,
         sceneIndex,

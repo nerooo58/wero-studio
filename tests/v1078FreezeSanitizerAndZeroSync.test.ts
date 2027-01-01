@@ -270,17 +270,17 @@ test('v1.0.78: version files match 1.0.78 / versionCode 79 and preserve latest.j
   const storage = readFileSync(resolve('src/storage/studioStorage.ts'), 'utf8');
   const logger = readFileSync(resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.90');
-  assert.equal(pkg.versionCode, 91);
-  assert.equal(latest.version, '1.0.90');
-  assert.equal(latest.versionCode, 91);
+  assert.equal(pkg.version, '1.0.92');
+  assert.equal(pkg.versionCode, 93);
+  assert.equal(latest.version, '1.0.92');
+  assert.equal(latest.versionCode, 93);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.90+91/wero-studio-1.0.90-91.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.92+93/wero-studio-1.0.92-93.apk'
   );
   verifyLatestApkSha256(t, latest);
-  assert.match(gradle, /version:\s*'1\.0\.90',\s*versionCode:\s*91/);
-  assert.match(storage, /'1\.0\.90'/);
-  assert.match(logger, /'1\.0\.90'/);
+  assert.match(gradle, /version:\s*'1\.0\.92',\s*versionCode:\s*93/);
+  assert.match(storage, /'1\.0\.92'/);
+  assert.match(logger, /'1\.0\.92'/);
   assert.match(logger, /:\s*91;/);
 });

@@ -366,6 +366,18 @@ function drawRawSlot(
   const asset = slot?.mediaId ? mediaMap.get(slot.mediaId) : undefined;
 
   if (!asset || asset.width <= 0 || asset.height <= 0) {
+    if (sctx.isExport || slot?.mediaId) {
+      ctx.save();
+      ctx.fillStyle = '#090C12';
+      if (radius > 0) {
+        drawRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
+        ctx.fill();
+      } else {
+        ctx.fillRect(box.x, box.y, box.w, box.h);
+      }
+      ctx.restore();
+      return;
+    }
     const label = customLabel ?? `Medya ${slotIndex + 1} · ${getMediaSlotShortTag(scene.templateId, slotIndex)}`;
     drawEmptyMediaSlot(sctx, box, radius, customLabel ? label : slotIndex === 0 && slots.length === 1 ? 'Medya Seçilmedi' : label, phase.pulse);
     return;

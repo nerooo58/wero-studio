@@ -338,6 +338,18 @@ function drawRawMediaSlot(
   const label = getMediaSlotShortTag(scene.templateId || 31, slotIndex);
 
   if (!entry || entry.width <= 0 || entry.height <= 0) {
+    if (sctx.isExport || slot?.mediaId) {
+      ctx.save();
+      ctx.fillStyle = '#090C12';
+      if (radius > 0) {
+        drawRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
+        ctx.fill();
+      } else {
+        ctx.fillRect(box.x, box.y, box.w, box.h);
+      }
+      ctx.restore();
+      return;
+    }
     drawEmptySlotPlaceholder(sctx, box, radius, label);
     return;
   }
