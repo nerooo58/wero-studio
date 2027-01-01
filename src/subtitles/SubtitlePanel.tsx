@@ -1,6 +1,9 @@
 import { ChangeEvent, ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
+  ClipboardCopy,
+  Download,
   Eye,
   EyeOff,
   FileText,
@@ -24,6 +27,7 @@ import {
   transcribeMediaWithGemini,
 } from './geminiTranscriber';
 import {
+  formatSubtitlesToSrt,
   formatSubtitleTimestamp,
   generateTimedSubtitlesFromText,
   parseSrtOrVtt,
@@ -173,6 +177,73 @@ export function SubtitlePanel({
 
   // Status feedback
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [srtCopied, setSrtCopied] = useState(false);
+  const [srtNotice, setSrtNotice] = useState('');
+
+  const handleCopySrt = async () => {
+    if (segments.length === 0) return;
+    const srtContent = formatSubtitlesToSrt(segments, style.offsetSec);
+    if (!srtContent) return;
+
+    let copied = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(srtContent);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = srtContent;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setSrtCopied(true);
+      setSrtNotice('SRT panoya kopyalandı');
+      setTimeout(() => {
+        setSrtCopied(false);
+        setSrtNotice('');
+      }, 2400);
+    } else {
+      setFeedback({
+        kind: 'error',
+        text: 'SRT panoya kopyalanamadı. Lütfen "SRT İndir" butonunu kullanın.',
+      });
+    }
+  };
+
+  const handleDownloadSrt = () => {
+    if (segments.length === 0) return;
+    const srtContent = formatSubtitlesToSrt(segments, style.offsetSec);
+    if (!srtContent) return;
+
+    const blob = new Blob([srtContent], { type: 'application/x-subrip;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'altyazi.srt';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    setSrtNotice('altyazi.srt indirildi');
+    setTimeout(() => setSrtNotice(''), 2400);
+  };
 
   const audioOrVideoItems = useMemo(
     () => mediaItems.filter((m) => m.kind === 'audio' || m.kind === 'video'),
@@ -760,17 +831,48 @@ export function SubtitlePanel({
           </p>
         ) : (
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#8A92A2]">
-                Oynatıcıyı o ana götürmek için zaman damgasına dokunun.
-              </span>
-              <button
-                type="button"
-                onClick={() => onSegmentsChange([])}
-                className="text-[11px] font-semibold text-[#F87171] hover:text-white cursor-pointer shrink-0"
-              >
-                Tümünü Sil
-              </button>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-[#8A92A2]">
+                  Oynatıcıyı o ana götürmek için zaman damgasına dokunun.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSegmentsChange([])}
+                  className="text-[11px] font-semibold text-[#F87171] hover:text-white cursor-pointer shrink-0"
+                >
+                  Tümünü Sil
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={segments.length === 0}
+                  onClick={handleCopySrt}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#08090B] hover:bg-[#191D25] border border-[#252A34] text-[11px] font-semibold text-[#E2E8F0] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  {srtCopied ? (
+                    <Check className="w-3.5 h-3.5 text-[#34D399]" />
+                  ) : (
+                    <ClipboardCopy className="w-3.5 h-3.5 text-[#22D3EE]" />
+                  )}
+                  <span>{srtCopied ? 'SRT panoya kopyalandı' : 'SRT Kopyala'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={segments.length === 0}
+                  onClick={handleDownloadSrt}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#08090B] hover:bg-[#191D25] border border-[#252A34] text-[11px] font-semibold text-[#E2E8F0] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#34D399]" />
+                  <span>SRT İndir</span>
+                </button>
+                {srtNotice && (
+                  <span className="text-[11px] font-medium text-[#6EE7B7]">
+                    {srtNotice}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">

@@ -239,3 +239,61 @@ export function formatSubtitleTimestamp(seconds: number): string {
   const secs = s % 60;
   return `${String(mins).padStart(2, '0')}:${secs.toFixed(1).padStart(4, '0')}`;
 }
+
+export type SrtExportableItem =
+  | SubtitleSegment
+  | {
+      start: number;
+      end: number;
+      text: string;
+    };
+
+function formatSrtTimestamp(seconds: number): string {
+  const totalMs = Math.max(0, Math.round((Number.isFinite(seconds) ? seconds : 0) * 1000));
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const sec = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const min = totalMin % 60;
+  const hrs = Math.floor(totalMin / 60);
+  return `${String(hrs).padStart(2, '0')}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
+/**
+ * Converts subtitle items (SubtitleSegment[] or { start, end, text }[]) into standard .srt format.
+ */
+export function formatSubtitlesToSrt(
+  subtitles: SrtExportableItem[],
+  offsetSec = 0
+): string {
+  if (!Array.isArray(subtitles) || subtitles.length === 0) return '';
+  const safeOffset = Number.isFinite(offsetSec) ? offsetSec : 0;
+
+  const blocks: string[] = [];
+  let cueIndex = 1;
+
+  for (const item of subtitles) {
+    const rawStart = 'startSec' in item ? item.startSec : item.start;
+    const rawEnd = 'endSec' in item ? item.endSec : item.end;
+    const rawText =
+      'words' in item
+        ? item.words
+            .map((w) => w.text)
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+        : (item.text ?? '').replace(/\r\n/g, '\n').trim();
+
+    if (!rawText) continue;
+
+    const start = Math.max(0, (Number.isFinite(rawStart) ? rawStart : 0) + safeOffset);
+    const end = Math.max(start + 0.05, (Number.isFinite(rawEnd) ? rawEnd : start + 1) + safeOffset);
+
+    blocks.push(
+      `${cueIndex}\n${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end)}\n${rawText}`
+    );
+    cueIndex += 1;
+  }
+
+  return blocks.join('\n\n');
+}

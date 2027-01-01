@@ -357,17 +357,17 @@ describe('Wero Studio v1.0.71 — Yerel Telifsiz SFX, -22 dB Müzik Kalibrasyonu
     const gradle = readFileSync('android/app/build.gradle', 'utf-8');
     const logger = readFileSync('src/diagnostics/crashLogger.ts', 'utf-8');
 
-    assert.equal(pkg.version, '1.0.86');
-    assert.equal(pkg.versionCode, 87);
-    assert.equal(latest.version, '1.0.86');
-    assert.equal(latest.versionCode, 87);
+    assert.equal(pkg.version, '1.0.87');
+    assert.equal(pkg.versionCode, 88);
+    assert.equal(latest.version, '1.0.87');
+    assert.equal(latest.versionCode, 88);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.86+87/wero-studio-1.0.86-87.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.87+88/wero-studio-1.0.87-88.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.86',\s*versionCode:\s*87/);
-    assert.match(logger, /'1\.0\.86'/);
+    assert.match(gradle, /version:\s*'1\.0\.87',\s*versionCode:\s*88/);
+    assert.match(logger, /'1\.0\.87'/);
     assert.match(logger, /:\s*86;/);
   });
 });
