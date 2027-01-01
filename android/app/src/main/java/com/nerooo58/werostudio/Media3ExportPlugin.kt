@@ -26,6 +26,7 @@ import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -575,7 +576,7 @@ class Media3ExportPlugin : Plugin() {
                                 endUs = ovEndMs * 1000L
                             )
                             overlaysToTrack.add(overlay)
-                            videoEffects.add(OverlayEffect(ImmutableList.of(overlay)))
+                            videoEffects.add(OverlayEffect(ImmutableList.of<TextureOverlay>(overlay)))
                         }
 
                         val editedBuilder = EditedMediaItem.Builder(mediaItem)
