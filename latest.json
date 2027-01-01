@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.93",
-  "versionCode": 94,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.93+94/wero-studio-1.0.93-94.apk",
-  "sha256": "543dd5abc50ec9924cd16fc2301ac5e0689f512e72d44b8ba1ce6a140fea49ed",
-  "releaseNotes": "fix(android): resolve type inference issue for TextureOverlay list"
+  "version": "1.0.95",
+  "versionCode": 96,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.95+96/wero-studio-1.0.95-96.apk",
+  "sha256": "e065f80e1603616461fec8a519f747706934f79e824f6784766f6c178d5e1005",
+  "releaseNotes": "feat(export): bump version to 1.0.95 and enhance Media3 export stability"
 }
