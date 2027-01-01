@@ -2517,6 +2517,7 @@ export default function App() {
         mediaMap: exportMediaMap,
         mediaItems,
         loadMediaBlobById: loadMediaBlobAdapter,
+        lazyVideos: true,
         signal: abortController.signal,
         onProgress: (loaded, total, name) => {
           setExportState((prev) => ({
@@ -2528,7 +2529,7 @@ export default function App() {
         },
       });
       for (const [mId, entry] of gateRes.mediaMap.entries()) {
-        if (!mediaMapRef.current.has(mId)) {
+        if (entry.kind !== 'video' && !mediaMapRef.current.has(mId)) {
           mediaMapRef.current.set(mId, entry);
         }
       }
@@ -3311,12 +3312,13 @@ export default function App() {
           message: ytEncoderMode.encoderBlockedNotice || 'Medyalar hazırlanıyor…',
         });
 
-        // v1.0.77 Mandatory Pre-Export Media Readiness Gate (Zero Mod + YouTube stale closure fix)
+        // Paket A: lazyVideos=true keeps video decoders closed until the active scene renders
         const gateRes = await ensureExportMediaReadinessGate({
           timings: exportTimings,
           mediaMap: exportMediaMap,
           mediaItems: allMedia,
           loadMediaBlobById: loadMediaBlobAdapter,
+          lazyVideos: true,
           signal: abortController.signal,
           onProgress: (loaded, total, name) => {
             dispatchYouTubeSession({
@@ -3329,7 +3331,7 @@ export default function App() {
           },
         });
         for (const [mId, entry] of gateRes.mediaMap.entries()) {
-          if (!mediaMapRef.current.has(mId)) {
+          if (entry.kind !== 'video' && !mediaMapRef.current.has(mId)) {
             mediaMapRef.current.set(mId, entry);
           }
         }

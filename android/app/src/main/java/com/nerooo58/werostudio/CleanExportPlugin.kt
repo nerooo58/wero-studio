@@ -80,6 +80,12 @@ class CleanExportPlugin : Plugin() {
         private const val INTEGRITY_TIMEOUT_SECONDS = 5L
         private const val DRAIN_TIMEOUT_US = 10_000L
         private const val RELATIVE_MOVIES_DIR = "Movies/Wero Studio"
+        private const val DEFAULT_SAFE_WIDTH = 1280
+        private const val DEFAULT_SAFE_HEIGHT = 720
+        private const val DEFAULT_SAFE_FPS = 24
+        private const val SAFE_I_FRAME_INTERVAL_SEC = 2
+        private const val SOFTWARE_AVC_C2 = "c2.android.avc.encoder"
+        private const val SOFTWARE_AVC_OMX = "OMX.google.h264.encoder"
 
         private fun MediaFormat.getIntegerOrDefault(key: String, fallback: Int): Int {
             return try {
@@ -128,6 +134,51 @@ class CleanExportPlugin : Plugin() {
         private fun clampMonotonicPtsUs(candidatePtsUs: Long, lastPtsUs: Long): Long {
             val nonNegative = candidatePtsUs.coerceAtLeast(0L)
             return if (lastPtsUs >= 0L) max(lastPtsUs + 1L, nonNegative) else nonNegative
+        }
+
+        private fun isEncoderMemoryOrInitFailure(error: Throwable?): Boolean {
+            if (error == null) return false
+            val text = buildString {
+                var cur: Throwable? = error
+                var depth = 0
+                while (cur != null && depth < 4) {
+                    append(cur.javaClass.simpleName).append(' ')
+                    append(cur.message.orEmpty()).append(' ')
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && cur is MediaCodec.CodecException) {
+                        append("errorCode=").append(cur.errorCode).append(' ')
+                        append(cur.diagnosticInfo.orEmpty()).append(' ')
+                    }
+                    cur = cur.cause
+                    depth++
+                }
+            }.lowercase()
+            return text.contains("no_memory") ||
+                text.contains("0xfffffff4") ||
+                text.contains("-12") ||
+                text.contains("0xffffec77") ||
+                text.contains("-5001") ||
+                text.contains("insufficient resource") ||
+                text.contains("out of memory") ||
+                text.contains("allocate") ||
+                text.contains("codecexception")
+        }
+
+        private fun cleanupMemoryBeforeFallback() {
+            try {
+                System.gc()
+                System.runFinalization()
+                Thread.sleep(150L)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun safeRecycleBitmap(bitmap: Bitmap?) {
+            try {
+                if (bitmap != null && !bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            } catch (_: Exception) {
+            }
         }
 
         private fun configureEncoderFormatSafe(codec: MediaCodec, format: MediaFormat) {
@@ -182,6 +233,13 @@ class CleanExportPlugin : Plugin() {
         val bitrate: Int
     )
 
+    private data class ChunkArtifact(
+        val chunkIndex: Int,
+        val file: File,
+        val framesWritten: Int,
+        val lastPtsUs: Long
+    )
+
     private class ActiveSession(
         val sessionId: String,
         val outDir: File,
@@ -194,6 +252,7 @@ class CleanExportPlugin : Plugin() {
         val totalFrames: Int,
         val saveToGallery: Boolean,
         val keepPreviewCopy: Boolean,
+        val segmentedMode: Boolean,
         var actualWidth: Int,
         var actualHeight: Int,
         var actualFps: Int,
@@ -204,11 +263,17 @@ class CleanExportPlugin : Plugin() {
         var videoEncoderName: String,
         var inputMode: String, // "surface" | "bytebuffer"
         var colorFormat: Int,
-        var videoCodec: MediaCodec,
-        var inputSurface: Surface?,
-        var videoMuxer: MediaMuxer,
+        var preferSoftwareEncoder: Boolean = false,
+        var usedSoftwareFallback: Boolean = false,
+        var videoCodec: MediaCodec? = null,
+        var inputSurface: Surface? = null,
+        var videoMuxer: MediaMuxer? = null,
         var videoTrackIndex: Int = -1,
         var muxerStarted: Boolean = false,
+        var currentChunkIndex: Int = -1,
+        var currentChunkFile: File? = null,
+        var currentChunkFramesWritten: Int = 0,
+        var currentChunkLastPtsUs: Long = -1L,
         var framesWritten: Int = 0,
         var lastPtsUs: Long = -1L,
         var lastMuxedVideoPtsUs: Long = -1L,
@@ -221,8 +286,11 @@ class CleanExportPlugin : Plugin() {
         val released: AtomicBoolean = AtomicBoolean(false),
         val paint: Paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG),
         var argbScratch: IntArray? = null,
-        var yuvScratch: ByteArray? = null
+        var yuvScratch: ByteArray? = null,
+        var cachedStaticKey: String? = null,
+        var cachedStaticBitmap: Bitmap? = null
     ) {
+        val completedChunks = mutableListOf<ChunkArtifact>()
         val stagedAudioFiles = mutableMapOf<String, File>()
         val stagedAudioStreams = mutableMapOf<String, BufferedOutputStream>()
     }
@@ -280,13 +348,14 @@ class CleanExportPlugin : Plugin() {
 
     @PluginMethod
     fun startSession(call: PluginCall) {
-        val reqWidth = ensureEven((call.getInt("width") ?: 1920).coerceIn(320, 3840))
-        val reqHeight = ensureEven((call.getInt("height") ?: 1080).coerceIn(320, 3840))
-        val reqFps = (call.getInt("fps") ?: 30).coerceIn(15, 60)
+        val reqWidth = ensureEven((call.getInt("width") ?: DEFAULT_SAFE_WIDTH).coerceIn(320, 3840))
+        val reqHeight = ensureEven((call.getInt("height") ?: DEFAULT_SAFE_HEIGHT).coerceIn(320, 3840))
+        val reqFps = (call.getInt("fps") ?: DEFAULT_SAFE_FPS).coerceIn(15, 60)
         val totalFrames = (call.getInt("totalFrames") ?: 0).coerceAtLeast(1)
         val totalDurationMs = (call.getDouble("totalDurationMs") ?: 0.0).toLong().coerceAtLeast(100L)
         val saveToGallery = call.getBoolean("saveToGallery") ?: true
         val keepPreviewCopy = call.getBoolean("keepPreviewCopy") ?: true
+        val segmentedMode = call.getBoolean("segmentedMode") ?: false
         val fileName = sanitizeVideoFileName(
             call.getString("fileName") ?: "wero-studio-${System.currentTimeMillis()}.mp4"
         )
@@ -310,106 +379,63 @@ class CleanExportPlugin : Plugin() {
                 }
 
                 val sessionId = "clean_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-                val tempVideoFile = File(outDir, "${sessionId}_vid.mp4")
-                val attempts = buildProfileFallbackChain(reqWidth, reqHeight, reqFps)
-
-                var openedSession: ActiveSession? = null
-                var lastErr: Exception? = null
-
-                for ((idx, attempt) in attempts.withIndex()) {
-                    var codec: MediaCodec? = null
-                    var surface: Surface? = null
-                    var muxer: MediaMuxer? = null
-                    try {
-                        val encInfo = selectPreferredAvcEncoder()
-                        codec = if (encInfo != null) {
-                            MediaCodec.createByCodecName(encInfo.name)
-                        } else {
-                            MediaCodec.createEncoderByType(VIDEO_MIME)
-                        }
-                        val format = MediaFormat.createVideoFormat(VIDEO_MIME, attempt.width, attempt.height).apply {
-                            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                            setInteger(MediaFormat.KEY_BIT_RATE, attempt.bitrate)
-                            setInteger(MediaFormat.KEY_FRAME_RATE, attempt.fps)
-                            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                        }
-                        configureEncoderFormatSafe(codec, format)
-                        surface = codec.createInputSurface()
-                        codec.start()
-                        muxer = MediaMuxer(tempVideoFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-
-                        val isDowngraded = idx > 0
-                        val actualShort = min(attempt.width, attempt.height)
-                        val resLabel = if (actualShort <= 720) "720p" else "1080p"
-                        val downgradeTag = if (isDowngraded) "_${resLabel}${attempt.fps}" else ""
-                        val downgradeNotice = if (isDowngraded) {
-                            val reqShort = min(reqWidth, reqHeight)
-                            val reqLabel = if (reqShort <= 720) "720p" else "1080p"
-                            "Donanım sınırları nedeniyle çıktı $reqLabel $reqFps FPS yerine $resLabel ${attempt.fps} FPS olarak oluşturuldu."
-                        } else {
-                            null
-                        }
-
-                        openedSession = ActiveSession(
-                            sessionId = sessionId,
-                            outDir = outDir,
-                            tempVideoFile = tempVideoFile,
-                            requestedFileName = fileName,
-                            requestedWidth = reqWidth,
-                            requestedHeight = reqHeight,
-                            requestedFps = reqFps,
-                            totalDurationMs = totalDurationMs,
-                            totalFrames = totalFrames,
-                            saveToGallery = saveToGallery,
-                            keepPreviewCopy = keepPreviewCopy,
-                            actualWidth = attempt.width,
-                            actualHeight = attempt.height,
-                            actualFps = attempt.fps,
-                            actualBitrate = attempt.bitrate,
-                            downgraded = isDowngraded,
-                            downgradeTag = downgradeTag,
-                            downgradeNotice = downgradeNotice,
-                            videoEncoderName = codec.name,
-                            inputMode = "surface",
-                            colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
-                            videoCodec = codec,
-                            inputSurface = surface,
-                            videoMuxer = muxer
-                        )
-                        break
-                    } catch (e: Exception) {
-                        lastErr = e
-                        Log.w(TAG, "Profile ${attempt.width}x${attempt.height}@${attempt.fps} failed: ${e.message}")
-                        safeReleaseSurface(surface)
-                        safeReleaseCodec(codec)
-                        safeReleaseMuxer(muxer)
-                        deleteQuietly(tempVideoFile)
-                    }
+                val initialFile = if (segmentedMode) {
+                    File(outDir, "${sessionId}_chunk_0.mp4")
+                } else {
+                    File(outDir, "${sessionId}_vid.mp4")
                 }
 
-                if (openedSession == null) {
+                val session = ActiveSession(
+                    sessionId = sessionId,
+                    outDir = outDir,
+                    tempVideoFile = File(outDir, "${sessionId}_vid.mp4"),
+                    requestedFileName = fileName,
+                    requestedWidth = reqWidth,
+                    requestedHeight = reqHeight,
+                    requestedFps = reqFps,
+                    totalDurationMs = totalDurationMs,
+                    totalFrames = totalFrames,
+                    saveToGallery = saveToGallery,
+                    keepPreviewCopy = keepPreviewCopy,
+                    segmentedMode = segmentedMode,
+                    actualWidth = reqWidth,
+                    actualHeight = reqHeight,
+                    actualFps = reqFps,
+                    actualBitrate = computeBitrate(reqWidth, reqHeight, reqFps),
+                    downgraded = false,
+                    downgradeTag = "",
+                    downgradeNotice = null,
+                    videoEncoderName = "",
+                    inputMode = "surface",
+                    colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+
+                val openErr = openChunkVideoWriter(session, chunkIndex = 0, targetFile = initialFile)
+                if (openErr != null) {
+                    releaseSessionResources(session, deleteVideoTemp = true)
                     call.reject(
-                        "Cihaz donanım video kodlayıcısı başlatılamadı: ${lastErr?.localizedMessage ?: "Bilinmeyen hata"}"
+                        "Video kodlayıcısı başlatılamadı (donanım ve yazılımsal yedek denendi): ${openErr.localizedMessage ?: "Bilinmeyen hata"}"
                     )
                     return@post
                 }
 
-                activeSession = openedSession
+                activeSession = session
                 CrashLogManager.setExportContext(
                     "CleanExport Native",
-                    "${openedSession.actualWidth}x${openedSession.actualHeight} @${openedSession.actualFps}fps",
-                    "Kareler işleniyor"
+                    "${session.actualWidth}x${session.actualHeight} @${session.actualFps}fps",
+                    if (segmentedMode) "Bölüm 1 hazırlanıyor" else "Kareler işleniyor"
                 )
                 val res = JSObject().apply {
-                    put("sessionId", openedSession.sessionId)
-                    put("actualWidth", openedSession.actualWidth)
-                    put("actualHeight", openedSession.actualHeight)
-                    put("actualFps", openedSession.actualFps)
-                    put("inputMode", openedSession.inputMode)
-                    put("videoEncoderName", openedSession.videoEncoderName)
-                    put("downgraded", openedSession.downgraded)
-                    put("downgradeTag", openedSession.downgradeTag)
-                    put("downgradeNotice", openedSession.downgradeNotice)
+                    put("sessionId", session.sessionId)
+                    put("actualWidth", session.actualWidth)
+                    put("actualHeight", session.actualHeight)
+                    put("actualFps", session.actualFps)
+                    put("inputMode", session.inputMode)
+                    put("videoEncoderName", session.videoEncoderName)
+                    put("downgraded", session.downgraded)
+                    put("downgradeTag", session.downgradeTag)
+                    put("downgradeNotice", session.downgradeNotice)
+                    put("usedSoftwareFallback", session.usedSoftwareFallback)
                 }
                 call.resolve(res)
             } catch (e: Exception) {
@@ -419,11 +445,9 @@ class CleanExportPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun pushFrame(call: PluginCall) {
+    fun startChunk(call: PluginCall) {
         val sessionId = call.getString("sessionId")?.trim().orEmpty()
-        val dataBase64 = call.getString("dataBase64").orEmpty()
-        val frameIndex = (call.getInt("frameIndex") ?: 0).coerceAtLeast(0)
-        val repeatCount = (call.getInt("repeatCount") ?: 1).coerceIn(1, 30)
+        val chunkIndex = (call.getInt("chunkIndex") ?: 0).coerceAtLeast(0)
 
         workerHandler.post {
             val session = activeSession
@@ -435,24 +459,155 @@ class CleanExportPlugin : Plugin() {
                 call.reject("Dışa aktarma iptal edildi.")
                 return@post
             }
-            if (dataBase64.isEmpty()) {
-                call.reject("Boş video karesi alındı.")
-                return@post
-            }
-
-            var bitmap: Bitmap? = null
             try {
-                val rawBytes = Base64.decode(dataBase64, Base64.DEFAULT)
-                val opts = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                    inScaled = false
-                }
-                bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
-                if (bitmap == null) {
-                    call.reject("Video karesi çözülemedi (kare $frameIndex).")
+                // Reuse chunk 0 writer opened during startSession to avoid redundant codec init
+                if (session.currentChunkIndex == chunkIndex && session.videoCodec != null && session.videoMuxer != null) {
+                    call.resolve(JSObject().apply {
+                        put("chunkIndex", chunkIndex)
+                        put("videoEncoderName", session.videoEncoderName)
+                        put("inputMode", session.inputMode)
+                        put("usedSoftwareFallback", session.usedSoftwareFallback)
+                    })
                     return@post
                 }
 
+                // Tear down any previous chunk encoder/surface/muxer and scratch buffers first
+                stopAndReleaseVideoWriterOnly(session)
+                clearStaticFrameCache(session)
+                session.argbScratch = null
+                session.yuvScratch = null
+                session.pendingVideoPtsUs.clear()
+                cleanupMemoryBeforeFallback()
+
+                val chunkFile = File(session.outDir, "${session.sessionId}_chunk_${chunkIndex}.mp4")
+                deleteQuietly(chunkFile)
+                val openErr = openChunkVideoWriter(session, chunkIndex = chunkIndex, targetFile = chunkFile)
+                if (openErr != null) {
+                    call.reject("Bölüm $chunkIndex kodlayıcısı açılamadı: ${openErr.localizedMessage ?: "Bilinmeyen hata"}")
+                    return@post
+                }
+
+                CrashLogManager.setExportContext(
+                    "CleanExport Native",
+                    "${session.actualWidth}x${session.actualHeight} @${session.actualFps}fps",
+                    "Bölüm ${chunkIndex + 1} işleniyor"
+                )
+                call.resolve(JSObject().apply {
+                    put("chunkIndex", chunkIndex)
+                    put("videoEncoderName", session.videoEncoderName)
+                    put("inputMode", session.inputMode)
+                    put("usedSoftwareFallback", session.usedSoftwareFallback)
+                })
+            } catch (e: Exception) {
+                call.reject("Bölüm başlatma hatası: ${e.localizedMessage ?: "Bilinmeyen hata"}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun finishChunk(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        val chunkIndex = (call.getInt("chunkIndex") ?: 0).coerceAtLeast(0)
+
+        workerHandler.post {
+            val session = activeSession
+            if (session == null || session.sessionId != sessionId) {
+                call.reject("Dışa aktarma oturumu bulunamadı.")
+                return@post
+            }
+            if (session.cancelled.get()) {
+                call.reject("Dışa aktarma iptal edildi.")
+                return@post
+            }
+            try {
+                finalizeCurrentChunkIfOpen(session, expectedChunkIndex = chunkIndex)
+                val artifact = session.completedChunks.lastOrNull { it.chunkIndex == chunkIndex }
+                if (artifact == null || !artifact.file.exists() || artifact.file.length() <= INTEGRITY_MIN_BYTES) {
+                    call.reject("Bölüm $chunkIndex boş veya geçersiz oluştu.")
+                    return@post
+                }
+                Log.i(
+                    TAG,
+                    "[CleanExport] Bölüm #$chunkIndex tamamlandı | kare=${artifact.framesWritten} | boyut=${artifact.file.length()} B | encoder=${session.videoEncoderName}"
+                )
+                call.resolve(JSObject().apply {
+                    put("chunkIndex", artifact.chunkIndex)
+                    put("fileSizeBytes", artifact.file.length())
+                    put("framesWritten", artifact.framesWritten)
+                    put("lastPtsUs", artifact.lastPtsUs)
+                })
+            } catch (e: Exception) {
+                call.reject("Bölüm kapatma hatası: ${e.localizedMessage ?: "Bilinmeyen hata"}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun pushFrame(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        val dataBase64 = call.getString("dataBase64").orEmpty()
+        val frameIndex = (call.getInt("frameIndex") ?: 0).coerceAtLeast(0)
+        val repeatCount = (call.getInt("repeatCount") ?: 1).coerceIn(1, 30)
+        val staticCacheKey = call.getString("staticCacheKey")?.trim().orEmpty()
+        val useCachedFrame = call.getBoolean("useCachedFrame") ?: false
+
+        workerHandler.post {
+            val session = activeSession
+            if (session == null || session.sessionId != sessionId) {
+                call.reject("Dışa aktarma oturumu bulunamadı.")
+                return@post
+            }
+            if (session.cancelled.get()) {
+                call.reject("Dışa aktarma iptal edildi.")
+                return@post
+            }
+            if (session.videoCodec == null || session.videoMuxer == null) {
+                call.reject("Aktif bölüm kodlayıcısı açık değil.")
+                return@post
+            }
+
+            var transientBitmap: Bitmap? = null
+            var bitmap: Bitmap? = null
+            try {
+                // Single-slot static Bitmap cache hit: skip Base64 + JPEG decode completely!
+                val cachedMatch =
+                    staticCacheKey.isNotEmpty() &&
+                        staticCacheKey == session.cachedStaticKey &&
+                        session.cachedStaticBitmap != null &&
+                        !session.cachedStaticBitmap!!.isRecycled
+
+                if (cachedMatch && (useCachedFrame || dataBase64.isEmpty())) {
+                    bitmap = session.cachedStaticBitmap
+                } else {
+                    if (dataBase64.isEmpty()) {
+                        call.reject("Boş video karesi alındı (önbellekte kare yok).")
+                        return@post
+                    }
+                    val rawBytes = Base64.decode(dataBase64, Base64.DEFAULT)
+                    val opts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inScaled = false
+                    }
+                    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                    if (decoded == null) {
+                        call.reject("Video karesi çözülemedi (kare $frameIndex).")
+                        return@post
+                    }
+                    if (staticCacheKey.isNotEmpty()) {
+                        clearStaticFrameCache(session)
+                        session.cachedStaticKey = staticCacheKey
+                        session.cachedStaticBitmap = decoded
+                        bitmap = decoded
+                    } else {
+                        transientBitmap = decoded
+                        bitmap = decoded
+                    }
+                }
+
+                val activeBitmap = bitmap ?: run {
+                    call.reject("Video karesi hazırlanamadı (kare $frameIndex).")
+                    return@post
+                }
                 val destRect = Rect(0, 0, session.actualWidth, session.actualHeight)
 
                 for (r in 0 until repeatCount) {
@@ -473,7 +628,7 @@ class CleanExportPlugin : Plugin() {
                                 val canvas: Canvas = surface.lockCanvas(null)
                                 try {
                                     canvas.drawColor(Color.BLACK)
-                                    canvas.drawBitmap(bitmap, null, destRect, session.paint)
+                                    canvas.drawBitmap(activeBitmap, null, destRect, session.paint)
                                 } finally {
                                     surface.unlockCanvasAndPost(canvas)
                                 }
@@ -482,7 +637,7 @@ class CleanExportPlugin : Plugin() {
                                 drawn = true
                             } catch (surfaceErr: Exception) {
                                 // Only switch once if lockCanvas is unsupported on this device
-                                if (session.framesWritten == 0) {
+                                if (session.currentChunkFramesWritten == 0) {
                                     Log.w(TAG, "Surface.lockCanvas rejected (${surfaceErr.message}); switching same MediaCodec to YUV420 ByteBuffer mode.")
                                     session.pendingVideoPtsUs.clear()
                                     switchSessionToByteBufferMode(session)
@@ -496,7 +651,7 @@ class CleanExportPlugin : Plugin() {
                     }
 
                     if (!drawn) {
-                        val queued = encodeBitmapViaByteBuffer(session, bitmap, ptsUs)
+                        val queued = encodeBitmapViaByteBuffer(session, activeBitmap, ptsUs)
                         if (queued) {
                             session.pendingVideoPtsUs.addLast(ptsUs)
                         }
@@ -504,7 +659,9 @@ class CleanExportPlugin : Plugin() {
                     }
 
                     session.lastPtsUs = ptsUs
+                    session.currentChunkLastPtsUs = ptsUs
                     session.framesWritten++
+                    session.currentChunkFramesWritten++
                 }
 
                 val res = JSObject().apply {
@@ -514,19 +671,18 @@ class CleanExportPlugin : Plugin() {
                     put("framesWritten", session.framesWritten)
                     put("inputMode", session.inputMode)
                     put("lastPtsUs", session.lastPtsUs)
+                    put("cacheHit", cachedMatch && (useCachedFrame || dataBase64.isEmpty()))
                 }
                 call.resolve(res)
             } catch (oom: OutOfMemoryError) {
                 session.cancelled.set(true)
                 releaseSessionResources(session, deleteVideoTemp = true)
                 activeSession = null
-                call.reject("Video karesi işlenirken bellek doldu (OOM). 720p 30 FPS ile tekrar deneyin.")
+                call.reject("Video karesi işlenirken bellek doldu (OOM). 720p 24 FPS ile tekrar deneyin.")
             } catch (e: Exception) {
                 call.reject("Kare kodlama hatası: ${e.localizedMessage ?: "Bilinmeyen hata"}")
             } finally {
-                if (bitmap != null && !bitmap.isRecycled) {
-                    bitmap.recycle()
-                }
+                safeRecycleBitmap(transientBitmap)
             }
         }
     }
@@ -620,19 +776,19 @@ class CleanExportPlugin : Plugin() {
                     throw IllegalStateException("Dışa aktarma iptal edildi.")
                 }
 
-                // 1) Finalize H.264 video track
-                if (session.inputMode == "surface") {
-                    try {
-                        session.videoCodec.signalEndOfInputStream()
-                    } catch (_: Exception) {
-                    }
-                } else {
-                    queueByteBufferEos(session)
+                // 1) Finalize any still-open chunk/video writer cleanly
+                if (session.videoCodec != null || session.videoMuxer != null) {
+                    finalizeCurrentChunkIfOpen(session, expectedChunkIndex = session.currentChunkIndex.coerceAtLeast(0))
                 }
-                drainVideoEncoder(session, endOfStream = true)
-                stopAndReleaseVideoWriterOnly(session)
+                clearStaticFrameCache(session)
 
-                if (!session.tempVideoFile.exists() || session.tempVideoFile.length() <= INTEGRITY_MIN_BYTES) {
+                val chunkFiles: List<File> = if (session.completedChunks.isNotEmpty()) {
+                    session.completedChunks.sortedBy { it.chunkIndex }.map { it.file }.filter { it.exists() && it.length() > INTEGRITY_MIN_BYTES }
+                } else {
+                    listOf(session.tempVideoFile).filter { it.exists() && it.length() > INTEGRITY_MIN_BYTES }
+                }
+
+                if (chunkFiles.isEmpty()) {
                     throw IllegalStateException("Kodlanan video dosyası boş veya geçersiz oluştu.")
                 }
 
@@ -644,7 +800,7 @@ class CleanExportPlugin : Plugin() {
                     session.totalDurationMs
                 }
 
-                // 2) Native streaming PCM mix (tracks + offline synthesized SFX) -> AAC-LC -> mux with lossless H.264 copy
+                // 2) Lossless remux of chunks (ZERO re-encode!) + single-pass streaming PCM mix -> AAC-LC
                 val audioSpecs = parseAudioTrackSpecs(session, audioTracksArr)
                 val sfxEvents = parseSfxEventSpecs(sfxEventsArr)
                 var audioIncluded = false
@@ -652,16 +808,17 @@ class CleanExportPlugin : Plugin() {
                     CrashLogManager.setExportContext(
                         "CleanExport Native",
                         "${session.actualWidth}x${session.actualHeight} @${session.actualFps}fps",
-                        "Ses karıştırılıyor..."
+                        if (chunkFiles.size > 1) "Bölümler birleştiriliyor ve ses ekleniyor..." else "Ses karıştırılıyor..."
                     )
                     val mixedFile = File(session.outDir, "${sessionId}_final.mp4")
                     val audioResult = try {
                         muxVideoWithMixedAudioStreaming(
-                            videoOnlyMp4 = session.tempVideoFile,
+                            videoChunkFiles = chunkFiles,
                             outputMp4 = mixedFile,
                             tracks = audioSpecs,
                             sfxEvents = sfxEvents,
                             totalDurationMs = alignedVideoDurationMs,
+                            fps = session.actualFps,
                             cancelled = session.cancelled
                         )
                     } catch (audioErr: Exception) {
@@ -680,10 +837,27 @@ class CleanExportPlugin : Plugin() {
                         audioIncluded = true
                     } else {
                         deleteQuietly(mixedFile)
-                        finalOutputFile = session.tempVideoFile
+                        finalOutputFile = if (chunkFiles.size == 1) {
+                            chunkFiles.first()
+                        } else {
+                            val stitchedFile = File(session.outDir, "${sessionId}_stitched.mp4")
+                            session.lastMuxedVideoPtsUs = remuxChunksVideoOnly(chunkFiles, stitchedFile, session.actualFps, session.cancelled)
+                            stitchedFile
+                        }
                     }
                 } else {
-                    finalOutputFile = session.tempVideoFile
+                    finalOutputFile = if (chunkFiles.size == 1) {
+                        chunkFiles.first()
+                    } else {
+                        CrashLogManager.setExportContext(
+                            "CleanExport Native",
+                            "${session.actualWidth}x${session.actualHeight} @${session.actualFps}fps",
+                            "Bölümler birleştiriliyor..."
+                        )
+                        val stitchedFile = File(session.outDir, "${sessionId}_stitched.mp4")
+                        session.lastMuxedVideoPtsUs = remuxChunksVideoOnly(chunkFiles, stitchedFile, session.actualFps, session.cancelled)
+                        stitchedFile
+                    }
                 }
 
                 if (session.cancelled.get()) {
@@ -797,26 +971,192 @@ class CleanExportPlugin : Plugin() {
     }
 
     // =========================================================================
-    // Video Encoding Helpers (Surface + YUV420 ByteBuffer Fallback)
+    // Video Encoding Helpers (Surface + YUV420 ByteBuffer + Software Fallback)
     // =========================================================================
+
+    private fun openChunkVideoWriter(
+        session: ActiveSession,
+        chunkIndex: Int,
+        targetFile: File
+    ): Exception? {
+        val attempts = buildProfileFallbackChain(session.requestedWidth, session.requestedHeight, session.requestedFps)
+        val hwList = if (session.preferSoftwareEncoder) emptyList() else listHardwareAvcEncoders()
+        val swList = listSoftwareAvcEncoders()
+
+        val candidatePasses: List<Pair<Boolean, List<MediaCodecInfo?>>> = buildList {
+            if (!session.preferSoftwareEncoder) {
+                add(false to (if (hwList.isNotEmpty()) hwList else listOf(null)))
+            }
+            add(true to (if (swList.isNotEmpty()) swList else listOf(null)))
+        }
+
+        var lastErr: Exception? = null
+        for ((isSoftwarePass, encoderList) in candidatePasses) {
+            if (isSoftwarePass && !session.preferSoftwareEncoder && lastErr != null) {
+                Log.w(
+                    TAG,
+                    "[CleanExport] Donanım encoder başarısız (${lastErr.message}); GC/temizlik sonrası yazılımsal encoder'a ($SOFTWARE_AVC_C2 / $SOFTWARE_AVC_OMX) geçiliyor."
+                )
+                cleanupMemoryBeforeFallback()
+            }
+
+            for (encInfo in encoderList) {
+                for ((idx, attempt) in attempts.withIndex()) {
+                    val colorModes = listOf(
+                        "surface" to MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+                        "bytebuffer" to pickYuv420ColorFormat(encInfo)
+                    )
+                    for ((modeName, colorFmt) in colorModes) {
+                        var codec: MediaCodec? = null
+                        var surface: Surface? = null
+                        var muxer: MediaMuxer? = null
+                        try {
+                            codec = when {
+                                encInfo != null -> MediaCodec.createByCodecName(encInfo.name)
+                                isSoftwarePass -> createFallbackSoftwareCodec()
+                                else -> MediaCodec.createEncoderByType(VIDEO_MIME)
+                            }
+                            val format = MediaFormat.createVideoFormat(VIDEO_MIME, attempt.width, attempt.height).apply {
+                                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFmt)
+                                setInteger(MediaFormat.KEY_BIT_RATE, attempt.bitrate)
+                                setInteger(MediaFormat.KEY_FRAME_RATE, attempt.fps)
+                                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, SAFE_I_FRAME_INTERVAL_SEC)
+                            }
+                            configureEncoderFormatSafe(codec, format)
+                            if (modeName == "surface") {
+                                surface = codec.createInputSurface()
+                            }
+                            codec.start()
+                            muxer = MediaMuxer(targetFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+                            val isDowngraded = idx > 0 || attempt.width != session.requestedWidth || attempt.height != session.requestedHeight || attempt.fps != session.requestedFps
+                            val actualShort = min(attempt.width, attempt.height)
+                            val resLabel = if (actualShort <= 720) "720p" else "1080p"
+                            val downgradeTag = if (isDowngraded) "_${resLabel}${attempt.fps}" else ""
+                            val downgradeNotice = if (isDowngraded) {
+                                val reqShort = min(session.requestedWidth, session.requestedHeight)
+                                val reqLabel = if (reqShort <= 720) "720p" else "1080p"
+                                "Donanım sınırları nedeniyle çıktı $reqLabel ${session.requestedFps} FPS yerine $resLabel ${attempt.fps} FPS olarak oluşturuldu."
+                            } else if (isSoftwarePass) {
+                                "Donanım bellek sınırı nedeniyle yazılımsal video kodlayıcı kullanıldı."
+                            } else {
+                                null
+                            }
+
+                            session.actualWidth = attempt.width
+                            session.actualHeight = attempt.height
+                            session.actualFps = attempt.fps
+                            session.actualBitrate = attempt.bitrate
+                            session.downgraded = isDowngraded
+                            session.downgradeTag = downgradeTag
+                            session.downgradeNotice = downgradeNotice
+                            session.videoEncoderName = codec.name
+                            session.inputMode = modeName
+                            session.colorFormat = colorFmt
+                            session.videoCodec = codec
+                            session.inputSurface = surface
+                            session.videoMuxer = muxer
+                            session.videoTrackIndex = -1
+                            session.muxerStarted = false
+                            session.currentChunkIndex = chunkIndex
+                            session.currentChunkFile = targetFile
+                            session.currentChunkFramesWritten = 0
+                            session.currentChunkLastPtsUs = -1L
+                            if (isSoftwarePass) {
+                                session.preferSoftwareEncoder = true
+                                session.usedSoftwareFallback = true
+                            }
+                            return null
+                        } catch (e: Exception) {
+                            lastErr = e
+                            val isMemOrInit = isEncoderMemoryOrInitFailure(e)
+                            Log.w(
+                                TAG,
+                                "Encoder attempt failed (${encInfo?.name ?: "default"} ${attempt.width}x${attempt.height}@${attempt.fps} $modeName, memOrInit=$isMemOrInit): ${e.message}"
+                            )
+                            safeReleaseSurface(surface)
+                            safeReleaseCodec(codec)
+                            safeReleaseMuxer(muxer)
+                            deleteQuietly(targetFile)
+                            if (isMemOrInit && !isSoftwarePass) {
+                                cleanupMemoryBeforeFallback()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return lastErr ?: IllegalStateException("Uygun AVC video kodlayıcısı bulunamadı.")
+    }
+
+    private fun finalizeCurrentChunkIfOpen(session: ActiveSession, expectedChunkIndex: Int) {
+        val codec = session.videoCodec
+        val chunkFile = session.currentChunkFile ?: session.tempVideoFile
+        val chunkIdx = if (expectedChunkIndex >= 0) expectedChunkIndex else session.currentChunkIndex.coerceAtLeast(0)
+        val framesInChunk = session.currentChunkFramesWritten
+        val lastPtsInChunk = session.currentChunkLastPtsUs
+
+        if (codec != null) {
+            if (session.inputMode == "surface") {
+                try {
+                    codec.signalEndOfInputStream()
+                } catch (_: Exception) {
+                }
+            } else {
+                queueByteBufferEos(session)
+            }
+            drainVideoEncoder(session, endOfStream = true)
+        }
+        stopAndReleaseVideoWriterOnly(session)
+        clearStaticFrameCache(session)
+        session.argbScratch = null
+        session.yuvScratch = null
+        session.pendingVideoPtsUs.clear()
+        session.currentChunkIndex = -1
+        session.currentChunkFile = null
+        session.currentChunkFramesWritten = 0
+        session.currentChunkLastPtsUs = -1L
+
+        if (chunkFile.exists() && chunkFile.length() > INTEGRITY_MIN_BYTES) {
+            val existingIdx = session.completedChunks.indexOfFirst { it.chunkIndex == chunkIdx }
+            val artifact = ChunkArtifact(chunkIdx, chunkFile, framesInChunk, lastPtsInChunk)
+            if (existingIdx >= 0) {
+                session.completedChunks[existingIdx] = artifact
+            } else {
+                session.completedChunks.add(artifact)
+            }
+        }
+        cleanupMemoryBeforeFallback()
+    }
+
+    private fun clearStaticFrameCache(session: ActiveSession) {
+        safeRecycleBitmap(session.cachedStaticBitmap)
+        session.cachedStaticBitmap = null
+        session.cachedStaticKey = null
+    }
 
     private fun switchSessionToByteBufferMode(session: ActiveSession) {
         safeReleaseSurface(session.inputSurface)
         session.inputSurface = null
         safeReleaseCodec(session.videoCodec)
+        session.videoCodec = null
 
-        val encInfo = selectPreferredAvcEncoder()
-        val chosenColor = pickYuv420ColorFormat(encInfo)
-        val codec = if (encInfo != null) {
-            MediaCodec.createByCodecName(encInfo.name)
+        val encInfo = if (session.preferSoftwareEncoder) {
+            listSoftwareAvcEncoders().firstOrNull()
         } else {
-            MediaCodec.createEncoderByType(VIDEO_MIME)
+            selectPreferredAvcEncoder() ?: listSoftwareAvcEncoders().firstOrNull()
+        }
+        val chosenColor = pickYuv420ColorFormat(encInfo)
+        val codec = when {
+            encInfo != null -> MediaCodec.createByCodecName(encInfo.name)
+            session.preferSoftwareEncoder -> createFallbackSoftwareCodec()
+            else -> MediaCodec.createEncoderByType(VIDEO_MIME)
         }
         val format = MediaFormat.createVideoFormat(VIDEO_MIME, session.actualWidth, session.actualHeight).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, chosenColor)
             setInteger(MediaFormat.KEY_BIT_RATE, session.actualBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, session.actualFps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, SAFE_I_FRAME_INTERVAL_SEC)
         }
         configureEncoderFormatSafe(codec, format)
         codec.start()
@@ -828,6 +1168,7 @@ class CleanExportPlugin : Plugin() {
     }
 
     private fun encodeBitmapViaByteBuffer(session: ActiveSession, bitmap: Bitmap, ptsUs: Long): Boolean {
+        val codec = session.videoCodec ?: return false
         val w = session.actualWidth
         val h = session.actualHeight
         val scaled = if (bitmap.width == w && bitmap.height == h) bitmap else Bitmap.createScaledBitmap(bitmap, w, h, true)
@@ -841,7 +1182,6 @@ class CleanExportPlugin : Plugin() {
             val semiPlanar = session.colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
             convertArgbToYuv420(argb, yuv, w, h, semiPlanar)
 
-            val codec = session.videoCodec
             for (attempt in 0..8) {
                 val inputIdx = codec.dequeueInputBuffer(DRAIN_TIMEOUT_US)
                 if (inputIdx >= 0) {
@@ -863,7 +1203,7 @@ class CleanExportPlugin : Plugin() {
     }
 
     private fun queueByteBufferEos(session: ActiveSession) {
-        val codec = session.videoCodec
+        val codec = session.videoCodec ?: return
         for (attempt in 0..8) {
             val idx = codec.dequeueInputBuffer(DRAIN_TIMEOUT_US)
             if (idx >= 0) {
@@ -908,7 +1248,8 @@ class CleanExportPlugin : Plugin() {
     }
 
     private fun drainVideoEncoder(session: ActiveSession, endOfStream: Boolean) {
-        val codec = session.videoCodec
+        val codec = session.videoCodec ?: return
+        val muxer = session.videoMuxer ?: return
         val info = session.bufferInfo
         var eosSeen = false
         var tryAgainCount = 0
@@ -928,8 +1269,8 @@ class CleanExportPlugin : Plugin() {
                     if (session.muxerStarted) {
                         throw IllegalStateException("Video output format changed twice")
                     }
-                    session.videoTrackIndex = session.videoMuxer.addTrack(codec.outputFormat)
-                    session.videoMuxer.start()
+                    session.videoTrackIndex = muxer.addTrack(codec.outputFormat)
+                    muxer.start()
                     session.muxerStarted = true
                 }
                 outIdx >= 0 -> {
@@ -946,7 +1287,7 @@ class CleanExportPlugin : Plugin() {
                         info.presentationTimeUs = deterministicPtsUs
                         outBuf.position(info.offset)
                         outBuf.limit(info.offset + info.size)
-                        session.videoMuxer.writeSampleData(session.videoTrackIndex, outBuf, info)
+                        muxer.writeSampleData(session.videoTrackIndex, outBuf, info)
                         session.lastMuxedVideoPtsUs = deterministicPtsUs
                         session.muxedVideoSampleCount++
                     }
@@ -1398,30 +1739,73 @@ class CleanExportPlugin : Plugin() {
         return samples
     }
 
+    private data class LazyAudioTrackState(
+        val spec: AudioTrackSpec,
+        var reader: StreamingPcmReader? = null,
+        var exhausted: Boolean = false
+    ) {
+        fun release() {
+            reader?.release()
+            reader = null
+        }
+    }
+
+    private fun extractFirstVideoTrackFormat(chunkFile: File): MediaFormat? {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(chunkFile.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) {
+                    return f
+                }
+            }
+            null
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun remuxChunksVideoOnly(
+        chunkFiles: List<File>,
+        outputMp4: File,
+        fps: Int,
+        cancelled: AtomicBoolean
+    ): Long {
+        if (chunkFiles.isEmpty()) return -1L
+        val srcVideoFmt = extractFirstVideoTrackFormat(chunkFiles.first()) ?: return -1L
+        var muxer: MediaMuxer? = null
+        return try {
+            val outMuxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = outMuxer
+            val outVideoTrack = outMuxer.addTrack(srcVideoFmt)
+            outMuxer.start()
+            copyChunksVideoSamplesLossless(chunkFiles, outMuxer, outVideoTrack, fps, cancelled)
+        } finally {
+            safeReleaseMuxer(muxer)
+        }
+    }
+
     private fun muxVideoWithMixedAudioStreaming(
-        videoOnlyMp4: File,
+        videoChunkFiles: List<File>,
         outputMp4: File,
         tracks: List<AudioTrackSpec>,
         sfxEvents: List<SfxEventSpec>,
         totalDurationMs: Long,
+        fps: Int,
         cancelled: AtomicBoolean
     ): AudioMuxResult {
-        val readers = mutableListOf<StreamingPcmReader>()
+        val lazyTracks = tracks.map { LazyAudioTrackState(spec = it) }
         val sfxBuffers = HashMap<String, FloatArray>()
-        var videoExtractor: MediaExtractor? = null
         var aacCodec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var lastMuxedVideoPtsUs = -1L
         var lastMuxedAudioPtsUs = -1L
 
         try {
-            // Open only valid readable audio sources
-            for (spec in tracks) {
-                val r = StreamingPcmReader(spec)
-                if (r.open(context)) {
-                    readers.add(r)
-                }
-            }
             if (sfxEvents.isNotEmpty()) {
                 for (ev in sfxEvents) {
                     if (!sfxBuffers.containsKey(ev.type)) {
@@ -1429,26 +1813,16 @@ class CleanExportPlugin : Plugin() {
                     }
                 }
             }
-            if (readers.isEmpty() && sfxEvents.isEmpty()) {
+            if (lazyTracks.isEmpty() && sfxEvents.isEmpty()) {
+                return AudioMuxResult(success = false, lastVideoPtsUs = -1L, lastAudioPtsUs = -1L)
+            }
+            if (videoChunkFiles.isEmpty()) {
                 return AudioMuxResult(success = false, lastVideoPtsUs = -1L, lastAudioPtsUs = -1L)
             }
 
-            val extractor = MediaExtractor().apply { setDataSource(videoOnlyMp4.absolutePath) }
-            videoExtractor = extractor
-            var srcVideoIdx = -1
-            var srcVideoFmt: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val f = extractor.getTrackFormat(i)
-                if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) {
-                    srcVideoIdx = i
-                    srcVideoFmt = f
-                    break
-                }
-            }
-            if (srcVideoIdx < 0 || srcVideoFmt == null) {
-                return AudioMuxResult(success = false, lastVideoPtsUs = -1L, lastAudioPtsUs = -1L)
-            }
-            extractor.selectTrack(srcVideoIdx)
+            // Probe only the track format metadata from chunk 0 and immediately release its extractor
+            val srcVideoFmt = extractFirstVideoTrackFormat(videoChunkFiles.first())
+                ?: return AudioMuxResult(success = false, lastVideoPtsUs = -1L, lastAudioPtsUs = -1L)
 
             // Configure AAC-LC encoder (44.1 kHz, stereo, 160 kbps)
             val aacFmt = MediaFormat.createAudioFormat(AUDIO_MIME, TARGET_SAMPLE_RATE, TARGET_CHANNELS).apply {
@@ -1522,7 +1896,7 @@ class CleanExportPlugin : Plugin() {
                 }
             }
 
-            // Stream mixed 4096-sample PCM chunks into AAC encoder
+            // Stream mixed 4096-sample PCM chunks into AAC encoder with lazy-open / immediate-release readers
             var videoCopied = false
             while (writtenSamples < totalSamples && !cancelled.get()) {
                 val chunkFrames = min(PCM_CHUNK_FRAMES.toLong(), totalSamples - writtenSamples).toInt()
@@ -1531,12 +1905,30 @@ class CleanExportPlugin : Plugin() {
                 val chunkStartMs = (chunkStartSec * 1000.0).toLong()
                 val chunkEndMs = chunkStartMs + ((chunkFrames.toDouble() / TARGET_SAMPLE_RATE.toDouble()) * 1000.0).toLong()
 
-                for (reader in readers) {
-                    val spec = reader.spec
+                for (state in lazyTracks) {
+                    val spec = state.spec
                     val trackEndMs = if (spec.loop) totalDurationMs else (spec.timelineStartMs + spec.durationMs)
-                    if (chunkEndMs <= spec.timelineStartMs || chunkStartMs >= trackEndMs) continue
+                    if (chunkStartMs >= trackEndMs) {
+                        if (state.reader != null) {
+                            state.release()
+                        }
+                        state.exhausted = true
+                        continue
+                    }
+                    if (state.exhausted || chunkEndMs <= spec.timelineStartMs) continue
+                    // Lazy-open ONLY when timeline enters this track's active window
+                    if (state.reader == null) {
+                        val candidate = StreamingPcmReader(spec)
+                        if (candidate.open(context)) {
+                            state.reader = candidate
+                        } else {
+                            candidate.release()
+                            state.exhausted = true
+                            continue
+                        }
+                    }
                     val envGain = evaluateEnvelopeGain(spec.envelope, chunkStartSec, spec.gain)
-                    reader.readStereoResampled(mixFloat, chunkFrames, envGain)
+                    state.reader?.readStereoResampled(mixFloat, chunkFrames, envGain)
                 }
 
                 // Mix synthesized offline royalty-free SFX events directly into PCM chunk (zero OfflineAudioContext)
@@ -1581,9 +1973,9 @@ class CleanExportPlugin : Plugin() {
                 }
                 drainAac(false)
 
-                // Copy video track packets once muxer has both track formats
+                // Copy compressed video packets sequentially across chunks (1 MediaExtractor open at a time!)
                 if (muxerStarted && !videoCopied) {
-                    lastMuxedVideoPtsUs = copyVideoSamplesLossless(extractor, outMuxer, outVideoTrack)
+                    lastMuxedVideoPtsUs = copyChunksVideoSamplesLossless(videoChunkFiles, outMuxer, outVideoTrack, fps, cancelled)
                     videoCopied = true
                 }
             }
@@ -1597,7 +1989,7 @@ class CleanExportPlugin : Plugin() {
             drainAac(true)
 
             if (muxerStarted && !videoCopied) {
-                lastMuxedVideoPtsUs = copyVideoSamplesLossless(extractor, outMuxer, outVideoTrack)
+                lastMuxedVideoPtsUs = copyChunksVideoSamplesLossless(videoChunkFiles, outMuxer, outVideoTrack, fps, cancelled)
             }
 
             return AudioMuxResult(
@@ -1606,36 +1998,77 @@ class CleanExportPlugin : Plugin() {
                 lastAudioPtsUs = lastMuxedAudioPtsUs
             )
         } finally {
-            readers.forEach { it.release() }
+            lazyTracks.forEach { it.release() }
             safeReleaseCodec(aacCodec)
-            try {
-                videoExtractor?.release()
-            } catch (_: Exception) {
-            }
             safeReleaseMuxer(muxer)
         }
     }
 
-    private fun copyVideoSamplesLossless(extractor: MediaExtractor, muxer: MediaMuxer, trackIndex: Int): Long {
+    private fun copyChunksVideoSamplesLossless(
+        chunkFiles: List<File>,
+        muxer: MediaMuxer,
+        trackIndex: Int,
+        fps: Int,
+        cancelled: AtomicBoolean
+    ): Long {
         val sampleBuf = ByteBuffer.allocateDirect(1024 * 1024)
         val info = MediaCodec.BufferInfo()
+        val frameDurUs = Math.round(1_000_000.0 / max(1, fps).toDouble()).coerceAtLeast(1L)
         var lastPtsUs = -1L
-        while (true) {
-            sampleBuf.clear()
-            val size = extractor.readSampleData(sampleBuf, 0)
-            if (size < 0) break
-            val alignedPtsUs = clampMonotonicPtsUs(extractor.sampleTime, lastPtsUs)
-            info.offset = 0
-            info.size = size
-            info.presentationTimeUs = alignedPtsUs
-            info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                MediaCodec.BUFFER_FLAG_KEY_FRAME
-            } else {
-                0
+
+        for (chunkFile in chunkFiles) {
+            if (cancelled.get()) break
+            if (!chunkFile.exists() || chunkFile.length() <= INTEGRITY_MIN_BYTES) continue
+            var extractor: MediaExtractor? = null
+            try {
+                extractor = MediaExtractor().apply { setDataSource(chunkFile.absolutePath) }
+                var srcVideoIdx = -1
+                for (i in 0 until extractor.trackCount) {
+                    val f = extractor.getTrackFormat(i)
+                    if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) {
+                        srcVideoIdx = i
+                        break
+                    }
+                }
+                if (srcVideoIdx < 0) continue
+                extractor.selectTrack(srcVideoIdx)
+
+                val chunkBasePtsUs = if (lastPtsUs >= 0L) lastPtsUs + frameDurUs else 0L
+                var firstSamplePtsUs = -1L
+                while (!cancelled.get()) {
+                    sampleBuf.clear()
+                    val size = extractor.readSampleData(sampleBuf, 0)
+                    if (size < 0) break
+                    val rawSamplePts = extractor.sampleTime.coerceAtLeast(0L)
+                    if (firstSamplePtsUs < 0L) {
+                        firstSamplePtsUs = rawSamplePts
+                    }
+                    // Preserve global timeline PTS when monotonic; fall back to contiguous chunk offset if reset to 0
+                    val candidatePtsUs = if (rawSamplePts > lastPtsUs) {
+                        rawSamplePts
+                    } else {
+                        chunkBasePtsUs + (rawSamplePts - firstSamplePtsUs).coerceAtLeast(0L)
+                    }
+                    val alignedPtsUs = clampMonotonicPtsUs(candidatePtsUs, lastPtsUs)
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = alignedPtsUs
+                    info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
+                    muxer.writeSampleData(trackIndex, sampleBuf, info)
+                    lastPtsUs = alignedPtsUs
+                    extractor.advance()
+                }
+            } finally {
+                // Immediately release this chunk's extractor before opening the next chunk
+                try {
+                    extractor?.release()
+                } catch (_: Exception) {
+                }
             }
-            muxer.writeSampleData(trackIndex, sampleBuf, info)
-            lastPtsUs = alignedPtsUs
-            extractor.advance()
         }
         return lastPtsUs
     }
@@ -1774,22 +2207,28 @@ class CleanExportPlugin : Plugin() {
         safeReleaseSurface(session.inputSurface)
         session.inputSurface = null
         safeReleaseCodec(session.videoCodec)
-        if (session.muxerStarted) {
+        session.videoCodec = null
+        val muxer = session.videoMuxer
+        session.videoMuxer = null
+        if (muxer != null) {
+            if (session.muxerStarted) {
+                try {
+                    muxer.stop()
+                } catch (_: Exception) {
+                }
+                session.muxerStarted = false
+            }
             try {
-                session.videoMuxer.stop()
+                muxer.release()
             } catch (_: Exception) {
             }
-            session.muxerStarted = false
-        }
-        try {
-            session.videoMuxer.release()
-        } catch (_: Exception) {
         }
     }
 
     private fun releaseSessionResources(session: ActiveSession, deleteVideoTemp: Boolean) {
         if (!session.released.compareAndSet(false, true)) return
         stopAndReleaseVideoWriterOnly(session)
+        clearStaticFrameCache(session)
         session.stagedAudioStreams.values.forEach {
             try {
                 it.close()
@@ -1802,6 +2241,10 @@ class CleanExportPlugin : Plugin() {
         session.argbScratch = null
         session.yuvScratch = null
         if (deleteVideoTemp) {
+            deleteQuietly(session.currentChunkFile)
+            session.currentChunkFile = null
+            session.completedChunks.forEach { deleteQuietly(it.file) }
+            session.completedChunks.clear()
             deleteQuietly(session.tempVideoFile)
         }
     }
@@ -1822,18 +2265,30 @@ class CleanExportPlugin : Plugin() {
             list.add(ProfileAttempt(w, h, 30, computeBitrate(w, h, 30)))
         }
         if (shortSide > 720) {
-            val w720 = if (isPortrait) 720 else 1280
-            val h720 = if (isPortrait) 1280 else 720
+            val w720 = if (isPortrait) DEFAULT_SAFE_HEIGHT else DEFAULT_SAFE_WIDTH
+            val h720 = if (isPortrait) DEFAULT_SAFE_WIDTH else DEFAULT_SAFE_HEIGHT
             list.add(ProfileAttempt(w720, h720, 30, computeBitrate(w720, h720, 30)))
         }
+        // Always include the safe low-memory baseline profile (1280x720 / 720x1280 @ 24 FPS)
+        val safeW = if (isPortrait) DEFAULT_SAFE_HEIGHT else DEFAULT_SAFE_WIDTH
+        val safeH = if (isPortrait) DEFAULT_SAFE_WIDTH else DEFAULT_SAFE_HEIGHT
+        list.add(ProfileAttempt(safeW, safeH, DEFAULT_SAFE_FPS, computeBitrate(safeW, safeH, DEFAULT_SAFE_FPS)))
         return list.distinctBy { "${it.width}x${it.height}@${it.fps}" }
     }
 
     private fun computeBitrate(width: Int, height: Int, fps: Int): Int {
         val pixels = width.toLong() * height.toLong()
         return when {
-            pixels <= 1280L * 720L -> if (fps >= 50) 6_500_000 else 5_000_000
-            pixels <= 1920L * 1080L -> if (fps >= 50) 12_000_000 else 8_000_000
+            pixels <= 1280L * 720L -> when {
+                fps >= 50 -> 6_500_000
+                fps <= 26 -> 4_000_000
+                else -> 5_000_000
+            }
+            pixels <= 1920L * 1080L -> when {
+                fps >= 50 -> 12_000_000
+                fps <= 26 -> 6_500_000
+                else -> 8_000_000
+            }
             else -> if (fps >= 50) 20_000_000 else 14_000_000
         }
     }
@@ -1855,6 +2310,46 @@ class CleanExportPlugin : Plugin() {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private fun listSoftwareAvcEncoders(): List<MediaCodecInfo> {
+        return try {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            val sw = list.filter { info ->
+                if (!info.isEncoder) return@filter false
+                val supportsAvc = info.supportedTypes.any { it.equals(VIDEO_MIME, ignoreCase = true) }
+                if (!supportsAvc) return@filter false
+                val isKnownSw = info.name.equals(SOFTWARE_AVC_C2, ignoreCase = true) ||
+                    info.name.equals(SOFTWARE_AVC_OMX, ignoreCase = true) ||
+                    info.name.startsWith("c2.android.", ignoreCase = true) ||
+                    info.name.startsWith("OMX.google.", ignoreCase = true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    !info.isHardwareAccelerated || isKnownSw
+                } else {
+                    isKnownSw
+                }
+            }
+            sw.sortedBy { info ->
+                when {
+                    info.name.equals(SOFTWARE_AVC_C2, ignoreCase = true) -> 0
+                    info.name.equals(SOFTWARE_AVC_OMX, ignoreCase = true) -> 1
+                    else -> 2
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun createFallbackSoftwareCodec(): MediaCodec {
+        val candidates = listOf(SOFTWARE_AVC_C2, SOFTWARE_AVC_OMX)
+        for (name in candidates) {
+            try {
+                return MediaCodec.createByCodecName(name)
+            } catch (_: Exception) {
+            }
+        }
+        return MediaCodec.createEncoderByType(VIDEO_MIME)
     }
 
     private fun selectPreferredAvcEncoder(): MediaCodecInfo? = listHardwareAvcEncoders().firstOrNull()

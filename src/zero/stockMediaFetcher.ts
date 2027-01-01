@@ -42,6 +42,35 @@ export const STOCK_BLACKLIST_TERMS: readonly string[] = [
   'clipart',
 ];
 
+export const IRRELEVANT_STOCK_BLACKLIST_TERMS: readonly string[] = [
+  'cosmetics',
+  'beauty',
+  'makeup',
+  'portrait woman',
+  'cat',
+  'feline',
+  'pet',
+];
+
+const IRRELEVANT_STOCK_TERM_REGEXES: ReadonlyArray<{ term: string; re: RegExp }> = [
+  { term: 'cosmetics', re: /\bcosmetics?\b/i },
+  { term: 'beauty', re: /\bbeauty\b/i },
+  { term: 'makeup', re: /\bmake\s*up\b/i },
+  { term: 'portrait woman', re: /\bportrait\s+woman\b|\bwoman\s+portrait\b/i },
+  { term: 'cat', re: /\bcats?\b/i },
+  { term: 'feline', re: /\bfelines?\b/i },
+  { term: 'pet', re: /\bpets?\b/i },
+];
+
+const SIMPLIFY_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'from', 'by', 'as', 'into',
+  've', 'ile', 'bir', 'bu', 'su', 'o', 'icin', 'için', 'de', 'da', 'gibi', 'veya',
+  'cinematic', 'dramatic', 'aesthetic', 'beautiful', 'modern', 'epic', 'ultra', 'realistic',
+  'dark', 'bright', 'glowing', 'vibrant', 'slow', 'motion', 'background', 'video', 'footage',
+  'clip', 'shot', 'scene', 'view', 'style', 'look', 'mood', 'hd', '4k', 'uhd', '1080p', 'stock',
+  'vertical', 'horizontal', 'landscape', 'closeup', 'close', 'up', 'wide', 'angle',
+]);
+
 const WATERMARK_HINT_RE =
   /\b(watermark|shutterstock|gettyimages|istockphoto|adobe\s*stock|alamy|depositphotos|dreamstime|123rf)\b/i;
 
@@ -229,12 +258,83 @@ function isAllowedStockHost(url: string, provider: 'pexels' | 'pixabay'): boolea
 }
 
 /**
- * Checks metadata, tags, title, author, and URLs against the strict green-screen / junk blacklist.
+ * Checks whether metadata/tags/description hit the off-topic blacklist
+ * (cosmetics, beauty, makeup, portrait woman, cat, feline, pet),
+ * unless the requested query explicitly asked for that term.
  */
-export function isBlacklistedStockCandidate(candidate: Pick<
-  StockCandidate,
-  'tags' | 'description' | 'author' | 'sourceUrl' | 'downloadUrl' | 'isWatermarked'
->): boolean {
+export function isIrrelevantStockCandidate(
+  haystackRaw: string,
+  requestedQuery?: string
+): boolean {
+  const haystack = String(haystackRaw || '')
+    .toLowerCase()
+    .replace(/[-_/+]+/g, ' ');
+  if (!haystack.trim()) return false;
+  const queryNorm = String(requestedQuery || '')
+    .toLowerCase()
+    .replace(/[-_/+]+/g, ' ');
+  for (const entry of IRRELEVANT_STOCK_TERM_REGEXES) {
+    if (entry.re.test(haystack) && (!queryNorm || !entry.re.test(queryNorm))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Generates progressive fallback queries from specific -> simplified (2 core keywords -> 1 core keyword).
+ * Used when a long/over-specified stockQuery returns 0 usable results.
+ */
+export function buildSimplifiedStockQueries(rawQuery: string): string[] {
+  const trimmed = String(rawQuery || '').trim().replace(/\s+/g, ' ');
+  if (!trimmed) return [];
+
+  const out: string[] = [trimmed];
+  const seen = new Set<string>([trimmed.toLowerCase()]);
+
+  const tokens = trimmed
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]+/gu, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+
+  const meaningful = tokens.filter((t) => !SIMPLIFY_STOPWORDS.has(t));
+  const pool = meaningful.length > 0 ? meaningful : tokens;
+  const uniquePool = Array.from(new Set(pool));
+
+  if (uniquePool.length >= 2) {
+    const twoWord = uniquePool.slice(0, 2).join(' ');
+    if (!seen.has(twoWord)) {
+      seen.add(twoWord);
+      out.push(twoWord);
+    }
+    const lastTwo = uniquePool.slice(-2).join(' ');
+    if (!seen.has(lastTwo) && lastTwo !== twoWord) {
+      seen.add(lastTwo);
+      out.push(lastTwo);
+    }
+  }
+  if (uniquePool.length >= 1) {
+    const primary = uniquePool[0];
+    if (!seen.has(primary)) {
+      seen.add(primary);
+      out.push(primary);
+    }
+  }
+  return out;
+}
+
+/**
+ * Checks metadata, tags, title, author, and URLs against the strict green-screen / junk / off-topic blacklist.
+ */
+export function isBlacklistedStockCandidate(
+  candidate: Pick<
+    StockCandidate,
+    'tags' | 'description' | 'author' | 'sourceUrl' | 'downloadUrl' | 'isWatermarked'
+  >,
+  requestedQuery?: string
+): boolean {
   if (candidate.isWatermarked) return true;
   const haystack = `${candidate.tags || ''} ${candidate.description || ''} ${candidate.author || ''} ${candidate.sourceUrl || ''} ${candidate.downloadUrl || ''}`
     .toLowerCase()
@@ -243,6 +343,7 @@ export function isBlacklistedStockCandidate(candidate: Pick<
   for (const term of STOCK_BLACKLIST_TERMS) {
     if (haystack.includes(term)) return true;
   }
+  if (isIrrelevantStockCandidate(haystack, requestedQuery)) return true;
   return false;
 }
 

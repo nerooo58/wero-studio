@@ -35,9 +35,11 @@ import {
   sanitizeMediaFilenameLeak,
 } from './promptLeakSanitizer';
 import {
+  buildSimplifiedStockQueries,
   fetchStockMediaForZeroMode,
   FetchStockMediaOptions,
   FetchStockMediaResult,
+  isIrrelevantStockCandidate,
 } from '../zero/stockMediaFetcher';
 
 export const EXTERNAL_PLAN_SCHEMA_VERSION = '1.0' as const;
@@ -871,18 +873,21 @@ export function validateExternalPlanJson(
         });
       }
 
-      // transition
+      // transition (missing -> warning + automatic "fade" fallback, never block apply)
+      const normalizedTransition = isNonEmptyString(rawScene.transition)
+        ? rawScene.transition.trim()
+        : 'fade';
       if (!isNonEmptyString(rawScene.transition)) {
         pushIssue(issues, {
-          severity: 'error',
+          severity: 'warning',
           code: 'MISSING_TRANSITION',
           path: `${basePath}.transition`,
           sceneIndex: index,
           sceneId: sceneId || undefined,
           field: 'transition',
-          message: `${index + 1}. sahnede "transition" zorunlu bir metin olmalıdır.`,
+          message: `${index + 1}. sahnede "transition" belirtilmedi; otomatik olarak "fade" kullanılacak.`,
         });
-      } else if (!TRANSITION_SET.has(rawScene.transition.trim())) {
+      } else if (!TRANSITION_SET.has(normalizedTransition)) {
         pushIssue(issues, {
           severity: 'warning',
           code: 'UNKNOWN_TRANSITION',
@@ -1215,7 +1220,6 @@ export function validateExternalPlanJson(
         hasValidEnd &&
         (rawScene.end as number) > (rawScene.start as number) &&
         isNonEmptyString(rawScene.templateId) &&
-        isNonEmptyString(rawScene.transition) &&
         normalizedText
       ) {
         normalizedScenes.push({
@@ -1223,7 +1227,7 @@ export function validateExternalPlanJson(
           start: rawScene.start as number,
           end: rawScene.end as number,
           templateId: rawScene.templateId.trim(),
-          transition: rawScene.transition.trim(),
+          transition: normalizedTransition,
           text: normalizedText,
           ...(normalizedMedia ? { media: normalizedMedia } : {}),
           ...(normalizedRootStockQuery !== undefined
@@ -1813,7 +1817,7 @@ export function applyExternalPlanJson(
       preResolved?.trimEnd !== undefined ? preResolved.trimEnd : sceneSpec.media?.trimEnd;
 
     const resolvedStockQuery =
-      (sceneSpec.media?.stockQuery ?? sceneSpec.stockQuery)?.trim() || undefined;
+      sceneSpec.media?.stockQuery?.trim() || sceneSpec.stockQuery?.trim() || undefined;
 
     if (sceneSpec.media || resolvedStockQuery) {
       const behavior: ExternalPlanShortMediaBehavior =
@@ -2277,7 +2281,7 @@ export async function resolveExternalPlanMedia(
   for (let sceneIndex = 0; sceneIndex < orderedScenes.length; sceneIndex++) {
     const sceneSpec = orderedScenes[sceneIndex];
     const effectiveStockQuery =
-      (sceneSpec.media?.stockQuery ?? sceneSpec.stockQuery)?.trim() || undefined;
+      sceneSpec.media?.stockQuery?.trim() || sceneSpec.stockQuery?.trim() || undefined;
     if (!sceneSpec.media && !effectiveStockQuery) {
       prevResolvedMediaKey = undefined;
       continue;
@@ -2349,47 +2353,91 @@ export async function resolveExternalPlanMedia(
       continue;
     }
 
-    // Step 4: Missing local media -> Zero toggle stock lookup (strict relevance, no unrelated fallback)
+    // Step 4: Missing local media -> Progressive simplified stock lookup + off-topic blacklist filter
     let fetchedItem: MediaItem | undefined;
     let stockFailureReason: string | undefined;
+    let stockQueryUsed = stockQuery;
+    let rejectedOffTopicCount = 0;
 
     if (autoFetchStock && stockQuery) {
+      const progressiveQueries = buildSimplifiedStockQueries(stockQuery);
+      const desiredKind = sceneSpec.media?.mediaType;
       try {
-        const stockRes = await stockFetcher({
-          prompt: stockQuery,
-          targetFormat: plan.meta.aspectRatio,
-          targetCount: 1,
-          pexelsApiKey: options.pexelsApiKey,
-          pixabayApiKey: options.pixabayApiKey,
-          geminiApiKey: options.geminiApiKey,
-          existingMediaUrls: usedStockUrls,
-          signal: options.signal,
-          fetchImpl: options.fetchImpl,
-          timeoutMs: options.timeoutMs,
-          pixelCheckImpl: options.pixelCheckImpl,
-          strictRelevance: true,
-          allowGenericMoodFallback: false,
-        });
+        for (const attemptQuery of progressiveQueries) {
+          if (options.signal?.aborted) {
+            stockFailureReason = 'Stok medya araması iptal edildi.';
+            break;
+          }
+          const stockRes = await stockFetcher({
+            prompt: attemptQuery,
+            targetFormat: plan.meta.aspectRatio,
+            targetCount: 1,
+            pexelsApiKey: options.pexelsApiKey,
+            pixabayApiKey: options.pixabayApiKey,
+            geminiApiKey: options.geminiApiKey,
+            existingMediaUrls: usedStockUrls,
+            signal: options.signal,
+            fetchImpl: options.fetchImpl,
+            timeoutMs: options.timeoutMs,
+            pixelCheckImpl: options.pixelCheckImpl,
+            strictRelevance: true,
+            allowGenericMoodFallback: false,
+          });
 
-        if (stockRes.missingKeys) {
-          stockFailureReason =
-            stockRes.warning || 'Stok medya aramak için Pexels veya Pixabay API anahtarı gerekli.';
-        } else if (stockRes.aborted) {
-          stockFailureReason = 'Stok medya araması iptal edildi.';
-        } else {
-          const desiredKind = sceneSpec.media?.mediaType;
+          if (stockRes.missingKeys) {
+            stockFailureReason =
+              stockRes.warning || 'Stok medya aramak için Pexels veya Pixabay API anahtarı gerekli.';
+            break;
+          }
+          if (stockRes.aborted) {
+            stockFailureReason = 'Stok medya araması iptal edildi.';
+            break;
+          }
+
+          // Reject off-topic stock candidates (cosmetics, beauty, makeup, portrait woman, cat, feline, pet)
+          const relevantItems = stockRes.items.filter((item) => {
+            const haystack = [
+              item.name || '',
+              item.url || '',
+              item.stockAttribution?.author || '',
+              item.stockAttribution?.sourceUrl || '',
+              item.stockAttribution?.description || '',
+              ...(item.stockAttribution?.tags || []),
+            ].join(' ');
+            const bad = isIrrelevantStockCandidate(haystack, stockQuery);
+            if (bad) rejectedOffTopicCount += 1;
+            return !bad;
+          });
+
           const candidate = desiredKind
-            ? stockRes.items.find((item) => item.kind === desiredKind) ?? stockRes.items[0]
-            : stockRes.items[0];
+            ? relevantItems.find((item) => item.kind === desiredKind) ?? relevantItems[0]
+            : relevantItems[0];
 
           if (candidate) {
             fetchedItem = candidate;
+            stockQueryUsed = attemptQuery;
             if (candidate.url) usedStockUrls.add(candidate.url);
             fetchedStockItems.push(candidate);
-          } else {
-            stockFailureReason =
-              stockRes.warning || `"${stockQuery}" sorgusu için güvenilir, filigransız stok medya bulunamadı.`;
+            if (attemptQuery !== stockQuery) {
+              pushIssue(warnings, {
+                severity: 'warning',
+                code: 'STOCK_QUERY_SIMPLIFIED',
+                path: `scenes[${sceneIndex}].stockQuery`,
+                sceneIndex,
+                sceneId: sceneSpec.id,
+                field: 'stockQuery',
+                message: `"${stockQuery}" 0 sonuç döndüğü için sorgu "${attemptQuery}" olarak sadeleştirilip bulundu.`,
+              });
+            }
+            break;
           }
+
+          stockFailureReason =
+            stockRes.warning || `"${stockQuery}" sorgusu için güvenilir, filigransız stok medya bulunamadı.`;
+        }
+
+        if (!fetchedItem && rejectedOffTopicCount > 0) {
+          stockFailureReason = `"${stockQuery}" için dönen ${rejectedOffTopicCount} aday konu dışı kara liste nedeniyle elendi.`;
         }
       } catch (err) {
         stockFailureReason =
@@ -2435,9 +2483,12 @@ export async function resolveExternalPlanMedia(
         sceneIndex,
         status: 'stock_fetched',
         source: 'stock',
-        message: `Eksik medya stoktan bulundu (tam sahne süresi: ${sceneSpec.start}–${sceneSpec.end} sn).`,
+        message:
+          stockQueryUsed && stockQueryUsed !== stockQuery
+            ? `Eksik medya sadeleştirilmiş sorguyla ("${stockQueryUsed}") stoktan bulundu (tam sahne süresi: ${sceneSpec.start}–${sceneSpec.end} sn).`
+            : `Eksik medya stoktan bulundu (tam sahne süresi: ${sceneSpec.start}–${sceneSpec.end} sn).`,
         refName,
-        stockQuery,
+        stockQuery: stockQueryUsed,
         resolvedMediaId: fetchedItem.id,
         mediaItem: fetchedItem,
         start: sceneSpec.start,
@@ -2452,7 +2503,63 @@ export async function resolveExternalPlanMedia(
       continue;
     }
 
-    // No local match and no confident stock -> neutral card fallback or missing_media report (NEVER unrelated media)
+    // Fallback when Zero toggle is ON and stock returned 0: try a relevant local visual media slice before title:1
+    if (autoFetchStock && mediaItems.length > 0 && parsedTemplate.type === 'media') {
+      const hintTokens = buildSimplifiedStockQueries(`${stockQuery || ''} ${sceneSpec.text.title || ''}`)
+        .flatMap((q) => q.toLowerCase().split(/\s+/))
+        .filter((t) => t.length >= 3);
+      const localFallback = mediaItems.find((item) => {
+        if (item.kind !== 'video' && item.kind !== 'image') return false;
+        const localName = String(item.name || '').toLowerCase();
+        if (isIrrelevantStockCandidate(localName, stockQuery)) return false;
+        if (prevResolvedMediaKey === `local:${item.id}`) return false;
+        return hintTokens.some((tok) => localName.includes(tok));
+      });
+      if (localFallback) {
+        const playback = evaluateMediaPlaybackAndAspect({
+          sceneSpec,
+          sceneIndex,
+          parsedTemplate,
+          aspectRatio: plan.meta.aspectRatio,
+          mediaItem: localFallback,
+          durationSec,
+          warnings,
+        });
+        prevResolvedMediaKey = `local:${localFallback.id}`;
+        localMatchedCount += 1;
+        pushIssue(warnings, {
+          severity: 'warning',
+          code: 'MEDIA_FALLBACK_LOCAL_SLICE',
+          path: `scenes[${sceneIndex}].media`,
+          sceneIndex,
+          sceneId: sceneSpec.id,
+          field: 'stockQuery',
+          message: `Stok medya bulunamadı; ilgili yerel medyadan kesit kullanıldı: "${localFallback.name}".`,
+        });
+        sceneResults.push({
+          sceneId: sceneSpec.id,
+          sceneIndex,
+          status: 'local_matched',
+          source: 'local',
+          message: `Stok bulunamadığı için yerel medyadan kesit kullanıldı: ${localFallback.name}.`,
+          refName: localFallback.name,
+          stockQuery,
+          resolvedMediaId: localFallback.id,
+          mediaItem: localFallback,
+          start: sceneSpec.start,
+          end: sceneSpec.end,
+          durationSec,
+          ...playback,
+          filterPolicy: 'none',
+          originalTemplateId: parsedTemplate.canonicalId,
+          effectiveTemplateId: parsedTemplate.canonicalId,
+          consecutiveDuplicateMedia: false,
+        });
+        continue;
+      }
+    }
+
+    // No local match and no confident stock -> neutral card fallback or missing_media report (NEVER blank/black or unrelated media)
     prevResolvedMediaKey = undefined;
     const isMediaTemplate = parsedTemplate.type === 'media';
     const finalStatus: 'fallback_neutral_card' | 'missing_media' = isMediaTemplate

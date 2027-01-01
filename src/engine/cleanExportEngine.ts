@@ -37,19 +37,22 @@ export interface CleanExportProfile {
 }
 
 export const DEFAULT_CLEAN_EXPORT_PROFILE: CleanExportProfile = {
-  resolution: '1080p',
-  fps: 30,
+  resolution: '720p',
+  fps: 24,
 };
 
 export const SUPPORTED_CLEAN_EXPORT_PROFILES: readonly CleanExportProfile[] = [
-  { resolution: '1080p', fps: 60 },
-  { resolution: '1080p', fps: 30 },
+  { resolution: '720p', fps: 24 },
   { resolution: '720p', fps: 30 },
+  { resolution: '1080p', fps: 30 },
+  { resolution: '1080p', fps: 60 },
 ];
 
+export const CLEAN_EXPORT_SCENES_PER_CHUNK = 12;
 export const MAX_FRAME_DEDUP_BATCH = 15;
 const AUDIO_STAGE_CHUNK_BYTES = 256 * 1024;
 const JPEG_FRAME_QUALITY = 0.88;
+const MAX_STATIC_FRAME_CACHE_ENTRIES = 2;
 
 export interface CleanAudioTrackSpec {
   id: string;
@@ -74,6 +77,21 @@ export interface CleanStartSessionResult {
   downgraded: boolean;
   downgradeTag: string;
   downgradeNotice: string | null;
+  usedSoftwareFallback?: boolean;
+}
+
+export interface CleanStartChunkResult {
+  chunkIndex: number;
+  videoEncoderName: string;
+  inputMode: string;
+  usedSoftwareFallback?: boolean;
+}
+
+export interface CleanFinishChunkResult {
+  chunkIndex: number;
+  fileSizeBytes: number;
+  framesWritten: number;
+  lastPtsUs: number;
 }
 
 export interface CleanPushFrameResult {
@@ -82,6 +100,7 @@ export interface CleanPushFrameResult {
   repeatCount: number;
   framesWritten: number;
   inputMode: string;
+  cacheHit?: boolean;
 }
 
 export interface CleanFinishSessionResult {
@@ -131,14 +150,27 @@ export interface CleanExportPluginInterface {
     totalDurationMs: number;
     saveToGallery: boolean;
     keepPreviewCopy: boolean;
+    segmentedMode?: boolean;
     fileName: string;
   }): Promise<CleanStartSessionResult>;
+  startChunk?(options: {
+    sessionId: string;
+    chunkIndex: number;
+    startFrameIndex: number;
+    endFrameIndex: number;
+  }): Promise<CleanStartChunkResult>;
+  finishChunk?(options: {
+    sessionId: string;
+    chunkIndex: number;
+  }): Promise<CleanFinishChunkResult>;
   pushFrame(options: {
     sessionId: string;
     frameIndex: number;
     repeatCount: number;
     presentationTimeUs: number;
     dataBase64: string;
+    staticCacheKey?: string;
+    useCachedFrame?: boolean;
   }): Promise<CleanPushFrameResult>;
   openAudioStage(options: { sessionId: string; audioId: string }): Promise<{ audioId: string }>;
   writeAudioChunk(options: {
@@ -232,7 +264,8 @@ export interface CleanExportTestAdapters {
     | 'finishAudioStage'
     | 'finishSession'
     | 'cancelSession'
-  >;
+  > &
+    Partial<Pick<CleanExportPluginInterface, 'startChunk' | 'finishChunk'>>;
   renderFrameToBase64?: (args: {
     frameIndex: number;
     timeSec: number;
@@ -249,6 +282,7 @@ export interface MediaReadinessGateResult {
   referencedIds: string[];
   hydratedIds: string[];
   alreadyReadyIds: string[];
+  lazyVideoIds: string[];
   failedIds: string[];
   failedNames: string[];
   warningMessage: string | null;
@@ -444,15 +478,18 @@ export async function ensureExportMediaReadinessGate(params: {
   decodeMediaItem?: (item: MediaItem, resolvedUrl: string) => Promise<MediaAssetEntry | null>;
   onProgress?: (loadedCount: number, totalCount: number, mediaName?: string) => void;
   timeoutMsPerItem?: number;
+  lazyVideos?: boolean;
   signal?: AbortSignal;
 }): Promise<MediaReadinessGateResult> {
   const exportMediaMap = new Map<string, MediaAssetEntry>(params.mediaMap);
   const referencedIds = collectReferencedSceneMediaIds(params.timings);
   const alreadyReadyIds: string[] = [];
   const hydratedIds: string[] = [];
+  const lazyVideoIds: string[] = [];
   const failedIds: string[] = [];
   const failedNames: string[] = [];
   const tempObjectUrls: string[] = [];
+  const lazyVideos = Boolean(params.lazyVideos);
 
   const mediaById = new Map<string, MediaItem>();
   for (const item of params.mediaItems ?? []) {
@@ -476,6 +513,29 @@ export async function ensureExportMediaReadinessGate(params: {
     }
 
     const existing = exportMediaMap.get(mediaId);
+    const isVideoRef = item?.kind === 'video' || existing?.kind === 'video';
+
+    // Paket A (Lazy-Open): Do NOT open 27-32 <video> hardware decoders upfront before export!
+    if (lazyVideos && isVideoRef) {
+      const hasReadyElement = isMediaAssetEntryDecoded(existing);
+      const hasUrl = Boolean(item?.url && item.url.trim().length > 0);
+      if (hasReadyElement || hasUrl || params.loadMediaBlobById) {
+        lazyVideoIds.push(mediaId);
+        if (hasReadyElement) {
+          alreadyReadyIds.push(mediaId);
+        }
+        continue;
+      }
+      failedIds.push(mediaId);
+      failedNames.push(item?.name || mediaId);
+      pushDiagnosticLog(
+        'WARN',
+        'CleanExport',
+        `Video kaynağı eksik veya adresi boş: ${item?.name || mediaId} (${mediaId})`
+      );
+      continue;
+    }
+
     if (isMediaAssetEntryDecoded(existing)) {
       alreadyReadyIds.push(mediaId);
       continue;
@@ -543,11 +603,11 @@ export async function ensureExportMediaReadinessGate(params: {
       ? `${failedNames.length} medya dosyası yüklenemedi veya decode edilemedi: ${failedNames.slice(0, 3).join(', ')}${failedNames.length > 3 ? '…' : ''}`
       : null;
 
-  if (hydratedIds.length > 0 || failedIds.length > 0) {
+  if (hydratedIds.length > 0 || failedIds.length > 0 || lazyVideoIds.length > 0) {
     pushDiagnosticLog(
       failedIds.length > 0 ? 'WARN' : 'INFO',
       'CleanExport',
-      `Pre-Export Media Readiness Gate: ${alreadyReadyIds.length} hazır, ${hydratedIds.length} hidrate edildi, ${failedIds.length} başarısız.`
+      `Pre-Export Media Readiness Gate: ${alreadyReadyIds.length} hazır, ${hydratedIds.length} hidrate edildi, ${lazyVideoIds.length} video lazy-open, ${failedIds.length} başarısız.`
     );
   }
 
@@ -556,6 +616,7 @@ export async function ensureExportMediaReadinessGate(params: {
     referencedIds,
     hydratedIds,
     alreadyReadyIds,
+    lazyVideoIds,
     failedIds,
     failedNames,
     warningMessage,
@@ -586,13 +647,110 @@ export function resolveCleanExportProfile(settings: ProjectSettings): CleanExpor
   const rawFps = settings.exportFps ?? DEFAULT_CLEAN_EXPORT_PROFILE.fps;
 
   if (rawRes === '720p') {
-    return { resolution: '720p', fps: 30 };
+    return {
+      resolution: '720p',
+      fps: rawFps <= 26 ? 24 : 30,
+    };
   }
-  // 1080p default; preserve explicit 60fps when chosen, otherwise 30fps
+  // Preserve explicit higher resolution when user intentionally picks it
   return {
     resolution: '1080p',
-    fps: rawFps >= 60 ? 60 : 30,
+    fps: rawFps >= 55 ? 60 : rawFps <= 26 ? 24 : 30,
   };
+}
+
+export interface CleanExportChunkRange {
+  chunkIndex: number;
+  startFrameIndex: number;
+  endFrameIndex: number; // exclusive
+  sceneStartIndex: number;
+  sceneEndIndex: number; // exclusive
+  timings: SceneTiming[];
+}
+
+/**
+ * Splits a project's timeline into contiguous 10-15 scene chunks (default 12)
+ * covering every frame `[0, totalFrames)` with zero gaps and zero overlaps.
+ */
+export function partitionTimingsIntoChunks(
+  timings: SceneTiming[],
+  totalFrames: number,
+  fps: number,
+  scenesPerChunk: number = CLEAN_EXPORT_SCENES_PER_CHUNK
+): CleanExportChunkRange[] {
+  const safeTotalFrames = Math.max(1, Math.floor(totalFrames));
+  const safeFps = Math.max(1, fps);
+  const safePerChunk = Math.max(1, Math.min(15, Math.floor(scenesPerChunk)));
+
+  if (!timings || timings.length === 0) {
+    return [
+      {
+        chunkIndex: 0,
+        startFrameIndex: 0,
+        endFrameIndex: safeTotalFrames,
+        sceneStartIndex: 0,
+        sceneEndIndex: 0,
+        timings: [],
+      },
+    ];
+  }
+
+  const chunks: CleanExportChunkRange[] = [];
+  let cursorFrame = 0;
+
+  for (let startIdx = 0; startIdx < timings.length; startIdx += safePerChunk) {
+    const endIdx = Math.min(timings.length, startIdx + safePerChunk);
+    const slice = timings.slice(startIdx, endIdx);
+    const isLast = endIdx >= timings.length;
+    const endSec = slice[slice.length - 1]?.end ?? 0;
+    const computedEndFrame = isLast
+      ? safeTotalFrames
+      : Math.min(safeTotalFrames, Math.max(cursorFrame + 1, Math.round(endSec * safeFps)));
+
+    chunks.push({
+      chunkIndex: chunks.length,
+      startFrameIndex: cursorFrame,
+      endFrameIndex: computedEndFrame,
+      sceneStartIndex: startIdx,
+      sceneEndIndex: endIdx,
+      timings: slice,
+    });
+    cursorFrame = computedEndFrame;
+    if (cursorFrame >= safeTotalFrames) break;
+  }
+
+  if (chunks.length > 0 && chunks[chunks.length - 1].endFrameIndex < safeTotalFrames) {
+    chunks[chunks.length - 1].endFrameIndex = safeTotalFrames;
+  }
+
+  return chunks;
+}
+
+/**
+ * Returns true when a scene's hold span is completely static and safe to draw once
+ * and cache (title:*, list:*, cards:*, and still-photo media scenes).
+ */
+export function isStaticCacheableScene(
+  scene: Scene | null,
+  mediaMap: Map<string, MediaAssetEntry>,
+  mediaById?: Map<string, MediaItem>
+): boolean {
+  if (!scene) return true;
+  if (scene.type === 'title' || scene.type === 'list' || scene.type === 'cards') {
+    return true;
+  }
+  if (scene.type === 'media') {
+    const slots = getActiveMediaPlaybackMap(scene);
+    for (const mediaId of slots.keys()) {
+      const item = mediaById?.get(mediaId);
+      const entry = mediaMap.get(mediaId);
+      if (item?.kind === 'video' || entry?.kind === 'video') {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -871,6 +1029,31 @@ function fpsToExportFps(fps: number): ExportFps {
   return fps >= 55 ? 60 : fps <= 26 ? 24 : 30;
 }
 
+function releaseVideoElementDecoder(el: HTMLVideoElement | null | undefined): void {
+  if (!el) return;
+  try {
+    el.pause();
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute('src');
+    } else {
+      el.src = '';
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof el.load === 'function') {
+      el.load();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 async function seekVideoElIfNeeded(el: HTMLVideoElement, targetSec: number): Promise<void> {
   const clamped = Math.max(
     0,
@@ -984,13 +1167,14 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
   const safeDuration = Math.max(0.2, request.totalDuration);
   const baseFileName = request.fileName || buildDefaultFileName(request.caller);
 
-  // Mandatory Pre-Export Media Readiness Gate (v1.0.77): hydrate & decode all referenced media before frame 0
+  // Pre-Export Media Readiness Gate (Paket A: lazyVideos=true so zero video decoders are held open upfront!)
   const gateResult = await ensureExportMediaReadinessGate({
     timings: request.timings,
     mediaMap: request.mediaMap,
     mediaItems: request.mediaItems,
     loadMediaBlobById: request.adapters?.loadMediaBlobById,
     decodeMediaItem: request.adapters?.decodeMediaItem,
+    lazyVideos: true,
     signal: request.signal,
     onProgress: (loaded, total, mediaName) => {
       request.onProgress?.({
@@ -1004,8 +1188,12 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       });
     },
   });
-  const activeMediaMap = gateResult.mediaMap;
+  const activeMediaMap = new Map<string, MediaAssetEntry>(gateResult.mediaMap);
   const mediaGateWarning = gateResult.warningMessage;
+  const mediaById = new Map<string, MediaItem>();
+  for (const item of request.mediaItems ?? []) {
+    if (item?.id) mediaById.set(item.id, item);
+  }
 
   if (!isNative) {
     // Non-Android web preview fallback (keeps browser dev/preview functional without branching in App.tsx)
@@ -1069,6 +1257,8 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
   }
 
   const plugin = request.adapters?.plugin ?? CleanExportNative;
+  const useSegmentedChunks =
+    typeof plugin.startChunk === 'function' && typeof plugin.finishChunk === 'function';
   const totalFramesEstimate = Math.max(1, Math.round(safeDuration * config.requestedFps));
   const logicalDims = getResolution(config.effectiveSettings.format);
 
@@ -1078,6 +1268,119 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
   let framesReused = 0;
   let completed = false;
 
+  // Single active video decoder tracker (lazy-open on active scene, immediate release on switch/chunk/finally)
+  let activeVideoId: string | null = null;
+  let activeVideoEntry: MediaAssetEntry | null = null;
+  let activeVideoTempUrl: string | null = null;
+  let activeVideoOwnedByExport = false;
+
+  // Strip pre-opened video elements from export render map so at most 1 video decoder is active during export
+  const renderMediaMap = new Map<string, MediaAssetEntry>();
+  for (const [id, entry] of activeMediaMap.entries()) {
+    if (entry.kind !== 'video') {
+      renderMediaMap.set(id, entry);
+    }
+  }
+
+  const releaseActiveVideoDecoder = () => {
+    if (activeVideoId) {
+      renderMediaMap.delete(activeVideoId);
+    }
+    if (activeVideoOwnedByExport && activeVideoEntry) {
+      const el = activeVideoEntry.element as HTMLVideoElement | undefined;
+      releaseVideoElementDecoder(el);
+    }
+    if (activeVideoTempUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(activeVideoTempUrl);
+      } catch {
+        // ignore revoke errors
+      }
+    }
+    activeVideoId = null;
+    activeVideoEntry = null;
+    activeVideoTempUrl = null;
+    activeVideoOwnedByExport = false;
+  };
+
+  const ensureActiveVideoDecoder = async (mediaId: string): Promise<MediaAssetEntry | null> => {
+    if (activeVideoId === mediaId && activeVideoEntry) {
+      return activeVideoEntry;
+    }
+    // Always close the previous scene's decoder BEFORE opening a new one (max 1 active video decoder)
+    releaseActiveVideoDecoder();
+
+    const item = mediaById.get(mediaId);
+    const decodeFn =
+      request.adapters?.decodeMediaItem ??
+      ((it: MediaItem, url: string) => decodeVisualElementSequential(it, url, 6000));
+
+    let entry: MediaAssetEntry | null = null;
+    let tempUrl: string | null = null;
+    let ownedByExport = false;
+
+    // Prefer lazy decode via item URL / blob storage so editor elements aren't left hanging
+    if (item?.url) {
+      try {
+        entry = await decodeFn(item, item.url);
+        if (entry) ownedByExport = true;
+      } catch {
+        entry = null;
+      }
+    }
+    if (!entry && request.adapters?.loadMediaBlobById) {
+      try {
+        const stored = await request.adapters.loadMediaBlobById(mediaId);
+        if (stored?.blob && stored.blob.size > 0 && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          tempUrl = URL.createObjectURL(stored.blob);
+          const restoredItem: MediaItem = item
+            ? { ...item, url: tempUrl }
+            : {
+                id: mediaId,
+                name: mediaId,
+                kind: 'video',
+                mimeType: stored.mimeType || stored.blob.type || 'video/mp4',
+                url: tempUrl,
+                size: stored.blob.size,
+              };
+          entry = await decodeFn(restoredItem, tempUrl);
+          if (entry) ownedByExport = true;
+        }
+      } catch {
+        entry = null;
+      }
+    }
+    if (!entry) {
+      const existing = activeMediaMap.get(mediaId);
+      if (existing && existing.kind === 'video' && isMediaAssetEntryDecoded(existing)) {
+        entry = existing;
+        ownedByExport = false;
+      }
+    }
+
+    if (entry) {
+      activeVideoId = mediaId;
+      activeVideoEntry = entry;
+      activeVideoTempUrl = tempUrl;
+      activeVideoOwnedByExport = ownedByExport;
+      renderMediaMap.set(mediaId, entry);
+      return entry;
+    }
+
+    if (tempUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(tempUrl);
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  };
+
+  // Bounded static encoded frame cache (max 2 entries, cleared on scene/chunk change & finally)
+  const staticFrameCache = new Map<string, string>();
+  const nativeCachedKeys = new Set<string>();
+  let lastCachedSceneId: string | null = null;
   const emptyFreq = new Uint8Array(32);
 
   try {
@@ -1088,7 +1391,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
     pushDiagnosticLog(
       'INFO',
       'CleanExport',
-      `Başladı: caller=${config.caller}, ${config.width}x${config.height}@${config.requestedFps}fps`
+      `Başladı: caller=${config.caller}, ${config.width}x${config.height}@${config.requestedFps}fps, segmented=${useSegmentedChunks}`
     );
     updateDiagnosticStep(
       'export',
@@ -1105,6 +1408,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       totalDurationMs: Math.round(safeDuration * 1000),
       saveToGallery: config.saveToGallery,
       keepPreviewCopy: config.keepPreviewCopy,
+      segmentedMode: useSegmentedChunks,
       fileName: baseFileName,
     });
     activeNativeSessionId = session.sessionId;
@@ -1135,125 +1439,229 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
     const scaleX = session.actualWidth / logicalDims.width;
     const scaleY = session.actualHeight / logicalDims.height;
 
-    // Stream frames strictly sequentially with ACK backpressure and static-span dedup
-    let idx = 0;
-    while (idx < totalFrames) {
+    const chunks: CleanExportChunkRange[] = useSegmentedChunks
+      ? partitionTimingsIntoChunks(request.timings, totalFrames, actualFps, CLEAN_EXPORT_SCENES_PER_CHUNK)
+      : [
+          {
+            chunkIndex: 0,
+            startFrameIndex: 0,
+            endFrameIndex: totalFrames,
+            sceneStartIndex: 0,
+            sceneEndIndex: request.timings.length,
+            timings: request.timings,
+          },
+        ];
+
+    for (const chunk of chunks) {
       if (request.signal?.aborted) {
         throw new Error('Dışa aktarma iptal edildi.');
       }
 
-      const timeSec = idx / actualFps;
-      const active = resolveSceneAtTime(request.timings, timeSec);
-      const scene = active?.current.scene ?? null;
-      const sceneDuration = active ? Math.max(0.1, active.current.end - active.current.start) : safeDuration;
-      const localTime = active ? active.localTime : timeSec;
+      if (useSegmentedChunks) {
+        await plugin.startChunk!({
+          sessionId: session.sessionId,
+          chunkIndex: chunk.chunkIndex,
+          startFrameIndex: chunk.startFrameIndex,
+          endFrameIndex: chunk.endFrameIndex,
+        });
+        // Native side clears cachedStaticBitmap between chunks
+        nativeCachedKeys.clear();
+        staticFrameCache.clear();
+        lastCachedSceneId = null;
+      }
 
-      let hasVideoMovement = false;
-      if (scene && scene.type === 'media') {
-        const mediaPlaybackMap = getActiveMediaPlaybackMap(scene);
-        for (const [mediaId, slotInfo] of mediaPlaybackMap.entries()) {
-          const entry = activeMediaMap.get(mediaId);
-          if (entry && entry.kind === 'video') {
-            hasVideoMovement = true;
-            if (!request.adapters?.renderFrameToBase64 && entry.element instanceof HTMLVideoElement) {
-              await seekVideoElIfNeeded(entry.element, (slotInfo.startOffset ?? 0) + localTime);
+      let idx = chunk.startFrameIndex;
+      while (idx < chunk.endFrameIndex) {
+        if (request.signal?.aborted) {
+          throw new Error('Dışa aktarma iptal edildi.');
+        }
+
+        const timeSec = idx / actualFps;
+        const active = resolveSceneAtTime(request.timings, timeSec);
+        const scene = active?.current.scene ?? null;
+        const sceneDuration = active ? Math.max(0.1, active.current.end - active.current.start) : safeDuration;
+        const localTime = active ? active.localTime : timeSec;
+
+        if ((scene?.id ?? null) !== lastCachedSceneId) {
+          staticFrameCache.clear();
+          lastCachedSceneId = scene?.id ?? null;
+        }
+
+        let hasVideoMovement = false;
+        let sceneHasVideo = false;
+        if (scene && scene.type === 'media') {
+          const mediaPlaybackMap = getActiveMediaPlaybackMap(scene);
+          // Find the primary video slot for this scene (strict max 1 active video decoder)
+          let primaryVideoId: string | null = null;
+          let primaryVideoStartOffset = 0;
+          for (const [mediaId, slotInfo] of mediaPlaybackMap.entries()) {
+            const item = mediaById.get(mediaId);
+            const existing = activeMediaMap.get(mediaId);
+            if (item?.kind === 'video' || existing?.kind === 'video') {
+              sceneHasVideo = true;
+              hasVideoMovement = true;
+              if (!primaryVideoId) {
+                primaryVideoId = mediaId;
+                primaryVideoStartOffset = slotInfo.startOffset ?? 0;
+              }
+            }
+          }
+          if (primaryVideoId) {
+            const videoEntry = await ensureActiveVideoDecoder(primaryVideoId);
+            if (
+              videoEntry &&
+              !request.adapters?.renderFrameToBase64 &&
+              typeof HTMLVideoElement !== 'undefined' &&
+              videoEntry.element instanceof HTMLVideoElement
+            ) {
+              await seekVideoElIfNeeded(videoEntry.element, primaryVideoStartOffset + localTime);
             }
           }
         }
-      }
+        if (!sceneHasVideo && activeVideoId) {
+          // Immediately release video decoder when leaving a video scene
+          releaseActiveVideoDecoder();
+        }
 
-      const cueKey = getSubtitleCueKey(request.subtitles, timeSec);
-      const dedupKey = computeFrameDedupKey({
-        scene,
-        sceneDuration,
-        localTime,
-        globalTime: timeSec,
-        subtitleCueKey: cueKey,
-        hasVideoMovement,
-        settings: config.effectiveSettings,
-        frameIndex: idx,
-      });
-
-      // Count consecutive identical frames up to MAX_FRAME_DEDUP_BATCH
-      let repeatCount = 1;
-      while (idx + repeatCount < totalFrames && repeatCount < MAX_FRAME_DEDUP_BATCH) {
-        const nextIdx = idx + repeatCount;
-        const nextTime = nextIdx / actualFps;
-        const nextActive = resolveSceneAtTime(request.timings, nextTime);
-        const nextScene = nextActive?.current.scene ?? null;
-        const nextDur = nextActive
-          ? Math.max(0.1, nextActive.current.end - nextActive.current.start)
-          : safeDuration;
-        const nextLocal = nextActive ? nextActive.localTime : nextTime;
-        const nextKey = computeFrameDedupKey({
-          scene: nextScene,
-          sceneDuration: nextDur,
-          localTime: nextLocal,
-          globalTime: nextTime,
-          subtitleCueKey: getSubtitleCueKey(request.subtitles, nextTime),
+        const cueKey = getSubtitleCueKey(request.subtitles, timeSec);
+        const dedupKey = computeFrameDedupKey({
+          scene,
+          sceneDuration,
+          localTime,
+          globalTime: timeSec,
+          subtitleCueKey: cueKey,
           hasVideoMovement,
           settings: config.effectiveSettings,
-          frameIndex: nextIdx,
-        });
-        if (nextKey !== dedupKey) break;
-        repeatCount++;
-      }
-
-      let base64Frame: string;
-      if (request.adapters?.renderFrameToBase64) {
-        base64Frame = await request.adapters.renderFrameToBase64({
           frameIndex: idx,
-          timeSec,
-          width: session.actualWidth,
-          height: session.actualHeight,
-          dedupKey,
         });
-      } else {
-        ctx!.save();
-        ctx!.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-        renderFrame({
-          ctx: ctx!,
-          timings: request.timings,
-          settings: config.effectiveSettings,
-          time: timeSec,
-          mediaMap: activeMediaMap,
-          frequencyData: emptyFreq,
-          hasAudioSource: Boolean(request.hasAnyAudio),
-          isPlaying: true,
-          subtitles: request.subtitles,
-          subtitleStyle: request.subtitleStyle,
+
+        // Count consecutive identical frames up to MAX_FRAME_DEDUP_BATCH (clamped to chunk boundary)
+        let repeatCount = 1;
+        while (idx + repeatCount < chunk.endFrameIndex && repeatCount < MAX_FRAME_DEDUP_BATCH) {
+          const nextIdx = idx + repeatCount;
+          const nextTime = nextIdx / actualFps;
+          const nextActive = resolveSceneAtTime(request.timings, nextTime);
+          const nextScene = nextActive?.current.scene ?? null;
+          const nextDur = nextActive
+            ? Math.max(0.1, nextActive.current.end - nextActive.current.start)
+            : safeDuration;
+          const nextLocal = nextActive ? nextActive.localTime : nextTime;
+          const nextKey = computeFrameDedupKey({
+            scene: nextScene,
+            sceneDuration: nextDur,
+            localTime: nextLocal,
+            globalTime: nextTime,
+            subtitleCueKey: getSubtitleCueKey(request.subtitles, nextTime),
+            hasVideoMovement,
+            settings: config.effectiveSettings,
+            frameIndex: nextIdx,
+          });
+          if (nextKey !== dedupKey) break;
+          repeatCount++;
+        }
+
+        const cacheEligible =
+          dedupKey.startsWith('hold:') &&
+          isStaticCacheableScene(scene, renderMediaMap, mediaById);
+        const staticCacheKey = cacheEligible ? dedupKey : undefined;
+
+        let base64Frame = '';
+        let useCachedFrame = false;
+
+        if (staticCacheKey && staticFrameCache.has(staticCacheKey)) {
+          // Reuse cached frame without re-rendering Canvas 2D or re-encoding JPEG!
+          if (useSegmentedChunks && nativeCachedKeys.has(staticCacheKey)) {
+            useCachedFrame = true;
+            base64Frame = '';
+          } else {
+            base64Frame = staticFrameCache.get(staticCacheKey)!;
+          }
+          framesReused += repeatCount;
+        } else {
+          if (request.adapters?.renderFrameToBase64) {
+            base64Frame = await request.adapters.renderFrameToBase64({
+              frameIndex: idx,
+              timeSec,
+              width: session.actualWidth,
+              height: session.actualHeight,
+              dedupKey,
+            });
+          } else {
+            ctx!.save();
+            ctx!.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+            renderFrame({
+              ctx: ctx!,
+              timings: request.timings,
+              settings: config.effectiveSettings,
+              time: timeSec,
+              mediaMap: renderMediaMap,
+              frequencyData: emptyFreq,
+              hasAudioSource: Boolean(request.hasAnyAudio),
+              isPlaying: true,
+              subtitles: request.subtitles,
+              subtitleStyle: request.subtitleStyle,
+            });
+            ctx!.restore();
+            base64Frame = stripDataUrlPrefix(canvas!.toDataURL('image/jpeg', JPEG_FRAME_QUALITY));
+          }
+
+          if (staticCacheKey) {
+            if (staticFrameCache.size >= MAX_STATIC_FRAME_CACHE_ENTRIES) {
+              const oldest = staticFrameCache.keys().next().value;
+              if (oldest !== undefined) staticFrameCache.delete(oldest);
+            }
+            staticFrameCache.set(staticCacheKey, base64Frame);
+            if (useSegmentedChunks) {
+              nativeCachedKeys.clear();
+              nativeCachedKeys.add(staticCacheKey);
+            }
+          }
+          framesRendered++;
+          if (repeatCount > 1) {
+            framesReused += repeatCount - 1;
+          }
+        }
+
+        // Strict ACK backpressure: wait for native MediaCodec to consume before drawing next frame
+        await plugin.pushFrame({
+          sessionId: session.sessionId,
+          frameIndex: idx,
+          repeatCount,
+          presentationTimeUs: computeDeterministicPtsUs(idx, actualFps),
+          dataBase64: base64Frame,
+          ...(staticCacheKey ? { staticCacheKey, useCachedFrame } : {}),
         });
-        ctx!.restore();
-        base64Frame = stripDataUrlPrefix(canvas!.toDataURL('image/jpeg', JPEG_FRAME_QUALITY));
+
+        idx += repeatCount;
+
+        const pct = Math.min(85, Math.round((idx / totalFrames) * 85));
+        const stageLabel =
+          chunks.length > 1
+            ? `Bölüm ${chunk.chunkIndex + 1}/${chunks.length} · Kareler işleniyor: ${idx}/${totalFrames} (%${pct})`
+            : `Kareler işleniyor: ${idx}/${totalFrames} (%${pct})`;
+        request.onProgress?.({
+          progress: pct,
+          currentTime: Math.min(safeDuration, idx / actualFps),
+          stageLabel,
+          mimeType: 'video/mp4',
+          extension: 'mp4',
+          frameIndex: idx,
+          totalFrames,
+          notice: downgradeNotice ?? undefined,
+        });
       }
 
-      // Strict ACK backpressure: wait for native MediaCodec to consume before drawing next frame
-      await plugin.pushFrame({
-        sessionId: session.sessionId,
-        frameIndex: idx,
-        repeatCount,
-        presentationTimeUs: computeDeterministicPtsUs(idx, actualFps),
-        dataBase64: base64Frame,
-      });
+      // Release chunk decoder and caches immediately when chunk ends
+      releaseActiveVideoDecoder();
+      staticFrameCache.clear();
+      nativeCachedKeys.clear();
 
-      framesRendered++;
-      if (repeatCount > 1) {
-        framesReused += repeatCount - 1;
+      if (useSegmentedChunks) {
+        await plugin.finishChunk!({
+          sessionId: session.sessionId,
+          chunkIndex: chunk.chunkIndex,
+        });
       }
-      idx += repeatCount;
-
-      const pct = Math.min(85, Math.round((idx / totalFrames) * 85));
-      const stageLabel = `Kareler işleniyor: ${idx}/${totalFrames} (%${pct})`;
-      request.onProgress?.({
-        progress: pct,
-        currentTime: Math.min(safeDuration, idx / actualFps),
-        stageLabel,
-        mimeType: 'video/mp4',
-        extension: 'mp4',
-        frameIndex: idx,
-        totalFrames,
-        notice: downgradeNotice ?? undefined,
-      });
     }
 
     // Prepare audio track specs (zero OfflineAudioContext; pure native PCM mixing in Kotlin)
@@ -1414,6 +1822,9 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
     }
     throw err;
   } finally {
+    releaseActiveVideoDecoder();
+    staticFrameCache.clear();
+    nativeCachedKeys.clear();
     if (activeNativeSessionId === session?.sessionId) {
       activeNativeSessionId = null;
     }

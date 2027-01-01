@@ -115,16 +115,16 @@ describe('Wero Studio v1.0.63 CleanExportEngine (sıfır Media3 / sıfır GLSL)'
     assert.equal(appTsx.includes('runUnifiedExportJob'), false);
   });
 
-  it('manual_export ve youtube_prepare birebir aynı tek motor konfigürasyonunu (varsayılan 1080p 30 FPS) üretir', () => {
+  it('manual_export ve youtube_prepare birebir aynı tek motor konfigürasyonunu (güvenli varsayılan 720p 24 FPS) üretir', () => {
     const baseSettings = makeSettings();
     const manual = buildCleanExportConfig({ caller: 'manual_export', settings: baseSettings });
     const yt = buildCleanExportConfig({ caller: 'youtube_prepare', settings: baseSettings });
 
-    assert.deepEqual(DEFAULT_CLEAN_EXPORT_PROFILE, { resolution: '1080p', fps: 30 });
-    assert.equal(manual.requestedResolution, '1080p');
-    assert.equal(manual.requestedFps, 30);
-    assert.equal(manual.width, 1920);
-    assert.equal(manual.height, 1080);
+    assert.deepEqual(DEFAULT_CLEAN_EXPORT_PROFILE, { resolution: '720p', fps: 24 });
+    assert.equal(manual.requestedResolution, '720p');
+    assert.equal(manual.requestedFps, 24);
+    assert.equal(manual.width, 1280);
+    assert.equal(manual.height, 720);
 
     assert.equal(yt.requestedResolution, manual.requestedResolution);
     assert.equal(yt.requestedFps, manual.requestedFps);
@@ -241,11 +241,15 @@ describe('Wero Studio v1.0.63 CleanExportEngine (sıfır Media3 / sıfır GLSL)'
     );
     assert.equal(result.framesRendered + result.framesReused, result.totalFrames);
 
-    // Verify strict sequential ACK backpressure: render N+1 always occurs after ack N
+    // Verify strict sequential ACK backpressure: next push (and render when not served from static cache) always occurs after previous ack
     for (let i = 1; i < pushedBatches.length; i++) {
       const prevAckIdx = events.indexOf(`ack:${pushedBatches[i - 1].frameIndex}`);
+      const nextPushIdx = events.indexOf(`pushStart:${pushedBatches[i].frameIndex}`);
       const nextRenderIdx = events.indexOf(`render:${pushedBatches[i].frameIndex}`);
-      assert.ok(prevAckIdx >= 0 && nextRenderIdx > prevAckIdx, 'Backpressure sırası bozulmamalı');
+      assert.ok(prevAckIdx >= 0 && nextPushIdx > prevAckIdx, 'Backpressure sırası bozulmamalı');
+      if (nextRenderIdx >= 0) {
+        assert.ok(nextRenderIdx > prevAckIdx, 'Render önceki ACK sonrasında çalışmalı');
+      }
     }
 
     assert.ok(progressLabels.some((l) => l.startsWith('Kareler işleniyor:')));
