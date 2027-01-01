@@ -100,11 +100,11 @@ let uiLongTaskObserver: PerformanceObserver | null = null;
 let lastSuccessfulStageMemory: LastSuccessfulStageRecord | null = null;
 
 function getSafeAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.88';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.89';
 }
 
 function getSafeAppCode(): number {
-  return typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 89;
+  return typeof __APP_VERSION_CODE__ !== 'undefined' ? __APP_VERSION_CODE__ : 90;
 }
 
 function nowPerfMs(): number {
