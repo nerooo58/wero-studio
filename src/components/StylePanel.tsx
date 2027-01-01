@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { RefreshCw, Volume2, Mic, Loader2 } from 'lucide-react';
+import { RefreshCw, Volume2 } from 'lucide-react';
 import {
   BackgroundMotion,
   EXPORT_FPS_OPTIONS,
@@ -12,14 +12,6 @@ import {
 } from '../types';
 import { THEME_PALETTES } from '../presets';
 import { HARDWARE_BLOCKED_ENCODER_NOTICE } from '../storage/studioStorage';
-import {
-  DEFAULT_TTS_TONE,
-  DEFAULT_TTS_VOICE,
-  TTS_TONE_OPTIONS,
-  TTS_VOICE_OPTIONS,
-  normalizeTtsTone,
-  normalizeTtsVoice,
-} from '../audio/geminiTtsService';
 import { StudioSelect } from './StudioSelect';
 import {
   buildAudioOptions,
@@ -33,10 +25,6 @@ interface StylePanelProps {
   onSelectTheme?: (palette: ThemePalette) => void;
   encoderHardwareBlocked?: boolean;
   onRetryHardwareEncoder?: () => Promise<void> | void;
-  hasUserVoiceover?: boolean;
-  ttsBusy?: boolean;
-  ttsStatusMessage?: string | null;
-  onGenerateProjectTts?: () => Promise<void> | void;
 }
 
 export function StylePanel({
@@ -46,15 +34,8 @@ export function StylePanel({
   onSelectTheme,
   encoderHardwareBlocked = false,
   onRetryHardwareEncoder,
-  hasUserVoiceover = false,
-  ttsBusy = false,
-  ttsStatusMessage = null,
-  onGenerateProjectTts,
 }: StylePanelProps) {
   const [encoderResetDone, setEncoderResetDone] = useState(false);
-  const currentTtsVoice = normalizeTtsVoice(settings.ttsVoice ?? DEFAULT_TTS_VOICE);
-  const currentTtsTone = normalizeTtsTone(settings.ttsTone ?? DEFAULT_TTS_TONE);
-  const ttsActive = Boolean(settings.ttsEnabled) && !hasUserVoiceover;
   const currentResolution = settings.exportResolution ?? '1080p';
   const currentFps = settings.exportFps ?? 30;
   const outputRes = getExportOutputResolution(settings.format, currentResolution);
@@ -447,148 +428,6 @@ export function StylePanel({
             )}
           </div>
         )}
-
-        {/* AI Seslendirme (TTS) — Project Audio Settings */}
-        <div className="space-y-3 pt-3 border-t border-[#1A1D24]">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={ttsActive}
-            disabled={hasUserVoiceover}
-            onClick={() =>
-              onChange({
-                ...settings,
-                ttsEnabled: !settings.ttsEnabled,
-                voiceoverSource:
-                  hasUserVoiceover
-                    ? 'user'
-                    : !settings.ttsEnabled
-                      ? settings.voiceoverSource === 'tts'
-                        ? 'tts'
-                        : 'none'
-                      : 'none',
-              })
-            }
-            className="w-full flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            <div className="min-w-0">
-              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F2F4F7]">
-                <Mic className="w-3.5 h-3.5 text-[#22D3EE]" />
-                <span>AI Seslendirme (TTS)</span>
-              </div>
-              <div className="text-[11px] text-[#8A92A2]">
-                {hasUserVoiceover
-                  ? 'Kullanıcı ses kaydı önceliklidir — üzerine yazılmaz'
-                  : settings.voiceoverSource === 'tts'
-                    ? `Aktif · ${currentTtsVoice} · ${(settings.outputLanguage || 'tr').toUpperCase()}`
-                    : 'Tek istek + önbellekli doğal anlatım'}
-              </div>
-            </div>
-            <span
-              aria-hidden="true"
-              className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
-                ttsActive ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
-              }`}
-            >
-              <span
-                className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform duration-200 ${
-                  ttsActive ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </span>
-          </button>
-
-          {ttsActive && (
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label
-                    htmlFor="style-tts-voice"
-                    className="block text-[11px] font-semibold text-[#98A0AF] mb-1"
-                  >
-                    Ses
-                  </label>
-                  <select
-                    id="style-tts-voice"
-                    value={currentTtsVoice}
-                    onChange={(e) =>
-                      onChange({
-                        ...settings,
-                        ttsVoice: normalizeTtsVoice(e.target.value),
-                      })
-                    }
-                    className="w-full min-h-[36px] rounded-lg bg-[#0D0F13] border border-[#252A34] px-2 text-xs text-[#F2F4F7] focus:border-[#06B6D4] focus:outline-none"
-                  >
-                    {TTS_VOICE_OPTIONS.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="style-tts-tone"
-                    className="block text-[11px] font-semibold text-[#98A0AF] mb-1"
-                  >
-                    Ton
-                  </label>
-                  <select
-                    id="style-tts-tone"
-                    value={currentTtsTone}
-                    onChange={(e) =>
-                      onChange({
-                        ...settings,
-                        ttsTone: normalizeTtsTone(e.target.value),
-                      })
-                    }
-                    className="w-full min-h-[36px] rounded-lg bg-[#0D0F13] border border-[#252A34] px-2 text-xs text-[#F2F4F7] focus:border-[#06B6D4] focus:outline-none"
-                  >
-                    {TTS_TONE_OPTIONS.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {onGenerateProjectTts && (
-                <button
-                  type="button"
-                  disabled={ttsBusy}
-                  onClick={() => {
-                    void onGenerateProjectTts();
-                  }}
-                  className="w-full min-h-[38px] rounded-lg border border-[#06B6D4]/50 bg-[#112026] hover:bg-[#152931] px-3 text-xs font-semibold text-[#22D3EE] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {ttsBusy ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Seslendirme hazırlanıyor…</span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="w-3.5 h-3.5" />
-                      <span>
-                        {settings.voiceoverSource === 'tts'
-                          ? 'AI Seslendirmeyi Yenile'
-                          : 'AI Seslendirme Üret'}
-                      </span>
-                    </>
-                  )}
-                </button>
-              )}
-
-              {ttsStatusMessage && (
-                <p className="text-[11px] leading-snug text-[#FBBF24] bg-[#1F1A10] border border-[#3B2E14] rounded-lg px-2.5 py-2">
-                  {ttsStatusMessage}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
       </div>
     </div>
   );

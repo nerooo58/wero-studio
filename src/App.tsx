@@ -37,16 +37,6 @@ import {
   BG_MUSIC_AUTO_BASE_VOLUME,
   generateTimelineSfxEvents,
 } from './audio/sfxEngine';
-import {
-  DEFAULT_TTS_TONE,
-  DEFAULT_TTS_VOICE,
-  buildSafeNarrationScript,
-  buildTtsSpeechClipAndSubtitles,
-  normalizeTtsTone,
-  normalizeTtsVoice,
-  shouldRunTtsForProject,
-  synthesizeGeminiTts,
-} from './audio/geminiTtsService';
 import { computeMidRollMarkers } from './engine/horizontalYouTubeProfile';
 import { validateExportTimelineSources } from './engine/exporter';
 import {
@@ -256,6 +246,10 @@ import {
   setCachedFocalPoint,
 } from './aiDirector/analysisCache';
 import { AIDiagnosticSummary, DirectorPlanResult, DirectorRunMode } from './aiDirector/types';
+import type {
+  ExternalPlanApplyResult,
+  ExternalPlanProjectSnapshot,
+} from './aiDirector/externalPlanJson';
 
 function detectMediaKind(file: File): MediaKind | null {
   const mime = (file.type || '').toLowerCase();
@@ -550,8 +544,6 @@ export default function App() {
     () => initialDefaultsRef.current.subtitleStyle
   );
   const [speechClips, setSpeechClips] = useState<SpeechClip[]>([]);
-  const [ttsBusy, setTtsBusy] = useState(false);
-  const [ttsStatusMessage, setTtsStatusMessage] = useState<string | null>(null);
   const [aiDiagnosticSummary, setAiDiagnosticSummary] = useState<AIDiagnosticSummary | undefined>(
     undefined
   );
@@ -4195,121 +4187,6 @@ export default function App() {
     dispatchYouTubeSession({ type: 'CANCEL', message: 'YouTube hazırlığı iptal edildi.' });
   }, [dispatchYouTubeSession]);
 
-  const hasUserVoiceover = useMemo(() => {
-    const hasNonTtsSpeechClip = speechClips.some(
-      (c) => !c.id.startsWith('tts-clip-') && !c.mediaId.startsWith('tts_audio')
-    );
-    const hasNonTtsMaster =
-      Boolean(settings.masterAudioId) &&
-      !settings.masterAudioId!.startsWith('tts_audio') &&
-      settings.masterAudioId !== settings.bgMusicMediaId;
-    return hasNonTtsSpeechClip || hasNonTtsMaster;
-  }, [speechClips, settings.masterAudioId, settings.bgMusicMediaId]);
-
-  const handleGenerateProjectTts = useCallback(async () => {
-    const snap = latestRef.current;
-    const lang = snap.settings.outputLanguage === 'en' ? 'en' : 'tr';
-    if (!shouldRunTtsForProject({ ttsEnabled: true, hasUserAudio: hasUserVoiceover })) {
-      setTtsStatusMessage(
-        'Kullanıcı ses kaydı mevcut olduğu için AI seslendirme üretilmedi (kullanıcı sesi öncelikli).'
-      );
-      return;
-    }
-
-    const narration = buildSafeNarrationScript({
-      scenes: snap.scenes,
-      subtitles: snap.subtitles,
-      outputLanguage: lang,
-    });
-    if (!narration.fullText) {
-      setTtsStatusMessage('Seslendirilecek temiz sahne veya altyazı metni bulunamadı.');
-      return;
-    }
-
-    const voice = normalizeTtsVoice(snap.settings.ttsVoice ?? DEFAULT_TTS_VOICE);
-    const tone = normalizeTtsTone(snap.settings.ttsTone ?? DEFAULT_TTS_TONE);
-    setTtsBusy(true);
-    setTtsStatusMessage(null);
-    try {
-      const res = await synthesizeGeminiTts({
-        projectId: snap.activeProjectId || 'project',
-        text: narration.fullText,
-        voiceName: voice,
-        tone,
-        language: lang,
-      });
-
-      if (!res.ok || !res.blob || !res.durationSec || res.durationSec <= 0) {
-        setTtsStatusMessage(
-          res.warning ||
-            'Günlük TTS kotası doldu veya bağlantı hatası; müzik + altyazı modunda devam edildi.'
-        );
-        return;
-      }
-
-      const mediaId = createId('tts_audio');
-      const mediaName = `AI Seslendirme (${voice} - ${lang.toUpperCase()}).wav`;
-      const url = URL.createObjectURL(res.blob);
-      const newMedia: MediaItem = {
-        id: mediaId,
-        name: mediaName,
-        kind: 'audio',
-        mimeType: 'audio/wav',
-        url,
-        size: res.sizeBytes ?? res.blob.size,
-        duration: res.durationSec,
-      };
-
-      void saveMediaRecord({
-        id: mediaId,
-        name: mediaName,
-        kind: 'audio',
-        mimeType: 'audio/wav',
-        size: newMedia.size,
-        duration: newMedia.duration,
-        blob: res.blob,
-        createdAt: Date.now(),
-      }).catch(() => {});
-
-      const synced = buildTtsSpeechClipAndSubtitles({
-        mediaId,
-        mediaName,
-        durationSec: res.durationSec,
-        sceneChunks: narration.sceneChunks,
-        fullText: narration.fullText,
-        scenes: snap.scenes,
-      });
-
-      // Replace previous TTS items cleanly without touching any user-uploaded media
-      const filteredMedia = snap.mediaItems.filter((m) => !m.id.startsWith('tts_audio'));
-      const nextMedia = [...filteredMedia, newMedia];
-      latestRef.current = { ...latestRef.current, mediaItems: nextMedia };
-      setMediaItems(nextMedia);
-      setSpeechClips([synced.speechClip]);
-      setSubtitles(synced.subtitles);
-      setScenes(synced.alignedScenes);
-      setSettings((prev) => ({
-        ...prev,
-        ttsEnabled: true,
-        ttsVoice: voice,
-        ttsTone: tone,
-        voiceoverSource: 'tts',
-      }));
-      setBufferSyncVersion((v) => v + 1);
-      setTtsStatusMessage(
-        res.cacheHit
-          ? `Önbellekten yüklendi (${voice}, ${res.durationSec.toFixed(1)} sn · 0 yeni API çağrısı).`
-          : `AI seslendirme hazır (${voice}, ${res.durationSec.toFixed(1)} sn).`
-      );
-    } catch {
-      setTtsStatusMessage(
-        'Günlük TTS kotası doldu veya bağlantı hatası; müzik + altyazı modunda devam edildi.'
-      );
-    } finally {
-      setTtsBusy(false);
-    }
-  }, [hasUserVoiceover]);
-
   const handleApplyAIDirectorPlan = useCallback(
     async (
       plan: DirectorPlanResult,
@@ -4324,7 +4201,7 @@ export default function App() {
       setIsPlaying(false);
       isPlayingRef.current = false;
 
-      // Zero Mod & v1.0.76 TTS: merge newly fetched stock / TTS MediaItems into the normal project pool synchronously
+      // Merge any newly fetched missing-scene stock MediaItems into the normal project pool synchronously
       let mergedMediaItemsSnapshot: MediaItem[] = latestRef.current.mediaItems;
       if (plan.addedMediaItems && plan.addedMediaItems.length > 0) {
         const existingIds = new Set(mergedMediaItemsSnapshot.map((m) => m.id));
@@ -4336,28 +4213,6 @@ export default function App() {
           setMediaVersion((v) => v + 1);
         }
       }
-
-      // Persist generated AI TTS WAV blob into IndexedDB so preview + CleanExportEngine work across reloads
-      if (plan.voiceoverSource === 'tts' && plan.ttsAudioBlob) {
-        const ttsMediaItem = plan.addedMediaItems?.find(
-          (m) => m.kind === 'audio' && m.id.startsWith('tts_audio')
-        );
-        if (ttsMediaItem) {
-          void saveMediaRecord({
-            id: ttsMediaItem.id,
-            name: ttsMediaItem.name,
-            kind: 'audio',
-            mimeType: 'audio/wav',
-            size: ttsMediaItem.size,
-            duration: ttsMediaItem.duration,
-            blob: plan.ttsAudioBlob,
-            createdAt: Date.now(),
-          }).catch(() => {
-            // Non-fatal: TTS audio stays playable from cache / memory URL in active session
-          });
-        }
-      }
-      setTtsStatusMessage(plan.ttsWarning ?? null);
 
       const defaults = loadRememberedDefaults();
       const baseSettings = normalizeProjectSettings(latestRef.current.settings);
@@ -4405,15 +4260,7 @@ export default function App() {
         customEndScreenBridgeText:
           options.wizardConfig?.customEndScreenBridgeText ??
           plan.recommendedEndScreenBridgeText,
-        ttsEnabled: Boolean(options.wizardConfig?.ttsEnabled ?? plan.ttsEnabled ?? false),
-        ttsVoice: normalizeTtsVoice(
-          options.wizardConfig?.ttsVoice ?? plan.ttsVoice ?? DEFAULT_TTS_VOICE
-        ),
-        ttsTone: normalizeTtsTone(
-          options.wizardConfig?.ttsTone ?? plan.ttsTone ?? DEFAULT_TTS_TONE
-        ),
-        voiceoverSource:
-          plan.voiceoverSource ?? (plan.speechClips.length > 0 ? 'user' : 'none'),
+        voiceoverSource: plan.speechClips.length > 0 ? 'user' : 'none',
         ...(plan.bgMusicMediaId
           ? {
               bgMusicMediaId: plan.bgMusicMediaId,
@@ -4786,10 +4633,6 @@ export default function App() {
             setAiDirectorInitialMode(undefined);
             setAiDirectorOpen(true);
           }}
-          onOpenZeroMode={() => {
-            setAiDirectorInitialMode('zero');
-            setAiDirectorOpen(true);
-          }}
           onOpenThumbnail={() => setThumbnailOpen(true)}
           onOpenYouTubeSettings={() => setYoutubeSettingsOpen(true)}
           onOpenProject={handleSelectSavedProject}
@@ -4967,10 +4810,6 @@ export default function App() {
                 onSelectTheme={handleSelectTheme}
                 encoderHardwareBlocked={encoderHardwareBlocked}
                 onRetryHardwareEncoder={handleRetryHardwareEncoder}
-                hasUserVoiceover={hasUserVoiceover}
-                ttsBusy={ttsBusy}
-                ttsStatusMessage={ttsStatusMessage}
-                onGenerateProjectTts={handleGenerateProjectTts}
               />
             )}
           </div>
@@ -5069,10 +4908,6 @@ export default function App() {
                   onSelectTheme={handleSelectTheme}
                   encoderHardwareBlocked={encoderHardwareBlocked}
                   onRetryHardwareEncoder={handleRetryHardwareEncoder}
-                  hasUserVoiceover={hasUserVoiceover}
-                  ttsBusy={ttsBusy}
-                  ttsStatusMessage={ttsStatusMessage}
-                  onGenerateProjectTts={handleGenerateProjectTts}
                 />
               )}
             </div>
@@ -5308,9 +5143,59 @@ export default function App() {
         currentPalette={settings.palette}
         defaultKeepTheme={manualThemeSelected}
         existingSubtitles={subtitles}
+        currentScenes={scenes}
+        currentSettings={settings}
+        currentSubtitleStyle={subtitleStyle}
+        currentSpeechClips={speechClips}
+        currentProjectTitle={
+          savedProjects.find((p) => p.id === activeProjectId)?.name || projectName
+        }
         onUploadFiles={handleUploadFiles}
         onDeleteMedia={handleDeleteMedia}
         onApplyPlan={handleApplyAIDirectorPlan}
+        onApplyExternalPlan={async (result: ExternalPlanApplyResult, addedStockItems: MediaItem[]) => {
+          if (!result.ok) return;
+          setIsPlaying(false);
+          isPlayingRef.current = false;
+
+          if (addedStockItems.length > 0) {
+            const existingIds = new Set(latestRef.current.mediaItems.map((m) => m.id));
+            const newItems = addedStockItems.filter((m) => !existingIds.has(m.id));
+            if (newItems.length > 0) {
+              const merged = [...latestRef.current.mediaItems, ...newItems];
+              latestRef.current = { ...latestRef.current, mediaItems: merged };
+              setMediaItems(merged);
+              setMediaVersion((v) => v + 1);
+            }
+          }
+
+          setScenes(result.scenes);
+          setSettings(normalizeProjectSettings(result.settings));
+          setSubtitles(result.subtitles);
+          setSubtitleStyle(normalizeSubtitleStyle(result.subtitleStyle));
+          if (result.scenes[0]) {
+            setSelectedSceneId(result.scenes[0].id);
+          }
+          setBufferSyncVersion((v) => v + 1);
+          setAppView('editor');
+          setActiveTab('scene');
+          setMobileTab('timeline');
+        }}
+        onRestoreExternalPlanBackup={async (snapshot: ExternalPlanProjectSnapshot) => {
+          setIsPlaying(false);
+          isPlayingRef.current = false;
+          setScenes(snapshot.scenes);
+          setSettings(normalizeProjectSettings(snapshot.settings));
+          setSubtitles(snapshot.subtitles);
+          setSubtitleStyle(normalizeSubtitleStyle(snapshot.subtitleStyle));
+          if (snapshot.speechClips) {
+            setSpeechClips(snapshot.speechClips);
+          }
+          if (snapshot.scenes[0]) {
+            setSelectedSceneId(snapshot.scenes[0].id);
+          }
+          setBufferSyncVersion((v) => v + 1);
+        }}
         onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}
       />
 
@@ -5378,7 +5263,7 @@ export default function App() {
         scenes={scenes}
         sfxEnabled={settings.sfxEnabled !== false}
         hasBgMusic={Boolean(settings.bgMusicMediaId)}
-        voiceoverSource={settings.voiceoverSource ?? 'none'}
+        voiceoverSource={settings.voiceoverSource === 'user' ? 'user' : 'none'}
         midRollMarkers={
           settings.midRollMarkers && settings.midRollMarkers.length > 0
             ? settings.midRollMarkers

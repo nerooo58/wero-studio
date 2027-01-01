@@ -138,7 +138,7 @@ describe('Wero Studio v1.0.65 (versionCode 66) Düzeltmeleri', () => {
       format: '9:16',
       targetDurationSec: 30,
       videoStyle: 'energetic_youtube',
-      runMode: 'local_only',
+      runMode: 'hybrid',
       prompt: 'Akıcı kurgu yap, görselleri net göster.',
       bgMusicAutoDuck: false,
       subtitlesEnabled: false,
@@ -211,7 +211,7 @@ describe('Wero Studio v1.0.65 (versionCode 66) Düzeltmeleri', () => {
     const plan = await runAIDirectorPipeline([imgItem], {
       prompt: dirtyPrompt,
       videoStyle: 'shorts_fast',
-      runMode: 'local_only',
+      runMode: 'hybrid',
       format: '9:16',
       primaryProvider: 'gemini',
       allowFallback: false,

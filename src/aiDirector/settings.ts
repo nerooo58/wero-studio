@@ -937,15 +937,15 @@ export function loadDirectorPrefs(): DirectorSavedPrefs {
       'documentary',
       'tutorial',
     ];
-    const validModes: DirectorRunMode[] = ['hybrid', 'full_ai', 'local_only', 'zero'];
     return {
       prompt: typeof parsed.prompt === 'string' ? parsed.prompt.slice(0, 4000) : '',
       videoStyle: validStyles.includes(parsed.videoStyle as DirectorVideoStyle)
         ? (parsed.videoStyle as DirectorVideoStyle)
         : 'energetic_youtube',
-      runMode: validModes.includes(parsed.runMode as DirectorRunMode)
-        ? (parsed.runMode as DirectorRunMode)
-        : 'hybrid',
+      runMode:
+        parsed.runMode === 'full_ai' || (parsed.runMode as string) === 'ai'
+          ? 'full_ai'
+          : 'hybrid',
       primaryProvider: parsed.primaryProvider === 'groq' ? 'groq' : loadDirectorProvider(),
       allowFallback:
         typeof parsed.allowFallback === 'boolean'
@@ -961,12 +961,14 @@ export function loadDirectorPrefs(): DirectorSavedPrefs {
 export function saveDirectorPrefs(prefs: DirectorSavedPrefs): void {
   if (typeof window === 'undefined') return;
   try {
+    const safeMode: DirectorRunMode =
+      prefs.runMode === 'full_ai' || (prefs.runMode as string) === 'ai' ? 'full_ai' : 'hybrid';
     window.localStorage.setItem(
       PREFS_STORAGE_KEY,
       JSON.stringify({
         prompt: prefs.prompt.slice(0, 4000),
         videoStyle: prefs.videoStyle,
-        runMode: prefs.runMode ?? 'hybrid',
+        runMode: safeMode,
         primaryProvider: prefs.primaryProvider,
         allowFallback: prefs.allowFallback,
         skipVision: Boolean(prefs.skipVision),
@@ -996,6 +998,7 @@ export interface StockMediaKeys {
 }
 
 export interface ZeroModePrefs {
+  autoFetchMissingStockMedia: boolean;
   autoCleanupTempStock: boolean;
   includeStockAttribution: boolean;
 }
@@ -1048,6 +1051,7 @@ export function hasAnyStockMediaKey(keys?: Partial<StockMediaKeys>): boolean {
 
 export function loadZeroModePrefs(): ZeroModePrefs {
   const defaults: ZeroModePrefs = {
+    autoFetchMissingStockMedia: false,
     autoCleanupTempStock: false,
     includeStockAttribution: true,
   };
@@ -1057,6 +1061,10 @@ export function loadZeroModePrefs(): ZeroModePrefs {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<ZeroModePrefs>;
     return {
+      autoFetchMissingStockMedia:
+        typeof parsed.autoFetchMissingStockMedia === 'boolean'
+          ? parsed.autoFetchMissingStockMedia
+          : defaults.autoFetchMissingStockMedia,
       autoCleanupTempStock:
         typeof parsed.autoCleanupTempStock === 'boolean'
           ? parsed.autoCleanupTempStock
@@ -1078,6 +1086,10 @@ export function saveZeroModePrefs(prefs: Partial<ZeroModePrefs>): void {
     window.localStorage.setItem(
       ZERO_MODE_PREFS_STORAGE_KEY,
       JSON.stringify({
+        autoFetchMissingStockMedia:
+          typeof prefs.autoFetchMissingStockMedia === 'boolean'
+            ? prefs.autoFetchMissingStockMedia
+            : prev.autoFetchMissingStockMedia,
         autoCleanupTempStock:
           typeof prefs.autoCleanupTempStock === 'boolean'
             ? prefs.autoCleanupTempStock

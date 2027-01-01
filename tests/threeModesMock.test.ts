@@ -207,14 +207,14 @@ describe('runAIDirectorPipeline — 3 Mod Temel Akış Testleri (Mock API)', () 
     }
   });
 
-  function makeOptions(runMode: DirectorGenerateOptions['runMode']): DirectorGenerateOptions {
+  function makeOptions(runMode: DirectorGenerateOptions['runMode'], offlineFallback = false): DirectorGenerateOptions {
     const agentConfigs = buildDefaultAgentConfigs();
     for (const id of Object.keys(agentConfigs) as Array<keyof typeof agentConfigs>) {
       agentConfigs[id] = {
         ...agentConfigs[id],
         provider: 'groq',
         apiKey: '',
-        enabled: runMode !== 'local_only',
+        enabled: !offlineFallback,
       };
     }
 
@@ -228,7 +228,7 @@ describe('runAIDirectorPipeline — 3 Mod Temel Akış Testleri (Mock API)', () 
       groqApiKey: '',
       geminiApiKey: '',
       agentConfigs,
-      apiPool: runMode === 'local_only' ? [] : mockPool,
+      apiPool: offlineFallback ? [] : mockPool,
       selectedAudioIds: [],
       selectedVisualIds: ['img-ui', 'img-sonuc'],
       mediaNotes: {
@@ -239,10 +239,10 @@ describe('runAIDirectorPipeline — 3 Mod Temel Akış Testleri (Mock API)', () 
     };
   }
 
-  it('Sadece Yerel (local_only) modu sıfır ağ çağrısı ile tam plan üretir', async () => {
-    const res = await runAIDirectorPipeline(makeSampleMedia(), makeOptions('local_only'));
+  it('Hibrit modu API anahtarı yokken sıfır ağ çağrısı ile yerel yedek plan üretir', async () => {
+    const res = await runAIDirectorPipeline(makeSampleMedia(), makeOptions('hybrid', true));
 
-    assert.equal(fetchCalls.length, 0, 'local_only modda hiç ağ isteği yapılmamalı');
+    assert.equal(fetchCalls.length, 0, 'API anahtarsız hibrit modda ağ isteği yapılmamalı');
     assert.ok(res.scenes.length >= 3, 'en az 3 sahne üretilmeli');
     assert.equal(res.stats.uniqueMediaUsed, 2, 'her iki görsel yerleştirilmeli');
     assert.ok(!JSON.stringify(res.scenes).toLocaleLowerCase('tr-TR').includes('clickbait'));

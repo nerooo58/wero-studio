@@ -9,16 +9,6 @@ import {
   detectMusicDropWindows,
   generateTimelineSfxEvents,
 } from '../audio/sfxEngine';
-import {
-  DEFAULT_TTS_TONE,
-  DEFAULT_TTS_VOICE,
-  buildSafeNarrationScript,
-  buildTtsSpeechClipAndSubtitles,
-  normalizeTtsTone,
-  normalizeTtsVoice,
-  shouldRunTtsForProject,
-  synthesizeGeminiTts,
-} from '../audio/geminiTtsService';
 import { createId } from '../presets';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import {
@@ -39,7 +29,6 @@ import {
   startUiLagMonitor,
   stopUiLagMonitor,
 } from '../diagnostics/crashLogger';
-import { fetchZeroFactResearch, needsFactualResearch } from '../zero/factResearch';
 import {
   clearFieldProvenanceLog,
   formatFieldProvenanceSummary,
@@ -637,19 +626,20 @@ export async function runAIDirectorPipeline(
   options: DirectorGenerateOptions
 ): Promise<DirectorPlanResult> {
   const configs = resolveEffectiveAgentConfigs(options);
-  const runMode: DirectorRunMode = options.runMode ?? 'hybrid';
+  const runMode: DirectorRunMode = options.runMode === 'full_ai' || (options.runMode as string) === 'ai'
+    ? 'full_ai'
+    : 'hybrid';
   const runModeLabel =
     DIRECTOR_RUN_MODES.find((m) => m.id === runMode)?.label ?? 'Hibrit (Kod + AI)';
-  const isZeroMode = runMode === 'zero';
-  const isLocalOnly = runMode === 'local_only';
-  const isHybrid = runMode === 'hybrid' || isZeroMode;
-  const apiPool = isLocalOnly ? [] : options.apiPool ?? loadApiPool();
-  const legacyKeys = isLocalOnly
-    ? { groqApiKey: '', geminiApiKey: '' }
-    : {
-        groqApiKey: options.groqApiKey,
-        geminiApiKey: options.geminiApiKey,
-      };
+  const autoFetchMissingStockMedia = Boolean(
+    options.wizardConfig?.autoFetchMissingStockMedia ?? options.autoFetchMissingStockMedia
+  );
+  const isHybrid = runMode === 'hybrid';
+  const apiPool = options.apiPool ?? loadApiPool();
+  const legacyKeys = {
+    groqApiKey: options.groqApiKey,
+    geminiApiKey: options.geminiApiKey,
+  };
 
   const transcriberEnabled = isAgentEnabled('transcriber', configs);
   const clipExtractorEnabled = isAgentEnabled('clipExtractor', configs);
@@ -751,7 +741,6 @@ export async function runAIDirectorPipeline(
   };
 
   const pushFallbackNotice = (notice: StageFallbackNotice) => {
-    if (isLocalOnly) return;
     const exists = fallbackNotices.some(
       (n) => n.agentId === notice.agentId && n.reason === notice.reason
     );
@@ -810,16 +799,6 @@ export async function runAIDirectorPipeline(
     null;
 
   const getPoolTelemetry = (agentId?: AgentId) => {
-    if (isLocalOnly) {
-      return {
-        runMode,
-        runModeLabel,
-        activePoolHealthyCount: 0,
-        activePoolTotalCount: 0,
-        activePoolProviderLabel: '0 API — Çevrimdışı',
-        disabledPoolKeys: [],
-      };
-    }
     const targetAgent: AgentId = agentId ?? 'director';
     const allowFb = targetAgent === 'transcriber' ? false : options.allowFallback;
     const rawCreds = buildAgentCredentialPool(targetAgent, configs, allowFb, legacyKeys, apiPool);
@@ -907,12 +886,10 @@ export async function runAIDirectorPipeline(
     450
   );
 
-  // Pre-validate API Pool ONLY for Full AI / Hybrid (Local-Only starts with ZERO keys!)
-  const directorPool = isLocalOnly
-    ? []
-    : buildAgentCredentialPool('director', configs, options.allowFallback, legacyKeys, apiPool);
+  // Pre-validate API Pool (Hybrid falls back gracefully to local agents when no key is available)
+  const directorPool = buildAgentCredentialPool('director', configs, options.allowFallback, legacyKeys, apiPool);
   const directorCred = directorPool[0] ?? null;
-  if (!isLocalOnly && !directorCred) {
+  if (!directorCred) {
     if (isHybrid) {
       const msg = 'API Havuzunda aktif anahtar yok; Hibrit mod cihaz içi yerel ajanlarla devam etti.';
       pushHandoffNote(msg);
@@ -924,7 +901,7 @@ export async function runAIDirectorPipeline(
       });
     } else {
       throw new Error(
-        'Ana Kurgu Yönetmeni Ajan — Tam AI kurgu oluşturmak için API Havuzuna ücretsiz Gemini veya Groq anahtarı ekleyin ya da "Sadece Yerel" modunu seçin.'
+        'Ana Kurgu Yönetmeni Ajan — Tam AI kurgu oluşturmak için API Havuzuna ücretsiz Gemini veya Groq anahtarı ekleyin ya da Hibrit modunu seçin.'
       );
     }
   }
@@ -938,123 +915,28 @@ export async function runAIDirectorPipeline(
   startUiLagMonitor({ reset: true });
 
   try {
-  // ===== STEP 0 (Zero Mod Only): Free Wikipedia Research + Royalty-Free Stock Media =====
-  let researchFacts: import('./types').ResearchFact[] = [];
+  // ===== Optional Toggle: Eksik medyayı stoktan bul (missing-scene stock only, NO Wikipedia/script gen) =====
+  const researchFacts: import('./types').ResearchFact[] = [];
   const addedMediaItems: MediaItem[] = [];
   let zeroHeroMediaId: string | undefined;
   let stockAttributions: StockMediaAttribution[] = [];
-  let zeroDeferredStockConfig: {
-    pexelsKey: string;
-    pixabayKey: string;
-    stockNeeded: number;
-    geminiKeyForQueries: string;
-  } | null = null;
-
-  if (isZeroMode) {
-    recordPipelineStageStart('Stage00_ZeroStock', 'Zero Mod Araştırma & Ön Hazırlık');
-    const pexelsKey = (options.pexelsApiKey ?? '').trim();
-    const pixabayKey = (options.pixabayApiKey ?? '').trim();
-
-    if (!pexelsKey && !pixabayKey && visualItems.length === 0) {
-      throw new Error(MISSING_STOCK_KEY_MESSAGE);
-    }
-
-    if (needsFactualResearch(options.prompt)) {
-      emit({
-        phase: 'researching',
-        activeAgent: 'designer',
-        message: 'Wikipedia araştırması yapılıyor…',
-        detail: 'Gerçek özet ve doğrulanmış tarih/sayı bilgileri aranıyor (0₺)',
-        localWorkNote: 'Zero Mod: Ücretsiz TR/EN Wikipedia REST API sorgulanıyor',
-        percent: 4,
-      });
-      researchFacts = await fetchZeroFactResearch({
-        prompt: options.prompt,
-        signal: options.signal,
-      });
-      if (researchFacts.length > 0) {
-        pushHandoffNote(
-          `Zero Mod: ${researchFacts.length} Wikipedia özeti ve gerçek veri araştırma panosuna eklendi.`
-        );
-      }
-      throwIfAborted(options.signal);
-    }
-
-    const requestedTemplatesForBudget =
-      intentSpec.minTemplates ?? intentSpec.targetTemplates ?? 0;
-    const baseDesiredVisuals = explicitTargetSec
-      ? Math.max(4, Math.min(12, Math.round(explicitTargetSec / 6.5)))
-      : 6;
-    const requiredMediaSlots = Math.max(
-      baseDesiredVisuals,
-      requestedTemplatesForBudget > 0
-        ? Math.min(20, Math.ceil(requestedTemplatesForBudget * 0.9))
-        : 0
+  const stockPexelsKey = (options.pexelsApiKey ?? '').trim();
+  const stockPixabayKey = (options.pixabayApiKey ?? '').trim();
+  const canFetchMissingStock =
+    autoFetchMissingStockMedia && Boolean(stockPexelsKey || stockPixabayKey);
+  if (autoFetchMissingStockMedia && !stockPexelsKey && !stockPixabayKey) {
+    pushHandoffNote(
+      `${MISSING_STOCK_KEY_MESSAGE} — eksik medya sahneleri nötr/metin kartı olarak bırakıldı.`
     );
-    const stockNeeded = Math.max(0, requiredMediaSlots - visualItems.length);
-
-    if (stockNeeded > 0) {
-      if (!pexelsKey && !pixabayKey) {
-        pushHandoffNote(`${MISSING_STOCK_KEY_MESSAGE} — mevcut kullanıcı medyalarıyla devam edildi.`);
-      } else {
-        // Narrative-first: defer stock fetching until after scene plan & spokenText are generated!
-        const geminiKeyForQueries =
-          directorCred?.provider === 'gemini'
-            ? directorCred.apiKey
-            : (options.geminiApiKey ?? '').trim();
-        zeroDeferredStockConfig = {
-          pexelsKey,
-          pixabayKey,
-          stockNeeded,
-          geminiKeyForQueries,
-        };
-        pushHandoffNote(
-          'Zero Mod: Stok medya araması anlatı metni ve sahne planı oluştuktan sonra sahne bazlı sorgularla çalıştırılacak.'
-        );
-      }
-    }
-    const zeroMs = recordPipelineStageEnd(
-      'Stage00_ZeroStock',
-      'Zero Mod Araştırma & Ön Hazırlık',
-      `deferred_stock=${zeroDeferredStockConfig?.stockNeeded ?? 0}, facts=${researchFacts.length}`
-    );
-    recordLastSuccessfulStage({
-      stageKey: 'Stage00_ZeroStock',
-      label: 'Zero Mod Araştırma & Ön Hazırlık',
-      durationMs: zeroMs,
-      detail: `${researchFacts.length} araştırma kaynağı`,
-    });
   }
 
-  // ===== STEP 1: Ses Çözümleyici (Groq Whisper in AI/Hybrid; local offline regions in Local-Only) =====
+  // ===== STEP 1: Ses Çözümleyici (Groq Whisper when available) =====
   recordPipelineStageStart('Stage01_Transcriber', 'Ses Çözümleyici');
   let transcripts: AudioTranscriptEntry[] = [];
   let speechClips: SpeechClip[] = [];
   let allSubtitles: SubtitleSegment[] = [];
 
-  if (isLocalOnly && audioItems.length > 0) {
-    agentStatuses.transcriber = 'active';
-    emit({
-      phase: 'transcribing',
-      activeAgent: 'transcriber',
-      message: 'Yerel ses analizi çalışıyor (0 API)',
-      detail: 'Sessizlik algılama ve ses süreleri cihaz içinde hesaplanıyor',
-      localWorkNote: 'Yerel: Sessizlik algılama ve ses süreleri hesaplanıyor',
-      percent: 12,
-    });
-    const localAudio = await prepareLocalAudioClips({
-      audioItems,
-      mediaNotes: options.mediaNotes,
-      existingSubtitles: options.existingSubtitles,
-      rulebook,
-      signal: options.signal,
-    });
-    speechClips = localAudio.speechClips;
-    allSubtitles = localAudio.subtitles;
-    agentsSummary.transcriber = localAudio.summaryText;
-    agentStatuses.transcriber = 'done';
-    options.audioBuffersReadyCallback?.();
-  } else if (audioItems.length > 0 && transcriberEnabled) {
+  if (audioItems.length > 0 && transcriberEnabled) {
     agentStatuses.transcriber = 'active';
     emit({
       phase: 'transcribing',
@@ -1254,56 +1136,12 @@ export async function runAIDirectorPipeline(
   cancelStage02Emit = () => throttledStage02Emit.cancel();
 
   const clipExtractorPoolHealthy =
-    !isLocalOnly &&
     !skipVision &&
     buildAgentCredentialPool('clipExtractor', configs, options.allowFallback, legacyKeys, apiPool).some(
       (c) => !isKeyExhaustedInSession(session, c.provider, c.apiKey)
     );
 
-  if (visualItems.length > 0 && isLocalOnly) {
-    agentStatuses.clipExtractor = 'active';
-    emit({
-      phase: 'clip_extracting',
-      activeAgent: 'clipExtractor',
-      message: 'Yerel video/görsel analizi çalışıyor (0 API)',
-      detail: `${videoItems.length} video (maks. 1 sa) + ${imageItems.length} görsel sırayla taranıyor`,
-      localWorkNote: 'Yerel: Sıralı tarama, enerji tepeleri, sahne kesimleri ve tekrar kare elemesi',
-      percent: 26,
-    });
-    const localAnalyzed = await analyzeLocalMediaCardsAndClips({
-      videoItems,
-      imageItems,
-      mediaNotes: options.mediaNotes,
-      signal: options.signal,
-      onItemProgress: ({ index, total, detail, fraction }) => {
-        emit({
-          phase: 'clip_extracting',
-          activeAgent: 'clipExtractor',
-          message: `Yerel Kesit & Analiz (${Math.min(index, total)}/${total})`,
-          detail,
-          localWorkNote: `Yerel: ${videoItems.length} video + ${imageItems.length} görsel bellek dostu taranıyor`,
-          currentIndex: index,
-          totalCount: total,
-          percent: Math.round(26 + fraction * 18),
-        });
-      },
-    });
-    virtualClips = localAnalyzed.virtualClips;
-    contentCards = localAnalyzed.contentCards;
-    agentsSummary.clipExtractor = localAnalyzed.summaryText;
-    cacheSummary.videoAnalysisHits += localAnalyzed.videoCacheHits;
-    cacheSummary.imageAnalysisHits += localAnalyzed.imageCacheHits;
-    pushCacheLabels(localAnalyzed.cachedLabels);
-    if (localAnalyzed.videoCacheHits + localAnalyzed.imageCacheHits > 0) {
-      usageTracker.recordCacheHit(localAnalyzed.videoCacheHits + localAnalyzed.imageCacheHits);
-    }
-    if (localAnalyzed.removedDuplicateCount > 0) {
-      pushHandoffNote(
-        `Yerel analiz: ${localAnalyzed.removedDuplicateCount} tekrar/benzer kare elendi, ${localAnalyzed.highConfidenceCount} yüksek güvenli kart üretildi.`
-      );
-    }
-    agentStatuses.clipExtractor = 'done';
-  } else if (visualItems.length > 0 && isHybrid) {
+  if (visualItems.length > 0 && isHybrid) {
     // HYBRID PARTNERSHIP: Local sequential analyzer picks peak clips & removes dead silence/duplicates first;
     // AI inspects ONLY 1 tiny 240px frame per selected clip + uncertain images (no full video scan!).
     agentStatuses.clipExtractor = clipExtractorEnabled ? 'active' : 'delegated';
@@ -1630,8 +1468,8 @@ export async function runAIDirectorPipeline(
     detail: `${virtualClips.length} kesit, ${contentCards.length} kart`,
   });
 
-  // Zero Mod audio-visual sync: align unconditionally whenever stock media and any windows exist (even without user subtitles)
-  if (isZeroMode && addedMediaItems.length > 0) {
+  // Missing-media stock alignment when toggle is enabled and stock items were added
+  if (autoFetchMissingStockMedia && addedMediaItems.length > 0) {
     const syncWindows =
       timedIntents.length > 0
         ? timedIntentsToTranscriptWindows(timedIntents)
@@ -1741,7 +1579,6 @@ export async function runAIDirectorPipeline(
 
   const designerAndQaStartMs = Date.now();
   const hasHealthyPoolForPlanning =
-    !isLocalOnly &&
     Boolean(directorCred) &&
     directorPool.some((c) => !isKeyExhaustedInSession(session, c.provider, c.apiKey));
 
@@ -1769,11 +1606,9 @@ export async function runAIDirectorPipeline(
         throttledStageEmit.call({
           phase: 'designing',
           activeAgent: 'designer',
-          message: isLocalOnly
-            ? 'Yerel Kurgu Tasarımcısı planı oluşturuyor (0 API)'
-            : isHybrid
-              ? 'Hibrit Kurgu Tasarımcısı iskeleti kuruyor'
-              : 'Kurgu Tasarımcısı iskeleti hazırlıyor',
+          message: isHybrid
+            ? 'Hibrit Kurgu Tasarımcısı iskeleti kuruyor'
+            : 'Kurgu Tasarımcısı iskeleti hazırlıyor',
           detail,
           localWorkNote: 'Yerel: Arka plan Worker üzerinde hikâye, tempo ve şablonlar kuruluyor',
           percent: mappedPercent,
@@ -1781,14 +1616,12 @@ export async function runAIDirectorPipeline(
       },
     });
 
-  if (isLocalOnly || !hasHealthyPoolForPlanning) {
+  if (!hasHealthyPoolForPlanning) {
     agentStatuses.designer = 'active';
     throttledStageEmit.call({
       phase: 'designing',
       activeAgent: 'designer',
-      message: isLocalOnly
-        ? 'Yerel Kurgu Tasarımcısı planı oluşturuyor (0 API)'
-        : 'API havuzu dolu olduğu için yerel plan kuruluyor',
+      message: 'API havuzu dolu olduğu için yerel plan kuruluyor',
       detail: `${contentCards.length} içerik kartı · ${speechClips.length} ses yerel kurallarla diziliyor`,
       localWorkNote: 'Yerel: Hikâye akışı, nefes boşlukları, şablon/geçiş çeşitliliği ve müzik dengesi kuruluyor',
       percent: 52,
@@ -2222,7 +2055,7 @@ export async function runAIDirectorPipeline(
 
   const effectiveMaxQaRounds = isHybrid ? 1 : MAX_QA_REPAIR_ROUNDS;
 
-  if (parsedRaw && (isLocalOnly || !hasHealthyPoolForPlanning)) {
+  if (parsedRaw && !hasHealthyPoolForPlanning) {
     agentStatuses.qaInspector = 'active';
     emit({
       phase: 'qa_checking',
@@ -2230,9 +2063,7 @@ export async function runAIDirectorPipeline(
       qaRound: 1,
       maxQaRounds: 1,
       canFinishEarly: true,
-      message: isLocalOnly
-        ? 'Yerel kalite ve senkron denetimi yapılıyor (0 API)'
-        : 'Yerel hızlı kalite denetimi yapılıyor',
+      message: 'Yerel hızlı kalite denetimi yapılıyor',
       detail: 'Boş alan, yasaklı kelime, tekrar şablon, altyazı okunurluğu ve ses sürekliliği onarılıyor',
       localWorkNote: 'Yerel QA: Tüm teknik kurallar, yasaklı kelimeler ve altyazı senkronu denetlendi',
       percent: 72,
@@ -2260,7 +2091,7 @@ export async function runAIDirectorPipeline(
     repairPassUsed = localQa.fixesApplied.length > 0;
     agentStatuses.qaInspector = 'done';
     agentsSummary.qaInspector = qaReport.summary;
-    if (!isLocalOnly && !hasHealthyPoolForPlanning) {
+    if (!hasHealthyPoolForPlanning) {
       pushFallbackNotice({
         agentId: 'qaInspector',
         stageLabel: 'Kalite Kontrol',
@@ -2683,7 +2514,7 @@ export async function runAIDirectorPipeline(
   await yieldToMain();
   throwIfAborted(options.signal);
   recordPipelineStageStart('Stage05_Copywriter', 'Metin & Kanca Yazarı');
-  if (copywriterEnabled && parsedRaw && !isLocalOnly && hasHealthyPoolForPlanning) {
+  if (copywriterEnabled && parsedRaw && hasHealthyPoolForPlanning) {
     agentStatuses.copywriter = 'active';
     emit({
       phase: 'copywriting',
@@ -2794,13 +2625,6 @@ export async function runAIDirectorPipeline(
       });
       agentsSummary.copywriter = 'Onaylı plandaki yerel metinler korundu.';
     }
-  } else if (isLocalOnly) {
-    const aiEnhanceCount = Array.isArray(parsedRaw?.scenes)
-      ? parsedRaw!.scenes!.filter((s) => s.aiEnhanceCandidate).length
-      : 0;
-    agentStatuses.copywriter = 'done';
-    agentsSummary.copywriter = `Yerel başlık ve kanca motoru tüm alanları doldurdu (0 API${aiEnhanceCount > 0 ? `, ${aiEnhanceCount} sahne Hibrit AI ile güçlendirilebilir` : ''}).`;
-    agentNotes.copywriter = `Tüm şablon alanları dolduruldu${aiEnhanceCount > 0 ? ` · ${aiEnhanceCount} kanca/başlık AI’ye hazır` : ''}.`;
   } else {
     agentsSummary.copywriter = 'Kapalı — onaylı plandaki metinler korundu.';
   }
@@ -2935,8 +2759,8 @@ export async function runAIDirectorPipeline(
     });
   }
 
-  // ===== STEP 5.7: Zero Empty Scenes Guarantee (never force unrelated low-confidence stock in Zero Mode) =====
-  if (parsedRaw && Array.isArray(parsedRaw.scenes) && visualItems.length > 0 && !isZeroMode) {
+  // ===== STEP 5.7: Slot Focal Crop & Ken Burns for existing visuals (never invent stock media) =====
+  if (parsedRaw && Array.isArray(parsedRaw.scenes) && visualItems.length > 0 && !autoFetchMissingStockMedia) {
     const validVisualIds = new Set(visualItems.map((v) => v.id));
     const focalCycle: ReadonlyArray<{ x: number; y: number }> = [
       { x: 0.5, y: 0.45 },
@@ -2949,10 +2773,6 @@ export async function runAIDirectorPipeline(
       (v) => !v.isTemporaryStock || !v.stockAttribution?.lowConfidence
     );
     const activePool = preferredPool.length > 0 ? preferredPool : visualItems;
-    const heroItem =
-      (zeroHeroMediaId ? activePool.find((v) => v.id === zeroHeroMediaId) : undefined) ??
-      activePool[0];
-    let firstMediaHandled = false;
     let emptyFilledCount = 0;
 
     parsedRaw.scenes = parsedRaw.scenes.map((sc, idx) => {
@@ -2966,14 +2786,8 @@ export async function runAIDirectorPipeline(
       let nextSlots = existingSlots.map((sl) => ({ ...sl }));
 
       if (!firstValid) {
-        const picked =
-          !firstMediaHandled && isZeroMode && heroItem
-            ? heroItem
-            : activePool[idx % activePool.length];
+        const picked = activePool[idx % activePool.length];
         const focal = focalCycle[idx % focalCycle.length];
-        console.info(
-          `[ZeroMod] Boş sahne (${idx + 1}) odak kırpma ile dolduruldu: ${picked.id} (${focal.x}, ${focal.y})`
-        );
         emptyFilledCount += 1;
         nextSlots = [
           {
@@ -2986,20 +2800,8 @@ export async function runAIDirectorPipeline(
             kenBurns: picked.isTemporaryStock && picked.kind === 'image' ? true : undefined,
           },
         ];
-      } else if (!firstMediaHandled && isZeroMode && heroItem) {
-        // Put the highest-contrast clean clip in the opening 3 seconds for dramatic hook
-        nextSlots[0] = {
-          ...nextSlots[0],
-          mediaId: heroItem.id,
-          fileName: heroItem.name,
-          startOffset: 0,
-          kenBurns: heroItem.kind === 'image' ? true : undefined,
-        };
       }
 
-      firstMediaHandled = true;
-
-      // Enable gentle geometry-only Ken Burns motion on Zero Mod stock photos
       let hasStockPhoto = false;
       nextSlots = nextSlots.map((sl, si) => {
         const vis = sl.mediaId ? visualItems.find((v) => v.id === sl.mediaId) : undefined;
@@ -3025,7 +2827,7 @@ export async function runAIDirectorPipeline(
 
     if (emptyFilledCount > 0) {
       pushHandoffNote(
-        `Zero Mod: ${emptyFilledCount} boş medya sahnesi en temiz görsel ve farklı odak kırpmayla dolduruldu.`
+        `${emptyFilledCount} boş medya sahnesi mevcut görseller ve farklı odak kırpmayla dolduruldu.`
       );
     }
   }
@@ -3172,8 +2974,7 @@ export async function runAIDirectorPipeline(
   }
 
   // Record lightweight provenance snapshot for final visible scene fields so unexpected values are traceable without adb
-  const provenanceSourceTag =
-    isLocalOnly ? 'local' : result.subtitles.length > 0 ? 'transcript' : 'ai';
+  const provenanceSourceTag = result.subtitles.length > 0 ? 'transcript' : 'ai';
   result.scenes.forEach((sc, sIdx) => {
     recordSceneFieldsProvenance({
       sceneIndex: sIdx,
@@ -3194,232 +2995,130 @@ export async function runAIDirectorPipeline(
   }
   clearFieldProvenanceLog();
 
-  // === Step 6.6: Build Narration Script FIRST (always before Zero Mode per-scene stock fetch) ===
-  const narrationForStockAndTts = buildSafeNarrationScript({
-    scenes: result.scenes,
-    subtitles: result.subtitles,
-    outputLanguage: pipelineOutputLanguage,
-  });
+  const finalVoiceoverSource: 'none' | 'user' = audioItems.length > 0 ? 'user' : 'none';
 
-  // === Step 6.6b (Zero Mod Narrative-First Stock Fetch): 2-3 focused queries per scene spokenText ===
-  if (isZeroMode && zeroDeferredStockConfig) {
-    recordPipelineStageStart('Stage06b_ZeroNarrativeStock', 'Zero Mod Sahne Bazlı Stok Arama');
-    const sceneNarrationWindows = buildSceneNarrationStockWindows({
-      scenes: result.scenes,
-      sceneChunks: narrationForStockAndTts.sceneChunks,
-      subtitles: result.subtitles,
-    });
-    const perSceneFocusedWindows = sceneNarrationWindows.map((win) => {
-      const focused = buildFocusedSceneStockQueries(win.text, 3);
-      return {
-        ...win,
-        subject: focused[0] || win.subject || '',
-        action: focused[1] || win.action || '',
-        context: focused[2] || win.context || '',
-      };
-    });
-
-    if (perSceneFocusedWindows.some((w) => w.subject || w.action || w.context)) {
-      emit({
-        phase: 'fetching_stock',
-        activeAgent: 'clipExtractor',
-        message: 'Sahne anlatılarına göre telifsiz stok medya aranıyor…',
-        detail: `${perSceneFocusedWindows.length} sahne için odaklı sorgular çalıştırılıyor (≤1080p)`,
-        percent: 91,
-      });
-      const stockRes = await fetchStockMediaForZeroMode({
-        prompt: '',
-        intentSpec,
-        researchFacts,
-        transcriptWindows: perSceneFocusedWindows,
-        targetFormat: authoritativeFormat,
-        targetCount: zeroDeferredStockConfig.stockNeeded,
-        pexelsApiKey: zeroDeferredStockConfig.pexelsKey,
-        pixabayApiKey: zeroDeferredStockConfig.pixabayKey,
-        geminiApiKey: zeroDeferredStockConfig.geminiKeyForQueries,
-        strictRelevance: true,
-        allowGenericMoodFallback: false,
-        signal: options.signal,
-        onProgress: (info) => {
-          emit({
-            phase: 'fetching_stock',
-            activeAgent: 'clipExtractor',
-            message: info.message,
-            detail: info.detail,
-            currentIndex: info.current,
-            totalCount: info.total,
-            percent: 91 + Math.round((info.current / Math.max(1, info.total)) * 3),
-          });
-        },
-      });
-      if (stockRes.aborted) {
-        cleanupTemporaryStockMedia(stockRes.items);
-        throwIfAborted(options.signal);
-      }
-      if (stockRes.items.length > 0) {
-        addedMediaItems.push(...stockRes.items);
-        visualItems = [...visualItems, ...stockRes.items];
-        videoItems = visualItems.filter((m) => m.kind === 'video');
-        imageItems = visualItems.filter((m) => m.kind === 'image');
-        zeroHeroMediaId = stockRes.heroMediaId ?? stockRes.items[0]?.id;
-        if (clipExtractorEnabled && agentStatuses.clipExtractor === 'skipped') {
-          agentStatuses.clipExtractor = 'waiting';
-        }
-        const filteredCount =
-          stockRes.rejectedByBlacklistCount + stockRes.rejectedByPixelCount;
-        pushHandoffNote(
-          `Zero Mod: Anlatı metninden türetilen sahne sorgularıyla ${stockRes.items.length} güvenilir stok medya eklendi (≤1080p${
-            filteredCount > 0 ? `, ${filteredCount} düşük/kalitesiz aday elendi` : ''
-          }).`
-        );
-      } else {
-        pushHandoffNote(
-          stockRes.warning ||
-            'Zero Mod: Güvenilir eşleşen stok klip bulunamadığından nötr metin odaklı sahneler korundu.'
-        );
-      }
-    } else {
-      pushHandoffNote(
-        'Zero Mod: Sahne anlatı metinlerinden odaklı arama terimi çıkmadığı için nötr metin sahneleri korundu.'
-      );
-    }
-
-    const zeroStockMs = recordPipelineStageEnd(
-      'Stage06b_ZeroNarrativeStock',
-      'Zero Mod Sahne Bazlı Stok Arama',
-      `stock=${addedMediaItems.length}, windows=${perSceneFocusedWindows.length}`
+  // === Step 6.6: Single-Purpose Toggle "Eksik medyayı stoktan bul" ===
+  // When ON: fetches watermark-free <=1080p stock media ONLY for scenes that are missing media.
+  // Does NOT run Wikipedia research or generate extra narration/script changes.
+  if (canFetchMissingStock) {
+    const validVisualIds = new Set(visualItems.map((v) => v.id));
+    const missingMediaScenes = result.scenes.filter(
+      (sc) =>
+        sc.type === 'media' &&
+        !(sc.mediaSlots && sc.mediaSlots.length > 0 && sc.mediaSlots[0]?.mediaId && validVisualIds.has(sc.mediaSlots[0].mediaId))
     );
-    recordLastSuccessfulStage({
-      stageKey: 'Stage06b_ZeroNarrativeStock',
-      label: 'Zero Mod Sahne Bazlı Stok Arama',
-      durationMs: zeroStockMs,
-      detail: `${addedMediaItems.length} stok medya`,
-    });
-  }
-
-  // === v1.0.76: Optional Natural AI TTS Narration (gemini-3.8-flash-lite-tts) ===
-  // Strictly skips if user uploaded their own audio recording (user audio ALWAYS wins).
-  const requestedTtsEnabled = Boolean(options.wizardConfig?.ttsEnabled ?? options.ttsEnabled);
-  const resolvedTtsVoice = normalizeTtsVoice(
-    options.wizardConfig?.ttsVoice ?? options.ttsVoice ?? DEFAULT_TTS_VOICE
-  );
-  const resolvedTtsTone = normalizeTtsTone(
-    options.wizardConfig?.ttsTone ?? options.ttsTone ?? DEFAULT_TTS_TONE
-  );
-  const hasUserSpeechAudio = audioItems.length > 0;
-  let finalVoiceoverSource: 'none' | 'user' | 'tts' = hasUserSpeechAudio ? 'user' : 'none';
-  let ttsAudioBlob: Blob | null = null;
-  let ttsDurationSec: number | undefined;
-  let ttsCacheKey: string | null = null;
-  let ttsCacheHit = false;
-  let ttsWarning: string | null = null;
-
-  if (shouldRunTtsForProject({ ttsEnabled: requestedTtsEnabled, hasUserAudio: hasUserSpeechAudio })) {
-    const narration = narrationForStockAndTts;
-    if (narration.fullText) {
-      emit({
-        phase: 'validating',
-        activeAgent: 'copywriter',
-        message: 'AI Seslendirme (TTS) hazırlanıyor...',
-        detail: `${resolvedTtsVoice} · ${pipelineOutputLanguage.toUpperCase()} · Tek istek + disk önbellek`,
-        percent: 94,
+    if (missingMediaScenes.length > 0) {
+      recordPipelineStageStart('Stage06b_MissingStock', 'Eksik Medya Stok Arama');
+      const sceneChunks = missingMediaScenes.map((sc, idx) => ({
+        sceneIndex: idx,
+        sceneId: sc.id,
+        text: [sc.title, sc.subtitle].filter((t): t is string => Boolean(t && t.trim())).join(' ').trim(),
+      }));
+      const sceneNarrationWindows = buildSceneNarrationStockWindows({
+        scenes: missingMediaScenes,
+        sceneChunks,
+        subtitles: result.subtitles,
       });
-      const ttsRes = await synthesizeGeminiTts({
-        projectId: options.projectId || `wizard-${authoritativeFormat}`,
-        text: narration.fullText,
-        voiceName: resolvedTtsVoice,
-        tone: resolvedTtsTone,
-        language: pipelineOutputLanguage,
-        apiPool: options.apiPool,
-        signal: options.signal,
-        onLog: (m) => pushHandoffNote(m),
-      });
-      ttsCacheKey = ttsRes.cacheKey;
-      ttsCacheHit = ttsRes.cacheHit;
-
-      if (ttsRes.ok && ttsRes.blob && ttsRes.durationSec && ttsRes.durationSec > 0) {
-        const ttsMediaId = createId('tts_audio');
-        const ttsMediaName = `AI Seslendirme (${resolvedTtsVoice} - ${pipelineOutputLanguage.toUpperCase()}).wav`;
-        const ttsUrl =
-          typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-            ? URL.createObjectURL(ttsRes.blob)
-            : '';
-        const ttsMediaItem: MediaItem = {
-          id: ttsMediaId,
-          name: ttsMediaName,
-          kind: 'audio',
-          mimeType: 'audio/wav',
-          url: ttsUrl,
-          size: ttsRes.sizeBytes ?? ttsRes.blob.size,
-          duration: ttsRes.durationSec,
+      const perSceneFocusedWindows = sceneNarrationWindows.map((win) => {
+        const focused = buildFocusedSceneStockQueries(win.text, 3);
+        return {
+          ...win,
+          subject: focused[0] || win.subject || '',
+          action: focused[1] || win.action || '',
+          context: focused[2] || win.context || '',
         };
-        addedMediaItems.push(ttsMediaItem);
-        const synced = buildTtsSpeechClipAndSubtitles({
-          mediaId: ttsMediaId,
-          mediaName: ttsMediaName,
-          durationSec: ttsRes.durationSec,
-          sceneChunks: narration.sceneChunks,
-          fullText: narration.fullText,
-          scenes: result.scenes,
+      });
+
+      if (perSceneFocusedWindows.some((w) => w.subject || w.action || w.context)) {
+        emit({
+          phase: 'fetching_stock',
+          activeAgent: 'clipExtractor',
+          message: 'Eksik sahneler için telifsiz stok medya aranıyor…',
+          detail: `${missingMediaScenes.length} eksik medya sahnesi taranıyor (≤1080p)`,
+          percent: 91,
         });
-        result.speechClips = [synced.speechClip];
-        result.subtitles = synced.subtitles;
-        result.scenes = synced.alignedScenes;
-        finalVoiceoverSource = 'tts';
-        ttsAudioBlob = ttsRes.blob;
-        ttsDurationSec = ttsRes.durationSec;
-        pushHandoffNote(
-          ttsRes.cacheHit
-            ? `AI TTS önbellekten yüklendi (${resolvedTtsVoice}, ${ttsRes.durationSec.toFixed(1)} sn, 0 API çağrısı)`
-            : `AI TTS üretildi (${resolvedTtsVoice}, ${ttsRes.durationSec.toFixed(1)} sn, ${ttsRes.apiCallsMade} istek)`
-        );
-      } else {
-        ttsWarning = ttsRes.warning ?? null;
-        if (ttsWarning) {
-          pushHandoffNote(ttsWarning);
+        const geminiKeyForQueries =
+          directorCred?.provider === 'gemini'
+            ? directorCred.apiKey
+            : (options.geminiApiKey ?? '').trim();
+        const stockRes = await fetchStockMediaForZeroMode({
+          prompt: '',
+          intentSpec,
+          researchFacts,
+          transcriptWindows: perSceneFocusedWindows,
+          targetFormat: authoritativeFormat,
+          targetCount: missingMediaScenes.length,
+          pexelsApiKey: stockPexelsKey,
+          pixabayApiKey: stockPixabayKey,
+          geminiApiKey: geminiKeyForQueries,
+          strictRelevance: true,
+          allowGenericMoodFallback: false,
+          signal: options.signal,
+          onProgress: (info) => {
+            emit({
+              phase: 'fetching_stock',
+              activeAgent: 'clipExtractor',
+              message: info.message,
+              detail: info.detail,
+              currentIndex: info.current,
+              totalCount: info.total,
+              percent: 91 + Math.round((info.current / Math.max(1, info.total)) * 3),
+            });
+          },
+        });
+        if (stockRes.aborted) {
+          cleanupTemporaryStockMedia(stockRes.items);
+          throwIfAborted(options.signal);
+        }
+        if (stockRes.items.length > 0) {
+          addedMediaItems.push(...stockRes.items);
+          visualItems = [...visualItems, ...stockRes.items];
+          videoItems = visualItems.filter((m) => m.kind === 'video');
+          imageItems = visualItems.filter((m) => m.kind === 'image');
+          zeroHeroMediaId = stockRes.heroMediaId ?? stockRes.items[0]?.id;
+          const zeroSync = alignZeroModeStockToSceneWindows({
+            scenes: result.scenes,
+            stockItems: stockRes.items,
+            sceneChunks,
+            subtitles: result.subtitles,
+          });
+          result.scenes = zeroSync.scenes;
+          stockAttributions = collectCleanStockAttributions(result.scenes, visualItems);
+          result.stats.mediaSlotCount = result.scenes.filter((s) => s.type === 'media').length;
+          result.stats.uniqueMediaUsed = new Set(
+            result.scenes.flatMap((sc) =>
+              sc.type === 'media'
+                ? (sc.mediaSlots ?? []).map((sl) => sl.mediaId).filter((id): id is string => Boolean(id))
+                : []
+            )
+          ).size;
+          const filteredCount =
+            stockRes.rejectedByBlacklistCount + stockRes.rejectedByPixelCount;
+          pushHandoffNote(
+            `Eksik medya için ${stockRes.items.length} telifsiz stok medya eklendi (≤1080p${
+              filteredCount > 0 ? `, ${filteredCount} düşük/kalitesiz aday elendi` : ''
+            }).`
+          );
+        } else {
+          pushHandoffNote(
+            stockRes.warning ||
+              'Eksik medya sahneleri için güvenilir eşleşen stok klip bulunamadığından nötr/metin kartları korundu.'
+          );
         }
       }
-    }
-  } else if (requestedTtsEnabled && hasUserSpeechAudio) {
-    pushHandoffNote('Kullanıcı ses kaydı mevcut olduğu için AI TTS atlandı (kullanıcı sesi öncelikli).');
-  }
 
-  // === Step 6.7 (Zero Mod Unconditional Audio-Visual Sync + Neutral Fallback + Clean Attributions) ===
-  // Runs unconditionally even when user audio / subtitles are absent, locking to TTS sceneChunks when present.
-  if (isZeroMode) {
-    const stockPool = visualItems.filter((v) => v.isTemporaryStock);
-    if (stockPool.length > 0 || narrationForStockAndTts.sceneChunks.length > 0) {
-      const zeroSync = alignZeroModeStockToSceneWindows({
-        scenes: result.scenes,
-        stockItems: stockPool,
-        sceneChunks: narrationForStockAndTts.sceneChunks,
-        subtitles: result.subtitles,
-        ttsDurationSec,
-      });
-      result.scenes = zeroSync.scenes;
-      if (zeroSync.matchedCount > 0 || zeroSync.neutralFallbackCount > 0) {
-        pushHandoffNote(
-          `Zero Mod senkron: ${zeroSync.matchedCount} sahne eşleşen stok medya ile kilitlendi` +
-            (zeroSync.neutralFallbackCount > 0
-              ? `, ${zeroSync.neutralFallbackCount} düşük güvenli sahne nötr metin sahnesine düşürüldü.`
-              : '.')
-        );
-      }
-      pushDiagnosticLog(
-        'INFO',
-        'AIDirector',
-        `zero_mod_unconditional_sync matched=${zeroSync.matchedCount} neutral=${zeroSync.neutralFallbackCount} windows=${zeroSync.windows.length} ttsDur=${ttsDurationSec ?? 0}`
+      const zeroStockMs = recordPipelineStageEnd(
+        'Stage06b_MissingStock',
+        'Eksik Medya Stok Arama',
+        `stock=${addedMediaItems.length}, missing=${missingMediaScenes.length}`
       );
+      recordLastSuccessfulStage({
+        stageKey: 'Stage06b_MissingStock',
+        label: 'Eksik Medya Stok Arama',
+        durationMs: zeroStockMs,
+        detail: `${addedMediaItems.length} stok medya`,
+      });
     }
-    stockAttributions = collectCleanStockAttributions(result.scenes, visualItems);
-    result.stats.mediaSlotCount = result.scenes.filter((s) => s.type === 'media').length;
-    result.stats.uniqueMediaUsed = new Set(
-      result.scenes.flatMap((sc) =>
-        sc.type === 'media'
-          ? (sc.mediaSlots ?? []).map((sl) => sl.mediaId).filter((id): id is string => Boolean(id))
-          : []
-      )
-    ).size;
   }
 
   // Compute offline royalty-free SFX events & dramatic Music Drop windows for ALL 4 modes
@@ -3475,9 +3174,7 @@ export async function runAIDirectorPipeline(
     .filter((idx) => idx >= 0);
 
   const finalRunUsage = usageTracker.getSnapshot();
-  if (!isLocalOnly || finalRunUsage.cacheHits > 0) {
-    recordDailyUsage(finalRunUsage);
-  }
+  recordDailyUsage(finalRunUsage);
   const hasAnyCacheHit =
     cacheSummary.transcriptHits +
       cacheSummary.videoAnalysisHits +
@@ -3488,7 +3185,7 @@ export async function runAIDirectorPipeline(
   const finalDisabledPoolKeys = getSessionDisabledKeyNotes(session);
 
   const diagnosticSummary = buildDiagnosticSummary({
-    mode: options.runMode ?? 'hybrid',
+    mode: runMode,
     contentCards,
     virtualClips,
     builtScenes: result.scenes,
@@ -3539,14 +3236,6 @@ export async function runAIDirectorPipeline(
     addedMediaItems: addedMediaItems.length > 0 ? addedMediaItems : undefined,
     stockAttributions: stockAttributions.length > 0 ? stockAttributions : undefined,
     voiceoverSource: finalVoiceoverSource,
-    ttsEnabled: requestedTtsEnabled,
-    ttsVoice: resolvedTtsVoice,
-    ttsTone: resolvedTtsTone,
-    ttsWarning,
-    ttsAudioBlob,
-    ttsDurationSec,
-    ttsCacheKey,
-    ttsCacheHit,
     qaReport,
     qaRoundsUsed,
     agentsSummary,
@@ -3731,7 +3420,7 @@ function buildDiagnosticSummary(params: {
       kind: 'video',
       contentTag: vc.contentTag || 'oynanış',
       summary: vc.description,
-      visionVerified: vc.confidenceLevel === 'high' && mode !== 'local_only',
+      visionVerified: vc.confidenceLevel === 'high',
       fromCache: cachedMediaKeySet?.has(clipCacheKey) || undefined,
       startSec: vc.startSec,
       endSec: vc.endSec,
@@ -3751,7 +3440,7 @@ function buildDiagnosticSummary(params: {
       kind: card.kind,
       contentTag: card.contentTag || 'görsel',
       summary: card.summary,
-      visionVerified: card.confidenceLevel === 'high' && mode !== 'local_only',
+      visionVerified: card.confidenceLevel === 'high',
       fromCache: cachedMediaKeySet?.has(card.mediaId) || undefined,
       startSec: card.startSec,
       endSec: card.endSec,

@@ -37,7 +37,7 @@ function makeImg(id: string): MediaItem {
   };
 }
 
-describe('Kalite İyileştirme Adım 3 — Semantik Kapı, Slot Uyumu, Alan Kaynağı Tanılama & v1.0.85', () => {
+describe('Kalite İyileştirme Adım 3 — Semantik Kapı, Slot Uyumu, Alan Kaynağı Tanılama & v1.0.86', () => {
   it('blocks episode/series templates without explicit signal and allows them when signaled', () => {
     assert.equal(hasSeriesEpisodeIntent('Yıldızların doğuşu hakkında belgesel.'), false);
     assert.equal(hasSeriesEpisodeIntent('Bu serinin 4. bölümünde galaksilere bakıyoruz.'), true);
@@ -188,21 +188,21 @@ describe('Kalite İyileştirme Adım 3 — Semantik Kapı, Slot Uyumu, Alan Kayn
     assert.equal(divRes.scenes[0].extraFields?.epNumber, undefined);
   });
 
-  it('aligns all version files to 1.0.85 / versionCode 86 and preserves latest.json sha256', (t) => {
+  it('aligns all version files to 1.0.86 / versionCode 86 and preserves latest.json sha256', (t) => {
     const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
     const latest = JSON.parse(readFileSync(resolve('latest.json'), 'utf8'));
     const gradle = readFileSync(resolve('android/app/build.gradle'), 'utf8');
 
-    assert.equal(pkg.version, '1.0.85');
-    assert.equal(pkg.versionCode, 86);
-    assert.equal(latest.version, '1.0.85');
-    assert.equal(latest.versionCode, 86);
+    assert.equal(pkg.version, '1.0.86');
+    assert.equal(pkg.versionCode, 87);
+    assert.equal(latest.version, '1.0.86');
+    assert.equal(latest.versionCode, 87);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.86+87/wero-studio-1.0.86-87.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
-    assert.equal(getCurrentAppVersion(), '1.0.85');
+    assert.match(gradle, /version:\s*'1\.0\.86',\s*versionCode:\s*87/);
+    assert.equal(getCurrentAppVersion(), '1.0.86');
   });
 });

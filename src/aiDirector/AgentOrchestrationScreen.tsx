@@ -10,7 +10,6 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
-  WifiOff,
 } from 'lucide-react';
 import { buildAgentCredentialPool, isAgentEnabled } from './settings';
 import { formatAudioDurationShort, formatTokenCount } from './usageTracker';
@@ -167,7 +166,6 @@ export function AgentOrchestrationScreen({
     progress?.runModeLabel ??
     DIRECTOR_RUN_MODES.find((m) => m.id === activeRunMode)?.label ??
     'Hibrit (Kod + AI)';
-  const isLocalOnly = activeRunMode === 'local_only';
   const isHybrid = activeRunMode === 'hybrid';
   const isReady = phase === 'ready';
 
@@ -290,7 +288,7 @@ export function AgentOrchestrationScreen({
     const statuses = progress?.agentStatuses ?? {};
 
     (Object.keys(AGENT_META) as AgentId[]).forEach((id) => {
-      const enabled = isLocalOnly || isAgentEnabled(id, agentConfigs);
+      const enabled = isAgentEnabled(id, agentConfigs);
       const st: AgentRunStatus = statuses[id] ?? 'waiting';
 
       if (isReady && st !== 'skipped' && st !== 'delegated' && st !== 'error' && enabled) {
@@ -353,7 +351,6 @@ export function AgentOrchestrationScreen({
     progress?.qaRound,
     progress?.maxQaRounds,
     agentConfigs,
-    isLocalOnly,
     isReady,
     selectedAudioCount,
   ]);
@@ -362,7 +359,7 @@ export function AgentOrchestrationScreen({
 
   const renderProcessorChip = (id: AgentId) => {
     const meta = AGENT_META[id];
-    const enabledInSettings = isLocalOnly || isAgentEnabled(id, agentConfigs);
+    const enabledInSettings = isAgentEnabled(id, agentConfigs);
     const st: AgentRunStatus = progress?.agentStatuses?.[id] ?? 'waiting';
     const isActive = !isReady && (st === 'active' || progress?.activeAgent === id);
     const isSkipped =
@@ -382,24 +379,21 @@ export function AgentOrchestrationScreen({
     const flashing = flashAgent === id;
 
     // Pool key stats for this specific agent
-    const agentCredPool = isLocalOnly
-      ? []
-      : buildAgentCredentialPool(
-          id,
-          agentConfigs,
-          id === 'transcriber' ? false : allowFallback,
-          undefined,
-          apiPool
-        );
+    const agentCredPool = buildAgentCredentialPool(
+      id,
+      agentConfigs,
+      id === 'transcriber' ? false : allowFallback,
+      undefined,
+      apiPool
+    );
     const agentProvider =
       id === 'transcriber' ? 'groq' : agentConfigs[id]?.provider ?? 'gemini';
     const agentDisabledKeys = disabledKeyList.filter(
       (k) => k.provider === agentProvider || (isActive && progress?.activeAgent === id)
     );
 
-    const poolInfoLine = isLocalOnly
-      ? '0 API — Çevrimdışı'
-      : id === 'director' && !isActive && isHybrid
+    const poolInfoLine =
+      id === 'director' && !isActive && isHybrid
         ? '0 API — Cihaz içi kilit'
         : isActive && progress?.activePoolTotalCount !== undefined
           ? `${progress.activePoolHealthyCount ?? 0}/${progress.activePoolTotalCount} ${
@@ -411,11 +405,9 @@ export function AgentOrchestrationScreen({
               ? 'Groq anahtarı yok · yerel yedek'
               : 'Havuz anahtarı bekleniyor';
 
-    const modeStepLine = isLocalOnly
-      ? meta.localOnlyStep
-      : isHybrid
-        ? `${meta.hybridLocalStep} · ${meta.hybridAiStep}`
-        : meta.fullAiStep;
+    const modeStepLine = isHybrid
+      ? `${meta.hybridLocalStep} · ${meta.hybridAiStep}`
+      : meta.fullAiStep;
 
     const agentNote = progress?.agentNotes?.[id];
     const actionLine = isActive
@@ -686,15 +678,11 @@ export function AgentOrchestrationScreen({
             className={`w-14 h-14 rounded-2xl border flex items-center justify-center transition-colors ${
               isReady
                 ? 'bg-[#10B981]/18 border-[#10B981]/50 text-[#34D399]'
-                : isLocalOnly
-                  ? 'bg-[#10B981]/12 border-[#10B981]/35 text-[#6EE7B7]'
-                  : 'bg-[#3B82F6]/15 border-[#3B82F6]/40 text-[#60A5FA]'
+                : 'bg-[#3B82F6]/15 border-[#3B82F6]/40 text-[#60A5FA]'
             }`}
           >
             {isReady ? (
               <CheckCircle2 className="w-7 h-7" />
-            ) : isLocalOnly ? (
-              <WifiOff className="w-6 h-6" />
             ) : (
               <Sparkles className="w-6 h-6" />
             )}
@@ -709,11 +697,9 @@ export function AgentOrchestrationScreen({
             <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-[#94A3B8] font-mono tabular-nums">
               <span
                 className={
-                  isLocalOnly || activeRunMode === 'zero'
-                    ? 'text-[#6EE7B7] font-semibold'
-                    : activeRunMode === 'full_ai'
-                      ? 'text-[#DDD6FE] font-semibold'
-                      : 'text-[#93C5FD] font-semibold'
+                  activeRunMode === 'full_ai'
+                    ? 'text-[#DDD6FE] font-semibold'
+                    : 'text-[#93C5FD] font-semibold'
                 }
               >
                 {runModeLabel}
@@ -722,11 +708,9 @@ export function AgentOrchestrationScreen({
               <span>Geçen: {formattedElapsed}</span>
               <span aria-hidden="true">·</span>
               <span>
-                {isLocalOnly
-                  ? '0 API — Çevrimdışı'
-                  : progress?.activePoolTotalCount !== undefined && progress.activePoolTotalCount > 0
-                    ? `Havuz: ${progress.activePoolHealthyCount ?? 0}/${progress.activePoolTotalCount} sağlıklı`
-                    : 'Havuz hazır'}
+                {progress?.activePoolTotalCount !== undefined && progress.activePoolTotalCount > 0
+                  ? `Havuz: ${progress.activePoolHealthyCount ?? 0}/${progress.activePoolTotalCount} sağlıklı`
+                  : 'Havuz hazır'}
               </span>
             </div>
           </div>
@@ -736,7 +720,7 @@ export function AgentOrchestrationScreen({
             <div className="h-2.5 w-full rounded-full bg-[#171E2E] overflow-hidden border border-[#1A1D24]">
               <div
                 className={`h-full rounded-full transition-[width] duration-300 ${
-                  isReady ? 'bg-[#10B981]' : isLocalOnly ? 'bg-[#10B981]' : 'bg-[#3B82F6]'
+                  isReady ? 'bg-[#10B981]' : 'bg-[#3B82F6]'
                 }`}
                 style={{ width: `${Math.max(4, Math.min(100, displayPercent))}%` }}
               />

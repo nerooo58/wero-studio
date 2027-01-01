@@ -1,0 +1,2849 @@
+import { ALL_TRANSITIONS } from '../engine/animations';
+import { dbToLinear, SFX_TYPES } from '../audio/sfxEngine';
+import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  SpeechClip,
+  SubtitlePositionY,
+  SubtitleSegment,
+  SubtitleStyle,
+  SubtitleWord,
+} from '../subtitles/types';
+import {
+  CardsScene,
+  CtaScene,
+  ListScene,
+  MediaFit,
+  MediaItem,
+  MediaScene,
+  MusicDropWindow,
+  OutputLanguage,
+  ProjectSettings,
+  Scene,
+  SceneType,
+  SfxEvent,
+  SfxType,
+  StatScene,
+  TitleScene,
+  TransitionType,
+  VideoFormat,
+} from '../types';
+import { getTemplateMultiFieldSchema } from './catalogSummary';
+import {
+  containsMediaFilenameLeak,
+  MEDIA_EXT_PATTERN_SOURCE,
+  sanitizeMediaFilenameLeak,
+} from './promptLeakSanitizer';
+import {
+  fetchStockMediaForZeroMode,
+  FetchStockMediaOptions,
+  FetchStockMediaResult,
+} from '../zero/stockMediaFetcher';
+
+export const EXTERNAL_PLAN_SCHEMA_VERSION = '1.0' as const;
+export const EXTERNAL_PLAN_BACKUP_STORAGE_KEY = 'wero_external_plan_backup_v1';
+export const DEFAULT_FALLBACK_TEMPLATE_TYPE: SceneType = 'title';
+export const DEFAULT_FALLBACK_TEMPLATE_NUM = 1;
+export const DEFAULT_FALLBACK_TEMPLATE_ID = 'title:1';
+
+const SCENE_TYPES: readonly SceneType[] = [
+  'title',
+  'media',
+  'cards',
+  'list',
+  'stat',
+  'cta',
+] as const;
+
+const SCENE_TYPE_SET = new Set<string>(SCENE_TYPES);
+const TRANSITION_SET = new Set<string>(ALL_TRANSITIONS);
+const SFX_TYPE_SET = new Set<string>(SFX_TYPES);
+const SUBTITLE_POSITIONS = new Set<string>(['bottom', 'center', 'top']);
+const SHORT_MEDIA_BEHAVIORS = new Set<string>(['freeze', 'loop', 'slowMo']);
+const MEDIA_FIT_MODES = new Set<string>(['cover', 'contain', 'template']);
+const MEDIA_TYPES = new Set<string>(['video', 'image']);
+const ASPECT_RATIOS = new Set<string>(['16:9', '9:16']);
+const LANGUAGES = new Set<string>(['tr', 'en']);
+
+export type ExternalPlanShortMediaBehavior = 'freeze' | 'loop' | 'slowMo';
+export type ExternalPlanMediaFit = 'cover' | 'contain' | 'template';
+export type ExternalPlanAudioSource = 'user' | 'none';
+export type ExternalPlanExtraFieldValue = string | number | boolean | null | undefined;
+
+export interface ExternalPlanMeta {
+  title: string;
+  aspectRatio: VideoFormat;
+  language: OutputLanguage;
+  totalDurationSec: number;
+  bgMusicDb: number;
+  strictTiming: boolean;
+  audioSource: ExternalPlanAudioSource;
+}
+
+export interface ExternalPlanSubtitleStyle {
+  fontSize?: number;
+  color?: string;
+  backgroundColor?: string;
+  position?: SubtitlePositionY;
+  hideInEndScreen?: boolean;
+}
+
+export interface ExternalPlanSceneText {
+  title: string;
+  subtitle?: string;
+  extraFields?: Record<string, ExternalPlanExtraFieldValue>;
+}
+
+export interface ExternalPlanSceneMedia {
+  refName?: string;
+  stockQuery?: string;
+  mediaType?: 'video' | 'image';
+  trimStart?: number;
+  trimEnd?: number;
+  shortMediaBehavior?: ExternalPlanShortMediaBehavior;
+  fit?: ExternalPlanMediaFit;
+}
+
+export interface ExternalPlanSceneAudio {
+  sfx?: string;
+  musicDrop?: boolean;
+}
+
+export interface ExternalPlanScene {
+  id: string;
+  start: number;
+  end: number;
+  templateId: string;
+  transition: string;
+  text: ExternalPlanSceneText;
+  media?: ExternalPlanSceneMedia;
+  audio?: ExternalPlanSceneAudio;
+}
+
+export interface ExternalPlanSubtitle {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface ExternalPlanYouTube {
+  title?: string;
+  thumbnailText?: string;
+  description?: string;
+  tags?: string[];
+}
+
+export interface ExternalPlanSchemaV1 {
+  schemaVersion: typeof EXTERNAL_PLAN_SCHEMA_VERSION;
+  meta: ExternalPlanMeta;
+  subtitleStyle?: ExternalPlanSubtitleStyle;
+  scenes: ExternalPlanScene[];
+  subtitles?: ExternalPlanSubtitle[];
+  youtube?: ExternalPlanYouTube;
+}
+
+export type ExternalPlanIssueSeverity = 'error' | 'warning';
+
+export interface ExternalPlanIssue {
+  severity: ExternalPlanIssueSeverity;
+  code: string;
+  path: string;
+  message: string;
+  sceneIndex?: number;
+  sceneId?: string;
+  field?: string;
+}
+
+export interface ExternalPlanValidationResult {
+  valid: boolean;
+  plan: ExternalPlanSchemaV1 | null;
+  errors: ExternalPlanIssue[];
+  warnings: ExternalPlanIssue[];
+  issues: ExternalPlanIssue[];
+}
+
+export interface ParsedExternalTemplateId {
+  found: boolean;
+  type: SceneType;
+  numericId: number;
+  canonicalId: string;
+  usedFallback: boolean;
+  ambiguous?: boolean;
+}
+
+export interface ExternalPlanSceneMediaMeta {
+  sceneId: string;
+  refName?: string;
+  resolvedMediaId?: string;
+  stockQuery?: string;
+  mediaType?: 'video' | 'image';
+  trimStart?: number;
+  trimEnd?: number;
+  shortMediaBehavior: ExternalPlanShortMediaBehavior;
+  fit: ExternalPlanMediaFit;
+}
+
+export interface ExternalPlanUnresolvedStockRequest {
+  sceneId: string;
+  stockQuery: string;
+  mediaType?: 'video' | 'image';
+  durationSec: number;
+}
+
+export interface ExternalPlanAppliedTiming {
+  sceneId: string;
+  start: number;
+  end: number;
+  duration: number;
+}
+
+export interface ExternalPlanProjectSnapshot {
+  savedAt: string;
+  projectTitle?: string;
+  scenes: Scene[];
+  settings: ProjectSettings;
+  subtitles: SubtitleSegment[];
+  subtitleStyle: SubtitleStyle;
+  speechClips?: SpeechClip[];
+  youtubeDraft?: ExternalPlanYouTube;
+}
+
+export interface ExternalPlanApplyOptions {
+  mediaItems?: MediaItem[];
+  currentSettings: ProjectSettings;
+  currentSubtitleStyle?: SubtitleStyle;
+  currentSnapshot?: Omit<ExternalPlanProjectSnapshot, 'savedAt'>;
+  /** Optional precomputed result from `resolveExternalPlanMedia` (preserves stock fetches, trim clamping & neutral card fallbacks). */
+  mediaResolutionResult?: ExternalPlanMediaResolutionResult;
+  /** Optional explicit override; defaults to plan.meta.strictTiming (true). */
+  strictTiming?: boolean;
+}
+
+export interface ExternalPlanApplyResult {
+  ok: boolean;
+  strictTiming: boolean;
+  plan: ExternalPlanSchemaV1 | null;
+  scenes: Scene[];
+  sceneTimings: ExternalPlanAppliedTiming[];
+  sceneMediaMeta: ExternalPlanSceneMediaMeta[];
+  unresolvedStockQueries: ExternalPlanUnresolvedStockRequest[];
+  subtitles: SubtitleSegment[];
+  subtitleStyle: SubtitleStyle;
+  hideSubtitlesInEndScreen: boolean;
+  settings: ProjectSettings;
+  sfxEvents: SfxEvent[];
+  musicDrops: MusicDropWindow[];
+  youtubeDraft?: ExternalPlanYouTube;
+  backupCreated: boolean;
+  filenameLeaksSanitized: number;
+  errors: ExternalPlanIssue[];
+  warnings: ExternalPlanIssue[];
+  issues: ExternalPlanIssue[];
+}
+
+// =========================================================================
+// Backup & Undo Storage (in-memory + safe localStorage persistence)
+// =========================================================================
+
+let inMemoryProjectBackup: ExternalPlanProjectSnapshot | null = null;
+
+function safeCloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function getSafeLocalStorage(): Storage | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      const storage = globalThis.localStorage;
+      if (storage && typeof storage.getItem === 'function') {
+        return storage;
+      }
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return null;
+}
+
+/**
+ * Saves a lightweight JSON-serializable snapshot of the current project state
+ * so an imported Exact Plan JSON can be undone in one step.
+ */
+export function backupBeforeExternalPlan(
+  snapshot: Omit<ExternalPlanProjectSnapshot, 'savedAt'> & { savedAt?: string }
+): ExternalPlanProjectSnapshot {
+  const fullSnapshot: ExternalPlanProjectSnapshot = {
+    savedAt: snapshot.savedAt || new Date().toISOString(),
+    projectTitle: snapshot.projectTitle,
+    scenes: safeCloneJson(snapshot.scenes || []),
+    settings: safeCloneJson(snapshot.settings),
+    subtitles: safeCloneJson(snapshot.subtitles || []),
+    subtitleStyle: safeCloneJson(snapshot.subtitleStyle || DEFAULT_SUBTITLE_STYLE),
+    speechClips: snapshot.speechClips ? safeCloneJson(snapshot.speechClips) : undefined,
+    youtubeDraft: snapshot.youtubeDraft ? safeCloneJson(snapshot.youtubeDraft) : undefined,
+  };
+
+  inMemoryProjectBackup = safeCloneJson(fullSnapshot);
+
+  const storage = getSafeLocalStorage();
+  if (storage) {
+    try {
+      storage.setItem(EXTERNAL_PLAN_BACKUP_STORAGE_KEY, JSON.stringify(fullSnapshot));
+    } catch {
+      // Keep in-memory backup even if quota is exceeded
+    }
+  }
+
+  return safeCloneJson(fullSnapshot);
+}
+
+/**
+ * Restores the last project snapshot captured before applying an Exact Plan JSON.
+ * Returns null if no backup exists or stored backup cannot be parsed.
+ */
+export function restoreProjectBackup(): ExternalPlanProjectSnapshot | null {
+  if (inMemoryProjectBackup) {
+    return safeCloneJson(inMemoryProjectBackup);
+  }
+
+  const storage = getSafeLocalStorage();
+  if (!storage) return null;
+
+  try {
+    const raw = storage.getItem(EXTERNAL_PLAN_BACKUP_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ExternalPlanProjectSnapshot;
+    if (!parsed || !Array.isArray(parsed.scenes) || !parsed.settings) {
+      return null;
+    }
+    inMemoryProjectBackup = safeCloneJson(parsed);
+    return safeCloneJson(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function hasProjectBackup(): boolean {
+  if (inMemoryProjectBackup) return true;
+  const storage = getSafeLocalStorage();
+  if (!storage) return false;
+  try {
+    return Boolean(storage.getItem(EXTERNAL_PLAN_BACKUP_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function clearProjectBackup(): void {
+  inMemoryProjectBackup = null;
+  const storage = getSafeLocalStorage();
+  if (storage) {
+    try {
+      storage.removeItem(EXTERNAL_PLAN_BACKUP_STORAGE_KEY);
+    } catch {
+      // Ignore storage cleanup errors
+    }
+  }
+}
+
+// =========================================================================
+// Template Catalog Lookup (240 real templates across 6 categories)
+// =========================================================================
+
+const CATALOG_ID_SET_BY_TYPE: Record<SceneType, Set<number>> = {
+  title: new Set(TEMPLATE_CATALOG.title.map((t) => t.id)),
+  media: new Set(TEMPLATE_CATALOG.media.map((t) => t.id)),
+  cards: new Set(TEMPLATE_CATALOG.cards.map((t) => t.id)),
+  list: new Set(TEMPLATE_CATALOG.list.map((t) => t.id)),
+  stat: new Set(TEMPLATE_CATALOG.stat.map((t) => t.id)),
+  cta: new Set(TEMPLATE_CATALOG.cta.map((t) => t.id)),
+};
+
+export function templateExistsInCatalog(type: SceneType, numericId: number): boolean {
+  return CATALOG_ID_SET_BY_TYPE[type]?.has(numericId) ?? false;
+}
+
+/**
+ * Resolves a string templateId (e.g. "title:21", "media_5", "cards-12", "stat#3", or bare "1")
+ * against the real 240-template catalog. Falls back to `title:1` when invalid or missing.
+ */
+export function parseExternalTemplateId(
+  rawTemplateId: string | undefined | null,
+  hasMedia?: boolean
+): ParsedExternalTemplateId {
+  const trimmed = typeof rawTemplateId === 'string' ? rawTemplateId.trim() : '';
+  if (!trimmed) {
+    return {
+      found: false,
+      type: DEFAULT_FALLBACK_TEMPLATE_TYPE,
+      numericId: DEFAULT_FALLBACK_TEMPLATE_NUM,
+      canonicalId: DEFAULT_FALLBACK_TEMPLATE_ID,
+      usedFallback: true,
+    };
+  }
+
+  // Canonical form: "<sceneType>[:_-/#]<number>" (e.g. "title:21", "media_4", "cta-1")
+  const typedMatch = trimmed.match(/^([a-z]+)\s*[:_\-/#]\s*(\d+)$/i);
+  if (typedMatch) {
+    const rawType = typedMatch[1].toLowerCase();
+    const numericId = Number.parseInt(typedMatch[2], 10);
+    if (SCENE_TYPE_SET.has(rawType) && Number.isInteger(numericId)) {
+      const type = rawType as SceneType;
+      if (templateExistsInCatalog(type, numericId)) {
+        return {
+          found: true,
+          type,
+          numericId,
+          canonicalId: `${type}:${numericId}`,
+          usedFallback: false,
+        };
+      }
+    }
+  }
+
+  // Bare numeric form: "1".."40" (ambiguous across categories; infer media if media object present, else title)
+  if (/^\d+$/.test(trimmed)) {
+    const numericId = Number.parseInt(trimmed, 10);
+    const inferredType: SceneType = hasMedia ? 'media' : 'title';
+    if (templateExistsInCatalog(inferredType, numericId)) {
+      return {
+        found: true,
+        type: inferredType,
+        numericId,
+        canonicalId: `${inferredType}:${numericId}`,
+        usedFallback: false,
+        ambiguous: true,
+      };
+    }
+  }
+
+  return {
+    found: false,
+    type: DEFAULT_FALLBACK_TEMPLATE_TYPE,
+    numericId: DEFAULT_FALLBACK_TEMPLATE_NUM,
+    canonicalId: DEFAULT_FALLBACK_TEMPLATE_ID,
+    usedFallback: true,
+  };
+}
+
+// =========================================================================
+// Helpers
+// =========================================================================
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function exactDiff(start: number, end: number): number {
+  const diff = end - start;
+  if (!Number.isFinite(diff) || diff <= 0) return 0;
+  return Number(diff.toFixed(6));
+}
+
+function pushIssue(
+  list: ExternalPlanIssue[],
+  issue: ExternalPlanIssue
+): void {
+  list.push(issue);
+}
+
+function finalizeValidationResult(
+  plan: ExternalPlanSchemaV1 | null,
+  issues: ExternalPlanIssue[]
+): ExternalPlanValidationResult {
+  const errors = issues.filter((i) => i.severity === 'error');
+  const warnings = issues.filter((i) => i.severity === 'warning');
+  return {
+    valid: errors.length === 0 && plan !== null,
+    plan: errors.length === 0 ? plan : null,
+    errors,
+    warnings,
+    issues,
+  };
+}
+
+// =========================================================================
+// Strict Validation (`validateExternalPlanJson`)
+// =========================================================================
+
+export function validateExternalPlanJson(
+  input: string | unknown
+): ExternalPlanValidationResult {
+  const issues: ExternalPlanIssue[] = [];
+  let root: unknown = input;
+
+  if (typeof input === 'string') {
+    if (!input.trim()) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'EMPTY_JSON',
+        path: '$',
+        message: 'Plan JSON metni boş.',
+      });
+      return finalizeValidationResult(null, issues);
+    }
+    try {
+      root = JSON.parse(input);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Geçersiz söz dizimi';
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_JSON',
+        path: '$',
+        message: `Geçersiz JSON formatı: ${detail}`,
+      });
+      return finalizeValidationResult(null, issues);
+    }
+  }
+
+  if (!isPlainObject(root)) {
+    pushIssue(issues, {
+      severity: 'error',
+      code: 'ROOT_NOT_OBJECT',
+      path: '$',
+      message: 'Plan kökü bir JSON nesnesi (object) olmalıdır.',
+    });
+    return finalizeValidationResult(null, issues);
+  }
+
+  // 1. schemaVersion
+  if (root.schemaVersion !== EXTERNAL_PLAN_SCHEMA_VERSION) {
+    pushIssue(issues, {
+      severity: 'error',
+      code: 'INVALID_SCHEMA_VERSION',
+      path: 'schemaVersion',
+      field: 'schemaVersion',
+      message: `Desteklenmeyen veya eksik schemaVersion. Beklenen değer: "${EXTERNAL_PLAN_SCHEMA_VERSION}".`,
+    });
+  }
+
+  // 2. meta
+  let normalizedMeta: ExternalPlanMeta | null = null;
+  if (!isPlainObject(root.meta)) {
+    pushIssue(issues, {
+      severity: 'error',
+      code: 'MISSING_META',
+      path: 'meta',
+      field: 'meta',
+      message: 'Zorunlu "meta" alanı eksik veya nesne değil.',
+    });
+  } else {
+    const m = root.meta;
+
+    if (!isNonEmptyString(m.title)) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'MISSING_META_TITLE',
+        path: 'meta.title',
+        field: 'title',
+        message: '"meta.title" zorunlu ve boş olmayan bir metin olmalıdır.',
+      });
+    }
+
+    if (typeof m.aspectRatio !== 'string' || !ASPECT_RATIOS.has(m.aspectRatio)) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_ASPECT_RATIO',
+        path: 'meta.aspectRatio',
+        field: 'aspectRatio',
+        message: '"meta.aspectRatio" yalnızca "16:9" veya "9:16" olabilir.',
+      });
+    }
+
+    if (typeof m.language !== 'string' || !LANGUAGES.has(m.language)) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_LANGUAGE',
+        path: 'meta.language',
+        field: 'language',
+        message: '"meta.language" yalnızca "tr" veya "en" olabilir.',
+      });
+    }
+
+    if (!isFiniteNumber(m.totalDurationSec) || m.totalDurationSec <= 0) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_TOTAL_DURATION',
+        path: 'meta.totalDurationSec',
+        field: 'totalDurationSec',
+        message: '"meta.totalDurationSec" sıfırdan büyük bir sayı olmalıdır.',
+      });
+    }
+
+    if (!isFiniteNumber(m.bgMusicDb) || m.bgMusicDb < -100 || m.bgMusicDb > 12) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_BG_MUSIC_DB',
+        path: 'meta.bgMusicDb',
+        field: 'bgMusicDb',
+        message: '"meta.bgMusicDb" -100 ile +12 dB arasında bir sayı olmalıdır (ör. -22).',
+      });
+    }
+
+    if (m.strictTiming !== undefined && typeof m.strictTiming !== 'boolean') {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_STRICT_TIMING',
+        path: 'meta.strictTiming',
+        field: 'strictTiming',
+        message: '"meta.strictTiming" boolean (true/false) olmalıdır.',
+      });
+    }
+
+    if (m.audioSource === 'tts') {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'TTS_REMOVED',
+        path: 'meta.audioSource',
+        field: 'audioSource',
+        message: '"tts" ses kaynağı kaldırıldı. "meta.audioSource" yalnızca "user" veya "none" olabilir.',
+      });
+    } else if (m.audioSource !== 'user' && m.audioSource !== 'none') {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_AUDIO_SOURCE',
+        path: 'meta.audioSource',
+        field: 'audioSource',
+        message: '"meta.audioSource" yalnızca "user" veya "none" olabilir.',
+      });
+    }
+
+    if (
+      isNonEmptyString(m.title) &&
+      typeof m.aspectRatio === 'string' &&
+      ASPECT_RATIOS.has(m.aspectRatio) &&
+      typeof m.language === 'string' &&
+      LANGUAGES.has(m.language) &&
+      isFiniteNumber(m.totalDurationSec) &&
+      m.totalDurationSec > 0 &&
+      isFiniteNumber(m.bgMusicDb) &&
+      m.bgMusicDb >= -100 &&
+      m.bgMusicDb <= 12 &&
+      (m.strictTiming === undefined || typeof m.strictTiming === 'boolean') &&
+      (m.audioSource === 'user' || m.audioSource === 'none')
+    ) {
+      normalizedMeta = {
+        title: m.title,
+        aspectRatio: m.aspectRatio as VideoFormat,
+        language: m.language as OutputLanguage,
+        totalDurationSec: m.totalDurationSec,
+        bgMusicDb: m.bgMusicDb,
+        strictTiming: (m.strictTiming as boolean | undefined) ?? true,
+        audioSource: m.audioSource,
+      };
+    }
+  }
+
+  // 3. subtitleStyle (optional)
+  let normalizedSubtitleStyle: ExternalPlanSubtitleStyle | undefined;
+  if (root.subtitleStyle !== undefined) {
+    if (!isPlainObject(root.subtitleStyle)) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_SUBTITLE_STYLE',
+        path: 'subtitleStyle',
+        field: 'subtitleStyle',
+        message: '"subtitleStyle" bir nesne olmalıdır.',
+      });
+    } else {
+      const ss = root.subtitleStyle;
+      const out: ExternalPlanSubtitleStyle = {};
+      if (ss.fontSize !== undefined) {
+        if (!isFiniteNumber(ss.fontSize) || ss.fontSize <= 0) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SUBTITLE_FONT_SIZE',
+            path: 'subtitleStyle.fontSize',
+            field: 'fontSize',
+            message: '"subtitleStyle.fontSize" sıfırdan büyük bir sayı olmalıdır.',
+          });
+        } else {
+          out.fontSize = ss.fontSize;
+        }
+      }
+      if (ss.color !== undefined) {
+        if (typeof ss.color !== 'string' || !ss.color.trim()) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SUBTITLE_COLOR',
+            path: 'subtitleStyle.color',
+            field: 'color',
+            message: '"subtitleStyle.color" geçerli bir renk metni olmalıdır.',
+          });
+        } else {
+          out.color = ss.color;
+        }
+      }
+      if (ss.backgroundColor !== undefined) {
+        if (typeof ss.backgroundColor !== 'string' || !ss.backgroundColor.trim()) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SUBTITLE_BG_COLOR',
+            path: 'subtitleStyle.backgroundColor',
+            field: 'backgroundColor',
+            message: '"subtitleStyle.backgroundColor" geçerli bir renk metni olmalıdır.',
+          });
+        } else {
+          out.backgroundColor = ss.backgroundColor;
+        }
+      }
+      if (ss.position !== undefined) {
+        if (typeof ss.position !== 'string' || !SUBTITLE_POSITIONS.has(ss.position)) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SUBTITLE_POSITION',
+            path: 'subtitleStyle.position',
+            field: 'position',
+            message: '"subtitleStyle.position" yalnızca "bottom", "center" veya "top" olabilir.',
+          });
+        } else {
+          out.position = ss.position as SubtitlePositionY;
+        }
+      }
+      if (ss.hideInEndScreen !== undefined) {
+        if (typeof ss.hideInEndScreen !== 'boolean') {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_HIDE_IN_END_SCREEN',
+            path: 'subtitleStyle.hideInEndScreen',
+            field: 'hideInEndScreen',
+            message: '"subtitleStyle.hideInEndScreen" boolean (true/false) olmalıdır.',
+          });
+        } else {
+          out.hideInEndScreen = ss.hideInEndScreen;
+        }
+      }
+      normalizedSubtitleStyle = out;
+    }
+  }
+
+  // 4. scenes[]
+  const normalizedScenes: ExternalPlanScene[] = [];
+  const seenSceneIds = new Set<string>();
+  const timedScenesForOverlap: Array<{ index: number; id: string; start: number; end: number }> = [];
+
+  if (!Array.isArray(root.scenes) || root.scenes.length === 0) {
+    pushIssue(issues, {
+      severity: 'error',
+      code: 'MISSING_SCENES',
+      path: 'scenes',
+      field: 'scenes',
+      message: '"scenes" alanı en az 1 sahne içeren bir dizi olmalıdır.',
+    });
+  } else {
+    root.scenes.forEach((rawScene, index) => {
+      const basePath = `scenes[${index}]`;
+      if (!isPlainObject(rawScene)) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'SCENE_NOT_OBJECT',
+          path: basePath,
+          sceneIndex: index,
+          message: `${index + 1}. sahne bir JSON nesnesi olmalıdır.`,
+        });
+        return;
+      }
+
+      const sceneId = isNonEmptyString(rawScene.id) ? rawScene.id.trim() : '';
+      if (!sceneId) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'MISSING_SCENE_ID',
+          path: `${basePath}.id`,
+          sceneIndex: index,
+          field: 'id',
+          message: `${index + 1}. sahnede "id" alanı zorunludur.`,
+        });
+      } else if (seenSceneIds.has(sceneId)) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'DUPLICATE_SCENE_ID',
+          path: `${basePath}.id`,
+          sceneIndex: index,
+          sceneId,
+          field: 'id',
+          message: `Tekrarlanan sahne kimliği: "${sceneId}". Her sahnenin benzersiz bir id değeri olmalıdır.`,
+        });
+      } else {
+        seenSceneIds.add(sceneId);
+      }
+
+      const hasValidStart = isFiniteNumber(rawScene.start) && rawScene.start >= 0;
+      const hasValidEnd = isFiniteNumber(rawScene.end) && rawScene.end >= 0;
+
+      if (!hasValidStart) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'INVALID_SCENE_START',
+          path: `${basePath}.start`,
+          sceneIndex: index,
+          sceneId: sceneId || undefined,
+          field: 'start',
+          message: `${index + 1}. sahnede "start" 0 veya daha büyük bir sayı olmalıdır.`,
+        });
+      }
+
+      if (!hasValidEnd) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'INVALID_SCENE_END',
+          path: `${basePath}.end`,
+          sceneIndex: index,
+          sceneId: sceneId || undefined,
+          field: 'end',
+          message: `${index + 1}. sahnede "end" geçerli bir sayı olmalıdır.`,
+        });
+      }
+
+      if (hasValidStart && hasValidEnd) {
+        const startVal = rawScene.start as number;
+        const endVal = rawScene.end as number;
+        if (endVal <= startVal) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SCENE_DURATION',
+            path: `${basePath}.end`,
+            sceneIndex: index,
+            sceneId: sceneId || undefined,
+            field: 'end',
+            message: `${index + 1}. sahnede süre sıfır veya negatif olamaz (start: ${startVal}, end: ${endVal}).`,
+          });
+        } else {
+          timedScenesForOverlap.push({
+            index,
+            id: sceneId || `#${index + 1}`,
+            start: startVal,
+            end: endVal,
+          });
+        }
+      }
+
+      // templateId (checked against real 240-template catalog; warning + fallback to title:1)
+      if (!isNonEmptyString(rawScene.templateId)) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'MISSING_TEMPLATE_ID',
+          path: `${basePath}.templateId`,
+          sceneIndex: index,
+          sceneId: sceneId || undefined,
+          field: 'templateId',
+          message: `${index + 1}. sahnede "templateId" zorunlu bir metin olmalıdır.`,
+        });
+      }
+
+      const parsedTemplate = parseExternalTemplateId(
+        typeof rawScene.templateId === 'string' ? rawScene.templateId : '',
+        isPlainObject(rawScene.media)
+      );
+
+      if (isNonEmptyString(rawScene.templateId) && !parsedTemplate.found) {
+        pushIssue(issues, {
+          severity: 'warning',
+          code: 'UNKNOWN_TEMPLATE_ID',
+          path: `${basePath}.templateId`,
+          sceneIndex: index,
+          sceneId: sceneId || undefined,
+          field: 'templateId',
+          message: `"${rawScene.templateId}" şablonu 240 şablon kataloğunda bulunamadı. Uygulama sırasında sade "${DEFAULT_FALLBACK_TEMPLATE_ID}" şablonuna düşülecek.`,
+        });
+      } else if (parsedTemplate.ambiguous) {
+        pushIssue(issues, {
+          severity: 'warning',
+          code: 'AMBIGUOUS_TEMPLATE_ID',
+          path: `${basePath}.templateId`,
+          sceneIndex: index,
+          sceneId: sceneId || undefined,
+          field: 'templateId',
+          message: `"${rawScene.templateId}" kategori belirtmediği için "${parsedTemplate.canonicalId}" olarak eşleştirildi. Net eşleşme için "kategori:no" formatını kullanın.`,
+        });
+      }
+
+      // transition
+      if (!isNonEmptyString(rawScene.transition)) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'MISSING_TRANSITION',
+          path: `${basePath}.transition`,
+          sceneIndex: index,
+          sceneId: sceneId || undefined,
+          field: 'transition',
+          message: `${index + 1}. sahnede "transition" zorunlu bir metin olmalıdır.`,
+        });
+      } else if (!TRANSITION_SET.has(rawScene.transition.trim())) {
+        pushIssue(issues, {
+          severity: 'warning',
+          code: 'UNKNOWN_TRANSITION',
+          path: `${basePath}.transition`,
+          sceneIndex: index,
+          sceneId: sceneId || undefined,
+          field: 'transition',
+          message: `"${rawScene.transition}" bilinmeyen geçiş efekti; teknik güvenlik için "fade" kullanılacak.`,
+        });
+      }
+
+      // text
+      let normalizedText: ExternalPlanSceneText | null = null;
+      if (!isPlainObject(rawScene.text)) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'MISSING_SCENE_TEXT',
+          path: `${basePath}.text`,
+          sceneIndex: index,
+          sceneId: sceneId || undefined,
+          field: 'text',
+          message: `${index + 1}. sahnede "text" nesnesi zorunludur.`,
+        });
+      } else {
+        const t = rawScene.text;
+        if (typeof t.title !== 'string') {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SCENE_TITLE',
+            path: `${basePath}.text.title`,
+            sceneIndex: index,
+            sceneId: sceneId || undefined,
+            field: 'title',
+            message: `${index + 1}. sahnede "text.title" metin (string) olmalıdır.`,
+          });
+        }
+        if (t.subtitle !== undefined && typeof t.subtitle !== 'string') {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SCENE_SUBTITLE',
+            path: `${basePath}.text.subtitle`,
+            sceneIndex: index,
+            sceneId: sceneId || undefined,
+            field: 'subtitle',
+            message: `${index + 1}. sahnede "text.subtitle" metin (string) olmalıdır.`,
+          });
+        }
+
+        let normalizedExtraFields:
+          | Record<string, ExternalPlanExtraFieldValue>
+          | undefined;
+        if (t.extraFields !== undefined) {
+          if (!isPlainObject(t.extraFields)) {
+            pushIssue(issues, {
+              severity: 'error',
+              code: 'INVALID_EXTRA_FIELDS',
+              path: `${basePath}.text.extraFields`,
+              sceneIndex: index,
+              sceneId: sceneId || undefined,
+              field: 'extraFields',
+              message: `${index + 1}. sahnede "text.extraFields" bir nesne olmalıdır.`,
+            });
+          } else {
+            normalizedExtraFields = {};
+            const schema = getTemplateMultiFieldSchema(
+              parsedTemplate.type,
+              parsedTemplate.numericId
+            );
+            const allowedKeys = schema
+              ? new Set(schema.map((entry) => entry.key))
+              : new Set<string>();
+
+            for (const [key, val] of Object.entries(t.extraFields)) {
+              if (!allowedKeys.has(key)) {
+                pushIssue(issues, {
+                  severity: 'warning',
+                  code: 'UNKNOWN_EXTRA_FIELD',
+                  path: `${basePath}.text.extraFields.${key}`,
+                  sceneIndex: index,
+                  sceneId: sceneId || undefined,
+                  field: key,
+                  message: `"${parsedTemplate.canonicalId}" şablonu "${key}" alanını desteklemiyor. Varsayılan metin uydurulmayacak ve alan boş bırakılacak.`,
+                });
+              }
+              normalizedExtraFields[key] = val as ExternalPlanExtraFieldValue;
+            }
+          }
+        }
+
+        if (
+          typeof t.title === 'string' &&
+          (t.subtitle === undefined || typeof t.subtitle === 'string') &&
+          (t.extraFields === undefined || isPlainObject(t.extraFields))
+        ) {
+          normalizedText = {
+            title: t.title,
+            ...(t.subtitle !== undefined ? { subtitle: t.subtitle as string } : {}),
+            ...(normalizedExtraFields !== undefined
+              ? { extraFields: normalizedExtraFields }
+              : {}),
+          };
+        }
+      }
+
+      // media (optional)
+      let normalizedMedia: ExternalPlanSceneMedia | undefined;
+      if (rawScene.media !== undefined) {
+        if (!isPlainObject(rawScene.media)) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SCENE_MEDIA',
+            path: `${basePath}.media`,
+            sceneIndex: index,
+            sceneId: sceneId || undefined,
+            field: 'media',
+            message: `${index + 1}. sahnede "media" bir nesne olmalıdır.`,
+          });
+        } else {
+          const media = rawScene.media;
+          const out: ExternalPlanSceneMedia = {};
+          if (media.refName !== undefined) {
+            if (typeof media.refName !== 'string') {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_MEDIA_REF_NAME',
+                path: `${basePath}.media.refName`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'refName',
+                message: `"media.refName" metin (string) olmalıdır.`,
+              });
+            } else {
+              out.refName = media.refName;
+            }
+          }
+          if (media.stockQuery !== undefined) {
+            if (typeof media.stockQuery !== 'string') {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_STOCK_QUERY',
+                path: `${basePath}.media.stockQuery`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'stockQuery',
+                message: `"media.stockQuery" metin (string) olmalıdır.`,
+              });
+            } else {
+              out.stockQuery = media.stockQuery;
+            }
+          }
+          if (media.mediaType !== undefined) {
+            if (typeof media.mediaType !== 'string' || !MEDIA_TYPES.has(media.mediaType)) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_MEDIA_TYPE',
+                path: `${basePath}.media.mediaType`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'mediaType',
+                message: `"media.mediaType" yalnızca "video" veya "image" olabilir.`,
+              });
+            } else {
+              out.mediaType = media.mediaType as 'video' | 'image';
+            }
+          }
+          if (media.trimStart !== undefined) {
+            if (!isFiniteNumber(media.trimStart) || media.trimStart < 0) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_MEDIA_TRIM_START',
+                path: `${basePath}.media.trimStart`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'trimStart',
+                message: `"media.trimStart" 0 veya daha büyük bir sayı olmalıdır.`,
+              });
+            } else {
+              out.trimStart = media.trimStart;
+            }
+          }
+          if (media.trimEnd !== undefined) {
+            if (!isFiniteNumber(media.trimEnd) || media.trimEnd < 0) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_MEDIA_TRIM_END',
+                path: `${basePath}.media.trimEnd`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'trimEnd',
+                message: `"media.trimEnd" 0 veya daha büyük bir sayı olmalıdır.`,
+              });
+            } else {
+              out.trimEnd = media.trimEnd;
+            }
+          }
+          if (
+            isFiniteNumber(media.trimStart) &&
+            isFiniteNumber(media.trimEnd) &&
+            media.trimEnd <= media.trimStart
+          ) {
+            pushIssue(issues, {
+              severity: 'error',
+              code: 'INVALID_MEDIA_TRIM_RANGE',
+              path: `${basePath}.media.trimEnd`,
+              sceneIndex: index,
+              sceneId: sceneId || undefined,
+              field: 'trimEnd',
+              message: `"media.trimEnd" değeri "media.trimStart" değerinden büyük olmalıdır.`,
+            });
+          }
+          if (media.shortMediaBehavior !== undefined) {
+            if (
+              typeof media.shortMediaBehavior !== 'string' ||
+              !SHORT_MEDIA_BEHAVIORS.has(media.shortMediaBehavior)
+            ) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_SHORT_MEDIA_BEHAVIOR',
+                path: `${basePath}.media.shortMediaBehavior`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'shortMediaBehavior',
+                message: `"media.shortMediaBehavior" yalnızca "freeze", "loop" veya "slowMo" olabilir.`,
+              });
+            } else {
+              out.shortMediaBehavior = media.shortMediaBehavior as ExternalPlanShortMediaBehavior;
+            }
+          }
+          if (media.fit !== undefined) {
+            if (typeof media.fit !== 'string' || !MEDIA_FIT_MODES.has(media.fit)) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_MEDIA_FIT',
+                path: `${basePath}.media.fit`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'fit',
+                message: `"media.fit" yalnızca "cover", "contain" veya "template" olabilir.`,
+              });
+            } else {
+              out.fit = media.fit as ExternalPlanMediaFit;
+            }
+          }
+          normalizedMedia = out;
+        }
+      }
+
+      // audio (optional)
+      let normalizedAudio: ExternalPlanSceneAudio | undefined;
+      if (rawScene.audio !== undefined) {
+        if (!isPlainObject(rawScene.audio)) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SCENE_AUDIO',
+            path: `${basePath}.audio`,
+            sceneIndex: index,
+            sceneId: sceneId || undefined,
+            field: 'audio',
+            message: `${index + 1}. sahnede "audio" bir nesne olmalıdır.`,
+          });
+        } else {
+          const aud = rawScene.audio;
+          const out: ExternalPlanSceneAudio = {};
+          if (aud.sfx !== undefined) {
+            if (typeof aud.sfx !== 'string') {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_SCENE_SFX',
+                path: `${basePath}.audio.sfx`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'sfx',
+                message: `"audio.sfx" metin (string) olmalıdır.`,
+              });
+            } else {
+              out.sfx = aud.sfx;
+              if (aud.sfx.trim() && !SFX_TYPE_SET.has(aud.sfx.trim())) {
+                pushIssue(issues, {
+                  severity: 'warning',
+                  code: 'UNKNOWN_SFX_TYPE',
+                  path: `${basePath}.audio.sfx`,
+                  sceneIndex: index,
+                  sceneId: sceneId || undefined,
+                  field: 'sfx',
+                  message: `"${aud.sfx}" desteklenen bir SFX değil (${SFX_TYPES.join(', ')}). Bu efekt atlanacak.`,
+                });
+              }
+            }
+          }
+          if (aud.musicDrop !== undefined) {
+            if (typeof aud.musicDrop !== 'boolean') {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_MUSIC_DROP',
+                path: `${basePath}.audio.musicDrop`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'musicDrop',
+                message: `"audio.musicDrop" boolean (true/false) olmalıdır.`,
+              });
+            } else {
+              out.musicDrop = aud.musicDrop;
+            }
+          }
+          normalizedAudio = out;
+        }
+      }
+
+      if (
+        sceneId &&
+        hasValidStart &&
+        hasValidEnd &&
+        (rawScene.end as number) > (rawScene.start as number) &&
+        isNonEmptyString(rawScene.templateId) &&
+        isNonEmptyString(rawScene.transition) &&
+        normalizedText
+      ) {
+        normalizedScenes.push({
+          id: sceneId,
+          start: rawScene.start as number,
+          end: rawScene.end as number,
+          templateId: rawScene.templateId.trim(),
+          transition: rawScene.transition.trim(),
+          text: normalizedText,
+          ...(normalizedMedia ? { media: normalizedMedia } : {}),
+          ...(normalizedAudio ? { audio: normalizedAudio } : {}),
+        });
+      }
+    });
+
+    // Check scene time overlaps (epsilon prevents binary float false positives like 1.2 + 0.1)
+    const sorted = [...timedScenesForOverlap].sort((a, b) => a.start - b.start || a.end - b.end);
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const curr = sorted[i];
+      if (curr.start < prev.end - 1e-6) {
+        pushIssue(issues, {
+          severity: 'error',
+          code: 'SCENE_TIME_OVERLAP',
+          path: `scenes[${curr.index}].start`,
+          sceneIndex: curr.index,
+          sceneId: curr.id,
+          field: 'start',
+          message: `Sahne zaman çakışması: "${prev.id}" (${prev.start}–${prev.end} sn) ile "${curr.id}" (${curr.start}–${curr.end} sn) üst üste biniyor.`,
+        });
+      }
+    }
+  }
+
+  // 5. subtitles[] (optional)
+  let normalizedSubtitles: ExternalPlanSubtitle[] | undefined;
+  if (root.subtitles !== undefined) {
+    if (!Array.isArray(root.subtitles)) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_SUBTITLES',
+        path: 'subtitles',
+        field: 'subtitles',
+        message: '"subtitles" bir dizi (array) olmalıdır.',
+      });
+    } else {
+      normalizedSubtitles = [];
+      root.subtitles.forEach((rawSub, idx) => {
+        const subPath = `subtitles[${idx}]`;
+        if (!isPlainObject(rawSub)) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'SUBTITLE_NOT_OBJECT',
+            path: subPath,
+            message: `${idx + 1}. altyazı satırı bir nesne olmalıdır.`,
+          });
+          return;
+        }
+        const okStart = isFiniteNumber(rawSub.start) && rawSub.start >= 0;
+        const okEnd = isFiniteNumber(rawSub.end) && rawSub.end >= 0;
+        const okText = isNonEmptyString(rawSub.text);
+
+        if (!okStart) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SUBTITLE_START',
+            path: `${subPath}.start`,
+            field: 'start',
+            message: `${idx + 1}. altyazıda "start" 0 veya daha büyük bir sayı olmalıdır.`,
+          });
+        }
+        if (!okEnd) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SUBTITLE_END',
+            path: `${subPath}.end`,
+            field: 'end',
+            message: `${idx + 1}. altyazıda "end" geçerli bir sayı olmalıdır.`,
+          });
+        }
+        if (okStart && okEnd && (rawSub.end as number) <= (rawSub.start as number)) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SUBTITLE_DURATION',
+            path: `${subPath}.end`,
+            field: 'end',
+            message: `${idx + 1}. altyazıda "end" değeri "start" değerinden büyük olmalıdır.`,
+          });
+        }
+        if (!okText) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_SUBTITLE_TEXT',
+            path: `${subPath}.text`,
+            field: 'text',
+            message: `${idx + 1}. altyazıda "text" boş olmayan bir metin olmalıdır.`,
+          });
+        }
+
+        if (okStart && okEnd && (rawSub.end as number) > (rawSub.start as number) && okText) {
+          normalizedSubtitles!.push({
+            start: rawSub.start as number,
+            end: rawSub.end as number,
+            text: rawSub.text as string,
+          });
+        }
+      });
+    }
+  }
+
+  // 6. youtube (optional)
+  let normalizedYouTube: ExternalPlanYouTube | undefined;
+  if (root.youtube !== undefined) {
+    if (!isPlainObject(root.youtube)) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_YOUTUBE',
+        path: 'youtube',
+        field: 'youtube',
+        message: '"youtube" alanı bir nesne olmalıdır.',
+      });
+    } else {
+      const yt = root.youtube;
+      const out: ExternalPlanYouTube = {};
+      if (yt.title !== undefined) {
+        if (typeof yt.title !== 'string') {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_YOUTUBE_TITLE',
+            path: 'youtube.title',
+            field: 'title',
+            message: '"youtube.title" metin olmalıdır.',
+          });
+        } else {
+          out.title = yt.title;
+        }
+      }
+      if (yt.thumbnailText !== undefined) {
+        if (typeof yt.thumbnailText !== 'string') {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_YOUTUBE_THUMBNAIL_TEXT',
+            path: 'youtube.thumbnailText',
+            field: 'thumbnailText',
+            message: '"youtube.thumbnailText" metin olmalıdır.',
+          });
+        } else {
+          out.thumbnailText = yt.thumbnailText;
+        }
+      }
+      if (yt.description !== undefined) {
+        if (typeof yt.description !== 'string') {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_YOUTUBE_DESCRIPTION',
+            path: 'youtube.description',
+            field: 'description',
+            message: '"youtube.description" metin olmalıdır.',
+          });
+        } else {
+          out.description = yt.description;
+        }
+      }
+      if (yt.tags !== undefined) {
+        if (!Array.isArray(yt.tags) || yt.tags.some((tag) => typeof tag !== 'string')) {
+          pushIssue(issues, {
+            severity: 'error',
+            code: 'INVALID_YOUTUBE_TAGS',
+            path: 'youtube.tags',
+            field: 'tags',
+            message: '"youtube.tags" metinlerden oluşan bir dizi olmalıdır.',
+          });
+        } else {
+          out.tags = [...yt.tags];
+        }
+      }
+      normalizedYouTube = out;
+    }
+  }
+
+  // Soft duration mismatch warning
+  if (normalizedMeta && normalizedScenes.length > 0) {
+    const maxSceneEnd = Math.max(...normalizedScenes.map((s) => s.end));
+    if (Math.abs(maxSceneEnd - normalizedMeta.totalDurationSec) > 0.05) {
+      pushIssue(issues, {
+        severity: 'warning',
+        code: 'TOTAL_DURATION_MISMATCH',
+        path: 'meta.totalDurationSec',
+        field: 'totalDurationSec',
+        message: `Son sahne bitişi (${maxSceneEnd} sn) ile "meta.totalDurationSec" (${normalizedMeta.totalDurationSec} sn) birebir eşleşmiyor. Sahne süreleri değiştirilmeden uygulanacak.`,
+      });
+    }
+  }
+
+  const hasErrors = issues.some((i) => i.severity === 'error');
+  if (hasErrors || !normalizedMeta) {
+    return finalizeValidationResult(null, issues);
+  }
+
+  const plan: ExternalPlanSchemaV1 = {
+    schemaVersion: EXTERNAL_PLAN_SCHEMA_VERSION,
+    meta: normalizedMeta,
+    ...(normalizedSubtitleStyle ? { subtitleStyle: normalizedSubtitleStyle } : {}),
+    scenes: normalizedScenes,
+    ...(normalizedSubtitles ? { subtitles: normalizedSubtitles } : {}),
+    ...(normalizedYouTube ? { youtube: normalizedYouTube } : {}),
+  };
+
+  return finalizeValidationResult(plan, issues);
+}
+
+// =========================================================================
+// Exact Apply (`applyExternalPlanJson`)
+// ZERO rewrite / ZERO time shift / ZERO planValidator / ZERO intentAudit
+// =========================================================================
+
+function guardFilenameLeakOnly(
+  rawText: string,
+  mediaFilenames: string[],
+  onLeakStripped: () => void
+): string {
+  if (!rawText) return '';
+  if (!containsMediaFilenameLeak(rawText, mediaFilenames)) {
+    return rawText;
+  }
+  onLeakStripped();
+  return sanitizeMediaFilenameLeak(rawText, mediaFilenames, { fallback: '' });
+}
+
+const STRIP_MEDIA_EXT_RE = new RegExp(`\\.${MEDIA_EXT_PATTERN_SOURCE}$`, 'i');
+
+/**
+ * Media templates designed for framed/split/vertical-safe presentation in 16:9 scenes.
+ */
+const PORTRAIT_FRIENDLY_MEDIA_TEMPLATE_IDS = new Set<number>([
+  2, // Yuvarlak Kart
+  3, // Yatay Bölünmüş
+  4, // Telefon Çerçevesi
+  6, // Polaroid Masası
+  9, // Yan Yana İkili
+  15, // Önce / Sonra Medya
+  16, // Yorum & Tepki İkilisi
+  21, // Belgesel Kanıt Dosyası
+  22, // İki Oyunlu Canlı Kıyaslama
+  27, // Mobil İnceleme Masası
+  28, // Önce -> Süreç -> Sonuç
+  31, // Çift Telefon Kıyaslaması
+  32, // Dergi / Makale Sayfası
+  34, // Soru - Cevap & Kanıt
+  35, // Bölüm Özeti & Sonraki Hedef
+  39, // 3'lü Hareketli Albüm Masası
+]);
+
+function normalizeMediaMatchName(raw: string): string {
+  return raw
+    .trim()
+    .replace(STRIP_MEDIA_EXT_RE, '')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[\s_.-]+/g, ' ')
+    .trim();
+}
+
+function resolveLocalMediaItem(
+  refName: string | undefined,
+  mediaItems: MediaItem[]
+): { item: MediaItem; matchType: 'id' | 'exact_name' | 'normalized_name' } | undefined {
+  if (!refName || !refName.trim() || mediaItems.length === 0) return undefined;
+  const target = refName.trim();
+
+  // 1) Exact id match
+  const exactId = mediaItems.find((m) => m.id === target);
+  if (exactId) return { item: exactId, matchType: 'id' };
+
+  // 2) Exact name match
+  const exactName = mediaItems.find((m) => m.name === target);
+  if (exactName) return { item: exactName, matchType: 'exact_name' };
+
+  // 3) Extension-stripped & case-insensitive normalized filename match
+  const normalizedTarget = normalizeMediaMatchName(target);
+  if (!normalizedTarget) return undefined;
+
+  const lowerTarget = target.toLocaleLowerCase('tr-TR');
+  const normalizedMatch = mediaItems.find((m) => {
+    if (m.id.toLocaleLowerCase('tr-TR') === lowerTarget) return true;
+    if (m.name.toLocaleLowerCase('tr-TR') === lowerTarget) return true;
+    return normalizeMediaMatchName(m.name) === normalizedTarget;
+  });
+
+  return normalizedMatch
+    ? { item: normalizedMatch, matchType: 'normalized_name' }
+    : undefined;
+}
+
+function buildExactExtraFields(
+  type: SceneType,
+  numericId: number,
+  rawExtraFields: Record<string, ExternalPlanExtraFieldValue> | undefined,
+  mediaFilenames: string[],
+  onLeakStripped: () => void
+): Record<string, string> | undefined {
+  if (!rawExtraFields) return undefined;
+  const schema = getTemplateMultiFieldSchema(type, numericId);
+  if (!schema || schema.length === 0) return undefined;
+
+  const allowedKeys = new Set(schema.map((entry) => entry.key));
+  const out: Record<string, string> = {};
+  let hasAny = false;
+
+  for (const [key, val] of Object.entries(rawExtraFields)) {
+    if (!allowedKeys.has(key)) continue;
+    if (val === null || val === undefined) continue;
+    const rawStr = typeof val === 'string' ? val : String(val);
+    out[key] = guardFilenameLeakOnly(rawStr, mediaFilenames, onLeakStripped);
+    hasAny = true;
+  }
+
+  return hasAny ? out : undefined;
+}
+
+function buildExactSubtitleSegment(
+  sub: ExternalPlanSubtitle,
+  index: number,
+  mediaFilenames: string[],
+  onLeakStripped: () => void
+): SubtitleSegment {
+  const safeText = guardFilenameLeakOnly(sub.text, mediaFilenames, onLeakStripped);
+  const tokens = safeText.split(/\s+/).filter(Boolean);
+  const dur = exactDiff(sub.start, sub.end);
+  const words: SubtitleWord[] = [];
+
+  if (tokens.length > 0) {
+    const step = dur / tokens.length;
+    tokens.forEach((word, wIdx) => {
+      const wStart = wIdx === 0 ? sub.start : sub.start + step * wIdx;
+      const wEnd = wIdx === tokens.length - 1 ? sub.end : sub.start + step * (wIdx + 1);
+      words.push({
+        text: word,
+        startSec: Number(wStart.toFixed(6)),
+        endSec: Number(wEnd.toFixed(6)),
+      });
+    });
+  }
+
+  return {
+    id: `ext-sub-${index + 1}`,
+    startSec: sub.start,
+    endSec: sub.end,
+    words,
+  };
+}
+
+function buildExactSceneObject(
+  sceneSpec: ExternalPlanScene,
+  parsedTemplate: ParsedExternalTemplateId,
+  transition: TransitionType,
+  duration: number,
+  title: string,
+  subtitle: string,
+  extraFields: Record<string, string> | undefined,
+  resolvedMedia: MediaItem | undefined
+): Scene {
+  const base = {
+    id: sceneSpec.id,
+    templateId: parsedTemplate.numericId,
+    title,
+    subtitle,
+    duration,
+    transition,
+    transitionDuration: Math.min(0.45, Math.max(0.2, duration * 0.25)),
+    motionStyle: 'smooth' as const,
+    textAnimation: 'normal' as const,
+    source: 'ai' as const,
+    ...(resolvedMedia ? { mediaId: resolvedMedia.id } : {}),
+  };
+
+  switch (parsedTemplate.type) {
+    case 'title': {
+      const scene: TitleScene = {
+        ...base,
+        type: 'title',
+        kicker: '',
+        ...(extraFields ? { extraFields } : {}),
+      };
+      return scene;
+    }
+    case 'media': {
+      const mappedFit: MediaFit =
+        sceneSpec.media?.fit === 'cover' ? 'cover' : 'contain';
+      const trimStart = Math.max(0, sceneSpec.media?.trimStart ?? 0);
+      const scene: MediaScene = {
+        ...base,
+        type: 'media',
+        layout: 'fullscreen',
+        fit: mappedFit,
+        showCaption: Boolean(title || subtitle),
+        muteVideo: true,
+        mediaStartOffset: trimStart,
+        ...(resolvedMedia
+          ? {
+              mediaSlots: [
+                {
+                  mediaId: resolvedMedia.id,
+                  muteVideo: true,
+                  startOffset: trimStart,
+                },
+              ],
+            }
+          : {}),
+        ...(extraFields ? { extraFields } : {}),
+      };
+      return scene;
+    }
+    case 'cards': {
+      const scene: CardsScene = {
+        ...base,
+        type: 'cards',
+        cards: [],
+        ...(extraFields ? { extraFields } : {}),
+      };
+      return scene;
+    }
+    case 'list': {
+      const scene: ListScene = {
+        ...base,
+        type: 'list',
+        style: 'numbered',
+        items: [],
+        ...(extraFields ? { extraFields } : {}),
+      };
+      return scene;
+    }
+    case 'stat': {
+      const scene: StatScene = {
+        ...base,
+        type: 'stat',
+        value: 0,
+        prefix: '',
+        suffix: '',
+        decimals: 0,
+        barProgress: 0,
+        showBar: false,
+        unitLabel: '',
+        ...(extraFields ? { extraFields } : {}),
+      };
+      return scene;
+    }
+    case 'cta': {
+      const scene: CtaScene = {
+        ...base,
+        type: 'cta',
+        channelName: '',
+        handle: '',
+        buttonText: '',
+        ...(extraFields ? { extraFields } : {}),
+      };
+      return scene;
+    }
+  }
+}
+
+/**
+ * Applies a validated Exact Plan JSON v1 verbatim onto project data.
+ *
+ * Strict timing contract (`strictTiming: true`, default):
+ * - Bypasses `planValidator`, `intentAudit`, `localCopywriter`, `textPolicy`, and any AI rewrite.
+ * - Preserves exact scene start/end/duration, exact wording, exact subtitle timings & style,
+ *   exact `sfx` & `musicDrop` events, and exact `bgMusicDb` (converted via `dbToLinear`).
+ * - Applies ONLY technical crash guards and `promptLeakSanitizer` raw filename leak stripping.
+ */
+export function applyExternalPlanJson(
+  planInput: string | unknown,
+  options: ExternalPlanApplyOptions
+): ExternalPlanApplyResult {
+  const validation = validateExternalPlanJson(planInput);
+  const baseSubtitleStyle: SubtitleStyle = safeCloneJson(
+    options.currentSubtitleStyle || DEFAULT_SUBTITLE_STYLE
+  );
+  const baseSettings: ProjectSettings = safeCloneJson(options.currentSettings);
+
+  if (!validation.valid || !validation.plan) {
+    return {
+      ok: false,
+      strictTiming: true,
+      plan: null,
+      scenes: [],
+      sceneTimings: [],
+      sceneMediaMeta: [],
+      unresolvedStockQueries: [],
+      subtitles: [],
+      subtitleStyle: baseSubtitleStyle,
+      hideSubtitlesInEndScreen: false,
+      settings: baseSettings,
+      sfxEvents: [],
+      musicDrops: [],
+      backupCreated: false,
+      filenameLeaksSanitized: 0,
+      errors: validation.errors,
+      warnings: validation.warnings,
+      issues: validation.issues,
+    };
+  }
+
+  const plan = validation.plan;
+  const strictTiming = options.strictTiming ?? plan.meta.strictTiming ?? true;
+  const mediaItems = options.mediaItems || [];
+  const mediaFilenames = mediaItems
+    .map((m) => m.name)
+    .filter((name): name is string => typeof name === 'string' && name.trim().length > 0);
+
+  let backupCreated = false;
+  if (options.currentSnapshot) {
+    backupBeforeExternalPlan(options.currentSnapshot);
+    backupCreated = true;
+  }
+
+  let filenameLeaksSanitized = 0;
+  const bumpLeak = () => {
+    filenameLeaksSanitized += 1;
+  };
+
+  const runtimeWarnings: ExternalPlanIssue[] = [];
+  const scenes: Scene[] = [];
+  const sceneTimings: ExternalPlanAppliedTiming[] = [];
+  const sceneMediaMeta: ExternalPlanSceneMediaMeta[] = [];
+  const unresolvedStockQueries: ExternalPlanUnresolvedStockRequest[] = [];
+  const sfxEvents: SfxEvent[] = [];
+  const musicDrops: MusicDropWindow[] = [];
+
+  const orderedScenes = [...plan.scenes].sort((a, b) => a.start - b.start);
+
+  const resolutionBySceneId = new Map<string, ExternalPlanResolvedSceneMedia>();
+  if (options.mediaResolutionResult?.ok) {
+    for (const r of options.mediaResolutionResult.sceneResults) {
+      resolutionBySceneId.set(r.sceneId, r);
+    }
+  }
+
+  orderedScenes.forEach((sceneSpec, index) => {
+    const preResolved = resolutionBySceneId.get(sceneSpec.id);
+    const shouldUseNeutralFallback =
+      preResolved?.status === 'fallback_neutral_card' &&
+      Boolean(preResolved.effectiveTemplateId);
+    const parsedTemplate = parseExternalTemplateId(
+      shouldUseNeutralFallback ? preResolved!.effectiveTemplateId : sceneSpec.templateId,
+      Boolean(sceneSpec.media) && !shouldUseNeutralFallback
+    );
+    const transition: TransitionType = TRANSITION_SET.has(sceneSpec.transition)
+      ? (sceneSpec.transition as TransitionType)
+      : 'fade';
+    const duration = exactDiff(sceneSpec.start, sceneSpec.end);
+
+    const exactTitle = guardFilenameLeakOnly(
+      sceneSpec.text.title,
+      mediaFilenames,
+      bumpLeak
+    );
+    const exactSubtitle = guardFilenameLeakOnly(
+      sceneSpec.text.subtitle ?? '',
+      mediaFilenames,
+      bumpLeak
+    );
+    const extraFields = buildExactExtraFields(
+      parsedTemplate.type,
+      parsedTemplate.numericId,
+      sceneSpec.text.extraFields,
+      mediaFilenames,
+      bumpLeak
+    );
+
+    const localMatch = preResolved?.mediaItem
+      ? undefined
+      : resolveLocalMediaItem(sceneSpec.media?.refName, mediaItems);
+    const resolvedMedia = preResolved?.mediaItem ?? localMatch?.item;
+    if (sceneSpec.media?.refName && !resolvedMedia && !preResolved) {
+      pushIssue(runtimeWarnings, {
+        severity: 'warning',
+        code: 'MEDIA_REF_NOT_FOUND',
+        path: `scenes[${index}].media.refName`,
+        sceneIndex: index,
+        sceneId: sceneSpec.id,
+        field: 'refName',
+        message: `"${sceneSpec.media.refName}" medya dosyası yerel projede bulunamadı; sahte medya atanmadı.`,
+      });
+    }
+
+    const effectiveTrimStart =
+      preResolved?.trimStart !== undefined ? preResolved.trimStart : sceneSpec.media?.trimStart;
+    const effectiveTrimEnd =
+      preResolved?.trimEnd !== undefined ? preResolved.trimEnd : sceneSpec.media?.trimEnd;
+
+    if (sceneSpec.media) {
+      const behavior: ExternalPlanShortMediaBehavior =
+        sceneSpec.media.shortMediaBehavior ?? 'freeze';
+      const fit: ExternalPlanMediaFit = sceneSpec.media.fit ?? 'template';
+
+      sceneMediaMeta.push({
+        sceneId: sceneSpec.id,
+        refName: sceneSpec.media.refName,
+        resolvedMediaId: resolvedMedia?.id,
+        stockQuery: sceneSpec.media.stockQuery,
+        mediaType: sceneSpec.media.mediaType,
+        trimStart: effectiveTrimStart,
+        trimEnd: effectiveTrimEnd,
+        shortMediaBehavior: behavior,
+        fit,
+      });
+
+      if (!resolvedMedia && sceneSpec.media.stockQuery?.trim()) {
+        unresolvedStockQueries.push({
+          sceneId: sceneSpec.id,
+          stockQuery: sceneSpec.media.stockQuery.trim(),
+          mediaType: sceneSpec.media.mediaType,
+          durationSec: duration,
+        });
+      }
+    }
+
+    const effectiveSceneSpec: ExternalPlanScene =
+      effectiveTrimStart !== undefined && sceneSpec.media
+        ? {
+            ...sceneSpec,
+            media: {
+              ...sceneSpec.media,
+              trimStart: effectiveTrimStart,
+              ...(effectiveTrimEnd !== undefined ? { trimEnd: effectiveTrimEnd } : {}),
+            },
+          }
+        : sceneSpec;
+
+    const sceneObj = buildExactSceneObject(
+      effectiveSceneSpec,
+      parsedTemplate,
+      transition,
+      duration,
+      exactTitle,
+      exactSubtitle,
+      extraFields,
+      resolvedMedia
+    );
+
+    scenes.push(sceneObj);
+    sceneTimings.push({
+      sceneId: sceneSpec.id,
+      start: sceneSpec.start,
+      end: sceneSpec.end,
+      duration,
+    });
+
+    if (sceneSpec.audio?.sfx && SFX_TYPE_SET.has(sceneSpec.audio.sfx.trim())) {
+      sfxEvents.push({
+        id: `ext-sfx-${sceneSpec.id}`,
+        type: sceneSpec.audio.sfx.trim() as SfxType,
+        startSec: sceneSpec.start,
+        gainDb: 0,
+      });
+    }
+
+    if (sceneSpec.audio?.musicDrop === true) {
+      musicDrops.push({
+        startSec: sceneSpec.start,
+        endSec: sceneSpec.end,
+        reason: 'external_plan',
+      });
+    }
+  });
+
+  // Subtitles applied verbatim (only filename leak guard)
+  const subtitles: SubtitleSegment[] = (plan.subtitles || []).map((sub, idx) =>
+    buildExactSubtitleSegment(sub, idx, mediaFilenames, bumpLeak)
+  );
+
+  // Subtitle style merged verbatim
+  const nextSubtitleStyle: SubtitleStyle = {
+    ...baseSubtitleStyle,
+    ...(plan.subtitleStyle?.fontSize !== undefined
+      ? { fontSize: plan.subtitleStyle.fontSize }
+      : {}),
+    ...(plan.subtitleStyle?.color !== undefined
+      ? { textColor: plan.subtitleStyle.color }
+      : {}),
+    ...(plan.subtitleStyle?.backgroundColor !== undefined
+      ? { boxColor: plan.subtitleStyle.backgroundColor }
+      : {}),
+    ...(plan.subtitleStyle?.position !== undefined
+      ? { positionY: plan.subtitleStyle.position }
+      : {}),
+  };
+
+  const hideSubtitlesInEndScreen = plan.subtitleStyle?.hideInEndScreen ?? false;
+
+  // Settings updated verbatim (bgMusicDb -> linear volume, audioSource strictly user|none)
+  const linearBgVolume = Math.max(0, Math.min(1, dbToLinear(plan.meta.bgMusicDb)));
+  const nextSettings: ProjectSettings = {
+    ...baseSettings,
+    format: plan.meta.aspectRatio,
+    outputLanguage: plan.meta.language,
+    voiceoverSource: plan.meta.audioSource,
+    bgMusicVolume: Number(linearBgVolume.toFixed(6)),
+    bgMusicManualVolume: true,
+    sfxEnabled: sfxEvents.length > 0 ? true : baseSettings.sfxEnabled,
+    sfxEvents,
+    musicDrops,
+  };
+
+  // YouTube draft passthrough with filename leak guard only
+  const youtubeDraft: ExternalPlanYouTube | undefined = plan.youtube
+    ? {
+        ...(plan.youtube.title !== undefined
+          ? {
+              title: guardFilenameLeakOnly(plan.youtube.title, mediaFilenames, bumpLeak),
+            }
+          : {}),
+        ...(plan.youtube.thumbnailText !== undefined
+          ? {
+              thumbnailText: guardFilenameLeakOnly(
+                plan.youtube.thumbnailText,
+                mediaFilenames,
+                bumpLeak
+              ),
+            }
+          : {}),
+        ...(plan.youtube.description !== undefined
+          ? {
+              description: guardFilenameLeakOnly(
+                plan.youtube.description,
+                mediaFilenames,
+                bumpLeak
+              ),
+            }
+          : {}),
+        ...(plan.youtube.tags !== undefined
+          ? {
+              tags: plan.youtube.tags.map((tag) =>
+                guardFilenameLeakOnly(tag, mediaFilenames, bumpLeak)
+              ),
+            }
+          : {}),
+      }
+    : undefined;
+
+  const allWarnings = [...validation.warnings, ...runtimeWarnings];
+  const allIssues = [...validation.errors, ...allWarnings];
+
+  return {
+    ok: true,
+    strictTiming,
+    plan,
+    scenes,
+    sceneTimings,
+    sceneMediaMeta,
+    unresolvedStockQueries,
+    subtitles,
+    subtitleStyle: nextSubtitleStyle,
+    hideSubtitlesInEndScreen,
+    settings: nextSettings,
+    sfxEvents,
+    musicDrops,
+    youtubeDraft,
+    backupCreated,
+    filenameLeaksSanitized,
+    errors: [],
+    warnings: allWarnings,
+    issues: allIssues,
+  };
+}
+
+// =========================================================================
+// Smart Media Resolution (`resolveExternalPlanMedia`) — Adım 3/4
+// 1. Local match (id -> exact name -> extensionless case-insensitive name)
+// 2. Trim & short media rule (freeze | loop | slowMo) + zero filter policy
+// 3. Portrait clip in 16:9 horizontal scene detection & template suggestion
+// 4. Missing media Zero toggle stock lookup (strict relevance, no text leak)
+// =========================================================================
+
+export type ExternalPlanMediaResolutionStatus =
+  | 'local_matched'
+  | 'stock_fetched'
+  | 'fallback_neutral_card'
+  | 'missing_media';
+
+export interface ExternalPlanMediaResolutionOptions {
+  mediaItems: MediaItem[];
+  /** Zero mod tek görevli toggle: "Eksik medyayı stoktan bul" (default: false). */
+  autoFetchMissingStockMedia?: boolean;
+  pexelsApiKey?: string;
+  pixabayApiKey?: string;
+  geminiApiKey?: string;
+  fetchImpl?: typeof fetch;
+  pixelCheckImpl?: FetchStockMediaOptions['pixelCheckImpl'];
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /** Optional custom/mock stock fetcher; defaults to `fetchStockMediaForZeroMode`. */
+  stockFetcherImpl?: (options: FetchStockMediaOptions) => Promise<FetchStockMediaResult>;
+}
+
+export interface ExternalPlanResolvedSceneMedia {
+  sceneId: string;
+  sceneIndex: number;
+  status: ExternalPlanMediaResolutionStatus;
+  source: 'local' | 'stock' | 'none';
+  localMatchType?: 'id' | 'exact_name' | 'normalized_name';
+  message: string;
+  refName?: string;
+  stockQuery?: string;
+  resolvedMediaId?: string;
+  mediaItem?: MediaItem;
+  start: number;
+  end: number;
+  durationSec: number;
+  trimStart?: number;
+  trimEnd?: number;
+  clampedTrim: boolean;
+  shortMediaBehavior: ExternalPlanShortMediaBehavior;
+  isShortMedia: boolean;
+  playbackRate: number;
+  /** Always strictly 'none' — zero filter rule (`ctx.filter = 'none'`). */
+  filterPolicy: 'none';
+  portraitInLandscape: boolean;
+  portraitCompatible?: boolean;
+  recommendedFit?: ExternalPlanMediaFit;
+  suggestedTemplateId?: string;
+  originalTemplateId: string;
+  effectiveTemplateId: string;
+  consecutiveDuplicateMedia: boolean;
+}
+
+export interface ExternalPlanUnresolvedSceneReport {
+  sceneId: string;
+  sceneIndex: number;
+  status: 'fallback_neutral_card' | 'missing_media';
+  reason: string;
+  refName?: string;
+  stockQuery?: string;
+  fallbackTemplateId?: string;
+}
+
+export interface ExternalPlanMediaResolutionResult {
+  ok: boolean;
+  sceneResults: ExternalPlanResolvedSceneMedia[];
+  unresolvedScenes: ExternalPlanUnresolvedSceneReport[];
+  fetchedStockItems: MediaItem[];
+  localMatchedCount: number;
+  stockFetchedCount: number;
+  fallbackNeutralCount: number;
+  missingMediaCount: number;
+  errors: ExternalPlanIssue[];
+  warnings: ExternalPlanIssue[];
+  issues: ExternalPlanIssue[];
+}
+
+function evaluateMediaPlaybackAndAspect(params: {
+  sceneSpec: ExternalPlanScene;
+  sceneIndex: number;
+  parsedTemplate: ParsedExternalTemplateId;
+  aspectRatio: VideoFormat;
+  mediaItem: MediaItem;
+  durationSec: number;
+  warnings: ExternalPlanIssue[];
+}): {
+  trimStart?: number;
+  trimEnd?: number;
+  clampedTrim: boolean;
+  shortMediaBehavior: ExternalPlanShortMediaBehavior;
+  isShortMedia: boolean;
+  playbackRate: number;
+  portraitInLandscape: boolean;
+  portraitCompatible?: boolean;
+  recommendedFit?: ExternalPlanMediaFit;
+  suggestedTemplateId?: string;
+} {
+  const { sceneSpec, sceneIndex, parsedTemplate, aspectRatio, mediaItem, durationSec, warnings } =
+    params;
+  const mediaSpec = sceneSpec.media;
+  const shortMediaBehavior: ExternalPlanShortMediaBehavior =
+    mediaSpec?.shortMediaBehavior ?? 'freeze';
+
+  let trimStart: number | undefined;
+  let trimEnd: number | undefined;
+  let clampedTrim = false;
+  let isShortMedia = false;
+  let playbackRate = 1;
+
+  if (mediaItem.kind === 'video') {
+    const rawDuration =
+      typeof mediaItem.duration === 'number' && Number.isFinite(mediaItem.duration) && mediaItem.duration > 0
+        ? mediaItem.duration
+        : undefined;
+    const rawStart = Math.max(0, mediaSpec?.trimStart ?? 0);
+    const rawEnd =
+      mediaSpec?.trimEnd !== undefined ? mediaSpec.trimEnd : rawStart + durationSec;
+
+    if (rawDuration !== undefined) {
+      let safeStart = rawStart;
+      let safeEnd = rawEnd;
+
+      if (safeStart >= rawDuration) {
+        safeStart = Math.max(0, rawDuration - 0.1);
+        clampedTrim = true;
+      }
+      if (safeEnd > rawDuration) {
+        safeEnd = rawDuration;
+        clampedTrim = true;
+      }
+      if (safeEnd < safeStart) {
+        safeEnd = safeStart;
+        clampedTrim = true;
+      }
+
+      if (clampedTrim) {
+        pushIssue(warnings, {
+          severity: 'warning',
+          code: 'MEDIA_TRIM_CLAMPED',
+          path: `scenes[${sceneIndex}].media`,
+          sceneIndex,
+          sceneId: sceneSpec.id,
+          field: 'trimEnd',
+          message: `"${sceneSpec.id}" sahnesinde trim aralığı (${rawStart}–${rawEnd} sn) medya süresini (${rawDuration} sn) aştığı için ${Number(safeStart.toFixed(3))}–${Number(safeEnd.toFixed(3))} sn olarak güvenli kırpıldı.`,
+        });
+      }
+
+      trimStart = Number(safeStart.toFixed(6));
+      trimEnd = Number(safeEnd.toFixed(6));
+
+      const usableSec = Math.max(0, trimEnd - trimStart);
+      if (usableSec < durationSec - 1e-3) {
+        isShortMedia = true;
+        if (shortMediaBehavior === 'slowMo' && usableSec > 0) {
+          playbackRate = Math.max(0.25, Number((usableSec / durationSec).toFixed(4)));
+        }
+      }
+    } else {
+      trimStart = Number(rawStart.toFixed(6));
+      trimEnd = Number(Math.max(rawStart, rawEnd).toFixed(6));
+    }
+  } else {
+    // Images do not require video trim ranges
+    trimStart = undefined;
+    trimEnd = undefined;
+  }
+
+  // Step 3: Portrait clip inside a horizontal 16:9 scene
+  let portraitInLandscape = false;
+  let portraitCompatible: boolean | undefined;
+  let recommendedFit: ExternalPlanMediaFit | undefined;
+  let suggestedTemplateId: string | undefined;
+
+  const hasDims =
+    typeof mediaItem.width === 'number' &&
+    typeof mediaItem.height === 'number' &&
+    mediaItem.width > 0 &&
+    mediaItem.height > 0;
+
+  if (aspectRatio === '16:9' && hasDims && mediaItem.height! > mediaItem.width!) {
+    portraitInLandscape = true;
+    const isPortraitSafeTemplate =
+      parsedTemplate.type === 'media' &&
+      PORTRAIT_FRIENDLY_MEDIA_TEMPLATE_IDS.has(parsedTemplate.numericId);
+
+    const explicitCoverOrContain =
+      mediaSpec?.fit === 'cover' || mediaSpec?.fit === 'contain';
+
+    if (isPortraitSafeTemplate) {
+      portraitCompatible = true;
+    } else if (!explicitCoverOrContain) {
+      portraitCompatible = false;
+      recommendedFit = 'template';
+      suggestedTemplateId = 'media:4';
+      pushIssue(warnings, {
+        severity: 'warning',
+        code: 'PORTRAIT_CLIP_IN_LANDSCAPE',
+        path: `scenes[${sceneIndex}].templateId`,
+        sceneIndex,
+        sceneId: sceneSpec.id,
+        field: 'templateId',
+        message: `"${sceneSpec.id}" sahnesinde 16:9 yatay projeye dikey medya (${mediaItem.width}x${mediaItem.height}) atandı. Siyah bar oluşmaması için "${suggestedTemplateId}" (çerçeveli/bölünmüş medya) şablonu veya fit:"template" önerilir; zamanlama ve içerik değiştirilmedi.`,
+      });
+    } else {
+      portraitCompatible = true;
+      recommendedFit = mediaSpec?.fit;
+    }
+  }
+
+  return {
+    trimStart,
+    trimEnd,
+    clampedTrim,
+    shortMediaBehavior,
+    isShortMedia,
+    playbackRate,
+    portraitInLandscape,
+    portraitCompatible,
+    recommendedFit,
+    suggestedTemplateId,
+  };
+}
+
+/**
+ * Resolves every scene's `media` block in an Exact Plan JSON v1 following the 4-step pipeline:
+ * 1) Local match (`id` -> exact `name` -> extensionless case-insensitive normalized name)
+ * 2) Exact trim clamping & short-media behavior (`freeze` | `loop` | `slowMo`), zero-filter policy
+ * 3) Portrait clip in 16:9 horizontal scene detection & template recommendation (never silent rewrite)
+ * 4) Zero-toggle missing-media stock fetching via `src/zero/stockMediaFetcher.ts` (watermark-free, <=1080p,
+ *    green-screen filtered, strict relevance; NEVER injects stock name/alt/description/tags into scene copy)
+ */
+export async function resolveExternalPlanMedia(
+  planInput: ExternalPlanSchemaV1 | string | unknown,
+  options: ExternalPlanMediaResolutionOptions
+): Promise<ExternalPlanMediaResolutionResult> {
+  const validation = validateExternalPlanJson(planInput);
+  if (!validation.valid || !validation.plan) {
+    return {
+      ok: false,
+      sceneResults: [],
+      unresolvedScenes: [],
+      fetchedStockItems: [],
+      localMatchedCount: 0,
+      stockFetchedCount: 0,
+      fallbackNeutralCount: 0,
+      missingMediaCount: 0,
+      errors: validation.errors,
+      warnings: validation.warnings,
+      issues: validation.issues,
+    };
+  }
+
+  const plan = validation.plan;
+  const mediaItems = options.mediaItems || [];
+  const autoFetchStock = Boolean(options.autoFetchMissingStockMedia);
+  const stockFetcher = options.stockFetcherImpl ?? fetchStockMediaForZeroMode;
+  const warnings: ExternalPlanIssue[] = [...validation.warnings];
+  const sceneResults: ExternalPlanResolvedSceneMedia[] = [];
+  const unresolvedScenes: ExternalPlanUnresolvedSceneReport[] = [];
+  const fetchedStockItems: MediaItem[] = [];
+  const usedStockUrls = new Set<string>(
+    mediaItems.map((m) => m.url).filter((u): u is string => Boolean(u))
+  );
+
+  let localMatchedCount = 0;
+  let stockFetchedCount = 0;
+  let fallbackNeutralCount = 0;
+  let missingMediaCount = 0;
+  let prevResolvedMediaKey: string | undefined;
+
+  const orderedScenes = [...plan.scenes].sort((a, b) => a.start - b.start);
+
+  for (let sceneIndex = 0; sceneIndex < orderedScenes.length; sceneIndex++) {
+    const sceneSpec = orderedScenes[sceneIndex];
+    if (!sceneSpec.media) {
+      prevResolvedMediaKey = undefined;
+      continue;
+    }
+
+    const durationSec = exactDiff(sceneSpec.start, sceneSpec.end);
+    const parsedTemplate = parseExternalTemplateId(sceneSpec.templateId, true);
+    const refName = sceneSpec.media.refName?.trim() || undefined;
+    const stockQuery = sceneSpec.media.stockQuery?.trim() || undefined;
+    const shortBehavior: ExternalPlanShortMediaBehavior =
+      sceneSpec.media.shortMediaBehavior ?? 'freeze';
+
+    // Step 1: Local match (id -> exact name -> extensionless case-insensitive normalized name)
+    const localMatch = resolveLocalMediaItem(refName, mediaItems);
+    if (localMatch) {
+      const playback = evaluateMediaPlaybackAndAspect({
+        sceneSpec,
+        sceneIndex,
+        parsedTemplate,
+        aspectRatio: plan.meta.aspectRatio,
+        mediaItem: localMatch.item,
+        durationSec,
+        warnings,
+      });
+
+      const currentKey = `local:${localMatch.item.id}`;
+      const isConsecutiveDup = prevResolvedMediaKey === currentKey;
+      if (isConsecutiveDup) {
+        pushIssue(warnings, {
+          severity: 'warning',
+          code: 'CONSECUTIVE_MEDIA_REUSE',
+          path: `scenes[${sceneIndex}].media.refName`,
+          sceneIndex,
+          sceneId: sceneSpec.id,
+          field: 'refName',
+          message: `"${localMatch.item.name}" medyası ardışık iki sahnede tekrar kullanıldı. strictTiming gereği JSON kararı değiştirilmedi.`,
+        });
+      }
+      prevResolvedMediaKey = currentKey;
+      localMatchedCount += 1;
+
+      const matchLabel =
+        localMatch.matchType === 'id'
+          ? 'id'
+          : localMatch.matchType === 'exact_name'
+            ? 'tam dosya adı'
+            : 'normalize edilmiş dosya adı';
+
+      sceneResults.push({
+        sceneId: sceneSpec.id,
+        sceneIndex,
+        status: 'local_matched',
+        source: 'local',
+        localMatchType: localMatch.matchType,
+        message: `Yerel medya (${matchLabel}) eşleşti.`,
+        refName,
+        stockQuery,
+        resolvedMediaId: localMatch.item.id,
+        mediaItem: localMatch.item,
+        start: sceneSpec.start,
+        end: sceneSpec.end,
+        durationSec,
+        ...playback,
+        filterPolicy: 'none',
+        originalTemplateId: parsedTemplate.canonicalId,
+        effectiveTemplateId: parsedTemplate.canonicalId,
+        consecutiveDuplicateMedia: isConsecutiveDup,
+      });
+      continue;
+    }
+
+    // Step 4: Missing local media -> Zero toggle stock lookup (strict relevance, no unrelated fallback)
+    let fetchedItem: MediaItem | undefined;
+    let stockFailureReason: string | undefined;
+
+    if (autoFetchStock && stockQuery) {
+      try {
+        const stockRes = await stockFetcher({
+          prompt: stockQuery,
+          targetFormat: plan.meta.aspectRatio,
+          targetCount: 1,
+          pexelsApiKey: options.pexelsApiKey,
+          pixabayApiKey: options.pixabayApiKey,
+          geminiApiKey: options.geminiApiKey,
+          existingMediaUrls: usedStockUrls,
+          signal: options.signal,
+          fetchImpl: options.fetchImpl,
+          timeoutMs: options.timeoutMs,
+          pixelCheckImpl: options.pixelCheckImpl,
+          strictRelevance: true,
+          allowGenericMoodFallback: false,
+        });
+
+        if (stockRes.missingKeys) {
+          stockFailureReason =
+            stockRes.warning || 'Stok medya aramak için Pexels veya Pixabay API anahtarı gerekli.';
+        } else if (stockRes.aborted) {
+          stockFailureReason = 'Stok medya araması iptal edildi.';
+        } else {
+          const desiredKind = sceneSpec.media.mediaType;
+          const candidate = desiredKind
+            ? stockRes.items.find((item) => item.kind === desiredKind) ?? stockRes.items[0]
+            : stockRes.items[0];
+
+          if (candidate) {
+            fetchedItem = candidate;
+            if (candidate.url) usedStockUrls.add(candidate.url);
+            fetchedStockItems.push(candidate);
+          } else {
+            stockFailureReason =
+              stockRes.warning || `"${stockQuery}" sorgusu için güvenilir, filigransız stok medya bulunamadı.`;
+          }
+        }
+      } catch (err) {
+        stockFailureReason =
+          err instanceof Error
+            ? `Stok medya araması başarısız: ${err.message}`
+            : 'Stok medya araması sırasında bilinmeyen hata oluştu.';
+      }
+    } else if (!autoFetchStock) {
+      stockFailureReason = '"Eksik medyayı stoktan bul" anahtarı kapalı olduğu için stok araması yapılmadı.';
+    } else {
+      stockFailureReason = 'Eksik medya için stockQuery tanımlanmadığından stok araması yapılamadı.';
+    }
+
+    if (fetchedItem) {
+      const playback = evaluateMediaPlaybackAndAspect({
+        sceneSpec,
+        sceneIndex,
+        parsedTemplate,
+        aspectRatio: plan.meta.aspectRatio,
+        mediaItem: fetchedItem,
+        durationSec,
+        warnings,
+      });
+
+      const currentKey = `stock:${fetchedItem.url || fetchedItem.id}`;
+      const isConsecutiveDup = prevResolvedMediaKey === currentKey;
+      if (isConsecutiveDup) {
+        pushIssue(warnings, {
+          severity: 'warning',
+          code: 'CONSECUTIVE_MEDIA_REUSE',
+          path: `scenes[${sceneIndex}].media.stockQuery`,
+          sceneIndex,
+          sceneId: sceneSpec.id,
+          field: 'stockQuery',
+          message: `Aynı stok medya ardışık iki sahnede kullanıldı. strictTiming gereği JSON kararı değiştirilmedi.`,
+        });
+      }
+      prevResolvedMediaKey = currentKey;
+      stockFetchedCount += 1;
+
+      sceneResults.push({
+        sceneId: sceneSpec.id,
+        sceneIndex,
+        status: 'stock_fetched',
+        source: 'stock',
+        message: `Eksik medya stoktan bulundu (tam sahne süresi: ${sceneSpec.start}–${sceneSpec.end} sn).`,
+        refName,
+        stockQuery,
+        resolvedMediaId: fetchedItem.id,
+        mediaItem: fetchedItem,
+        start: sceneSpec.start,
+        end: sceneSpec.end,
+        durationSec,
+        ...playback,
+        filterPolicy: 'none',
+        originalTemplateId: parsedTemplate.canonicalId,
+        effectiveTemplateId: parsedTemplate.canonicalId,
+        consecutiveDuplicateMedia: isConsecutiveDup,
+      });
+      continue;
+    }
+
+    // No local match and no confident stock -> neutral card fallback or missing_media report (NEVER unrelated media)
+    prevResolvedMediaKey = undefined;
+    const isMediaTemplate = parsedTemplate.type === 'media';
+    const finalStatus: 'fallback_neutral_card' | 'missing_media' = isMediaTemplate
+      ? 'fallback_neutral_card'
+      : 'missing_media';
+    const fallbackTemplateId = isMediaTemplate ? DEFAULT_FALLBACK_TEMPLATE_ID : undefined;
+    const reasonPrefix = refName
+      ? `"${refName}" yerelde bulunamadı.`
+      : 'Medya referansı belirtilmedi.';
+    const reason = `${reasonPrefix} ${stockFailureReason || ''}`.trim();
+
+    if (finalStatus === 'fallback_neutral_card') {
+      fallbackNeutralCount += 1;
+    } else {
+      missingMediaCount += 1;
+    }
+
+    unresolvedScenes.push({
+      sceneId: sceneSpec.id,
+      sceneIndex,
+      status: finalStatus,
+      reason,
+      refName,
+      stockQuery,
+      fallbackTemplateId,
+    });
+
+    pushIssue(warnings, {
+      severity: 'warning',
+      code:
+        finalStatus === 'fallback_neutral_card'
+          ? 'MEDIA_FALLBACK_NEUTRAL_CARD'
+          : 'MEDIA_MISSING',
+      path: `scenes[${sceneIndex}].media`,
+      sceneIndex,
+      sceneId: sceneSpec.id,
+      field: refName ? 'refName' : 'stockQuery',
+      message:
+        finalStatus === 'fallback_neutral_card'
+          ? `${reason} Alakasız medya atanmadı; sahne nötr metin şablonuna (${DEFAULT_FALLBACK_TEMPLATE_ID}) düşürüldü.`
+          : `${reason} Alakasız medya atanmadı.`,
+    });
+
+    sceneResults.push({
+      sceneId: sceneSpec.id,
+      sceneIndex,
+      status: finalStatus,
+      source: 'none',
+      message:
+        finalStatus === 'fallback_neutral_card'
+          ? `${reason} Nötr metin kartı (${DEFAULT_FALLBACK_TEMPLATE_ID}) önerildi.`
+          : reason,
+      refName,
+      stockQuery,
+      start: sceneSpec.start,
+      end: sceneSpec.end,
+      durationSec,
+      clampedTrim: false,
+      shortMediaBehavior: shortBehavior,
+      isShortMedia: false,
+      playbackRate: 1,
+      filterPolicy: 'none',
+      portraitInLandscape: false,
+      originalTemplateId: parsedTemplate.canonicalId,
+      effectiveTemplateId: fallbackTemplateId ?? parsedTemplate.canonicalId,
+      consecutiveDuplicateMedia: false,
+    });
+  }
+
+  return {
+    ok: true,
+    sceneResults,
+    unresolvedScenes,
+    fetchedStockItems,
+    localMatchedCount,
+    stockFetchedCount,
+    fallbackNeutralCount,
+    missingMediaCount,
+    errors: [],
+    warnings,
+    issues: [...validation.errors, ...warnings],
+  };
+}
+
+// =========================================================================
+// Adım 4/4: AI Schema Prompt Generator & Current Project Export Helpers
+// =========================================================================
+
+export interface ExternalPlanMediaInventoryEntry {
+  id: string;
+  name: string;
+  kind: MediaItem['kind'];
+  duration?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface GenerateExternalPlanPromptOptions {
+  aspectRatio?: VideoFormat;
+  language?: OutputLanguage;
+  projectTitle?: string;
+  mediaItems?: MediaItem[];
+  scenes?: Scene[];
+  subtitles?: SubtitleSegment[];
+}
+
+export interface ExportCurrentProjectPlanOptions {
+  projectTitle?: string;
+  settings: ProjectSettings;
+  scenes: Scene[];
+  subtitles: SubtitleSegment[];
+  subtitleStyle?: SubtitleStyle;
+  mediaItems?: MediaItem[];
+}
+
+export interface ExportCurrentProjectPlanResult {
+  plan: ExternalPlanSchemaV1;
+  mediaInventory: ExternalPlanMediaInventoryEntry[];
+  availableTemplates: Record<SceneType, string[]>;
+  availableTemplateCount: number;
+  formattedJson: string;
+}
+
+function buildAvailableTemplatesSummary(): {
+  availableTemplates: Record<SceneType, string[]>;
+  availableTemplateCount: number;
+} {
+  const availableTemplates: Record<SceneType, string[]> = {
+    title: [],
+    media: [],
+    cards: [],
+    list: [],
+    stat: [],
+    cta: [],
+  };
+  let count = 0;
+  for (const type of SCENE_TYPES) {
+    const entries = TEMPLATE_CATALOG[type].map((meta) => `${type}:${meta.id}`);
+    availableTemplates[type] = entries;
+    count += entries.length;
+  }
+  return { availableTemplates, availableTemplateCount: count };
+}
+
+/**
+ * Generates a clean, ready-to-paste Turkish instruction prompt for Claude, ChatGPT, or Gemini
+ * so external AIs produce strictly valid `Exact Plan JSON v1` output matching Wero Studio's real catalog.
+ */
+export function generateExternalPlanPromptForAI(
+  options: GenerateExternalPlanPromptOptions = {}
+): string {
+  const aspectRatio: VideoFormat = options.aspectRatio ?? '16:9';
+  const language: OutputLanguage = options.language ?? 'tr';
+  const title = options.projectTitle?.trim() || 'Wero Studio Projesi';
+  const mediaItems = options.mediaItems || [];
+  const totalSecFromScenes = (options.scenes || []).reduce(
+    (sum, s) => sum + (Number.isFinite(s.duration) && s.duration > 0 ? s.duration : 0),
+    0
+  );
+  const totalDurationHint =
+    totalSecFromScenes > 0 ? Number(totalSecFromScenes.toFixed(2)) : 30;
+
+  const mediaLines =
+    mediaItems.length > 0
+      ? mediaItems.map((m) => {
+          const metaParts: string[] = [m.kind];
+          if (typeof m.duration === 'number' && Number.isFinite(m.duration)) {
+            metaParts.push(`${m.duration.toFixed(1)}sn`);
+          }
+          if (m.width && m.height) {
+            metaParts.push(`${m.width}x${m.height}`);
+          }
+          return `- id: "${m.id}" | name: "${m.name}" (${metaParts.join(', ')})`;
+        })
+      : ['- (Henüz yüklü yerel medya yok; eksik sahneler için stockQuery kullanabilirsin.)'];
+
+  const compactTransitions = ALL_TRANSITIONS.slice(0, 18).join(', ');
+  const multiFieldHints = [
+    'title:21 [kicker, docDatePlace, title, subtitle, docSource]',
+    'media:1..40 (16:9 içinde dikey klip için media:2, media:3, media:4, media:6 tercih et)',
+    'cards:1..20 (sade) | 21..40 (çoklu alanlı)',
+    'list:1..20 (sade) | 21..40 (çoklu alanlı)',
+    'stat:1..20 (sade) | 21..40 (çoklu alanlı)',
+    'cta:1..20 (sade) | 21..40 (çoklu alanlı)',
+  ].join('\n');
+
+  return [
+    'Sen Wero Studio için KESİN ZAMANLAMALI kurgu planı üreten bir video yönetmenisin.',
+    'Aşağıdaki "Exact Plan JSON v1" şemasına %100 uyan, YALNIZCA geçerli bir JSON nesnesi döndür (açıklama veya markdown ekleme).',
+    '',
+    'KESİN KURALLAR:',
+    '1. schemaVersion mutlaka "1.0" olmalı.',
+    '2. meta.strictTiming: true olmalı. Wero Studio verdiğin start/end ve yazıları ASLA değiştirmez veya yeniden yazmaz.',
+    '3. meta.audioSource yalnızca "user" veya "none" olabilir. "tts" KESİNLİKLE YASAKTIR (desteklenmiyor).',
+    '4. Sahnelerde end > start olmalı ve ardışık sahneler birbiriyle ÇAKIŞMAMALIDIR.',
+    '5. Görünür ekran yazılarında (title, subtitle, extraFields, subtitles) ASLA ham dosya adı (.mp4, .jpg, alt çizgili slug vb.) yazma.',
+    '6. templateId için "kategori:no" formatını kullan (toplam 240 gerçek şablon: title:1..40, media:1..40, cards:1..40, list:1..40, stat:1..40, cta:1..40).',
+    '7. Yerel medyalar için media.refName alanına aşağıdaki listeden tam id veya dosya adı yaz. Yerelde yoksa stockQuery ile filigransız İngilizce stok sorgusu ver.',
+    '8. Kısa video kuralı: media.shortMediaBehavior ("freeze" | "loop" | "slowMo", varsayılan "freeze").',
+    '9. Filtre / renk efekti isteme — tüm kullanıcı medyaları sıfır filtre (orijinal) gösterilir.',
+    `10. Geçerli transition örnekleri: ${compactTransitions}.`,
+    `11. Geçerli audio.sfx değerleri: ${SFX_TYPES.join(', ')}.`,
+    '',
+    'PROJE BİLGİLERİ:',
+    `- Başlık: "${title}"`,
+    `- aspectRatio: "${aspectRatio}"`,
+    `- language: "${language}"`,
+    `- Tahmini toplam süre: ${totalDurationHint} sn`,
+    '',
+    'YÜKLÜ MEDYA LİSTESİ (refName için bunları kullan):',
+    ...mediaLines,
+    '',
+    'ŞABLON ÖZETİ:',
+    multiFieldHints,
+    '',
+    'JSON ŞEMASI (örnek yapı):',
+    JSON.stringify(
+      {
+        schemaVersion: EXTERNAL_PLAN_SCHEMA_VERSION,
+        meta: {
+          title,
+          aspectRatio,
+          language,
+          totalDurationSec: totalDurationHint,
+          bgMusicDb: -22,
+          strictTiming: true,
+          audioSource: 'user',
+        },
+        subtitleStyle: {
+          fontSize: 48,
+          color: '#FFFFFF',
+          backgroundColor: '#0F172A',
+          position: 'bottom',
+          hideInEndScreen: true,
+        },
+        scenes: [
+          {
+            id: 'scene-1',
+            start: 0,
+            end: 5,
+            templateId: 'title:1',
+            transition: 'fade',
+            text: {
+              title: 'Çarpıcı Açılış Başlığı',
+              subtitle: 'Kısa ve net alt başlık',
+            },
+            audio: {
+              sfx: 'whoosh',
+              musicDrop: false,
+            },
+          },
+          {
+            id: 'scene-2',
+            start: 5,
+            end: 12,
+            templateId: 'media:1',
+            transition: 'slideLeft',
+            text: {
+              title: 'Ana Sahne',
+              subtitle: 'Doğrudan ekranda görünecek metin',
+            },
+            media: {
+              refName: mediaItems[0]?.name ?? undefined,
+              stockQuery: mediaItems[0] ? undefined : 'modern studio workspace cinematic',
+              mediaType: 'video',
+              trimStart: 0,
+              trimEnd: 7,
+              shortMediaBehavior: 'freeze',
+              fit: 'cover',
+            },
+            audio: {
+              sfx: 'impact',
+              musicDrop: true,
+            },
+          },
+        ],
+        subtitles: [
+          { start: 0, end: 2.5, text: 'İlk altyazı satırı' },
+          { start: 2.5, end: 5, text: 'İkinci altyazı satırı' },
+        ],
+        youtube: {
+          title: 'Video Başlığı',
+          thumbnailText: '2-3 KELİME',
+          description: 'Kısa video açıklaması',
+          tags: ['etiket1', 'etiket2'],
+        },
+      },
+      null,
+      2
+    ),
+  ].join('\n');
+}
+
+/**
+ * Exports the current project state (scenes, subtitles, local media id/name inventory,
+ * and available templateId catalog summary) as a valid `Exact Plan JSON v1` bundle.
+ */
+export function exportCurrentProjectPlanJson(
+  options: ExportCurrentProjectPlanOptions
+): ExportCurrentProjectPlanResult {
+  const mediaItems = options.mediaItems || [];
+  const mediaById = new Map<string, MediaItem>(mediaItems.map((m) => [m.id, m]));
+  const mediaInventory: ExternalPlanMediaInventoryEntry[] = mediaItems.map((m) => ({
+    id: m.id,
+    name: m.name,
+    kind: m.kind,
+    ...(typeof m.duration === 'number' && Number.isFinite(m.duration)
+      ? { duration: Number(m.duration.toFixed(3)) }
+      : {}),
+    ...(m.width ? { width: m.width } : {}),
+    ...(m.height ? { height: m.height } : {}),
+  }));
+
+  let cursor = 0;
+  const sfxByStart = options.settings.sfxEvents || [];
+  const drops = options.settings.musicDrops || [];
+
+  const scenes: ExternalPlanScene[] = (options.scenes || []).map((scene, idx) => {
+    const start = Number(cursor.toFixed(4));
+    const safeDur = Number.isFinite(scene.duration) && scene.duration > 0 ? scene.duration : 1;
+    const end = Number((start + safeDur).toFixed(4));
+    cursor = end;
+
+    const matchedSfx = sfxByStart.find(
+      (ev) => Math.abs(ev.startSec - start) <= 0.15
+    );
+    const hasDrop = drops.some(
+      (d) => d.startSec < end && d.endSec > start
+    );
+
+    const mediaObj = scene.mediaId ? mediaById.get(scene.mediaId) : undefined;
+    const extraFieldsRaw = (scene as { extraFields?: Record<string, string> }).extraFields;
+    const trimStart =
+      scene.type === 'media' && typeof scene.mediaStartOffset === 'number' && scene.mediaStartOffset > 0
+        ? scene.mediaStartOffset
+        : undefined;
+
+    return {
+      id: scene.id || `scene-${idx + 1}`,
+      start,
+      end,
+      templateId: `${scene.type}:${scene.templateId}`,
+      transition: scene.transition || 'fade',
+      text: {
+        title: scene.title || '',
+        subtitle: scene.subtitle || '',
+        ...(extraFieldsRaw && Object.keys(extraFieldsRaw).length > 0
+          ? { extraFields: { ...extraFieldsRaw } }
+          : {}),
+      },
+      ...(mediaObj
+        ? {
+            media: {
+              refName: mediaObj.name,
+              ...(mediaObj.kind === 'video' || mediaObj.kind === 'image'
+                ? { mediaType: mediaObj.kind }
+                : {}),
+              ...(trimStart !== undefined ? { trimStart } : {}),
+              shortMediaBehavior: 'freeze' as const,
+              fit: scene.type === 'media' ? scene.fit : ('template' as const),
+            },
+          }
+        : {}),
+      ...(matchedSfx || hasDrop
+        ? {
+            audio: {
+              ...(matchedSfx ? { sfx: matchedSfx.type } : {}),
+              ...(hasDrop ? { musicDrop: true } : {}),
+            },
+          }
+        : {}),
+    };
+  });
+
+  const subtitles: ExternalPlanSubtitle[] = (options.subtitles || [])
+    .map((seg) => ({
+      start: Number(seg.startSec.toFixed(4)),
+      end: Number(seg.endSec.toFixed(4)),
+      text: (seg.words || []).map((w) => w.text).join(' ').trim(),
+    }))
+    .filter((s) => s.end > s.start && s.text.length > 0);
+
+  const bgVol = options.settings.bgMusicVolume ?? 0.08;
+  const bgMusicDb =
+    Number.isFinite(bgVol) && bgVol > 0.0001
+      ? Math.max(-60, Math.min(6, Math.round(20 * Math.log10(bgVol))))
+      : -22;
+
+  const plan: ExternalPlanSchemaV1 = {
+    schemaVersion: EXTERNAL_PLAN_SCHEMA_VERSION,
+    meta: {
+      title: options.projectTitle?.trim() || 'Wero Studio Projesi',
+      aspectRatio: options.settings.format,
+      language: options.settings.outputLanguage ?? 'tr',
+      totalDurationSec: Number(Math.max(cursor, 0.1).toFixed(4)),
+      bgMusicDb,
+      strictTiming: true,
+      audioSource: options.settings.voiceoverSource === 'user' ? 'user' : 'none',
+    },
+    ...(options.subtitleStyle
+      ? {
+          subtitleStyle: {
+            fontSize: options.subtitleStyle.fontSize,
+            color: options.subtitleStyle.textColor,
+            backgroundColor: options.subtitleStyle.boxColor,
+            position: options.subtitleStyle.positionY,
+            hideInEndScreen: true,
+          },
+        }
+      : {}),
+    scenes,
+    ...(subtitles.length > 0 ? { subtitles } : {}),
+  };
+
+  const { availableTemplates, availableTemplateCount } = buildAvailableTemplatesSummary();
+  const payload = {
+    ...plan,
+    _weroExportContext: {
+      mediaInventory,
+      availableTemplateCount,
+      availableTemplates,
+    },
+  };
+
+  return {
+    plan,
+    mediaInventory,
+    availableTemplates,
+    availableTemplateCount,
+    formattedJson: JSON.stringify(payload, null, 2),
+  };
+}

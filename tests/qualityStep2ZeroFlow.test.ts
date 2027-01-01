@@ -48,17 +48,25 @@ function makeStockVideo(params: {
 }
 
 describe('Kalite İyileştirme Adım 2 — Zero Mod Anlatı→Stok Sırası, Koşulsuz Senkron & Nötr Fallback', () => {
-  it('directorEngine runs stock fetching AFTER narration script & removes subtitle-only sync gate', () => {
+  it('directorEngine runs stock fetching ONLY via missing-media toggle without TTS or Wikipedia auto-research', () => {
     const engineSrc = readFileSync(resolve('src/aiDirector/directorEngine.ts'), 'utf8');
-    const stage00Idx = engineSrc.indexOf("recordPipelineStageStart('Stage00_ZeroStock'");
-    const narrationIdx = engineSrc.indexOf('const narrationForStockAndTts = buildSafeNarrationScript(');
+    const stageIdx = engineSrc.indexOf("recordPipelineStageStart('Stage06b_MissingStock'");
     const fetchIdx = engineSrc.indexOf('fetchStockMediaForZeroMode(');
     const uncondSyncIdx = engineSrc.indexOf('alignZeroModeStockToSceneWindows(');
 
-    assert.ok(stage00Idx >= 0);
-    assert.ok(narrationIdx > stage00Idx, 'Narration script must be built after Stage00');
-    assert.ok(fetchIdx > narrationIdx, 'Stock fetch must execute strictly AFTER narration script');
-    assert.ok(uncondSyncIdx > fetchIdx, 'Unconditional sync must run after narrative-first stock fetch');
+    assert.ok(stageIdx >= 0, 'Missing-media stock stage must exist');
+    assert.ok(fetchIdx > stageIdx, 'Stock fetch must execute inside missing-media stock stage');
+    assert.ok(uncondSyncIdx > fetchIdx, 'Sync must run after missing-media stock fetch');
+    assert.equal(
+      engineSrc.includes('synthesizeGeminiTts'),
+      false,
+      'TTS synthesis must be completely removed from directorEngine'
+    );
+    assert.equal(
+      engineSrc.includes('fetchZeroFactResearch'),
+      false,
+      'Wikipedia auto-research must not run from the missing-media stock toggle'
+    );
     assert.equal(
       engineSrc.includes('if (isZeroMode && addedMediaItems.length > 0 && allSubtitles.length > 0)'),
       false,

@@ -291,7 +291,7 @@ function buildScenarios(): QualityScenario[] {
       label: 'Yatay YouTube Devlog (16:9)',
       media: ytMedia,
       options: {
-        runMode: 'local_only',
+        runMode: 'hybrid',
         prompt:
           'Enerjik YouTube devlog videosu yap, 20-36 sn olsun. "clickbait" kelimesi kullanma. "Wero Studio" mutlaka geçsin.',
         videoStyle: 'energetic_youtube',
@@ -324,7 +324,7 @@ function buildScenarios(): QualityScenario[] {
       label: 'Dikey Komik Shorts (9:16)',
       media: shortsMedia,
       options: {
-        runMode: 'local_only',
+        runMode: 'hybrid',
         prompt:
           'Hızlı ve komik dikey Shorts videosu, 10-22 sn sürsün. "sıkıcı" kelimesi olmasın.',
         videoStyle: 'shorts_fast',
@@ -357,7 +357,7 @@ function buildScenarios(): QualityScenario[] {
       label: 'Çevrimdışı / API’siz Belgesel Proje (16:9)',
       media: offlineMedia,
       options: {
-        runMode: 'local_only',
+        runMode: 'hybrid',
         prompt:
           'Sakin belgesel tarzında çevrimdışı özet videosu, 14-30 sn olsun. "abartı" kelimesi geçmesin.',
         videoStyle: 'documentary',

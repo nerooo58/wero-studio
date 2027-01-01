@@ -453,13 +453,12 @@ describe('Wero Studio v1.0.75 — TR / EN Çıktı Dili Seçici ve 16:9 4-Mod Fi
     const timelineSrc = readFileSync('src/components/Timeline.tsx', 'utf-8');
     const appSrc = readFileSync('src/App.tsx', 'utf-8');
 
-    // All 4 modes & shared horizontal profile + outputLanguage wiring
-    for (const modeToken of ["'hybrid'", "'full_ai'", "'local_only'", "'zero'"]) {
+    // Simplified 2 modes (hybrid + full_ai) & missing-media stock toggle + outputLanguage wiring
+    for (const modeToken of ["'hybrid'", "'full_ai'"]) {
       assert.ok(typesSrc.includes(modeToken), `DirectorRunMode missing mode ${modeToken}`);
     }
-    assert.match(directorSrc, /const isZeroMode = runMode === 'zero'/);
-    assert.match(directorSrc, /const isLocalOnly = runMode === 'local_only'/);
-    assert.match(directorSrc, /const isHybrid = runMode === 'hybrid' \|\| isZeroMode/);
+    assert.match(directorSrc, /const autoFetchMissingStockMedia = Boolean\(/);
+    assert.match(directorSrc, /const isHybrid = runMode === 'hybrid'/);
     assert.match(directorSrc, /const pipelineOutputLanguage:\s*OutputLanguage\s*=\s*\n?\s*options\.wizardConfig\?\.outputLanguage\s*\?\?\s*options\.outputLanguage\s*\?\?\s*'tr'/);
     assert.match(directorSrc, /applyHorizontalYouTubeProfile\(/);
     assert.match(directorSrc, /outputLanguage:\s*pipelineOutputLanguage/);
@@ -494,18 +493,18 @@ describe('Wero Studio v1.0.75 — TR / EN Çıktı Dili Seçici ve 16:9 4-Mod Fi
     const storage = readFileSync('src/storage/studioStorage.ts', 'utf-8');
     const logger = readFileSync('src/diagnostics/crashLogger.ts', 'utf-8');
 
-    assert.equal(pkg.version, '1.0.85');
-    assert.equal(pkg.versionCode, 86);
-    assert.equal(latest.version, '1.0.85');
-    assert.equal(latest.versionCode, 86);
+    assert.equal(pkg.version, '1.0.86');
+    assert.equal(pkg.versionCode, 87);
+    assert.equal(latest.version, '1.0.86');
+    assert.equal(latest.versionCode, 87);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.86+87/wero-studio-1.0.86-87.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
-    assert.match(storage, /'1\.0\.85'/);
-    assert.match(logger, /'1\.0\.85'/);
+    assert.match(gradle, /version:\s*'1\.0\.86',\s*versionCode:\s*87/);
+    assert.match(storage, /'1\.0\.86'/);
+    assert.match(logger, /'1\.0\.86'/);
     assert.match(logger, /:\s*86;/);
   });
 });

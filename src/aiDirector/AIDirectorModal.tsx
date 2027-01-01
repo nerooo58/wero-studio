@@ -11,6 +11,7 @@ import {
   Database,
   Eye,
   EyeOff,
+  FileJson,
   Film,
   Gauge,
   Globe,
@@ -28,7 +29,6 @@ import {
   Tv,
   Upload,
   Wand2,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { YouTubeSettingsSection } from '../components/YouTubeSettingsSection';
@@ -44,20 +44,14 @@ import {
 } from '../youtube/youtubeSettingsStorage';
 import { formatAspectRatio, formatTime } from '../engine/easing';
 import { useVideoPoster } from '../engine/videoPosterCache';
-import { MediaItem, OutputLanguage, ThemePalette, VideoFormat } from '../types';
+import { MediaItem, OutputLanguage, ProjectSettings, Scene, ThemePalette, VideoFormat } from '../types';
 import { StudioSelect } from '../components/StudioSelect';
 import { AgentOrchestrationScreen } from './AgentOrchestrationScreen';
 import { testApiPoolKey } from './agentProviders';
 import { getTotalCatalogTemplateCount } from './catalogSummary';
 import { runAIDirectorPipeline } from './directorEngine';
-import {
-  DEFAULT_TTS_TONE,
-  DEFAULT_TTS_VOICE,
-  TTS_TONE_OPTIONS,
-  TTS_VOICE_OPTIONS,
-  TtsToneId,
-  TtsVoiceName,
-} from '../audio/geminiTtsService';
+import { PlanJsonPanel } from './PlanJsonPanel';
+import { ExternalPlanApplyResult, ExternalPlanProjectSnapshot } from './externalPlanJson';
 
 const VideoPosterThumbnail = memo(function VideoPosterThumbnail({
   item,
@@ -97,7 +91,7 @@ import {
   getQuotaStatusLevel,
   loadDailyUsage,
 } from './usageTracker';
-import { SubtitleSegment } from '../subtitles/types';
+import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 import {
   addOrUpdatePoolKey,
   buildAgentCredentialPool,
@@ -141,6 +135,7 @@ import {
   DirectorProvider,
   DirectorRunMode,
   DirectorVideoStyle,
+  normalizeDirectorRunMode,
 } from './types';
 
 interface AIDirectorModalProps {
@@ -153,6 +148,11 @@ interface AIDirectorModalProps {
   currentPalette?: ThemePalette;
   defaultKeepTheme?: boolean;
   existingSubtitles?: SubtitleSegment[];
+  currentScenes?: Scene[];
+  currentSettings?: ProjectSettings;
+  currentSubtitleStyle?: SubtitleStyle;
+  currentSpeechClips?: SpeechClip[];
+  currentProjectTitle?: string;
   onUploadFiles: (files: FileList | File[]) => Promise<MediaItem[]>;
   onDeleteMedia: (mediaId: string) => void;
   onApplyPlan: (
@@ -164,6 +164,13 @@ interface AIDirectorModalProps {
       wizardConfig?: AIWizardConfig;
     }
   ) => void;
+  onApplyExternalPlan?: (
+    result: ExternalPlanApplyResult,
+    addedStockItems: MediaItem[]
+  ) => void | Promise<void>;
+  onRestoreExternalPlanBackup?: (
+    snapshot: ExternalPlanProjectSnapshot
+  ) => void | Promise<void>;
   onNotifyBuffersReady?: () => void;
 }
 
@@ -190,9 +197,16 @@ export function AIDirectorModal({
   currentPalette,
   defaultKeepTheme = false,
   existingSubtitles,
+  currentScenes,
+  currentSettings,
+  currentSubtitleStyle,
+  currentSpeechClips,
+  currentProjectTitle,
   onUploadFiles,
   onDeleteMedia,
   onApplyPlan,
+  onApplyExternalPlan,
+  onRestoreExternalPlanBackup,
   onNotifyBuffersReady,
 }: AIDirectorModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -202,7 +216,7 @@ export function AIDirectorModal({
   const transcriptCacheRef = useRef<Map<string, AudioTranscriptEntry>>(new Map());
   const wasOpenRef = useRef<boolean>(false);
 
-  const [view, setView] = useState<'studio' | 'settings'>('studio');
+  const [view, setView] = useState<'studio' | 'plan_json' | 'settings'>('studio');
   const [settingsTab, setSettingsTab] = useState<'pool' | 'youtube'>('pool');
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [ytPrepEnabled, setYtPrepEnabled] = useState<boolean>(false);
@@ -239,13 +253,16 @@ export function AIDirectorModal({
   const [cacheStats, setCacheStats] = useState<AnalysisCacheStats>(() => getAnalysisCacheStats());
   const [dailyUsage, setDailyUsage] = useState<DailyUsageRecord>(() => loadDailyUsage());
   const [cacheClearedMsg, setCacheClearedMsg] = useState<string>('');
-  // Zero Mod: Local-only Pexels / Pixabay keys & preferences (never hardcoded)
+  // Stock Media Keys & single-purpose missing-media toggle (default false, no hardcoded keys)
   const initialStockKeys = useMemo(() => loadStockMediaKeys(), []);
   const initialZeroPrefs = useMemo(() => loadZeroModePrefs(), []);
   const [pexelsApiKey, setPexelsApiKey] = useState<string>(initialStockKeys.pexelsApiKey);
   const [pixabayApiKey, setPixabayApiKey] = useState<string>(initialStockKeys.pixabayApiKey);
   const [revealPexelsKey, setRevealPexelsKey] = useState<boolean>(false);
   const [revealPixabayKey, setRevealPixabayKey] = useState<boolean>(false);
+  const [autoFetchMissingStockMedia, setAutoFetchMissingStockMedia] = useState<boolean>(
+    Boolean(initialZeroPrefs.autoFetchMissingStockMedia)
+  );
   const [autoCleanupTempStock, setAutoCleanupTempStock] = useState<boolean>(
     initialZeroPrefs.autoCleanupTempStock
   );
@@ -258,7 +275,9 @@ export function AIDirectorModal({
   const initialPrefs = useMemo(() => loadDirectorPrefs(), []);
   const [prompt, setPrompt] = useState<string>(initialPrefs.prompt);
   const [videoStyle, setVideoStyle] = useState<DirectorVideoStyle>(initialPrefs.videoStyle);
-  const [runMode, setRunMode] = useState<DirectorRunMode>(initialPrefs.runMode ?? 'hybrid');
+  const [runMode, setRunMode] = useState<DirectorRunMode>(
+    normalizeDirectorRunMode(initialPrefs.runMode)
+  );
   const [primaryProvider, setPrimaryProvider] = useState<DirectorProvider>(
     initialPrefs.primaryProvider
   );
@@ -270,9 +289,6 @@ export function AIDirectorModal({
   const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(true);
   const [bgMusicAutoDuck, setBgMusicAutoDuck] = useState<boolean>(true);
   const [sfxEnabled, setSfxEnabled] = useState<boolean>(true);
-  const [ttsEnabled, setTtsEnabled] = useState<boolean>(false);
-  const [ttsVoice, setTtsVoice] = useState<TtsVoiceName>(DEFAULT_TTS_VOICE);
-  const [ttsTone, setTtsTone] = useState<TtsToneId>(DEFAULT_TTS_TONE);
   const [endScreenSafeZoneEnabled, setEndScreenSafeZoneEnabled] = useState<boolean>(true);
   const [customEndScreenBridgeText, setCustomEndScreenBridgeText] = useState<string>('');
   const [keepCurrentTheme, setKeepCurrentTheme] = useState<boolean>(defaultKeepTheme);
@@ -406,7 +422,7 @@ export function AIDirectorModal({
     if (justOpened) {
       setTargetFormat(currentFormat);
       if (initialRunMode) {
-        setRunMode(initialRunMode);
+        setRunMode(normalizeDirectorRunMode(initialRunMode));
       }
       setYtUltraAutomation(loadYouTubeUltraAutomation());
       const loadedPool = loadApiPool();
@@ -415,6 +431,7 @@ export function AIDirectorModal({
       setPexelsApiKey(loadedStock.pexelsApiKey);
       setPixabayApiKey(loadedStock.pixabayApiKey);
       const loadedZeroPrefs = loadZeroModePrefs();
+      setAutoFetchMissingStockMedia(Boolean(loadedZeroPrefs.autoFetchMissingStockMedia));
       setAutoCleanupTempStock(loadedZeroPrefs.autoCleanupTempStock);
       setIncludeStockAttribution(loadedZeroPrefs.includeStockAttribution);
       const loadedAgents = loadAgentConfigs();
@@ -601,7 +618,11 @@ export function AIDirectorModal({
   const handleSaveApiSettings = () => {
     saveAllAgentConfigs(agentDraftConfigs);
     saveStockMediaKeys({ pexelsApiKey, pixabayApiKey });
-    saveZeroModePrefs({ autoCleanupTempStock, includeStockAttribution });
+    saveZeroModePrefs({
+      autoFetchMissingStockMedia,
+      autoCleanupTempStock,
+      includeStockAttribution,
+    });
     const synced = loadAgentConfigs();
     setAgentConfigs(synced);
     setAgentDraftConfigs(synced);
@@ -681,19 +702,10 @@ export function AIDirectorModal({
       return;
     }
 
-    if (runMode === 'zero' && !hasAnyStockKey && selectedVisualIds.length === 0) {
-      setView('settings');
-      setSettingsTab('pool');
-      setSettingsSavedMsg(
-        "Zero Mod otomatik medya için Ayarlar'dan ücretsiz Pexels veya Pixabay API anahtarı ekleyin"
-      );
-      return;
-    }
-
     if (runMode === 'full_ai' && !hasAnyDirectorKey) {
       setView('settings');
       setSettingsSavedMsg(
-        'Tam AI modunu başlatmak için AI Ayarları bölümünden ücretsiz Gemini veya Groq API anahtarı girin. İsterseniz “Sadece Yerel (API’siz)” modunu seçerek anahtar olmadan da devam edebilirsiniz.'
+        'Tam AI modunu başlatmak için AI Ayarları bölümünden ücretsiz Gemini veya Groq API anahtarı girin. İsterseniz “Hibrit” modunu seçerek yerel yedekle devam edebilirsiniz.'
       );
       return;
     }
@@ -711,60 +723,51 @@ export function AIDirectorModal({
     setView('studio');
     setErrorMessage('');
 
-    const isLocalOnly = runMode === 'local_only';
     const activeRunModeLabel =
       DIRECTOR_RUN_MODES.find((m) => m.id === runMode)?.label ?? 'Hibrit (Kod + AI)';
-    const runTranscriber =
-      selectedAudioIds.length > 0 && (isLocalOnly || transcriberEnabled);
-    const runClipExtractor =
-      selectedVisualIds.length > 0 && (isLocalOnly || clipExtractorEnabled);
+    const runTranscriber = selectedAudioIds.length > 0 && transcriberEnabled;
+    const runClipExtractor = selectedVisualIds.length > 0 && clipExtractorEnabled;
     const initialPhase = runTranscriber
       ? 'transcribing'
       : runClipExtractor
         ? 'clip_extracting'
-        : isLocalOnly || designerEnabled
+        : designerEnabled
           ? 'designing'
           : 'planning';
     const initialAgent: AgentId = runTranscriber
       ? 'transcriber'
       : runClipExtractor
         ? 'clipExtractor'
-        : isLocalOnly || designerEnabled
+        : designerEnabled
           ? 'designer'
           : 'director';
 
     const initAgentNotes: Partial<Record<AgentId, string>> = {};
     const initHandoffNotes: string[] = [];
-    if (isLocalOnly) {
-      initHandoffNotes.push(
-        'Sadece Yerel (API’siz) mod aktif — tüm analiz, planlama ve denetim cihaz içinde çevrimdışı yürütülecek.'
-      );
-    } else {
-      if (selectedAudioIds.length > 0 && !transcriberEnabled) {
-        const m = 'Kapalı — mevcut ses/altyazı verisiyle devam edildi.';
-        initAgentNotes.transcriber = m;
-        initHandoffNotes.push(`Ses Çözümleyici: ${m}`);
-      }
-      if (selectedVisualIds.length > 0 && !clipExtractorEnabled) {
-        const m = 'Kapalı — görsel ve video içerik analizi Ana Kurgu Yönetmenine devredildi.';
-        initAgentNotes.clipExtractor = m;
-        initHandoffNotes.push(`Kesit & İçerik Etiketleyici: ${m}`);
-      }
-      if (!designerEnabled) {
-        const m = 'Kapalı — zaman çizelgesi planını Ana Yönetmen doğrudan kuracak.';
-        initAgentNotes.designer = m;
-        initHandoffNotes.push(`Kurgu Tasarımcısı: ${m}`);
-      }
-      if (!copywriterEnabled) {
-        const m = 'Kapalı — başlık ve yazılar Ana Yönetmen tarafından yazılacak.';
-        initAgentNotes.copywriter = m;
-        initHandoffNotes.push(`Metin & Kanca Yazarı: ${m}`);
-      }
-      if (!qaInspectorEnabled) {
-        const m = 'Kapalı — kurgu bitince doğrudan stüdyoda açılacak.';
-        initAgentNotes.qaInspector = m;
-        initHandoffNotes.push(`Kalite Kontrol: ${m}`);
-      }
+    if (selectedAudioIds.length > 0 && !transcriberEnabled) {
+      const m = 'Kapalı — mevcut ses/altyazı verisiyle devam edildi.';
+      initAgentNotes.transcriber = m;
+      initHandoffNotes.push(`Ses Çözümleyici: ${m}`);
+    }
+    if (selectedVisualIds.length > 0 && !clipExtractorEnabled) {
+      const m = 'Kapalı — görsel ve video içerik analizi Ana Kurgu Yönetmenine devredildi.';
+      initAgentNotes.clipExtractor = m;
+      initHandoffNotes.push(`Kesit & İçerik Etiketleyici: ${m}`);
+    }
+    if (!designerEnabled) {
+      const m = 'Kapalı — zaman çizelgesi planını Ana Yönetmen doğrudan kuracak.';
+      initAgentNotes.designer = m;
+      initHandoffNotes.push(`Kurgu Tasarımcısı: ${m}`);
+    }
+    if (!copywriterEnabled) {
+      const m = 'Kapalı — başlık ve yazılar Ana Yönetmen tarafından yazılacak.';
+      initAgentNotes.copywriter = m;
+      initHandoffNotes.push(`Metin & Kanca Yazarı: ${m}`);
+    }
+    if (!qaInspectorEnabled) {
+      const m = 'Kapalı — kurgu bitince doğrudan stüdyoda açılacak.';
+      initAgentNotes.qaInspector = m;
+      initHandoffNotes.push(`Kalite Kontrol: ${m}`);
     }
 
     setPhase(initialPhase);
@@ -774,7 +777,6 @@ export function AIDirectorModal({
       activeAgent: initialAgent,
       runMode,
       runModeLabel: activeRunModeLabel,
-      activePoolProviderLabel: isLocalOnly ? '0 API — Çevrimdışı' : undefined,
       agentStatuses: {
         transcriber:
           selectedAudioIds.length === 0
@@ -790,41 +792,37 @@ export function AIDirectorModal({
               : runTranscriber
                 ? 'waiting'
                 : 'active',
-        designer: !isLocalOnly && !designerEnabled
+        designer: !designerEnabled
           ? 'delegated'
           : !runTranscriber && !runClipExtractor
             ? 'active'
             : 'waiting',
-        qaInspector: isLocalOnly || qaInspectorEnabled ? 'waiting' : 'delegated',
-        copywriter: isLocalOnly || copywriterEnabled ? 'waiting' : 'delegated',
+        qaInspector: qaInspectorEnabled ? 'waiting' : 'delegated',
+        copywriter: copywriterEnabled ? 'waiting' : 'delegated',
         director:
-          !runTranscriber && !runClipExtractor && (isLocalOnly || !designerEnabled)
+          !runTranscriber && !runClipExtractor && !designerEnabled
             ? 'active'
             : 'waiting',
       },
       agentNotes: initAgentNotes,
       handoffNotes: initHandoffNotes,
-      message: isLocalOnly
-        ? 'Yerel çevrimdışı kurgu başlatılıyor...'
-        : runTranscriber
-          ? 'Ses Çözümleyici başlatılıyor...'
-          : runClipExtractor
-            ? 'Kesit & İçerik Etiketleyici başlatılıyor...'
-            : designerEnabled
-              ? 'Kurgu Tasarımcısı başlatılıyor...'
-              : 'Ana Kurgu Yönetmeni başlatılıyor...',
+      message: runTranscriber
+        ? 'Ses Çözümleyici başlatılıyor...'
+        : runClipExtractor
+          ? 'Kesit & İçerik Etiketleyici başlatılıyor...'
+          : designerEnabled
+            ? 'Kurgu Tasarımcısı başlatılıyor...'
+            : 'Ana Kurgu Yönetmeni başlatılıyor...',
       percent: 4,
     });
 
     let lastProgressSnapshot: DirectorProgressUpdate | null = null;
 
     try {
-      const effectiveGroqFallback = isLocalOnly
-        ? ''
-        : resolveAgentCredential('transcriber', agentConfigs, false, undefined, apiPool)?.apiKey || '';
-      const effectiveGeminiFallback = isLocalOnly
-        ? ''
-        : apiPool.find((e) => e.enabled && e.provider === 'gemini')?.apiKey || '';
+      const effectiveGroqFallback =
+        resolveAgentCredential('transcriber', agentConfigs, false, undefined, apiPool)?.apiKey || '';
+      const effectiveGeminiFallback =
+        apiPool.find((e) => e.enabled && e.provider === 'gemini')?.apiKey || '';
 
       const youtubePrepOpt: YouTubePrepOptions | undefined = ytPrepEnabled
         ? {
@@ -861,11 +859,8 @@ export function AIDirectorModal({
           director: true,
         },
         youtubePrep: youtubePrepOpt,
-        voiceoverSource:
-          selectedAudioIds.length > 0 ? 'user' : ttsEnabled ? 'tts' : 'none',
-        ttsEnabled: selectedAudioIds.length > 0 ? false : ttsEnabled,
-        ttsVoice,
-        ttsTone,
+        voiceoverSource: selectedAudioIds.length > 0 ? 'user' : 'none',
+        autoFetchMissingStockMedia,
         includeStockAttribution,
         autoCleanupTempStock,
         skipVision,
@@ -883,9 +878,7 @@ export function AIDirectorModal({
         subtitlesEnabled: wizardConfig.subtitlesEnabled,
         endScreenSafeZoneEnabled: wizardConfig.endScreenSafeZoneEnabled,
         customEndScreenBridgeText: wizardConfig.customEndScreenBridgeText,
-        ttsEnabled: wizardConfig.ttsEnabled,
-        ttsVoice: wizardConfig.ttsVoice,
-        ttsTone: wizardConfig.ttsTone,
+        autoFetchMissingStockMedia: wizardConfig.autoFetchMissingStockMedia,
         wizardConfig,
         primaryProvider: agentConfigs.director.provider,
         allowFallback,
@@ -1224,14 +1217,14 @@ export function AIDirectorModal({
           </div>
         </div>
 
-        {/* Clean 2-tab segmented navigation strip */}
+        {/* Clean 3-tab segmented navigation strip */}
         {!isBusy && (
           <div className="shrink-0 px-4 sm:px-6 py-2.5 border-b border-[#1E222B] bg-[#0A0B0E]">
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#13161C] border border-[#1E222B]">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#13161C] border border-[#1E222B]">
               <button
                 type="button"
                 onClick={() => setView('studio')}
-                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-2.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                   view === 'studio'
                     ? 'bg-[#222733] text-[#F2F4F7]'
                     : 'text-[#8A92A2] hover:text-[#E5E7EB]'
@@ -1242,8 +1235,20 @@ export function AIDirectorModal({
               </button>
               <button
                 type="button"
+                onClick={() => setView('plan_json')}
+                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-2.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                  view === 'plan_json'
+                    ? 'bg-[#222733] text-[#F2F4F7]'
+                    : 'text-[#8A92A2] hover:text-[#E5E7EB]'
+                }`}
+              >
+                <FileJson className="w-4 h-4 text-[#34D399] shrink-0" />
+                <span className="truncate">Plan JSON</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setView('settings')}
-                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-2.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                   view === 'settings'
                     ? 'bg-[#222733] text-[#F2F4F7]'
                     : 'text-[#8A92A2] hover:text-[#E5E7EB]'
@@ -1274,6 +1279,29 @@ export function AIDirectorModal({
               : 'flex-1 min-h-0 overflow-y-auto bg-[#08090B] p-4 sm:p-6 space-y-5'
           }
         >
+          {/* === EXACT PLAN JSON v1 VIEW === */}
+          {view === 'plan_json' && (
+            <PlanJsonPanel
+              mediaItems={mediaItems}
+              currentFormat={targetFormat}
+              currentOutputLanguage={outputLanguage}
+              currentScenes={currentScenes ?? []}
+              currentSettings={currentSettings}
+              currentSubtitles={existingSubtitles ?? []}
+              currentSubtitleStyle={currentSubtitleStyle}
+              currentSpeechClips={currentSpeechClips}
+              currentProjectTitle={currentProjectTitle}
+              autoFetchMissingStockMedia={autoFetchMissingStockMedia}
+              pexelsApiKey={pexelsApiKey}
+              pixabayApiKey={pixabayApiKey}
+              geminiApiKey={
+                transcriberCred?.provider === 'gemini' ? transcriberCred.apiKey : undefined
+              }
+              onApplyExternalPlan={onApplyExternalPlan}
+              onRestoreExternalPlanBackup={onRestoreExternalPlanBackup}
+            />
+          )}
+
           {/* === CENTRALIZED API POOL + YOUTUBE SETTINGS VIEW === */}
           {view === 'settings' && (
             <div className="space-y-5">
@@ -1877,13 +1905,13 @@ export function AIDirectorModal({
                 </button>
               </div>
 
-              {/* Zero Mod: Stok Medya Anahtarları (Pexels / Pixabay — cihaz içi, gömülü anahtar yok) */}
+              {/* Eksik Medya Stok Arama Anahtarları (Pexels / Pixabay — cihaz içi, gömülü anahtar yok) */}
               <div className="space-y-3 pt-4 border-t border-[#1E222B]">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Globe className="w-4 h-4 text-[#34D399]" />
                     <h3 className="font-display text-sm font-bold text-[#F2F4F7]">
-                      Stok Medya Anahtarları (Zero Mod)
+                      Eksik Medya Stok Arama
                     </h3>
                   </div>
                   {(pexelsApiKey || pixabayApiKey) && (
@@ -1902,8 +1930,43 @@ export function AIDirectorModal({
                   )}
                 </div>
 
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoFetchMissingStockMedia}
+                  onClick={() => {
+                    const next = !autoFetchMissingStockMedia;
+                    setAutoFetchMissingStockMedia(next);
+                    saveZeroModePrefs({ autoFetchMissingStockMedia: next });
+                  }}
+                  className="w-full rounded-xl bg-[#0D0F13] border border-[#1E222B] hover:border-[#343B4A] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#F2F4F7]">
+                      Eksik medyayı stoktan bul
+                    </div>
+                    <div className="text-[11px] text-[#98A0AF] leading-snug">
+                      Açıkken yalnızca medyası eksik sahneler için filigransız (≤1080p) Pexels/Pixabay medyası aranır.
+                    </div>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className={`relative w-10 h-5.5 rounded-full border shrink-0 transition-colors ${
+                      autoFetchMissingStockMedia
+                        ? 'bg-[#10B981] border-[#34D399]/60'
+                        : 'bg-[#08090B] border-[#3A4252]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        autoFetchMissingStockMedia ? 'left-[19px]' : 'left-0.5'
+                      }`}
+                    />
+                  </span>
+                </button>
+
                 <p className="text-[11px] text-[#98A0AF] leading-relaxed">
-                  Zero Mod ücretsiz ve filigransız stok video/fotoğraf için{' '}
+                  Ücretsiz ve filigransız stok video/fotoğraf için{' '}
                   <strong className="text-[#CBD5E1]">Pexels</strong> (birincil) ve{' '}
                   <strong className="text-[#CBD5E1]">Pixabay</strong> (yedek/çeşitlilik) anahtarlarınızı
                   yalnızca bu cihazda saklar; loglarda otomatik maskelenir.
@@ -2134,8 +2197,8 @@ export function AIDirectorModal({
                 })}
               </nav>
 
-              {/* Quick missing-key banner for Zero Mod */}
-              {runMode === 'zero' && !hasAnyStockKey && (
+              {/* Quick missing-key banner when autoFetchMissingStockMedia is ON without stock keys */}
+              {autoFetchMissingStockMedia && !hasAnyStockKey && (
                 <button
                   type="button"
                   onClick={() => {
@@ -2147,15 +2210,15 @@ export function AIDirectorModal({
                   <div className="flex items-center gap-2.5 min-w-0">
                     <Globe className="w-4 h-4 text-[#34D399] shrink-0" />
                     <span className="text-xs text-[#A7F3D0] leading-relaxed">
-                      Zero Mod otomatik medya için Ayarlar&apos;dan ücretsiz Pexels veya Pixabay API anahtarı ekleyin. (İsteğe bağlı: kendi sesinizi eklerseniz Groq ile çözümlenir; ses yoksa müzik + hareketli ekran metni kullanılır.)
+                      Eksik medya stok araması açık; kullanmak için Ayarlar&apos;dan ücretsiz Pexels veya Pixabay API anahtarı ekleyin.
                     </span>
                   </div>
                   <span className="text-xs font-semibold text-[#34D399] shrink-0 whitespace-nowrap">Anahtar Ekle →</span>
                 </button>
               )}
 
-              {/* Quick missing-key banner (hidden in local_only offline mode) */}
-              {runMode !== 'local_only' && runMode !== 'zero' && (!hasAnyDirectorKey || needsGroqInfo) && (
+              {/* Quick missing-key banner */}
+              {(!hasAnyDirectorKey || needsGroqInfo) && (
                 <button
                   type="button"
                   onClick={() => setView('settings')}
@@ -2183,40 +2246,20 @@ export function AIDirectorModal({
                       <h3 className="font-display text-base font-bold text-[#F2F4F7]">
                         Çalışma Modunu Seç
                       </h3>
-                      {runMode === 'local_only' && (
-                        <span className="text-[11px] font-medium text-[#34D399]">
-                          API gerekmez · Çevrimdışı
-                        </span>
-                      )}
-                      {runMode === 'zero' && (
-                        <span className="text-[11px] font-medium text-[#34D399]">
-                          Sadece prompt yeterli · 0₺ stok + Wikipedia
-                        </span>
-                      )}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {DIRECTOR_RUN_MODES.map((mode) => {
                         const selected = runMode === mode.id;
-                        const isEmerald = mode.id === 'local_only' || mode.id === 'zero';
-                        const Icon =
-                          mode.id === 'hybrid'
-                            ? Cpu
-                            : mode.id === 'full_ai'
-                              ? Sparkles
-                              : mode.id === 'zero'
-                                ? Globe
-                                : WifiOff;
+                        const Icon = mode.id === 'hybrid' ? Cpu : Sparkles;
                         return (
                           <button
                             key={mode.id}
                             type="button"
                             onClick={() => setRunMode(mode.id)}
-                            className={`text-left rounded-xl p-4 border transition-colors cursor-pointer space-y-2.5 min-h-[120px] flex flex-col justify-between ${
+                            className={`text-left rounded-xl p-4 border transition-colors cursor-pointer space-y-2.5 min-h-[116px] flex flex-col justify-between ${
                               selected
-                                ? isEmerald
-                                  ? 'bg-[#0F1E1A] border-[#10B981] text-white'
-                                  : 'bg-[#112026] border-[#06B6D4] text-white'
+                                ? 'bg-[#112026] border-[#06B6D4] text-white'
                                 : 'bg-[#0D0F13] border-[#1E222B] text-[#C8CDD6] hover:border-[#343B4A]'
                             }`}
                           >
@@ -2224,9 +2267,7 @@ export function AIDirectorModal({
                               <span
                                 className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                                   selected
-                                    ? isEmerald
-                                      ? 'bg-[#10B981]/20 text-[#34D399]'
-                                      : 'bg-[#06B6D4]/20 text-[#22D3EE]'
+                                    ? 'bg-[#06B6D4]/20 text-[#22D3EE]'
                                     : 'bg-[#161920] text-[#8A92A2]'
                                 }`}
                               >
@@ -2234,11 +2275,7 @@ export function AIDirectorModal({
                               </span>
                               <span
                                 className={`text-[10px] font-semibold ${
-                                  selected
-                                    ? isEmerald
-                                      ? 'text-[#34D399]'
-                                      : 'text-[#22D3EE]'
-                                    : 'text-[#7C8596]'
+                                  selected ? 'text-[#22D3EE]' : 'text-[#7C8596]'
                                 }`}
                               >
                                 {mode.badge}
@@ -2621,7 +2658,7 @@ export function AIDirectorModal({
                     </button>
                   </div>
 
-                  {/* Output Language Selector — visible for ALL 4 modes (Hibrit, Tam AI, Sadece Yerel, Zero Mod) */}
+                  {/* Output Language Selector */}
                   <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -2663,115 +2700,45 @@ export function AIDirectorModal({
                     </div>
                   </div>
 
-                  {/* AI Seslendirme (TTS) — Gemini 3.8 Flash Lite TTS */}
-                  <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3.5 space-y-3">
+                  {/* Single-purpose toggle: Eksik medyayı stoktan bul */}
+                  <div className="rounded-xl border border-[#1E222B] bg-[#08090B] p-3.5">
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={ttsEnabled && selectedAudioIds.length === 0}
-                      disabled={selectedAudioIds.length > 0}
-                      onClick={() => setTtsEnabled((prev) => !prev)}
-                      className="w-full flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      aria-checked={autoFetchMissingStockMedia}
+                      onClick={() => {
+                        const next = !autoFetchMissingStockMedia;
+                        setAutoFetchMissingStockMedia(next);
+                        saveZeroModePrefs({ autoFetchMissingStockMedia: next });
+                      }}
+                      className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
+                          <Globe className="w-3.5 h-3.5 text-[#34D399]" />
                           <span className="text-xs font-semibold text-[#F2F4F7]">
-                            AI Seslendirme (TTS)
+                            Eksik medyayı stoktan bul
                           </span>
-                          {(runMode === 'zero' || selectedAudioIds.length === 0) && (
-                            <span className="text-[10px] font-mono text-[#22D3EE]">
-                              {runMode === 'zero' ? 'Zero Mod uyumlu' : 'Opsiyonel'}
-                            </span>
-                          )}
                         </div>
-                        <div className="text-[11px] text-[#8A92A2]">
-                          {selectedAudioIds.length > 0
-                            ? 'Kendi ses kaydınız seçili — kullanıcı sesi daima önceliklidir'
-                            : ttsEnabled
-                              ? `Tek istek + önbellek · ${ttsVoice} · ${outputLanguage.toUpperCase()} senkronlu`
-                              : 'Kapalı · Doğal yapay zekâ seslendirmesi ekle (API havuzundaki Gemini anahtarı ile)'}
+                        <div className="mt-0.5 text-[11px] text-[#8A92A2] leading-snug">
+                          {autoFetchMissingStockMedia
+                            ? 'Açık · Yalnızca medyası eksik sahnelere filigransız (≤1080p) Pexels/Pixabay medyası eklenir'
+                            : 'Kapalı · Dış stok araması yapılmaz, medyasız sahneler nötr/metin kartı olarak kalır'}
                         </div>
                       </div>
                       <span
                         aria-hidden="true"
                         className={`relative w-10 h-5.5 rounded-full transition-colors shrink-0 ${
-                          ttsEnabled && selectedAudioIds.length === 0 ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
+                          autoFetchMissingStockMedia ? 'bg-[#10B981]' : 'bg-[#252A34]'
                         }`}
                       >
                         <span
                           className={`absolute top-0.5 left-0.5 w-4.5 h-4.5 rounded-full bg-white shadow transition-transform duration-200 ${
-                            ttsEnabled && selectedAudioIds.length === 0
-                              ? 'translate-x-4.5'
-                              : 'translate-x-0'
+                            autoFetchMissingStockMedia ? 'translate-x-4.5' : 'translate-x-0'
                           }`}
                         />
                       </span>
                     </button>
-
-                    {ttsEnabled && selectedAudioIds.length === 0 && (
-                      <div className="space-y-2.5 pt-2 border-t border-[#1E222B]">
-                        <div>
-                          <div className="text-[11px] font-semibold text-[#98A0AF] mb-1.5">
-                            Ses Seçimi
-                          </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                            {TTS_VOICE_OPTIONS.map((v) => {
-                              const active = ttsVoice === v.id;
-                              return (
-                                <button
-                                  key={v.id}
-                                  type="button"
-                                  onClick={() => setTtsVoice(v.id)}
-                                  title={v.desc}
-                                  className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                                    active
-                                      ? 'bg-[#112026] border-[#06B6D4] text-[#F2F4F7]'
-                                      : 'bg-[#0D0F13] border-[#252A34] text-[#98A0AF] hover:border-[#343B4A] hover:text-[#E2E8F0]'
-                                  }`}
-                                >
-                                  <div className="text-[11px] font-semibold leading-tight truncate">
-                                    {v.label}
-                                  </div>
-                                  <div className="text-[9px] text-[#7C8596] leading-tight truncate">
-                                    {v.id === 'Charon' ? 'Varsayılan' : v.desc.split(',')[0]}
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="text-[11px] font-semibold text-[#98A0AF] mb-1.5">
-                            Anlatım Tonu
-                          </div>
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {TTS_TONE_OPTIONS.map((t) => {
-                              const active = ttsTone === t.id;
-                              return (
-                                <button
-                                  key={t.id}
-                                  type="button"
-                                  onClick={() => setTtsTone(t.id)}
-                                  className={`min-h-[34px] px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
-                                    active
-                                      ? 'bg-[#112026] border-[#06B6D4] text-[#F2F4F7]'
-                                      : 'bg-[#0D0F13] border-[#252A34] text-[#98A0AF] hover:border-[#343B4A] hover:text-[#E2E8F0]'
-                                  }`}
-                                >
-                                  {t.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        <p className="text-[10px] text-[#7E8799] leading-relaxed">
-                          Tüm metin kota dostu tek istekte sentezlenir ve diskte önbelleklenir. Kota
-                          dolması veya bağlantı hatasında müzik + altyazı moduna otomatik geçilir.
-                        </p>
-                      </div>
-                    )}
                   </div>
 
                   {targetFormat === '16:9' && (
@@ -2900,7 +2867,7 @@ export function AIDirectorModal({
                       <div className="mt-1 text-sm font-bold font-mono tabular-nums text-[#F2F4F7]">
                         {selectedAudioIds.length}S · {selectedVisualIds.length}G
                         {bgMusicMediaId ? ' · 1M' : ''}
-                        {selectedAudioIds.length === 0 && ttsEnabled ? ` · TTS(${ttsVoice})` : ''}
+                        {autoFetchMissingStockMedia ? ' · Stok' : ''}
                         {subtitlesEnabled ? ' · Altyazı' : ''}
                       </div>
                     </div>
@@ -3096,42 +3063,16 @@ export function AIDirectorModal({
                   )}
 
                   {/* Clear & Simple Privacy Notice */}
-                  <div
-                    className={`rounded-xl border px-3.5 py-3 flex items-start gap-2.5 text-left ${
-                      runMode === 'local_only'
-                        ? 'bg-[#10B981]/[0.07] border-[#10B981]/25'
-                        : 'bg-[#08090B] border-[#1E222B]'
-                    }`}
-                  >
-                    {runMode === 'local_only' ? (
-                      <WifiOff className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" />
-                    ) : (
-                      <ShieldCheck className="w-4 h-4 text-[#22D3EE] shrink-0 mt-0.5" />
-                    )}
+                  <div className="rounded-xl border px-3.5 py-3 flex items-start gap-2.5 text-left bg-[#08090B] border-[#1E222B]">
+                    <ShieldCheck className="w-4 h-4 text-[#22D3EE] shrink-0 mt-0.5" />
                     <p className="text-[11px] text-[#CBD5E1] leading-relaxed">
-                      {runMode === 'local_only' ? (
-                        <>
-                          <strong className="text-[#A7F3D0]">Tamamen Cihaz İçi:</strong> Sadece
-                          Yerel modunda hiçbir ses, görsel veya prompt cihaz dışına çıkmaz. API
-                          anahtarlarınız yalnızca bu cihazda saklanır.
-                        </>
-                      ) : runMode === 'zero' ? (
-                        <>
-                          <strong className="text-[#A7F3D0]">Zero Mod:</strong> Konu araştırması için
-                          ücretsiz TR/EN Wikipedia REST API, stok medya için kendi Pexels/Pixabay
-                          anahtarınız kullanılır (≤1080p, tekrarsız). Ses yüklemezseniz müzikli +
-                          hareketli ekran metinli video üretilir.
-                        </>
-                      ) : (
-                        <>
-                          <strong className="text-[#F2F4F7]">Gizlilik Bildirimi:</strong> Seçtiğiniz{' '}
-                          {runMode === 'full_ai' ? 'Tam AI' : 'Hibrit'} modunda yalnızca gereken
-                          küçültülmüş kareler, ses parçaları ve prompt kendi API anahtarınızla
-                          ilgili sağlayıcıya gönderilir.{' '}
-                          <strong className="text-[#A7F3D0]">Sadece Yerel</strong> modda hiçbir veri
-                          cihaz dışına çıkmaz; anahtarlarınız yalnızca bu cihazda tutulur.
-                        </>
-                      )}
+                      <strong className="text-[#F2F4F7]">Gizlilik Bildirimi:</strong> Seçtiğiniz{' '}
+                      {runMode === 'full_ai' ? 'Tam AI' : 'Hibrit'} modunda yalnızca gereken
+                      küçültülmüş kareler, ses parçaları ve prompt kendi API anahtarınızla ilgili
+                      sağlayıcıya gönderilir. API anahtarlarınız yalnızca bu cihazda tutulur.
+                      {autoFetchMissingStockMedia
+                        ? ' Eksik medya stok araması açık olduğunda yalnızca eksik sahneler için Pexels/Pixabay anahtarınız kullanılır.'
+                        : ''}
                     </p>
                   </div>
                 </section>
@@ -3142,7 +3083,25 @@ export function AIDirectorModal({
 
         {/* Footer Action Bar */}
         <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-[#1E222B] bg-[#0D0F13] flex flex-wrap items-center justify-between gap-2.5">
-          {view === 'settings' ? (
+          {view === 'plan_json' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setView('studio')}
+                className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-lg bg-[#13161C] border border-[#252A34] text-xs sm:text-sm font-semibold text-[#C8CDD6] hover:bg-[#1B1F27] cursor-pointer transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Sihirbaza Dön</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCloseSafe}
+                className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-lg bg-[#13161C] border border-[#252A34] hover:bg-[#1B1F27] text-xs sm:text-sm font-semibold text-[#E5E7EB] cursor-pointer transition-colors"
+              >
+                <span>Kapat</span>
+              </button>
+            </>
+          ) : view === 'settings' ? (
             <>
               <button
                 type="button"
@@ -3226,26 +3185,10 @@ export function AIDirectorModal({
                   <button
                     type="button"
                     onClick={handleStartGenerate}
-                    className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-                      runMode === 'local_only' || runMode === 'zero'
-                        ? 'bg-[#10B981] hover:bg-[#34D399] text-[#05140F]'
-                        : 'bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014]'
-                    }`}
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014]"
                   >
-                    {runMode === 'local_only' ? (
-                      <Cpu className="w-4 h-4" />
-                    ) : runMode === 'zero' ? (
-                      <Globe className="w-4 h-4" />
-                    ) : (
-                      <Wand2 className="w-4 h-4" />
-                    )}
-                    <span>
-                      {runMode === 'local_only'
-                        ? 'Yerel Kurguyu Başlat'
-                        : runMode === 'zero'
-                          ? 'Zero Modu Başlat'
-                          : 'Kurguyu Başlat'}
-                    </span>
+                    <Wand2 className="w-4 h-4" />
+                    <span>Kurguyu Başlat</span>
                   </button>
                 )}
               </div>

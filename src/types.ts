@@ -316,10 +316,7 @@ export interface ProjectSettings {
   midRollMarkers?: MidRollMarker[];
   endScreenSafeZoneEnabled?: boolean;
   customEndScreenBridgeText?: string;
-  ttsEnabled?: boolean;
-  ttsVoice?: 'Charon' | 'Kore' | 'Puck' | 'Aoede' | 'Fenrir';
-  ttsTone?: 'calm' | 'energetic' | 'curious';
-  voiceoverSource?: 'none' | 'user' | 'tts';
+  voiceoverSource?: 'none' | 'user';
   exportResolution?: ExportResolution;
   exportFps?: ExportFps;
 }

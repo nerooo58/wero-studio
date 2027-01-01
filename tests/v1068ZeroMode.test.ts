@@ -8,7 +8,7 @@ import {
   buildSceneEvidenceGraph,
   formatSceneEvidenceGraphForAgent,
 } from '../src/aiDirector/sceneEvidenceGraph';
-import { DIRECTOR_RUN_MODES } from '../src/aiDirector/types';
+import { DIRECTOR_RUN_MODES, normalizeDirectorRunMode } from '../src/aiDirector/types';
 import { redactSensitiveText } from '../src/diagnostics/crashLogger';
 import { GEMINI_MODEL } from '../src/subtitles/geminiTranscriber';
 import {
@@ -31,10 +31,13 @@ import {
 } from '../src/zero/stockMediaFetcher';
 
 describe('Wero Studio v1.0.68 — Zero Mod (Sıfır İş)', () => {
-  it('DIRECTOR_RUN_MODES zero modunu içerir ve TTS kapsam dışı tutulur', () => {
-    const zero = DIRECTOR_RUN_MODES.find((m) => m.id === 'zero');
-    assert.ok(zero, 'Zero Mod listede olmalı');
-    assert.match(zero.label, /Zero Mod/i);
+  it('DIRECTOR_RUN_MODES yalnızca hybrid ve full_ai içerir; eski zero/local_only kayıtları hybrid moduna düşer', () => {
+    const ids = DIRECTOR_RUN_MODES.map((m) => m.id);
+    assert.deepEqual(ids, ['hybrid', 'full_ai']);
+    assert.equal(normalizeDirectorRunMode('zero'), 'hybrid');
+    assert.equal(normalizeDirectorRunMode('local_only'), 'hybrid');
+    assert.equal(normalizeDirectorRunMode('local'), 'hybrid');
+    assert.equal(normalizeDirectorRunMode('ai'), 'full_ai');
     assert.equal(GEMINI_MODEL, 'gemini-3.5-flash-lite');
   });
 
@@ -289,18 +292,18 @@ describe('Wero Studio v1.0.68 — Zero Mod (Sıfır İş)', () => {
     const storage = readFileSync(resolve('src/storage/studioStorage.ts'), 'utf8');
     const logger = readFileSync(resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-    assert.equal(pkg.version, '1.0.85');
-    assert.equal(pkg.versionCode, 86);
-    assert.equal(latest.version, '1.0.85');
-    assert.equal(latest.versionCode, 86);
+    assert.equal(pkg.version, '1.0.86');
+    assert.equal(pkg.versionCode, 87);
+    assert.equal(latest.version, '1.0.86');
+    assert.equal(latest.versionCode, 87);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.86+87/wero-studio-1.0.86-87.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
-    assert.match(storage, /'1\.0\.85'/);
-    assert.match(logger, /'1\.0\.85'/);
+    assert.match(gradle, /version:\s*'1\.0\.86',\s*versionCode:\s*87/);
+    assert.match(storage, /'1\.0\.86'/);
+    assert.match(logger, /'1\.0\.86'/);
     assert.match(logger, /:\s*86;/);
   });
 });

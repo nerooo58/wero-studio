@@ -236,14 +236,14 @@ test('v1.0.80: version files match 1.0.81 / versionCode 82 and preserve latest.j
   };
   const gradle = fs.readFileSync(path.resolve('android/app/build.gradle'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.85');
-  assert.equal(pkg.versionCode, 86);
-  assert.equal(latest.version, '1.0.85');
-  assert.equal(latest.versionCode, 86);
+  assert.equal(pkg.version, '1.0.86');
+  assert.equal(pkg.versionCode, 87);
+  assert.equal(latest.version, '1.0.86');
+  assert.equal(latest.versionCode, 87);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.86+87/wero-studio-1.0.86-87.apk'
   );
   verifyLatestApkSha256(t, latest);
-  assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
+  assert.match(gradle, /version:\s*'1\.0\.86',\s*versionCode:\s*87/);
 });

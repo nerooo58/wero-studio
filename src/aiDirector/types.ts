@@ -32,11 +32,10 @@ export interface AIWizardConfig {
   keepCurrentTheme: boolean;
   activeAgents: Record<AgentId, boolean>;
   youtubePrep?: YouTubePrepOptions;
-  /** Optional AI TTS narration slot (v1.0.76 — gemini-3.8-flash-lite-tts). */
-  voiceoverSource?: 'none' | 'user' | 'tts';
-  ttsEnabled?: boolean;
-  ttsVoice?: 'Charon' | 'Kore' | 'Puck' | 'Aoede' | 'Fenrir';
-  ttsTone?: 'calm' | 'energetic' | 'curious';
+  /** Audio source for narration (user recordings only; TTS removed). */
+  voiceoverSource?: 'none' | 'user';
+  /** When true, fetch matching watermark-free stock media only for scenes missing media. */
+  autoFetchMissingStockMedia?: boolean;
   includeStockAttribution?: boolean;
   autoCleanupTempStock?: boolean;
   endScreenSafeZoneEnabled?: boolean;
@@ -53,7 +52,13 @@ export type DirectorVideoStyle =
 
 export type DirectorProvider = 'gemini' | 'groq';
 
-export type DirectorRunMode = 'hybrid' | 'full_ai' | 'local_only' | 'zero';
+export type DirectorRunMode = 'hybrid' | 'full_ai';
+
+/** Safely coerces legacy saved run modes ('local', 'local_only', 'zero', 'ai') to the 2 active modes. */
+export function normalizeDirectorRunMode(raw?: string | null): DirectorRunMode {
+  if (raw === 'full_ai' || raw === 'ai') return 'full_ai';
+  return 'hybrid';
+}
 
 export interface DirectorRunModeOption {
   id: DirectorRunMode;
@@ -76,20 +81,6 @@ export const DIRECTOR_RUN_MODES: DirectorRunModeOption[] = [
     badge: 'Havuz Gücü',
     shortDesc:
       'Tüm aktif analiz, etiketleme, planlama, metin ve denetim aşamaları API havuzuyla tam kapasite çalışır.',
-  },
-  {
-    id: 'local_only',
-    label: 'Sadece Yerel',
-    badge: 'API’siz',
-    shortDesc:
-      'Sıfır API ve sıfır kota ile internetsiz çalışır; tüm süreci cihaz içi yerel ajanlar yürütür.',
-  },
-  {
-    id: 'zero',
-    label: 'Zero Mod (Sıfır İş)',
-    badge: '0₺ Otomatik',
-    shortDesc:
-      'Sadece prompt yaz: Wikipedia araştırması + telifsiz Pexels/Pixabay stok medya + 6 ajanlı hibrit kurgu otomatik hazırlanır.',
   },
 ];
 
@@ -645,16 +636,8 @@ export interface DirectorPlanResult {
   timedIntents?: TimedSceneIntent[];
   addedMediaItems?: MediaItem[];
   stockAttributions?: StockMediaAttribution[];
-  /** Optional AI TTS narration slot (v1.0.76 — gemini-3.8-flash-lite-tts). */
-  voiceoverSource?: 'none' | 'user' | 'tts';
-  ttsEnabled?: boolean;
-  ttsVoice?: 'Charon' | 'Kore' | 'Puck' | 'Aoede' | 'Fenrir';
-  ttsTone?: 'calm' | 'energetic' | 'curious';
-  ttsWarning?: string | null;
-  ttsAudioBlob?: Blob | null;
-  ttsDurationSec?: number;
-  ttsCacheKey?: string | null;
-  ttsCacheHit?: boolean;
+  /** Audio source for narration (user recordings only; TTS removed). */
+  voiceoverSource?: 'none' | 'user';
   qaReport?: QAAuditReport;
   qaRoundsUsed?: number;
   agentsSummary?: Partial<Record<AgentId, string>>;
@@ -833,9 +816,7 @@ export interface DirectorGenerateOptions {
   subtitlesEnabled?: boolean;
   endScreenSafeZoneEnabled?: boolean;
   customEndScreenBridgeText?: string;
-  ttsEnabled?: boolean;
-  ttsVoice?: 'Charon' | 'Kore' | 'Puck' | 'Aoede' | 'Fenrir';
-  ttsTone?: 'calm' | 'energetic' | 'curious';
+  autoFetchMissingStockMedia?: boolean;
   skipVision?: boolean;
   projectId?: string;
   wizardConfig?: AIWizardConfig;

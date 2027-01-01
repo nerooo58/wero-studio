@@ -105,7 +105,7 @@ interface YouTubeReviewModalProps {
   scenes?: Scene[];
   sfxEnabled?: boolean;
   hasBgMusic?: boolean;
-  voiceoverSource?: 'none' | 'user' | 'tts';
+  voiceoverSource?: 'none' | 'user';
   stockAttributions?: StockMediaAttribution[];
   isZeroMode?: boolean;
   userPrompt?: string;
@@ -167,7 +167,6 @@ export function YouTubeReviewModal({
   scenes = [],
   sfxEnabled = true,
   hasBgMusic = false,
-  voiceoverSource = 'none',
   stockAttributions,
   isZeroMode = false,
   userPrompt,
@@ -1220,11 +1219,6 @@ export function YouTubeReviewModal({
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#F2F4F7] leading-snug">
                       <span>Değiştirilmiş / Sentetik İçerik (Yapay Zekâ)</span>
-                      {voiceoverSource === 'tts' && (
-                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#112026] border border-[#06B6D4]/40 text-[9px] font-mono text-[#22D3EE]">
-                          AI TTS aktif — kontrol önerilir
-                        </span>
-                      )}
                     </div>
                     <p className="text-[10px] text-[#7E8799] leading-snug">
                       {YOUTUBE_SYNTHETIC_MEDIA_NOTICE}

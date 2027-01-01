@@ -159,24 +159,24 @@ test('Faz 3: başlık/kapak adaylarını 35/25/20/20 ağırlıklarla puanlar ve 
   assert.ok(words.length >= 2 && words.length <= 4, `Kapak metni 2-4 kelime olmalı, alınan: "${thumbRes.bestText}"`);
 });
 
-test('Faz 3: sürüm dosyaları v1.0.85 / versionCode 86 ile hizalıdır ve latest.json sha256 korunur', (t) => {
+test('Faz 3: sürüm dosyaları v1.0.86 / versionCode 86 ile hizalıdır ve latest.json sha256 korunur', (t) => {
   const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
   const latest = JSON.parse(readFileSync(resolve('latest.json'), 'utf8'));
   const gradle = readFileSync(resolve('android/app/build.gradle'), 'utf8');
   const storage = readFileSync(resolve('src/storage/studioStorage.ts'), 'utf8');
   const logger = readFileSync(resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.85');
-  assert.equal(pkg.versionCode, 86);
-  assert.equal(latest.version, '1.0.85');
-  assert.equal(latest.versionCode, 86);
+  assert.equal(pkg.version, '1.0.86');
+  assert.equal(pkg.versionCode, 87);
+  assert.equal(latest.version, '1.0.86');
+  assert.equal(latest.versionCode, 87);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.86+87/wero-studio-1.0.86-87.apk'
   );
   verifyLatestApkSha256(t, latest);
-  assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
-  assert.match(storage, /'1\.0\.85'/);
-  assert.match(logger, /'1\.0\.85'/);
+  assert.match(gradle, /version:\s*'1\.0\.86',\s*versionCode:\s*87/);
+  assert.match(storage, /'1\.0\.86'/);
+  assert.match(logger, /'1\.0\.86'/);
   assert.match(logger, /:\s*86;/);
 });

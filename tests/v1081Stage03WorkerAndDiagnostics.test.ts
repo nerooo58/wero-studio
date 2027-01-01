@@ -393,7 +393,7 @@ test('v1.0.81: stage durations, longestUiPauseMs, and LastSuccessfulStage persis
     assert.ok(persistedRaw);
     const recovered = getLastSuccessfulStage();
     assert.equal(recovered?.stageKey, 'Stage03_Designer');
-    assert.equal(recovered?.appVersion, '1.0.85');
+    assert.equal(recovered?.appVersion, '1.0.86');
 
     const reportText = buildDiagnosticReportText({
       title: 'Test Tanı Raporu',
@@ -433,17 +433,17 @@ test('v1.0.81: version files align at 1.0.81 / versionCode 82 and preserve lates
   const storage = fs.readFileSync(path.resolve('src/storage/studioStorage.ts'), 'utf8');
   const logger = fs.readFileSync(path.resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.85');
-  assert.equal(pkg.versionCode, 86);
-  assert.equal(latest.version, '1.0.85');
-  assert.equal(latest.versionCode, 86);
+  assert.equal(pkg.version, '1.0.86');
+  assert.equal(pkg.versionCode, 87);
+  assert.equal(latest.version, '1.0.86');
+  assert.equal(latest.versionCode, 87);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.86+87/wero-studio-1.0.86-87.apk'
   );
   verifyLatestApkSha256(t, latest);
-  assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
-  assert.match(storage, /'1\.0\.85'/);
-  assert.match(logger, /'1\.0\.85'/);
+  assert.match(gradle, /version:\s*'1\.0\.86',\s*versionCode:\s*87/);
+  assert.match(storage, /'1\.0\.86'/);
+  assert.match(logger, /'1\.0\.86'/);
   assert.match(logger, /:\s*86;/);
 });

@@ -281,20 +281,6 @@ export function estimatePreflightLoad(params: {
 }): PreflightLoadEstimate {
   const { runMode, audioItems, visualItems, daily } = params;
 
-  if (runMode === 'local_only') {
-    return {
-      isHighLoad: false,
-      severity: 'none',
-      message: '',
-      totalAudioSec: 0,
-      uncachedAudioSec: 0,
-      cachedAudioCount: 0,
-      visualCount: visualItems.length,
-      uncachedVisualCount: 0,
-      estRequests: 0,
-    };
-  }
-
   let totalAudioSec = 0;
   let uncachedAudioSec = 0;
   let cachedAudioCount = 0;
@@ -349,7 +335,7 @@ export function estimatePreflightLoad(params: {
 
   const isHighLoad = reasons.length > 0;
   const message = isHighLoad
-    ? `Bu kurguda ${reasons.join(' ve ')} bekleniyor. İsterseniz daha az medya seçebilir veya "Sadece Yerel" moduyla 0 API kullanabilirsiniz.`
+    ? `Bu kurguda ${reasons.join(' ve ')} bekleniyor. İsterseniz daha az medya seçebilir veya Hibrit moduyla daha az API kullanabilirsiniz.`
     : '';
 
   return {
