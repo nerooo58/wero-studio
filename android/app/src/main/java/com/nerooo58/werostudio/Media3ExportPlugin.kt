@@ -132,6 +132,60 @@ class Media3ExportPlugin : Plugin() {
                 else -> null
             }
         }
+
+        /**
+         * Streams a lightweight 44.1 kHz mono 16-bit PCM silent WAV file using a single 4 KB zero buffer.
+         * Used to represent audio timeline gaps safely under androidx.media3:1.6.1 without relying on addGap().
+         */
+        private fun writeSilentWavFile(target: File, durationMs: Long): File {
+            val sampleRate = 44100
+            val channels = 1
+            val bitsPerSample = 16
+            val bytesPerSample = bitsPerSample / 8
+            val totalSamples = ((durationMs.coerceAtLeast(10L) * sampleRate) / 1000L).coerceAtLeast(1L)
+            val dataBytes = totalSamples * channels * bytesPerSample
+            val riffChunkSize = 36L + dataBytes
+            val byteRate = sampleRate * channels * bytesPerSample
+            val blockAlign = channels * bytesPerSample
+
+            fun writeLeInt(out: BufferedOutputStream, value: Int) {
+                out.write(value and 0xFF)
+                out.write((value ushr 8) and 0xFF)
+                out.write((value ushr 16) and 0xFF)
+                out.write((value ushr 24) and 0xFF)
+            }
+
+            fun writeLeShort(out: BufferedOutputStream, value: Int) {
+                out.write(value and 0xFF)
+                out.write((value ushr 8) and 0xFF)
+            }
+
+            BufferedOutputStream(FileOutputStream(target), 8 * 1024).use { out ->
+                out.write("RIFF".toByteArray(Charsets.US_ASCII))
+                writeLeInt(out, riffChunkSize.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                out.write("WAVE".toByteArray(Charsets.US_ASCII))
+                out.write("fmt ".toByteArray(Charsets.US_ASCII))
+                writeLeInt(out, 16) // PCM fmt chunk size
+                writeLeShort(out, 1) // AudioFormat = PCM
+                writeLeShort(out, channels)
+                writeLeInt(out, sampleRate)
+                writeLeInt(out, byteRate)
+                writeLeShort(out, blockAlign)
+                writeLeShort(out, bitsPerSample)
+                out.write("data".toByteArray(Charsets.US_ASCII))
+                writeLeInt(out, dataBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+
+                val zeros = ByteArray(4096)
+                var remaining = dataBytes
+                while (remaining > 0L) {
+                    val toWrite = minOf(remaining, zeros.size.toLong()).toInt()
+                    out.write(zeros, 0, toWrite)
+                    remaining -= toWrite
+                }
+                out.flush()
+            }
+            return target
+        }
     }
 
     /**
@@ -263,6 +317,7 @@ class Media3ExportPlugin : Plugin() {
         val startedAtNano: Long,
         val stageDir: File?,
         val overlays: MutableList<TimedSceneBitmapOverlay>,
+        val tempFiles: MutableList<File>,
         val finished: AtomicBoolean = AtomicBoolean(false),
         val cancelled: AtomicBoolean = AtomicBoolean(false)
     )
@@ -461,6 +516,7 @@ class Media3ExportPlugin : Plugin() {
                 }
 
                 val overlaysToTrack = mutableListOf<TimedSceneBitmapOverlay>()
+                val tempSilentFiles = mutableListOf<File>()
                 val outDir = File(context.cacheDir, "media3_out")
                 if (!outDir.exists()) outDir.mkdirs()
                 val tempOutFile = File(outDir, "media3_${sessionId}.mp4")
@@ -535,22 +591,15 @@ class Media3ExportPlugin : Plugin() {
                         throw IllegalArgumentException("Media3 video sekansı boş.")
                     }
 
-                    val videoTrackTypes = if (hasAnyVideoTrackAudio) {
-                        setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)
-                    } else {
-                        setOf(C.TRACK_TYPE_VIDEO)
-                    }
-                    val videoSeqBuilder = EditedMediaItemSequence.Builder(videoTrackTypes)
-                    for (item in videoEditedItems) {
-                        videoSeqBuilder.addItem(item)
-                    }
-                    val sequences = mutableListOf(videoSeqBuilder.build())
+                    val sequences = mutableListOf(
+                        EditedMediaItemSequence.Builder(videoEditedItems).build()
+                    )
 
                     // Separate audio sequence (e.g. Konuşmasesi.mp3) muxed in one GPU/hardware pass
                     if (audioTracksJson != null && audioTracksJson.length() > 0) {
-                        val audioSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                        val audioEditedItems = mutableListOf<EditedMediaItem>()
                         var audioCursorMs = 0L
-                        var addedAudioItems = 0
+                        var gapCounter = 0
 
                         // Pick non-overlapping sequential primary tracks sorted by timelineStartMs
                         val sortedAudio = (0 until audioTracksJson.length())
@@ -577,7 +626,18 @@ class Media3ExportPlugin : Plugin() {
 
                             val gapMs = (tlStartMs - audioCursorMs).coerceAtLeast(0L)
                             if (gapMs > 0L) {
-                                audioSeqBuilder.addGap(gapMs * 1000L)
+                                val gapFile = writeSilentWavFile(
+                                    File(outDir, "media3_${sessionId}_gap_${gapCounter++}.wav"),
+                                    gapMs
+                                )
+                                tempSilentFiles.add(gapFile)
+                                val gapItem = MediaItem.Builder()
+                                    .setUri(Uri.fromFile(gapFile))
+                                    .build()
+                                val editedGap = EditedMediaItem.Builder(gapItem)
+                                    .setRemoveVideo(true)
+                                    .build()
+                                audioEditedItems.add(editedGap)
                                 audioCursorMs += gapMs
                             }
 
@@ -598,13 +658,12 @@ class Media3ExportPlugin : Plugin() {
                             val editedAudio = EditedMediaItem.Builder(aItem)
                                 .setRemoveVideo(true)
                                 .build()
-                            audioSeqBuilder.addItem(editedAudio)
+                            audioEditedItems.add(editedAudio)
                             audioCursorMs += clampedDurMs
-                            addedAudioItems++
                         }
 
-                        if (addedAudioItems > 0) {
-                            sequences.add(audioSeqBuilder.build())
+                        if (audioEditedItems.isNotEmpty()) {
+                            sequences.add(EditedMediaItemSequence.Builder(audioEditedItems).build())
                         }
                     }
 
@@ -664,7 +723,8 @@ class Media3ExportPlugin : Plugin() {
                         audioPathLog = primaryAudioPathLog,
                         startedAtNano = System.nanoTime(),
                         stageDir = activeStage?.stageDir,
-                        overlays = overlaysToTrack
+                        overlays = overlaysToTrack,
+                        tempFiles = tempSilentFiles
                     )
                     activeExport = sessionRecord
 
@@ -673,6 +733,7 @@ class Media3ExportPlugin : Plugin() {
                 } catch (e: Exception) {
                     stopProgressPolling()
                     overlaysToTrack.forEach { it.forceReleaseAll() }
+                    tempSilentFiles.forEach { deleteRecursivelyQuietly(it) }
                     deleteRecursivelyQuietly(tempOutFile)
                     val errMsg = e.localizedMessage ?: "Media3 Transformer başlatılamadı."
                     Log.w(TAG, "[Media3Export] Başlatma hatası: $errMsg")
@@ -841,6 +902,8 @@ class Media3ExportPlugin : Plugin() {
     private fun cleanupExport(export: ActiveExport, deleteStage: Boolean) {
         export.overlays.forEach { it.forceReleaseAll() }
         export.overlays.clear()
+        export.tempFiles.forEach { deleteRecursivelyQuietly(it) }
+        export.tempFiles.clear()
         deleteRecursivelyQuietly(export.outputFile)
         if (deleteStage) {
             val sess = stageSession
