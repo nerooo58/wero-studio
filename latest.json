@@ -3,6 +3,6 @@
   "version": "1.0.96",
   "versionCode": 97,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.96+97/wero-studio-1.0.96-97.apk",
-  "sha256": "e065f80e1603616461fec8a519f747706934f79e824f6784766f6c178d5e1005",
-  "releaseNotes": "fix(export): single global Media3 GPU overlay, scaled buffer, zero-GC layout cache, template motion and global subtitles"
+  "sha256": "b91f23c30222db93109526fb92d3a9a3436754954610d6946078e05e0851e09c",
+  "releaseNotes": "fix(export): bump app version to 1.0.96 and refine Media3 overlay rendering"
 }
