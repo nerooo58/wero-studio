@@ -18,6 +18,7 @@ export interface RenderSubtitlesOptions {
   segments: SubtitleSegment[];
   style: SubtitleStyle;
   hasBottomWaveform: boolean;
+  isExport?: boolean;
 }
 
 interface PositionedWord {
@@ -39,7 +40,7 @@ function buildFontString(fontSize: number): string {
  * live preview and MediaRecorder video export without altering underlying media.
  */
 export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
-  const { ctx, width, height, isPortrait, timeSec, segments, style, hasBottomWaveform } = opts;
+  const { ctx, width, height, isPortrait, timeSec, segments, style, hasBottomWaveform, isExport } = opts;
   if (!style.enabled || segments.length === 0) return;
 
   // Apply global sync offset (+offsetSec delays subtitles; -offsetSec advances them)
@@ -240,8 +241,12 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
         const pillW = pw.baseWidth + fontSize * 0.44;
         const pillH = fontSize * 1.16;
         ctx.fillStyle = style.activeColor;
-        ctx.shadowColor = hexToRgba(style.activeColor, 0.45);
-        ctx.shadowBlur = 18;
+        if (!isExport) {
+          ctx.shadowColor = hexToRgba(style.activeColor, 0.45);
+          ctx.shadowBlur = 18;
+        } else {
+          ctx.shadowBlur = 0;
+        }
         drawRoundedRect(ctx, -pillW / 2, -pillH / 2, pillW, pillH, Math.min(18, fontSize * 0.28));
         ctx.fill();
         ctx.shadowBlur = 0;
@@ -255,7 +260,10 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
         ctx.strokeStyle = autoDecision.outlineColor;
         ctx.lineWidth = strokeW;
 
-        if (style.preset === 'neon_pop' && pw.isActive) {
+        if (isExport) {
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetY = 0;
+        } else if (style.preset === 'neon_pop' && pw.isActive) {
           ctx.shadowColor = hexToRgba(style.activeColor, 0.85);
           ctx.shadowBlur = 24;
           ctx.shadowOffsetY = 0;
@@ -269,7 +277,7 @@ export function renderSubtitlesFrame(opts: RenderSubtitlesOptions): void {
           ctx.strokeText(pw.displayText, 0, 0);
         }
 
-        ctx.shadowBlur = pw.isActive && style.preset === 'neon_pop' ? 18 : 0;
+        ctx.shadowBlur = !isExport && pw.isActive && style.preset === 'neon_pop' ? 18 : 0;
         ctx.fillStyle = pw.isActive ? style.activeColor : style.textColor;
         ctx.fillText(pw.displayText, 0, 0);
       }

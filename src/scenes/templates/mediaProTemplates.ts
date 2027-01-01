@@ -304,6 +304,36 @@ function drawRawMediaSlot(
     return;
   }
 
+  const resolvedFit = scene.fit || 'cover';
+  const resolvedFocalX = slot?.focusX ?? scene.focusX ?? entry.focalX ?? 0.5;
+  const resolvedFocalY = slot?.focusY ?? scene.focusY ?? entry.focalY ?? 0.5;
+
+  if (sctx.suppressVideoSlotDraw && entry.kind === 'video' && slot?.mediaId) {
+    sctx.onCaptureVideoSlotBox?.({
+      mediaId: slot.mediaId,
+      slotIndex,
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      fit: resolvedFit,
+      focalX: Math.max(0, Math.min(1, resolvedFocalX)),
+      focalY: Math.max(0, Math.min(1, resolvedFocalY)),
+      radius,
+    });
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = '#000000';
+    if (radius > 0) {
+      drawRoundedRect(ctx, box.x, box.y, box.w, box.h, radius);
+      ctx.fill();
+    } else {
+      ctx.fillRect(box.x, box.y, box.w, box.h);
+    }
+    ctx.restore();
+    return;
+  }
+
   ctx.save();
   ctx.filter = 'none';
   ctx.shadowColor = 'transparent';

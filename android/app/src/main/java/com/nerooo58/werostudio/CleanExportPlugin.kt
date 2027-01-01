@@ -8,7 +8,10 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
+import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -86,6 +89,9 @@ class CleanExportPlugin : Plugin() {
         private const val SAFE_I_FRAME_INTERVAL_SEC = 2
         private const val SOFTWARE_AVC_C2 = "c2.android.avc.encoder"
         private const val SOFTWARE_AVC_OMX = "OMX.google.h264.encoder"
+        private const val MAX_STAGED_VIDEO_FILES = 3
+        private const val MAX_FRAME_REPEAT_BATCH = 36_000
+        private const val PERF_LOG_INTERVAL_FRAMES = 100
 
         private fun MediaFormat.getIntegerOrDefault(key: String, fallback: Int): Int {
             return try {
@@ -265,6 +271,7 @@ class CleanExportPlugin : Plugin() {
         var colorFormat: Int,
         var preferSoftwareEncoder: Boolean = false,
         var usedSoftwareFallback: Boolean = false,
+        var isHardwareEncoder: Boolean = false,
         var videoCodec: MediaCodec? = null,
         var inputSurface: Surface? = null,
         var videoMuxer: MediaMuxer? = null,
@@ -285,14 +292,29 @@ class CleanExportPlugin : Plugin() {
         val cancelled: AtomicBoolean = AtomicBoolean(false),
         val released: AtomicBoolean = AtomicBoolean(false),
         val paint: Paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG),
+        val fastBlitPaint: Paint = Paint(),
+        val overlayPaint: Paint = Paint(Paint.FILTER_BITMAP_FLAG),
         var argbScratch: IntArray? = null,
         var yuvScratch: ByteArray? = null,
+        var cachedYuvKey: String? = null,
         var cachedStaticKey: String? = null,
-        var cachedStaticBitmap: Bitmap? = null
+        var cachedStaticBitmap: Bitmap? = null,
+        var activeVideoDecoder: NativeVideoClipDecoder? = null,
+        var cachedOverlayKey: String? = null,
+        var cachedOverlayBitmap: Bitmap? = null,
+        var videoFrameArgbScratch: IntArray? = null,
+        var videoFrameBitmap: Bitmap? = null,
+        var compositeScratchBitmap: Bitmap? = null,
+        var perfWindowStartNs: Long = System.nanoTime(),
+        var perfWindowFrames: Int = 0,
+        var perfNativeDecodeNs: Long = 0L,
+        var perfMuxEncodeNs: Long = 0L
     ) {
         val completedChunks = mutableListOf<ChunkArtifact>()
         val stagedAudioFiles = mutableMapOf<String, File>()
         val stagedAudioStreams = mutableMapOf<String, BufferedOutputStream>()
+        val stagedVideoFiles = LinkedHashMap<String, File>(4, 0.75f, true)
+        val stagedVideoStreams = mutableMapOf<String, BufferedOutputStream>()
     }
 
     private val workerThread = HandlerThread("wero-clean-export").apply { start() }
@@ -425,13 +447,19 @@ class CleanExportPlugin : Plugin() {
                     "${session.actualWidth}x${session.actualHeight} @${session.actualFps}fps",
                     if (segmentedMode) "Bölüm 1 hazırlanıyor" else "Kareler işleniyor"
                 )
+                Log.i(
+                    TAG,
+                    "[CleanExport] Başlatıldı | encoder=${session.videoEncoderName} | isHardware=${session.isHardwareEncoder} | çözünürlük=${session.actualWidth}x${session.actualHeight}@${session.actualFps}fps | bitrate=${session.actualBitrate} | mod=${session.inputMode}"
+                )
                 val res = JSObject().apply {
                     put("sessionId", session.sessionId)
                     put("actualWidth", session.actualWidth)
                     put("actualHeight", session.actualHeight)
                     put("actualFps", session.actualFps)
+                    put("actualBitrate", session.actualBitrate)
                     put("inputMode", session.inputMode)
                     put("videoEncoderName", session.videoEncoderName)
+                    put("isHardware", session.isHardwareEncoder)
                     put("downgraded", session.downgraded)
                     put("downgradeTag", session.downgradeTag)
                     put("downgradeNotice", session.downgradeNotice)
@@ -473,11 +501,12 @@ class CleanExportPlugin : Plugin() {
 
                 // Tear down any previous chunk encoder/surface/muxer and scratch buffers first
                 stopAndReleaseVideoWriterOnly(session)
+                releaseActiveNativeVideoDecoder(session)
                 clearStaticFrameCache(session)
                 session.argbScratch = null
                 session.yuvScratch = null
+                session.cachedYuvKey = null
                 session.pendingVideoPtsUs.clear()
-                cleanupMemoryBeforeFallback()
 
                 val chunkFile = File(session.outDir, "${session.sessionId}_chunk_${chunkIndex}.mp4")
                 deleteQuietly(chunkFile)
@@ -495,6 +524,7 @@ class CleanExportPlugin : Plugin() {
                 call.resolve(JSObject().apply {
                     put("chunkIndex", chunkIndex)
                     put("videoEncoderName", session.videoEncoderName)
+                    put("isHardware", session.isHardwareEncoder)
                     put("inputMode", session.inputMode)
                     put("usedSoftwareFallback", session.usedSoftwareFallback)
                 })
@@ -547,7 +577,7 @@ class CleanExportPlugin : Plugin() {
         val sessionId = call.getString("sessionId")?.trim().orEmpty()
         val dataBase64 = call.getString("dataBase64").orEmpty()
         val frameIndex = (call.getInt("frameIndex") ?: 0).coerceAtLeast(0)
-        val repeatCount = (call.getInt("repeatCount") ?: 1).coerceIn(1, 30)
+        val repeatCount = (call.getInt("repeatCount") ?: 1).coerceIn(1, MAX_FRAME_REPEAT_BATCH)
         val staticCacheKey = call.getString("staticCacheKey")?.trim().orEmpty()
         val useCachedFrame = call.getBoolean("useCachedFrame") ?: false
 
@@ -569,6 +599,7 @@ class CleanExportPlugin : Plugin() {
             var transientBitmap: Bitmap? = null
             var bitmap: Bitmap? = null
             try {
+                val decodeStartNs = System.nanoTime()
                 // Single-slot static Bitmap cache hit: skip Base64 + JPEG decode completely!
                 val cachedMatch =
                     staticCacheKey.isNotEmpty() &&
@@ -597,18 +628,26 @@ class CleanExportPlugin : Plugin() {
                         clearStaticFrameCache(session)
                         session.cachedStaticKey = staticCacheKey
                         session.cachedStaticBitmap = decoded
+                        session.cachedYuvKey = null
                         bitmap = decoded
                     } else {
                         transientBitmap = decoded
                         bitmap = decoded
                     }
                 }
+                val decodeNs = (System.nanoTime() - decodeStartNs).coerceAtLeast(0L)
 
                 val activeBitmap = bitmap ?: run {
                     call.reject("Video karesi hazırlanamadı (kare $frameIndex).")
                     return@post
                 }
                 val destRect = Rect(0, 0, session.actualWidth, session.actualHeight)
+                val encodeStartNs = System.nanoTime()
+                val yuvKey = if (staticCacheKey.isNotEmpty()) {
+                    staticCacheKey
+                } else {
+                    "frame_${frameIndex}_${System.identityHashCode(activeBitmap)}"
+                }
 
                 for (r in 0 until repeatCount) {
                     if (session.cancelled.get()) {
@@ -619,50 +658,15 @@ class CleanExportPlugin : Plugin() {
                     val targetFrameIndex = frameIndex.toLong() + r.toLong()
                     val exactPtsUs = computeDeterministicPtsUs(targetFrameIndex, session.actualFps)
                     val ptsUs = clampMonotonicPtsUs(exactPtsUs, session.lastPtsUs)
-                    var drawn = false
-
-                    if (session.inputMode == "surface") {
-                        val surface = session.inputSurface
-                        if (surface != null) {
-                            try {
-                                val canvas: Canvas = surface.lockCanvas(null)
-                                try {
-                                    canvas.drawColor(Color.BLACK)
-                                    canvas.drawBitmap(activeBitmap, null, destRect, session.paint)
-                                } finally {
-                                    surface.unlockCanvasAndPost(canvas)
-                                }
-                                session.pendingVideoPtsUs.addLast(ptsUs)
-                                drainVideoEncoder(session, endOfStream = false)
-                                drawn = true
-                            } catch (surfaceErr: Exception) {
-                                // Only switch once if lockCanvas is unsupported on this device
-                                if (session.currentChunkFramesWritten == 0) {
-                                    Log.w(TAG, "Surface.lockCanvas rejected (${surfaceErr.message}); switching same MediaCodec to YUV420 ByteBuffer mode.")
-                                    session.pendingVideoPtsUs.clear()
-                                    switchSessionToByteBufferMode(session)
-                                } else {
-                                    throw surfaceErr
-                                }
-                            }
-                        } else {
-                            switchSessionToByteBufferMode(session)
-                        }
-                    }
-
-                    if (!drawn) {
-                        val queued = encodeBitmapViaByteBuffer(session, activeBitmap, ptsUs)
-                        if (queued) {
-                            session.pendingVideoPtsUs.addLast(ptsUs)
-                        }
-                        drainVideoEncoder(session, endOfStream = false)
-                    }
+                    writeBitmapFrameToEncoder(session, activeBitmap, destRect, ptsUs, yuvKey)
 
                     session.lastPtsUs = ptsUs
                     session.currentChunkLastPtsUs = ptsUs
                     session.framesWritten++
                     session.currentChunkFramesWritten++
                 }
+                val encodeNs = (System.nanoTime() - encodeStartNs).coerceAtLeast(0L)
+                recordPerfWindowSample(session, decodeNs, encodeNs, repeatCount)
 
                 val res = JSObject().apply {
                     put("accepted", true)
@@ -672,6 +676,8 @@ class CleanExportPlugin : Plugin() {
                     put("inputMode", session.inputMode)
                     put("lastPtsUs", session.lastPtsUs)
                     put("cacheHit", cachedMatch && (useCachedFrame || dataBase64.isEmpty()))
+                    put("nativeDecodeMs", decodeNs.toDouble() / 1_000_000.0)
+                    put("muxEncodeMs", encodeNs.toDouble() / 1_000_000.0)
                 }
                 call.resolve(res)
             } catch (oom: OutOfMemoryError) {
@@ -683,6 +689,365 @@ class CleanExportPlugin : Plugin() {
                 call.reject("Kare kodlama hatası: ${e.localizedMessage ?: "Bilinmeyen hata"}")
             } finally {
                 safeRecycleBitmap(transientBitmap)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun openVideoStage(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        val mediaId = sanitizeToken(call.getString("mediaId") ?: "vid_${System.currentTimeMillis()}")
+        workerHandler.post {
+            val session = activeSession
+            if (session == null || session.sessionId != sessionId) {
+                call.reject("Dışa aktarma oturumu bulunamadı.")
+                return@post
+            }
+            try {
+                // Already staged on disk -> reuse immediately
+                val existing = session.stagedVideoFiles[mediaId]
+                if (existing != null && existing.exists() && existing.length() > 0L) {
+                    call.resolve(JSObject().apply {
+                        put("mediaId", mediaId)
+                        put("alreadyStaged", true)
+                        put("path", existing.absolutePath)
+                    })
+                    return@post
+                }
+                // Evict oldest staged temp video if bounded LRU cache exceeds 3 files
+                while (session.stagedVideoFiles.size >= MAX_STAGED_VIDEO_FILES) {
+                    val eldestKey = session.stagedVideoFiles.keys.firstOrNull() ?: break
+                    val eldestFile = session.stagedVideoFiles.remove(eldestKey)
+                    session.stagedVideoStreams.remove(eldestKey)?.let {
+                        try {
+                            it.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (session.activeVideoDecoder?.mediaId != eldestKey) {
+                        deleteQuietly(eldestFile)
+                    }
+                }
+                val f = File(session.outDir, "${sessionId}_vid_${mediaId}.tmp")
+                deleteQuietly(f)
+                val out = BufferedOutputStream(FileOutputStream(f), 128 * 1024)
+                session.stagedVideoFiles[mediaId] = f
+                session.stagedVideoStreams[mediaId] = out
+                call.resolve(JSObject().apply {
+                    put("mediaId", mediaId)
+                    put("alreadyStaged", false)
+                    put("path", f.absolutePath)
+                })
+            } catch (e: Exception) {
+                call.reject("Geçici video dosyası oluşturulamadı: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun writeVideoChunk(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        val mediaId = sanitizeToken(call.getString("mediaId").orEmpty())
+        val data = call.getString("data").orEmpty()
+        workerHandler.post {
+            val session = activeSession
+            val stream = session?.stagedVideoStreams?.get(mediaId)
+            if (session == null || session.sessionId != sessionId || stream == null) {
+                call.reject("Geçici video akışı bulunamadı.")
+                return@post
+            }
+            try {
+                val bytes = Base64.decode(data, Base64.DEFAULT)
+                stream.write(bytes)
+                call.resolve(JSObject().apply { put("bytesWritten", bytes.size) })
+            } catch (e: Exception) {
+                call.reject("Video parçası yazılamadı: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun finishVideoStage(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        val mediaId = sanitizeToken(call.getString("mediaId").orEmpty())
+        workerHandler.post {
+            val session = activeSession
+            if (session == null || session.sessionId != sessionId) {
+                call.reject("Dışa aktarma oturumu bulunamadı.")
+                return@post
+            }
+            try {
+                session.stagedVideoStreams.remove(mediaId)?.let {
+                    it.flush()
+                    it.close()
+                }
+                val f = session.stagedVideoFiles[mediaId]
+                call.resolve(JSObject().apply {
+                    put("mediaId", mediaId)
+                    put("path", f?.absolutePath ?: "")
+                })
+            } catch (e: Exception) {
+                call.reject("Geçici video dosyası kapatılamadı: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun pushNativeVideoSpan(call: PluginCall) {
+        val sessionId = call.getString("sessionId")?.trim().orEmpty()
+        val mediaId = sanitizeToken(call.getString("mediaId").orEmpty())
+        val uriStr = call.getString("uri")?.trim().orEmpty()
+        val startFrameIndex = (call.getInt("startFrameIndex") ?: 0).coerceAtLeast(0)
+        val framesArr = call.getArray("frames")
+        val slotObj = call.getObject("slot")
+        val overlayCacheKey = call.getString("overlayCacheKey")?.trim().orEmpty()
+        val overlayDataBase64 = call.getString("overlayDataBase64").orEmpty()
+
+        workerHandler.post {
+            val session = activeSession
+            if (session == null || session.sessionId != sessionId) {
+                call.reject("Dışa aktarma oturumu bulunamadı.")
+                return@post
+            }
+            if (session.cancelled.get()) {
+                call.reject("Dışa aktarma iptal edildi.")
+                return@post
+            }
+            if (session.videoCodec == null || session.videoMuxer == null) {
+                call.reject("Aktif bölüm kodlayıcısı açık değil.")
+                return@post
+            }
+            if (framesArr == null || framesArr.length() == 0 || slotObj == null) {
+                call.reject("Geçersiz video span parametresi.")
+                return@post
+            }
+
+            try {
+                // 1) Resolve single overlay Bitmap (cached by overlayCacheKey to skip repeated PNG decode!)
+                var overlayBitmap: Bitmap? = null
+                if (overlayCacheKey.isNotEmpty() &&
+                    overlayCacheKey == session.cachedOverlayKey &&
+                    session.cachedOverlayBitmap != null &&
+                    !session.cachedOverlayBitmap!!.isRecycled
+                ) {
+                    overlayBitmap = session.cachedOverlayBitmap
+                } else if (overlayDataBase64.isNotEmpty()) {
+                    val rawBytes = Base64.decode(overlayDataBase64, Base64.DEFAULT)
+                    val opts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inScaled = false
+                    }
+                    val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                    if (decoded != null) {
+                        clearOverlayCache(session)
+                        session.cachedOverlayKey = overlayCacheKey.ifEmpty { "ov_${startFrameIndex}" }
+                        session.cachedOverlayBitmap = decoded
+                        overlayBitmap = decoded
+                    }
+                }
+
+                // 2) Ensure strictly <= 1 open NativeVideoClipDecoder at a time
+                var decoder = session.activeVideoDecoder
+                if (decoder == null || decoder.mediaId != mediaId) {
+                    releaseActiveNativeVideoDecoder(session)
+                    val stagedFile = session.stagedVideoFiles[mediaId]
+                    val uri = if (uriStr.isNotEmpty()) Uri.parse(uriStr) else null
+                    val candidate = NativeVideoClipDecoder(mediaId, uri, stagedFile)
+                    if (!candidate.open(context)) {
+                        candidate.release()
+                        call.resolve(JSObject().apply {
+                            put("accepted", false)
+                            put("fallbackToCanvas", true)
+                            put("reason", "decoder_open_failed")
+                        })
+                        return@post
+                    }
+                    session.activeVideoDecoder = candidate
+                    decoder = candidate
+                }
+
+                // Slot coordinates
+                val slotX = slotObj.optDouble("x", 0.0).toFloat()
+                val slotY = slotObj.optDouble("y", 0.0).toFloat()
+                val slotW = slotObj.optDouble("w", session.actualWidth.toDouble()).toFloat().coerceAtLeast(2f)
+                val slotH = slotObj.optDouble("h", session.actualHeight.toDouble()).toFloat().coerceAtLeast(2f)
+                val slotFit = slotObj.optString("fit", "cover").ifBlank { "cover" }
+                val focalX = slotObj.optDouble("focalX", 0.5).toFloat().coerceIn(0f, 1f)
+                val focalY = slotObj.optDouble("focalY", 0.5).toFloat().coerceIn(0f, 1f)
+                val slotRadius = slotObj.optDouble("radius", 0.0).toFloat().coerceAtLeast(0f)
+                val bgColorStr = slotObj.optString("bgColor", "#000000")
+                val bgColorInt = try {
+                    Color.parseColor(bgColorStr)
+                } catch (_: Exception) {
+                    Color.BLACK
+                }
+
+                val boxLeft = Math.round(slotX)
+                val boxTop = Math.round(slotY)
+                val boxW = max(2, Math.round(slotW))
+                val boxH = max(2, Math.round(slotH))
+                val slotDestRect = Rect(boxLeft, boxTop, boxLeft + boxW, boxTop + boxH)
+                val fullOutRect = Rect(0, 0, session.actualWidth, session.actualHeight)
+                val coversFullCanvas =
+                    boxLeft <= 0 && boxTop <= 0 &&
+                        boxLeft + boxW >= session.actualWidth &&
+                        boxTop + boxH >= session.actualHeight &&
+                        slotRadius < 0.5f
+
+                val frameCount = framesArr.length()
+                var totalDecodeNs = 0L
+                var totalEncodeNs = 0L
+                var framesProcessed = 0
+
+                for (i in 0 until frameCount) {
+                    if (session.cancelled.get()) {
+                        call.reject("Dışa aktarma iptal edildi.")
+                        return@post
+                    }
+                    val fObj = framesArr.optJSONObject(i) ?: continue
+                    val sourceTimeMs = fObj.optDouble("sourceTimeMs", 0.0).coerceAtLeast(0.0)
+                    val videoAlpha = fObj.optInt("videoAlpha", 255).coerceIn(0, 255)
+                    val targetPtsUs = Math.round(sourceTimeMs * 1000.0)
+
+                    val decodeStart = System.nanoTime()
+                    val videoBitmap = decoder.decodeFrameAtUs(
+                        targetUs = targetPtsUs,
+                        destW = boxW,
+                        destH = boxH,
+                        fit = slotFit,
+                        focalX = focalX,
+                        focalY = focalY,
+                        session = session
+                    )
+                    val decodeNs = (System.nanoTime() - decodeStart).coerceAtLeast(0L)
+                    totalDecodeNs += decodeNs
+
+                    if (videoBitmap == null) {
+                        releaseActiveNativeVideoDecoder(session)
+                        call.resolve(JSObject().apply {
+                            put("accepted", false)
+                            put("fallbackToCanvas", true)
+                            put("framesProcessed", framesProcessed)
+                            put("reason", "decoder_frame_null")
+                        })
+                        return@post
+                    }
+
+                    val encodeStart = System.nanoTime()
+                    val frameIdx = startFrameIndex.toLong() + i.toLong()
+                    val exactPtsUs = computeDeterministicPtsUs(frameIdx, session.actualFps)
+                    val ptsUs = clampMonotonicPtsUs(exactPtsUs, session.lastPtsUs)
+                    val frameYuvKey = "nv_${mediaId}_${decoder.lastDecodedPtsUs}_${overlayCacheKey}_${boxLeft}_${boxTop}_${boxW}_${boxH}_${videoAlpha}"
+
+                    if (session.inputMode == "surface" && session.inputSurface != null) {
+                        val surface = session.inputSurface!!
+                        try {
+                            val canvas = surface.lockCanvas(null)
+                            try {
+                                if (!coversFullCanvas || videoAlpha < 255) {
+                                    canvas.drawColor(bgColorInt)
+                                }
+                                if (videoAlpha > 0) {
+                                    val drawClipped = slotRadius > 0.5f && !coversFullCanvas
+                                    if (drawClipped) {
+                                        canvas.save()
+                                        val path = Path().apply {
+                                            addRoundRect(
+                                                RectF(slotDestRect),
+                                                slotRadius,
+                                                slotRadius,
+                                                Path.Direction.CW
+                                            )
+                                        }
+                                        canvas.clipPath(path)
+                                    }
+                                    val paint = if (videoAlpha < 255) {
+                                        session.fastBlitPaint.apply { alpha = videoAlpha }
+                                    } else {
+                                        session.fastBlitPaint.apply { alpha = 255 }
+                                    }
+                                    canvas.drawBitmap(videoBitmap, null, slotDestRect, paint)
+                                    paint.alpha = 255
+                                    if (drawClipped) {
+                                        canvas.restore()
+                                    }
+                                }
+                                if (overlayBitmap != null && !overlayBitmap.isRecycled) {
+                                    canvas.drawBitmap(overlayBitmap, null, fullOutRect, session.overlayPaint)
+                                }
+                            } finally {
+                                surface.unlockCanvasAndPost(canvas)
+                            }
+                            session.pendingVideoPtsUs.addLast(ptsUs)
+                            drainVideoEncoder(session, endOfStream = false)
+                        } catch (surfaceErr: Exception) {
+                            if (session.currentChunkFramesWritten == 0) {
+                                session.pendingVideoPtsUs.clear()
+                                switchSessionToByteBufferMode(session)
+                                val comp = buildCompositeBitmapForByteBuffer(
+                                    session,
+                                    videoBitmap,
+                                    overlayBitmap,
+                                    slotDestRect,
+                                    fullOutRect,
+                                    coversFullCanvas,
+                                    slotRadius,
+                                    videoAlpha,
+                                    bgColorInt
+                                )
+                                writeBitmapFrameToEncoder(session, comp, fullOutRect, ptsUs, frameYuvKey)
+                            } else {
+                                throw surfaceErr
+                            }
+                        }
+                    } else {
+                        val comp = buildCompositeBitmapForByteBuffer(
+                            session,
+                            videoBitmap,
+                            overlayBitmap,
+                            slotDestRect,
+                            fullOutRect,
+                            coversFullCanvas,
+                            slotRadius,
+                            videoAlpha,
+                            bgColorInt
+                        )
+                        writeBitmapFrameToEncoder(session, comp, fullOutRect, ptsUs, frameYuvKey)
+                    }
+
+                    val encodeNs = (System.nanoTime() - encodeStart).coerceAtLeast(0L)
+                    totalEncodeNs += encodeNs
+                    session.lastPtsUs = ptsUs
+                    session.currentChunkLastPtsUs = ptsUs
+                    session.framesWritten++
+                    session.currentChunkFramesWritten++
+                    framesProcessed++
+                    recordPerfWindowSample(session, decodeNs, encodeNs, 1)
+                }
+
+                call.resolve(JSObject().apply {
+                    put("accepted", true)
+                    put("fallbackToCanvas", false)
+                    put("framesProcessed", framesProcessed)
+                    put("framesWritten", session.framesWritten)
+                    put("inputMode", session.inputMode)
+                    put("lastPtsUs", session.lastPtsUs)
+                    put("nativeDecodeMs", totalDecodeNs.toDouble() / 1_000_000.0)
+                    put("muxEncodeMs", totalEncodeNs.toDouble() / 1_000_000.0)
+                })
+            } catch (oom: OutOfMemoryError) {
+                session.cancelled.set(true)
+                releaseSessionResources(session, deleteVideoTemp = true)
+                activeSession = null
+                call.reject("Video karesi işlenirken bellek doldu (OOM). 720p 24 FPS ile tekrar deneyin.")
+            } catch (e: Exception) {
+                Log.w(TAG, "[CleanExport] Native video span hata (${e.message}); Canvas yedek yoluna dönülüyor.")
+                releaseActiveNativeVideoDecoder(session)
+                call.resolve(JSObject().apply {
+                    put("accepted", false)
+                    put("fallbackToCanvas", true)
+                    put("reason", e.localizedMessage ?: "native_video_span_error")
+                })
             }
         }
     }
@@ -1066,6 +1431,7 @@ class CleanExportPlugin : Plugin() {
                                 session.preferSoftwareEncoder = true
                                 session.usedSoftwareFallback = true
                             }
+                            session.isHardwareEncoder = !isSoftwarePass
                             return null
                         } catch (e: Exception) {
                             lastErr = e
@@ -1108,9 +1474,17 @@ class CleanExportPlugin : Plugin() {
             drainVideoEncoder(session, endOfStream = true)
         }
         stopAndReleaseVideoWriterOnly(session)
+        releaseActiveNativeVideoDecoder(session)
         clearStaticFrameCache(session)
+        clearOverlayCache(session)
         session.argbScratch = null
         session.yuvScratch = null
+        session.cachedYuvKey = null
+        session.videoFrameArgbScratch = null
+        safeRecycleBitmap(session.videoFrameBitmap)
+        session.videoFrameBitmap = null
+        safeRecycleBitmap(session.compositeScratchBitmap)
+        session.compositeScratchBitmap = null
         session.pendingVideoPtsUs.clear()
         session.currentChunkIndex = -1
         session.currentChunkFile = null
@@ -1133,6 +1507,168 @@ class CleanExportPlugin : Plugin() {
         safeRecycleBitmap(session.cachedStaticBitmap)
         session.cachedStaticBitmap = null
         session.cachedStaticKey = null
+        session.cachedYuvKey = null
+    }
+
+    private fun clearOverlayCache(session: ActiveSession) {
+        safeRecycleBitmap(session.cachedOverlayBitmap)
+        session.cachedOverlayBitmap = null
+        session.cachedOverlayKey = null
+    }
+
+    private fun releaseActiveNativeVideoDecoder(session: ActiveSession) {
+        try {
+            session.activeVideoDecoder?.release()
+        } catch (_: Exception) {
+        }
+        session.activeVideoDecoder = null
+    }
+
+    private fun recordPerfWindowSample(
+        session: ActiveSession,
+        decodeNs: Long,
+        encodeNs: Long,
+        framesInBatch: Int
+    ) {
+        session.perfNativeDecodeNs += decodeNs
+        session.perfMuxEncodeNs += encodeNs
+        session.perfWindowFrames += framesInBatch
+        if (session.perfWindowFrames >= PERF_LOG_INTERVAL_FRAMES) {
+            val wallNs = (System.nanoTime() - session.perfWindowStartNs).coerceAtLeast(1L)
+            val count = max(1, session.perfWindowFrames)
+            val avgDecodeMs = (session.perfNativeDecodeNs.toDouble() / 1_000_000.0) / count.toDouble()
+            val avgEncodeMs = (session.perfMuxEncodeNs.toDouble() / 1_000_000.0) / count.toDouble()
+            val effectiveFps = count.toDouble() / (wallNs.toDouble() / 1_000_000_000.0)
+            Log.i(
+                TAG,
+                String.format(
+                    "[CleanExport Perf] kare=%d | nativeDecodeMs=%.2f | muxEncodeMs=%.2f | effectiveFps=%.2f | encoder=%s (hw=%b)",
+                    session.framesWritten,
+                    avgDecodeMs,
+                    avgEncodeMs,
+                    effectiveFps,
+                    session.videoEncoderName,
+                    session.isHardwareEncoder
+                )
+            )
+            session.perfWindowStartNs = System.nanoTime()
+            session.perfWindowFrames = 0
+            session.perfNativeDecodeNs = 0L
+            session.perfMuxEncodeNs = 0L
+        }
+    }
+
+    private fun writeBitmapFrameToEncoder(
+        session: ActiveSession,
+        bitmap: Bitmap,
+        destRect: Rect,
+        ptsUs: Long,
+        yuvCacheKey: String
+    ) {
+        var drawn = false
+        if (session.inputMode == "surface") {
+            val surface = session.inputSurface
+            if (surface != null) {
+                try {
+                    val canvas: Canvas = surface.lockCanvas(null)
+                    try {
+                        val coversAll =
+                            destRect.left <= 0 && destRect.top <= 0 &&
+                                destRect.right >= session.actualWidth &&
+                                destRect.bottom >= session.actualHeight
+                        if (bitmap.hasAlpha() || !coversAll) {
+                            canvas.drawColor(Color.BLACK)
+                        }
+                        val blitPaint =
+                            if (bitmap.width == destRect.width() && bitmap.height == destRect.height()) {
+                                session.fastBlitPaint
+                            } else {
+                                session.paint
+                            }
+                        canvas.drawBitmap(bitmap, null, destRect, blitPaint)
+                    } finally {
+                        surface.unlockCanvasAndPost(canvas)
+                    }
+                    session.pendingVideoPtsUs.addLast(ptsUs)
+                    drainVideoEncoder(session, endOfStream = false)
+                    drawn = true
+                } catch (surfaceErr: Exception) {
+                    if (session.currentChunkFramesWritten == 0) {
+                        Log.w(TAG, "Surface.lockCanvas rejected (${surfaceErr.message}); switching same MediaCodec to YUV420 ByteBuffer mode.")
+                        session.pendingVideoPtsUs.clear()
+                        switchSessionToByteBufferMode(session)
+                    } else {
+                        throw surfaceErr
+                    }
+                }
+            } else {
+                switchSessionToByteBufferMode(session)
+            }
+        }
+
+        if (!drawn) {
+            val queued = encodeBitmapViaByteBuffer(session, bitmap, ptsUs, yuvCacheKey)
+            if (queued) {
+                session.pendingVideoPtsUs.addLast(ptsUs)
+            }
+            drainVideoEncoder(session, endOfStream = false)
+        }
+    }
+
+    private fun buildCompositeBitmapForByteBuffer(
+        session: ActiveSession,
+        videoBitmap: Bitmap,
+        overlayBitmap: Bitmap?,
+        slotDestRect: Rect,
+        fullOutRect: Rect,
+        coversFullCanvas: Boolean,
+        slotRadius: Float,
+        videoAlpha: Int,
+        bgColorInt: Int
+    ): Bitmap {
+        if (coversFullCanvas &&
+            videoAlpha >= 255 &&
+            overlayBitmap == null &&
+            videoBitmap.width == session.actualWidth &&
+            videoBitmap.height == session.actualHeight
+        ) {
+            return videoBitmap
+        }
+        val w = session.actualWidth
+        val h = session.actualHeight
+        val comp = session.compositeScratchBitmap?.takeIf { !it.isRecycled && it.width == w && it.height == h }
+            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                safeRecycleBitmap(session.compositeScratchBitmap)
+                session.compositeScratchBitmap = it
+            }
+        val c = Canvas(comp)
+        if (!coversFullCanvas || videoAlpha < 255) {
+            c.drawColor(bgColorInt)
+        }
+        if (videoAlpha > 0) {
+            val drawClipped = slotRadius > 0.5f && !coversFullCanvas
+            if (drawClipped) {
+                c.save()
+                val path = Path().apply {
+                    addRoundRect(RectF(slotDestRect), slotRadius, slotRadius, Path.Direction.CW)
+                }
+                c.clipPath(path)
+            }
+            val paint = if (videoAlpha < 255) {
+                session.fastBlitPaint.apply { alpha = videoAlpha }
+            } else {
+                session.fastBlitPaint.apply { alpha = 255 }
+            }
+            c.drawBitmap(videoBitmap, null, slotDestRect, paint)
+            paint.alpha = 255
+            if (drawClipped) {
+                c.restore()
+            }
+        }
+        if (overlayBitmap != null && !overlayBitmap.isRecycled) {
+            c.drawBitmap(overlayBitmap, null, fullOutRect, session.overlayPaint)
+        }
+        return comp
     }
 
     private fun switchSessionToByteBufferMode(session: ActiveSession) {
@@ -1165,41 +1701,61 @@ class CleanExportPlugin : Plugin() {
         session.videoEncoderName = codec.name
         session.inputMode = "bytebuffer"
         session.colorFormat = chosenColor
+        session.cachedYuvKey = null
     }
 
-    private fun encodeBitmapViaByteBuffer(session: ActiveSession, bitmap: Bitmap, ptsUs: Long): Boolean {
+    private fun encodeBitmapViaByteBuffer(
+        session: ActiveSession,
+        bitmap: Bitmap,
+        ptsUs: Long,
+        yuvCacheKey: String = ""
+    ): Boolean {
         val codec = session.videoCodec ?: return false
         val w = session.actualWidth
         val h = session.actualHeight
-        val scaled = if (bitmap.width == w && bitmap.height == h) bitmap else Bitmap.createScaledBitmap(bitmap, w, h, true)
-        try {
-            val argbSize = w * h
-            val yuvSize = (w * h * 3) / 2
-            val argb = session.argbScratch?.takeIf { it.size == argbSize } ?: IntArray(argbSize).also { session.argbScratch = it }
-            val yuv = session.yuvScratch?.takeIf { it.size == yuvSize } ?: ByteArray(yuvSize).also { session.yuvScratch = it }
+        val yuvSize = (w * h * 3) / 2
+        val cachedValid =
+            yuvCacheKey.isNotEmpty() &&
+                yuvCacheKey == session.cachedYuvKey &&
+                session.yuvScratch != null &&
+                session.yuvScratch!!.size == yuvSize
 
-            scaled.getPixels(argb, 0, w, 0, 0, w, h)
-            val semiPlanar = session.colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
-            convertArgbToYuv420(argb, yuv, w, h, semiPlanar)
+        val yuv: ByteArray = if (cachedValid) {
+            session.yuvScratch!!
+        } else {
+            val scaled = if (bitmap.width == w && bitmap.height == h) bitmap else Bitmap.createScaledBitmap(bitmap, w, h, true)
+            try {
+                val argbSize = w * h
+                val argb = session.argbScratch?.takeIf { it.size == argbSize } ?: IntArray(argbSize).also { session.argbScratch = it }
+                val nextYuv = session.yuvScratch?.takeIf { it.size == yuvSize } ?: ByteArray(yuvSize).also { session.yuvScratch = it }
 
-            for (attempt in 0..8) {
-                val inputIdx = codec.dequeueInputBuffer(DRAIN_TIMEOUT_US)
-                if (inputIdx >= 0) {
-                    val inputBuf = codec.getInputBuffer(inputIdx) ?: return false
-                    inputBuf.clear()
-                    val copyLen = min(inputBuf.remaining(), yuv.size)
-                    inputBuf.put(yuv, 0, copyLen)
-                    codec.queueInputBuffer(inputIdx, 0, copyLen, ptsUs, 0)
-                    return true
+                scaled.getPixels(argb, 0, w, 0, 0, w, h)
+                val semiPlanar = session.colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                convertArgbToYuv420(argb, nextYuv, w, h, semiPlanar)
+                if (yuvCacheKey.isNotEmpty()) {
+                    session.cachedYuvKey = yuvCacheKey
                 }
-                drainVideoEncoder(session, endOfStream = false)
-            }
-            return false
-        } finally {
-            if (scaled !== bitmap && !scaled.isRecycled) {
-                scaled.recycle()
+                nextYuv
+            } finally {
+                if (scaled !== bitmap && !scaled.isRecycled) {
+                    scaled.recycle()
+                }
             }
         }
+
+        for (attempt in 0..8) {
+            val inputIdx = codec.dequeueInputBuffer(DRAIN_TIMEOUT_US)
+            if (inputIdx >= 0) {
+                val inputBuf = codec.getInputBuffer(inputIdx) ?: return false
+                inputBuf.clear()
+                val copyLen = min(inputBuf.remaining(), yuv.size)
+                inputBuf.put(yuv, 0, copyLen)
+                codec.queueInputBuffer(inputIdx, 0, copyLen, ptsUs, 0)
+                return true
+            }
+            drainVideoEncoder(session, endOfStream = false)
+        }
+        return false
     }
 
     private fun queueByteBufferEos(session: ActiveSession) {
@@ -1297,6 +1853,385 @@ class CleanExportPlugin : Plugin() {
                     }
                 }
             }
+        }
+    }
+
+    // =========================================================================
+    // Native Sequential Video Decoder (MediaExtractor -> MediaCodec -> ARGB)
+    // =========================================================================
+
+    private class NativeVideoClipDecoder(
+        val mediaId: String,
+        private val uri: Uri?,
+        private val stagedFile: File?
+    ) {
+        private var extractor: MediaExtractor? = null
+        private var codec: MediaCodec? = null
+        private var rotationDeg: Int = 0
+        private var inputDone = false
+        private var outputDone = false
+        private var hasDecodedFrame = false
+        var lastDecodedPtsUs: Long = -1L
+            private set
+        private val info = MediaCodec.BufferInfo()
+
+        // Cached spatial lookup maps so repeated frames have zero geometry allocation
+        private var cachedMapKey: String = ""
+        private var srcXMap: IntArray = IntArray(0)
+        private var srcYMap: IntArray = IntArray(0)
+        private var fillOffsetX: Int = 0
+        private var fillOffsetY: Int = 0
+        private var fillW: Int = 0
+        private var fillH: Int = 0
+        private var fillFullDest: Boolean = true
+
+        fun open(context: Context): Boolean {
+            val file = stagedFile ?: uri?.let {
+                if (it.scheme == "file" && !it.path.isNullOrEmpty()) File(it.path!!) else null
+            }
+            return try {
+                val ex = MediaExtractor()
+                if (file != null && file.exists()) {
+                    ex.setDataSource(file.absolutePath)
+                } else if (uri != null) {
+                    ex.setDataSource(context, uri, null)
+                } else {
+                    ex.release()
+                    return false
+                }
+                var vidIdx = -1
+                var vidFmt: MediaFormat? = null
+                for (i in 0 until ex.trackCount) {
+                    val f = ex.getTrackFormat(i)
+                    val mime = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("video/")) {
+                        vidIdx = i
+                        vidFmt = f
+                        break
+                    }
+                }
+                if (vidIdx < 0 || vidFmt == null) {
+                    ex.release()
+                    return false
+                }
+                ex.selectTrack(vidIdx)
+                val mime = vidFmt.getString(MediaFormat.KEY_MIME) ?: return false
+                rotationDeg = ((vidFmt.getIntegerOrDefault("rotation-degrees", 0) % 360) + 360) % 360
+                vidFmt.setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                )
+
+                val dec = MediaCodec.createDecoderByType(mime)
+                try {
+                    dec.configure(vidFmt, null, null, 0)
+                    dec.start()
+                } catch (e: Exception) {
+                    safeReleaseCodec(dec)
+                    throw e
+                }
+                extractor = ex
+                codec = dec
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Native video decoder open failed ($mediaId): ${e.message}")
+                release()
+                false
+            }
+        }
+
+        fun decodeFrameAtUs(
+            targetUs: Long,
+            destW: Int,
+            destH: Int,
+            fit: String,
+            focalX: Float,
+            focalY: Float,
+            session: ActiveSession
+        ): Bitmap? {
+            val ex = extractor ?: return null
+            val dec = codec ?: return null
+            val clampedTargetUs = targetUs.coerceAtLeast(0L)
+
+            // 1) Immediate frame reuse when repeated across upsampled FPS or frozen end-of-clip
+            val reuseTolUs = 16_000L
+            val existingBmp = session.videoFrameBitmap
+            if (hasDecodedFrame &&
+                existingBmp != null &&
+                !existingBmp.isRecycled &&
+                existingBmp.width == destW &&
+                existingBmp.height == destH &&
+                (outputDone ||
+                    (clampedTargetUs >= lastDecodedPtsUs - 5_000L &&
+                        clampedTargetUs <= lastDecodedPtsUs + reuseTolUs))
+            ) {
+                return existingBmp
+            }
+
+            // 2) Seek only on first read, backward jump >80ms, or big forward jump >2.5s
+            if (!hasDecodedFrame ||
+                clampedTargetUs < lastDecodedPtsUs - 80_000L ||
+                clampedTargetUs - lastDecodedPtsUs > 2_500_000L
+            ) {
+                try {
+                    dec.flush()
+                    ex.seekTo(clampedTargetUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    inputDone = false
+                    outputDone = false
+                } catch (_: Exception) {
+                    return null
+                }
+            }
+
+            var renderedBmp: Bitmap? = if (hasDecodedFrame &&
+                existingBmp != null &&
+                !existingBmp.isRecycled &&
+                existingBmp.width == destW &&
+                existingBmp.height == destH
+            ) existingBmp else null
+
+            var attempts = 0
+            while (attempts < 400 && !session.cancelled.get()) {
+                attempts++
+                if (!inputDone) {
+                    val inIdx = dec.dequeueInputBuffer(5_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = dec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = ex.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                dec.queueInputBuffer(inIdx, 0, sampleSize, ex.sampleTime, 0)
+                                ex.advance()
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = dec.dequeueOutputBuffer(info, 5_000L)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFmt = dec.outputFormat
+                        if (outFmt.containsKey("rotation-degrees")) {
+                            rotationDeg = ((outFmt.getIntegerOrDefault("rotation-degrees", rotationDeg) % 360) + 360) % 360
+                        }
+                        cachedMapKey = ""
+                    }
+                    outIdx >= 0 -> {
+                        val ptsUs = info.presentationTimeUs.coerceAtLeast(0L)
+                        val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val hasData = info.size > 0
+                        val isCloseEnough = ptsUs >= clampedTargetUs - 16_000L || isEos || !hasDecodedFrame
+
+                        var outImage: Image? = null
+                        try {
+                            if (hasData && isCloseEnough) {
+                                outImage = dec.getOutputImage(outIdx)
+                                if (outImage != null) {
+                                    renderedBmp = convertYuvImageToScaledBitmap(
+                                        image = outImage,
+                                        destW = destW,
+                                        destH = destH,
+                                        fit = fit,
+                                        focalX = focalX,
+                                        focalY = focalY,
+                                        session = session
+                                    )
+                                    if (renderedBmp != null) {
+                                        lastDecodedPtsUs = ptsUs
+                                        hasDecodedFrame = true
+                                    }
+                                }
+                            } else if (hasData) {
+                                lastDecodedPtsUs = ptsUs
+                            }
+                        } finally {
+                            try {
+                                outImage?.close()
+                            } catch (_: Exception) {
+                            }
+                            dec.releaseOutputBuffer(outIdx, false)
+                        }
+
+                        if (isEos) {
+                            outputDone = true
+                            return renderedBmp ?: existingBmp
+                        }
+                        if (hasData && isCloseEnough && ptsUs >= clampedTargetUs - 16_000L && renderedBmp != null) {
+                            return renderedBmp
+                        }
+                    }
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (inputDone && hasDecodedFrame) {
+                            return renderedBmp ?: existingBmp
+                        }
+                    }
+                }
+            }
+            return renderedBmp ?: existingBmp
+        }
+
+        private fun convertYuvImageToScaledBitmap(
+            image: Image,
+            destW: Int,
+            destH: Int,
+            fit: String,
+            focalX: Float,
+            focalY: Float,
+            session: ActiveSession
+        ): Bitmap? {
+            val planes = image.planes
+            if (planes.size < 3) return null
+            val crop = image.cropRect
+            val cropL = crop.left.coerceAtLeast(0)
+            val cropT = crop.top.coerceAtLeast(0)
+            val rawW = crop.width().coerceAtLeast(2)
+            val rawH = crop.height().coerceAtLeast(2)
+
+            val oriW = if (rotationDeg == 90 || rotationDeg == 270) rawH else rawW
+            val oriH = if (rotationDeg == 90 || rotationDeg == 270) rawW else rawH
+
+            val mapKey = "${oriW}x${oriH}_${rotationDeg}_${destW}x${destH}_${fit}_${Math.round(focalX * 100)}_${Math.round(focalY * 100)}"
+            if (mapKey != cachedMapKey) {
+                cachedMapKey = mapKey
+                val srcRatio = oriW.toDouble() / oriH.toDouble()
+                val dstRatio = destW.toDouble() / destH.toDouble()
+                if (fit == "contain") {
+                    var dw = destW
+                    var dh = destH
+                    if (srcRatio > dstRatio) {
+                        dh = max(2, Math.round(destW.toDouble() / srcRatio).toInt())
+                    } else {
+                        dw = max(2, Math.round(destH.toDouble() * srcRatio).toInt())
+                    }
+                    fillOffsetX = (destW - dw) / 2
+                    fillOffsetY = (destH - dh) / 2
+                    fillW = dw
+                    fillH = dh
+                    fillFullDest = (fillOffsetX == 0 && fillOffsetY == 0 && dw == destW && dh == destH)
+                    srcXMap = IntArray(dw) { dx -> ((dx.toLong() * oriW) / dw).toInt().coerceIn(0, oriW - 1) }
+                    srcYMap = IntArray(dh) { dy -> ((dy.toLong() * oriH) / dh).toInt().coerceIn(0, oriH - 1) }
+                } else {
+                    fillOffsetX = 0
+                    fillOffsetY = 0
+                    fillW = destW
+                    fillH = destH
+                    fillFullDest = true
+                    var cropSrcW = oriW.toDouble()
+                    var cropSrcH = oriH.toDouble()
+                    if (srcRatio > dstRatio) {
+                        cropSrcW = oriH.toDouble() * dstRatio
+                    } else {
+                        cropSrcH = oriW.toDouble() / dstRatio
+                    }
+                    val cropOffX = (oriW.toDouble() - cropSrcW) * focalX.toDouble()
+                    val cropOffY = (oriH.toDouble() - cropSrcH) * focalY.toDouble()
+                    srcXMap = IntArray(destW) { dx ->
+                        Math.floor(cropOffX + ((dx.toDouble() + 0.5) / destW.toDouble()) * cropSrcW).toInt().coerceIn(0, oriW - 1)
+                    }
+                    srcYMap = IntArray(destH) { dy ->
+                        Math.floor(cropOffY + ((dy.toDouble() + 0.5) / destH.toDouble()) * cropSrcH).toInt().coerceIn(0, oriH - 1)
+                    }
+                }
+            }
+
+            val needPixels = destW * destH
+            val argb = session.videoFrameArgbScratch?.takeIf { it.size == needPixels }
+                ?: IntArray(needPixels).also { session.videoFrameArgbScratch = it }
+            if (!fillFullDest) {
+                argb.fill(0xFF090C12.toInt())
+            }
+
+            val yBuf = planes[0].buffer
+            val uBuf = planes[1].buffer
+            val vBuf = planes[2].buffer
+            val yRowStride = planes[0].rowStride
+            val yPixStride = planes[0].pixelStride
+            val uRowStride = planes[1].rowStride
+            val uPixStride = planes[1].pixelStride
+            val vRowStride = planes[2].rowStride
+            val vPixStride = planes[2].pixelStride
+            val yLimit = yBuf.limit()
+            val uLimit = uBuf.limit()
+            val vLimit = vBuf.limit()
+
+            val rot = rotationDeg
+            val fx = fillOffsetX
+            val fy = fillOffsetY
+            val fw = fillW
+            val fh = fillH
+
+            for (ly in 0 until fh) {
+                val oy = srcYMap[ly]
+                val outRowBase = (fy + ly) * destW + fx
+                for (lx in 0 until fw) {
+                    val ox = srcXMap[lx]
+                    val rx: Int
+                    val ry: Int
+                    when (rot) {
+                        90 -> {
+                            rx = oy
+                            ry = (rawH - 1) - ox
+                        }
+                        180 -> {
+                            rx = (rawW - 1) - ox
+                            ry = (rawH - 1) - oy
+                        }
+                        270 -> {
+                            rx = (rawW - 1) - oy
+                            ry = ox
+                        }
+                        else -> {
+                            rx = ox
+                            ry = oy
+                        }
+                    }
+                    val sx = cropL + rx
+                    val sy = cropT + ry
+                    val yIdx = sy * yRowStride + sx * yPixStride
+                    val cx = sx shr 1
+                    val cy = sy shr 1
+                    val uIdx = cy * uRowStride + cx * uPixStride
+                    val vIdx = cy * vRowStride + cx * vPixStride
+
+                    val yVal = if (yIdx in 0 until yLimit) (yBuf.get(yIdx).toInt() and 0xFF) else 16
+                    val uVal = if (uIdx in 0 until uLimit) (uBuf.get(uIdx).toInt() and 0xFF) else 128
+                    val vVal = if (vIdx in 0 until vLimit) (vBuf.get(vIdx).toInt() and 0xFF) else 128
+
+                    val c = yVal - 16
+                    val d = uVal - 128
+                    val e = vVal - 128
+                    val yScaled = 298 * c
+                    var r = (yScaled + 409 * e + 128) shr 8
+                    var g = (yScaled - 100 * d - 208 * e + 128) shr 8
+                    var b = (yScaled + 516 * d + 128) shr 8
+                    if (r < 0) r = 0 else if (r > 255) r = 255
+                    if (g < 0) g = 0 else if (g > 255) g = 255
+                    if (b < 0) b = 0 else if (b > 255) b = 255
+                    argb[outRowBase + lx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+
+            val bmp = session.videoFrameBitmap?.takeIf { !it.isRecycled && it.width == destW && it.height == destH }
+                ?: Bitmap.createBitmap(destW, destH, Bitmap.Config.ARGB_8888).also {
+                    safeRecycleBitmap(session.videoFrameBitmap)
+                    session.videoFrameBitmap = it
+                }
+            bmp.setPixels(argb, 0, destW, 0, 0, destW, destH)
+            return bmp
+        }
+
+        fun release() {
+            safeReleaseCodec(codec)
+            codec = null
+            try {
+                extractor?.release()
+            } catch (_: Exception) {
+            }
+            extractor = null
+            hasDecodedFrame = false
         }
     }
 
@@ -2228,7 +3163,9 @@ class CleanExportPlugin : Plugin() {
     private fun releaseSessionResources(session: ActiveSession, deleteVideoTemp: Boolean) {
         if (!session.released.compareAndSet(false, true)) return
         stopAndReleaseVideoWriterOnly(session)
+        releaseActiveNativeVideoDecoder(session)
         clearStaticFrameCache(session)
+        clearOverlayCache(session)
         session.stagedAudioStreams.values.forEach {
             try {
                 it.close()
@@ -2238,8 +3175,23 @@ class CleanExportPlugin : Plugin() {
         session.stagedAudioStreams.clear()
         session.stagedAudioFiles.values.forEach { deleteQuietly(it) }
         session.stagedAudioFiles.clear()
+        session.stagedVideoStreams.values.forEach {
+            try {
+                it.close()
+            } catch (_: Exception) {
+            }
+        }
+        session.stagedVideoStreams.clear()
+        session.stagedVideoFiles.values.forEach { deleteQuietly(it) }
+        session.stagedVideoFiles.clear()
         session.argbScratch = null
         session.yuvScratch = null
+        session.cachedYuvKey = null
+        session.videoFrameArgbScratch = null
+        safeRecycleBitmap(session.videoFrameBitmap)
+        session.videoFrameBitmap = null
+        safeRecycleBitmap(session.compositeScratchBitmap)
+        session.compositeScratchBitmap = null
         if (deleteVideoTemp) {
             deleteQuietly(session.currentChunkFile)
             session.currentChunkFile = null

@@ -1,6 +1,6 @@
 import { ProjectSettings, Scene, SceneTiming, getResolution } from '../types';
 import { renderCardsScene } from '../scenes/cardsScene';
-import { MediaAssetEntry, SceneRenderContext } from '../scenes/common';
+import { CapturedVideoSlotBox, MediaAssetEntry, SceneRenderContext } from '../scenes/common';
 import { renderCtaScene } from '../scenes/ctaScene';
 import { renderListScene } from '../scenes/listScene';
 import { renderMediaScene } from '../scenes/mediaScene';
@@ -22,6 +22,20 @@ import { renderSubtitlesFrame } from '../subtitles/subtitleRenderer';
 import { SubtitleSegment, SubtitleStyle } from '../subtitles/types';
 import { drawEndScreenPreviewGuides } from './endScreenSafeZone';
 
+export interface CapturedVideoOverlayLayout {
+  mediaId: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fit: 'contain' | 'cover';
+  focalX: number;
+  focalY: number;
+  radius: number;
+  alpha: number;
+  bgColor: string;
+}
+
 export interface RenderFrameOptions {
   ctx: CanvasRenderingContext2D;
   timings: SceneTiming[];
@@ -37,6 +51,10 @@ export interface RenderFrameOptions {
   showEndScreenGuides?: boolean;
   /** True during video export so missing-media placeholders & empty boxes never appear in output video. */
   isExport?: boolean;
+  /** When true, video slots are carved out as transparent regions for native hardware decode compositing. */
+  punchOutVideoSlot?: boolean;
+  /** Receives final screen-space slot geometry when punchOutVideoSlot succeeds for a single unrotated video slot. */
+  onVideoOverlayLayout?: (layout: CapturedVideoOverlayLayout | null) => void;
 }
 
 // Reusable scratch buffers for smooth transitions & phase transforms
@@ -101,12 +119,51 @@ function drawRawScene(scene: Scene, sctx: SceneRenderContext): void {
   }
 }
 
+function withExportShadowBypass<T>(
+  contexts: Array<CanvasRenderingContext2D | null | undefined>,
+  isExport: boolean,
+  fn: () => T
+): T {
+  if (!isExport) return fn();
+  const patched: CanvasRenderingContext2D[] = [];
+  for (const c of contexts) {
+    if (!c) continue;
+    try {
+      c.shadowBlur = 0;
+      Object.defineProperty(c, 'shadowBlur', {
+        configurable: true,
+        get: () => 0,
+        set: () => {},
+      });
+      patched.push(c);
+    } catch {
+      // Ignore if host object disallows overriding shadowBlur
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    for (const c of patched) {
+      try {
+        delete (c as unknown as { shadowBlur?: number }).shadowBlur;
+      } catch {
+        // Ignore cleanup failures
+      }
+    }
+  }
+}
+
 /**
  * Draws a scene wrapped in deterministic Enter (0..0.25) + Hold (0.25..0.85 live motion) + Exit (0.85..1.0)
  * choreography so NO template across any of the 6 categories ever sits static.
  * For `media` scenes, raw image/video pixels stay strictly filter-free (`filter: 'none'`).
  */
-function drawSceneWithPhase(scene: Scene, sctx: SceneRenderContext): void {
+function drawSceneWithPhase(
+  scene: Scene,
+  sctx: SceneRenderContext,
+  punchOutSlots?: CapturedVideoSlotBox[],
+  onTransform?: (layout: CapturedVideoOverlayLayout | null) => void
+): void {
   const { ctx, width, height, palette, phase } = sctx;
 
   // Render scene into scratch buffer first for clean non-clipped hold/exit motion & shimmer
@@ -117,37 +174,82 @@ function drawSceneWithPhase(scene: Scene, sctx: SceneRenderContext): void {
     return;
   }
 
-  sCtx.save();
-  sCtx.filter = 'none';
-  sCtx.fillStyle = palette.background;
-  sCtx.fillRect(0, 0, width, height);
+  const runInScratch = () => {
+    sCtx.save();
+    sCtx.filter = 'none';
+    if (sctx.suppressVideoSlotDraw) {
+      sCtx.clearRect(0, 0, width, height);
+    }
+    sCtx.fillStyle = palette.background;
+    sCtx.fillRect(0, 0, width, height);
 
-  if (sctx.textAnimation && sctx.textAnimation !== 'normal') {
-    setActiveWrappedTextHook((tCtx, text, x, y, maxW, lh, opts) =>
-      drawAnimatedTextLines(tCtx, text, x, y, maxW, lh, {
-        align: opts?.align,
-        baseline: opts?.baseline,
-        maxLines: opts?.maxLines,
-        phase: sctx.phase,
-        textAnimation: sctx.textAnimation,
-        motionStyle: sctx.motionStyle,
-        accentColor: palette.accent,
-      })
-    );
-  }
-  try {
-    drawRawScene(scene, { ...sctx, ctx: sCtx });
-  } finally {
-    setActiveWrappedTextHook(null);
-  }
-  sCtx.restore();
+    if (sctx.textAnimation && sctx.textAnimation !== 'normal') {
+      setActiveWrappedTextHook((tCtx, text, x, y, maxW, lh, opts) =>
+        drawAnimatedTextLines(tCtx, text, x, y, maxW, lh, {
+          align: opts?.align,
+          baseline: opts?.baseline,
+          maxLines: opts?.maxLines,
+          phase: sctx.phase,
+          textAnimation: sctx.textAnimation,
+          motionStyle: sctx.motionStyle,
+          accentColor: palette.accent,
+        })
+      );
+    }
+    try {
+      drawRawScene(scene, { ...sctx, ctx: sCtx });
+    } finally {
+      setActiveWrappedTextHook(null);
+    }
+    sCtx.restore();
+  };
 
-  // Fill backdrop behind scaled/rotated/floating scene frame
-  ctx.save();
-  ctx.fillStyle = palette.background;
-  ctx.fillRect(0, 0, width, height);
+  withExportShadowBypass([sCtx], sctx.isExport === true, runInScratch);
 
   const choreo = computeTemplateChoreography(scene, phase, sctx.localTime, width, height);
+
+  if (onTransform) {
+    if (
+      punchOutSlots &&
+      punchOutSlots.length === 1 &&
+      Math.abs(choreo.rotation) < 0.002 &&
+      punchOutSlots[0].w >= 4 &&
+      punchOutSlots[0].h >= 4
+    ) {
+      const slot = punchOutSlots[0];
+      const cx = width / 2 + choreo.offsetX;
+      const cy = height / 2 + choreo.offsetY;
+      const finalX = cx + (slot.x - width / 2) * choreo.scaleX;
+      const finalY = cy + (slot.y - height / 2) * choreo.scaleY;
+      const finalW = slot.w * choreo.scaleX;
+      const finalH = slot.h * choreo.scaleY;
+      const finalRadius = slot.radius * Math.min(choreo.scaleX, choreo.scaleY);
+      onTransform({
+        mediaId: slot.mediaId,
+        x: finalX,
+        y: finalY,
+        w: finalW,
+        h: finalH,
+        fit: slot.fit,
+        focalX: slot.focalX,
+        focalY: slot.focalY,
+        radius: finalRadius,
+        alpha: choreo.alpha,
+        bgColor: palette.background,
+      });
+    } else {
+      onTransform(null);
+    }
+  }
+
+  // Fill backdrop behind scaled/rotated/floating scene frame (skip solid fill behind transparent video hole)
+  ctx.save();
+  if (sctx.suppressVideoSlotDraw && punchOutSlots && punchOutSlots.length === 1) {
+    ctx.clearRect(0, 0, width, height);
+  } else {
+    ctx.fillStyle = palette.background;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   ctx.save();
   ctx.globalAlpha = choreo.alpha;
@@ -247,108 +349,140 @@ export function renderFrame(opts: RenderFrameOptions): void {
   const { width, height } = getResolution(settings.format);
   const isPortrait = settings.format === '9:16';
 
-  const active = resolveSceneAtTime(timings, time);
-  if (!active) {
-    ctx.fillStyle = settings.palette.background;
-    ctx.fillRect(0, 0, width, height);
-    return;
-  }
+  const isExport = opts.isExport === true;
+  const punchOut = Boolean(opts.punchOutVideoSlot);
 
-  const makeCtx = (
-    targetCtx: CanvasRenderingContext2D,
-    scene: Scene,
-    localTime: number,
-    duration: number
-  ): SceneRenderContext => ({
-    ctx: targetCtx,
-    width,
-    height,
-    format: settings.format,
-    outputLanguage: settings.outputLanguage ?? 'tr',
-    isPortrait,
-    palette: settings.palette,
-    localTime,
-    duration,
-    globalTime: time,
-    showWaveform: settings.showWaveform,
-    mediaMap,
-    phase: getScenePhase(localTime, duration, scene.motionStyle || 'smooth'),
-    motionStyle: scene.motionStyle || 'smooth',
-    textAnimation: scene.textAnimation || 'normal',
-    backgroundMotion: settings.backgroundMotion || 'none',
-    isExport: opts.isExport === true,
-  });
-
-  const needsTransition =
-    active.previous !== null &&
-    active.current.scene.transition !== 'none' &&
-    active.transitionProgress < 1;
-
-  if (!needsTransition || !active.previous) {
-    ctx.save();
-    ctx.filter = 'none';
-    drawSceneWithPhase(
-      active.current.scene,
-      makeCtx(ctx, active.current.scene, active.localTime, active.current.scene.duration)
-    );
-    ctx.restore();
-  } else {
-    scratchPrev = ensureScratchCanvas(scratchPrev, width, height);
-    scratchCurr = ensureScratchCanvas(scratchCurr, width, height);
-    const pCtx = scratchPrev.getContext('2d');
-    const cCtx = scratchCurr.getContext('2d');
-
-    if (pCtx && cCtx) {
-      const prevScene = active.previous.scene;
-      const currScene = active.current.scene;
-
-      // Render previous scene at its final settled moment & current scene live
-      drawSceneWithPhase(prevScene, makeCtx(pCtx, prevScene, prevScene.duration, prevScene.duration));
-      drawSceneWithPhase(currScene, makeCtx(cCtx, currScene, active.localTime, currScene.duration));
-
-      renderTransitionFrame(
-        ctx,
-        scratchPrev,
-        scratchCurr,
-        width,
-        height,
-        currScene.transition,
-        active.transitionProgress,
-        settings.palette,
-        currScene.transitionDirection || 'left'
-      );
-    } else {
-      drawSceneWithPhase(
-        active.current.scene,
-        makeCtx(ctx, active.current.scene, active.localTime, active.current.scene.duration)
-      );
+  withExportShadowBypass([ctx], isExport, () => {
+    const active = resolveSceneAtTime(timings, time);
+    if (!active) {
+      ctx.fillStyle = settings.palette.background;
+      ctx.fillRect(0, 0, width, height);
+      opts.onVideoOverlayLayout?.(null);
+      return;
     }
-  }
 
-  // Optional bottom live audio waveform (real AnalyserNode data)
-  drawWaveformBar(ctx, width, height, settings, frequencyData, hasAudioSource, isPlaying);
+    const capturedSlots: CapturedVideoSlotBox[] = [];
+    const needsTransition =
+      active.previous !== null &&
+      active.current.scene.transition !== 'none' &&
+      active.transitionProgress < 1;
 
-  // Word-by-word karaoke subtitles rendered cleanly on top
-  if (opts.subtitles && opts.subtitleStyle) {
-    renderSubtitlesFrame({
-      ctx,
+    const makeCtx = (
+      targetCtx: CanvasRenderingContext2D,
+      scene: Scene,
+      localTime: number,
+      duration: number,
+      allowPunchOut: boolean
+    ): SceneRenderContext => ({
+      ctx: targetCtx,
       width,
       height,
+      format: settings.format,
+      outputLanguage: settings.outputLanguage ?? 'tr',
       isPortrait,
-      timeSec: time,
-      segments: opts.subtitles,
-      style: opts.subtitleStyle,
-      hasBottomWaveform: settings.showWaveform,
+      palette: settings.palette,
+      localTime,
+      duration,
+      globalTime: time,
+      showWaveform: settings.showWaveform,
+      mediaMap,
+      phase: getScenePhase(localTime, duration, scene.motionStyle || 'smooth'),
+      motionStyle: scene.motionStyle || 'smooth',
+      textAnimation: scene.textAnimation || 'normal',
+      backgroundMotion: settings.backgroundMotion || 'none',
+      isExport,
+      suppressVideoSlotDraw: allowPunchOut,
+      onCaptureVideoSlotBox: allowPunchOut
+        ? (slot) => {
+            capturedSlots.push(slot);
+          }
+        : undefined,
     });
-  }
 
-  // Strictly preview-only dashed End Screen safe-zone guides (NEVER rendered during export)
-  if (
-    opts.showEndScreenGuides === true &&
-    !isPortrait &&
-    active.current.scene.type === 'cta' &&
-    active.current.scene.endScreenSafeZone !== false
-  ) {
-    drawEndScreenPreviewGuides(ctx, width, height);
-  }
+    if (!needsTransition || !active.previous) {
+      ctx.save();
+      ctx.filter = 'none';
+      drawSceneWithPhase(
+        active.current.scene,
+        makeCtx(
+          ctx,
+          active.current.scene,
+          active.localTime,
+          active.current.scene.duration,
+          punchOut
+        ),
+        punchOut ? capturedSlots : undefined,
+        punchOut ? opts.onVideoOverlayLayout : undefined
+      );
+      ctx.restore();
+    } else {
+      opts.onVideoOverlayLayout?.(null);
+      scratchPrev = ensureScratchCanvas(scratchPrev, width, height);
+      scratchCurr = ensureScratchCanvas(scratchCurr, width, height);
+      const pCtx = scratchPrev.getContext('2d');
+      const cCtx = scratchCurr.getContext('2d');
+
+      if (pCtx && cCtx) {
+        const prevScene = active.previous.scene;
+        const currScene = active.current.scene;
+
+        withExportShadowBypass([pCtx, cCtx], isExport, () => {
+          // Render previous scene at its final settled moment & current scene live
+          drawSceneWithPhase(
+            prevScene,
+            makeCtx(pCtx, prevScene, prevScene.duration, prevScene.duration, false)
+          );
+          drawSceneWithPhase(
+            currScene,
+            makeCtx(cCtx, currScene, active.localTime, currScene.duration, false)
+          );
+
+          renderTransitionFrame(
+            ctx,
+            scratchPrev!,
+            scratchCurr!,
+            width,
+            height,
+            currScene.transition,
+            active.transitionProgress,
+            settings.palette,
+            currScene.transitionDirection || 'left'
+          );
+        });
+      } else {
+        drawSceneWithPhase(
+          active.current.scene,
+          makeCtx(ctx, active.current.scene, active.localTime, active.current.scene.duration, false)
+        );
+      }
+    }
+
+    // Optional bottom live audio waveform (real AnalyserNode data)
+    drawWaveformBar(ctx, width, height, settings, frequencyData, hasAudioSource, isPlaying);
+
+    // Word-by-word karaoke subtitles rendered cleanly on top
+    if (opts.subtitles && opts.subtitleStyle) {
+      renderSubtitlesFrame({
+        ctx,
+        width,
+        height,
+        isPortrait,
+        timeSec: time,
+        segments: opts.subtitles,
+        style: opts.subtitleStyle,
+        hasBottomWaveform: settings.showWaveform,
+        isExport,
+      });
+    }
+
+    // Strictly preview-only dashed End Screen safe-zone guides (NEVER rendered during export)
+    if (
+      opts.showEndScreenGuides === true &&
+      !isPortrait &&
+      active.current.scene.type === 'cta' &&
+      active.current.scene.endScreenSafeZone !== false
+    ) {
+      drawEndScreenPreviewGuides(ctx, width, height);
+    }
+  });
 }

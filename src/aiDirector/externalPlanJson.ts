@@ -28,7 +28,11 @@ import {
   TransitionType,
   VideoFormat,
 } from '../types';
-import { getTemplateMultiFieldSchema } from './catalogSummary';
+import {
+  buildTemplateSchemasMap,
+  getTemplateExpectedFields,
+  getTemplateMultiFieldSchema,
+} from './catalogSummary';
 import {
   containsMediaFilenameLeak,
   MEDIA_EXT_PATTERN_SOURCE,
@@ -242,6 +246,7 @@ export interface ExternalPlanApplyResult {
   ok: boolean;
   strictTiming: boolean;
   subtitlesIncluded: boolean;
+  projectTitle?: string;
   plan: ExternalPlanSchemaV1 | null;
   scenes: Scene[];
   sceneTimings: ExternalPlanAppliedTiming[];
@@ -975,7 +980,12 @@ export function validateExternalPlanJson(
             );
             const allowedKeys = schema
               ? new Set(schema.map((entry) => entry.key))
-              : new Set<string>();
+              : new Set<string>(
+                  getTemplateExpectedFields(
+                    parsedTemplate.type,
+                    parsedTemplate.numericId
+                  ).filter((k) => k !== 'title' && k !== 'subtitle' && k !== 'media')
+                );
             if (parsedTemplate.type === 'list' && parsedTemplate.numericId <= 20) {
               allowedKeys.add('items');
               allowedKeys.add('style');
@@ -1723,12 +1733,48 @@ function buildExactSceneObject(
     ...(resolvedMedia ? { mediaId: resolvedMedia.id } : {}),
   };
 
+  const rawExtra = sceneSpec.text.extraFields as Record<string, unknown> | undefined;
+  const readExtraString = (key: string): string => {
+    if (extraFields && typeof extraFields[key] === 'string') {
+      return extraFields[key];
+    }
+    const rawVal = rawExtra?.[key];
+    if (typeof rawVal === 'string') {
+      return guardFilenameLeakOnly(rawVal, mediaFilenames, onLeakStripped);
+    }
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+      return String(rawVal);
+    }
+    return '';
+  };
+  const readExtraNumber = (key: string, fallback: number): number => {
+    const rawVal = rawExtra?.[key];
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+      return rawVal;
+    }
+    if (typeof rawVal === 'string' && rawVal.trim()) {
+      const parsed = Number(rawVal.trim().replace(',', '.'));
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return fallback;
+  };
+  const readExtraBoolean = (key: string, fallback: boolean): boolean => {
+    const rawVal = rawExtra?.[key];
+    if (typeof rawVal === 'boolean') return rawVal;
+    if (typeof rawVal === 'string') {
+      const lower = rawVal.trim().toLowerCase();
+      if (lower === 'true' || lower === '1') return true;
+      if (lower === 'false' || lower === '0') return false;
+    }
+    return fallback;
+  };
+
   switch (parsedTemplate.type) {
     case 'title': {
       const scene: TitleScene = {
         ...base,
         type: 'title',
-        kicker: '',
+        kicker: readExtraString('kicker'),
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
@@ -1761,7 +1807,6 @@ function buildExactSceneObject(
       return scene;
     }
     case 'cards': {
-      const rawExtra = sceneSpec.text.extraFields as Record<string, unknown> | undefined;
       const cards = extractExternalCardItems(
         [rawExtra?.cards],
         rawExtra,
@@ -1776,7 +1821,6 @@ function buildExactSceneObject(
       return scene;
     }
     case 'list': {
-      const rawExtra = sceneSpec.text.extraFields as Record<string, unknown> | undefined;
       const items = extractExternalListItems(
         [rawExtra?.items],
         (s) => guardFilenameLeakOnly(s, mediaFilenames, onLeakStripped)
@@ -1797,13 +1841,13 @@ function buildExactSceneObject(
       const scene: StatScene = {
         ...base,
         type: 'stat',
-        value: 0,
-        prefix: '',
-        suffix: '',
-        decimals: 0,
-        barProgress: 0,
-        showBar: false,
-        unitLabel: '',
+        value: readExtraNumber('value', 0),
+        prefix: readExtraString('prefix'),
+        suffix: readExtraString('suffix'),
+        decimals: Math.max(0, Math.min(4, Math.round(readExtraNumber('decimals', 0)))),
+        barProgress: Math.max(0, Math.min(100, readExtraNumber('barProgress', 0))),
+        showBar: readExtraBoolean('showBar', false),
+        unitLabel: readExtraString('unitLabel'),
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
@@ -1812,9 +1856,9 @@ function buildExactSceneObject(
       const scene: CtaScene = {
         ...base,
         type: 'cta',
-        channelName: '',
-        handle: '',
-        buttonText: '',
+        channelName: readExtraString('channelName'),
+        handle: readExtraString('handle'),
+        buttonText: readExtraString('buttonText'),
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
@@ -2171,10 +2215,15 @@ export function applyExternalPlanJson(
   const allWarnings = [...validation.warnings, ...runtimeWarnings];
   const allIssues = [...validation.errors, ...allWarnings];
 
+  const sanitizedPlanTitle = plan.meta.title
+    ? guardFilenameLeakOnly(plan.meta.title, mediaFilenames, bumpLeak).trim()
+    : '';
+
   return {
     ok: true,
     strictTiming,
     subtitlesIncluded: includeSubtitles,
+    ...(sanitizedPlanTitle ? { projectTitle: sanitizedPlanTitle } : {}),
     plan,
     scenes,
     sceneTimings,
@@ -2943,12 +2992,14 @@ export interface ExportCurrentProjectPlanResult {
   mediaInventory: ExternalPlanMediaInventoryEntry[];
   availableTemplates: Record<SceneType, string[]>;
   availableTemplateCount: number;
+  templateSchemas: Record<string, string[]>;
   formattedJson: string;
 }
 
 function buildAvailableTemplatesSummary(): {
   availableTemplates: Record<SceneType, string[]>;
   availableTemplateCount: number;
+  templateSchemas: Record<string, string[]>;
 } {
   const availableTemplates: Record<SceneType, string[]> = {
     title: [],
@@ -2964,7 +3015,8 @@ function buildAvailableTemplatesSummary(): {
     availableTemplates[type] = entries;
     count += entries.length;
   }
-  return { availableTemplates, availableTemplateCount: count };
+  const templateSchemas = buildTemplateSchemasMap();
+  return { availableTemplates, availableTemplateCount: count, templateSchemas };
 }
 
 /**
@@ -3019,7 +3071,7 @@ export function generateExternalPlanPromptForAI(
     '3. meta.audioSource yalnızca "user" veya "none" olabilir. "tts" KESİNLİKLE YASAKTIR (desteklenmiyor).',
     '4. Sahnelerde end > start olmalı ve ardışık sahneler birbiriyle ÇAKIŞMAMALIDIR.',
     '5. Görünür ekran yazılarında (title, subtitle, extraFields, subtitles) ASLA ham dosya adı (.mp4, .jpg, alt çizgili slug vb.) yazma.',
-    '6. templateId için "kategori:no" formatını kullan (toplam 240 gerçek şablon: title:1..40, media:1..40, cards:1..40, list:1..40, stat:1..40, cta:1..40).',
+    '6. templateId için "kategori:no" formatını kullan (toplam 240 gerçek şablon: title:1..40, media:1..40, cards:1..40, list:1..40, stat:1..40, cta:1..40) ve şablona ait tüm alanları (_weroExportContext.templateSchemas) eksiksiz doldur.',
     '7. Yerel medyalar için media.refName alanına aşağıdaki listeden tam id veya dosya adı yaz. Yerelde yoksa stockQuery ile filigransız İngilizce stok sorgusu ver.',
     '8. Kısa video kuralı: media.shortMediaBehavior ("freeze" | "loop" | "slowMo", varsayılan "freeze").',
     '9. Filtre / renk efekti isteme — tüm kullanıcı medyaları sıfır filtre (orijinal) gösterilir.',
@@ -3237,13 +3289,15 @@ export function exportCurrentProjectPlanJson(
     ...(subtitles.length > 0 ? { subtitles } : {}),
   };
 
-  const { availableTemplates, availableTemplateCount } = buildAvailableTemplatesSummary();
+  const { availableTemplates, availableTemplateCount, templateSchemas } =
+    buildAvailableTemplatesSummary();
   const payload = {
     ...plan,
     _weroExportContext: {
       mediaInventory,
       availableTemplateCount,
       availableTemplates,
+      templateSchemas,
     },
   };
 
@@ -3252,6 +3306,7 @@ export function exportCurrentProjectPlanJson(
     mediaInventory,
     availableTemplates,
     availableTemplateCount,
+    templateSchemas,
     formattedJson: JSON.stringify(payload, null, 2),
   };
 }

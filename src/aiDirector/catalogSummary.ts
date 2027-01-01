@@ -56,6 +56,117 @@ export function getTotalCatalogTemplateCount(): number {
   );
 }
 
+const CLASSIC_STAT_EXTRA_KEYS: Record<number, string[]> = {
+  1: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress', 'showBar'],
+  2: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress'],
+  3: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress'],
+  4: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress'],
+  5: ['value', 'prefix', 'suffix', 'decimals'],
+  6: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel'],
+  7: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel'],
+  8: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel'],
+  9: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress'],
+  10: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress'],
+  11: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress'],
+  12: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel'],
+  13: ['value', 'decimals', 'unitLabel'],
+  14: ['value', 'decimals', 'unitLabel'],
+  15: ['value', 'prefix', 'suffix', 'decimals', 'barProgress'],
+  16: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress'],
+  17: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel', 'barProgress'],
+  18: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel'],
+  19: ['barProgress', 'unitLabel'],
+  20: ['value', 'prefix', 'suffix', 'decimals', 'unitLabel'],
+};
+
+const CLASSIC_CTA_FIELDS: Record<number, string[]> = {
+  1: ['title', 'channelName', 'handle', 'buttonText'],
+  2: ['title', 'channelName', 'handle', 'buttonText'],
+  3: ['title', 'channelName', 'handle', 'buttonText'],
+  4: ['title', 'channelName', 'buttonText'],
+  5: ['title', 'subtitle', 'channelName', 'buttonText'],
+  6: ['title', 'subtitle', 'channelName', 'handle', 'buttonText'],
+  7: ['title', 'channelName', 'handle', 'buttonText'],
+  8: ['channelName', 'handle', 'buttonText'],
+  9: ['title', 'channelName', 'buttonText'],
+  10: ['title', 'subtitle', 'buttonText'],
+  11: ['title', 'buttonText'],
+  12: ['title', 'channelName', 'handle', 'buttonText'],
+  13: ['title', 'channelName', 'buttonText'],
+  14: ['title', 'handle', 'buttonText'],
+  15: ['title', 'buttonText'],
+  16: ['title', 'subtitle', 'channelName', 'handle', 'buttonText'],
+  17: ['title', 'subtitle', 'channelName', 'handle', 'buttonText'],
+  18: ['title', 'buttonText'],
+  19: ['title', 'channelName', 'buttonText'],
+  20: ['title', 'buttonText'],
+};
+
+function dedupeFieldKeys(keys: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const key of keys) {
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+/**
+ * Returns the exact machine-readable list of text/data field keys actually read
+ * by a template ID across all 6 families (classic 1..20 and multi-field 21..40).
+ */
+export function getTemplateExpectedFields(type: SceneType, templateId: number): string[] {
+  const multiSchema = getTemplateMultiFieldSchema(type, templateId);
+  if (multiSchema && multiSchema.length > 0) {
+    const keys = multiSchema.map((entry) => entry.key);
+    if (type === 'media') {
+      keys.push('media');
+    }
+    return dedupeFieldKeys(keys);
+  }
+
+  switch (type) {
+    case 'title':
+      return ['title', 'subtitle', 'kicker'];
+    case 'media':
+      return templateId === 19 || templateId === 20
+        ? ['title', 'media']
+        : ['title', 'subtitle', 'media'];
+    case 'cards':
+      return templateId === 8 ? ['title', 'cards'] : ['title', 'subtitle', 'cards'];
+    case 'list':
+      return ['title', 'subtitle', 'items'];
+    case 'stat': {
+      const extraKeys = CLASSIC_STAT_EXTRA_KEYS[templateId] ?? [
+        'value',
+        'prefix',
+        'suffix',
+        'decimals',
+        'unitLabel',
+      ];
+      return ['title', 'subtitle', ...extraKeys];
+    }
+    case 'cta':
+      return [...(CLASSIC_CTA_FIELDS[templateId] ?? ['title', 'subtitle', 'channelName', 'handle', 'buttonText'])];
+  }
+}
+
+/**
+ * Builds the complete `templateSchemas` map for `_weroExportContext` covering
+ * all 240 templates in `TEMPLATE_CATALOG` (`title:1` .. `cta:40`).
+ */
+export function buildTemplateSchemasMap(): Record<string, string[]> {
+  const schemas: Record<string, string[]> = {};
+  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {
+    for (const meta of TEMPLATE_CATALOG[type]) {
+      schemas[`${type}:${meta.id}`] = getTemplateExpectedFields(type, meta.id);
+    }
+  }
+  return schemas;
+}
+
 function buildCategorizedTransitionsLine(): string {
   const grouped: Record<string, string[]> = {};
   for (const t of ALL_TRANSITIONS) {

@@ -176,6 +176,7 @@ import {
   ProjectEditorPrefs,
   SavedProjectRecord,
   SavedThumbnailMeta,
+  buildSavedProjectRecordFromExternalPlan,
   checkStorageSpaceForBlob,
   deleteExportedVideoRecord,
   AppEncoderSettings,
@@ -1944,7 +1945,7 @@ export default function App() {
       setExportedVideos(storedExports);
 
       // 3. Restore saved projects cleanly (do not create phantom empty project on cold start)
-      if (storedProjects.length > 0) {
+      if (storedProjects.length > 0 && !hasPersistedActiveProjectRef.current) {
         hasPersistedActiveProjectRef.current = true;
         setSavedProjects(storedProjects);
         const chosen =
@@ -2062,13 +2063,14 @@ export default function App() {
     }
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      flushCurrentProjectSave();
+      void flushCurrentProjectSave();
     }, 100);
 
     return () => {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
+        void flushCurrentProjectSave();
       }
     };
   }, [
@@ -3002,7 +3004,15 @@ export default function App() {
     if (masterAudioRef.current && !masterAudioRef.current.paused) {
       masterAudioRef.current.pause();
     }
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     await flushCurrentProjectSave();
+    const freshProjects = await loadAllProjects().catch(() => null);
+    if (freshProjects) {
+      setSavedProjects(freshProjects);
+    }
 
     // v1.0.77: Preserve pending YouTube review session across Editor round-trips
     const pending = pendingYouTubeSessionRef.current;
@@ -3019,7 +3029,9 @@ export default function App() {
         subtitles: snap.subtitles,
         prompt: youtubePromptRef.current,
         projectName:
-          savedProjects.find((p) => p.id === snap.activeProjectId)?.name || 'Wero Studio Video',
+          (freshProjects ?? savedProjects).find((p) => p.id === snap.activeProjectId)?.name ||
+          snap.projectName ||
+          'Wero Studio Video',
         format: snap.settings.format,
         outputLanguage: snap.settings.outputLanguage,
         visibility: pending.visibility,
@@ -5160,6 +5172,10 @@ export default function App() {
           setIsPlaying(false);
           isPlayingRef.current = false;
 
+          if (appView === 'editor' && hasPersistedActiveProjectRef.current) {
+            await flushCurrentProjectSave();
+          }
+
           if (addedStockItems.length > 0) {
             const existingIds = new Set(latestRef.current.mediaItems.map((m) => m.id));
             const newItems = addedStockItems.filter((m) => !existingIds.has(m.id));
@@ -5171,31 +5187,104 @@ export default function App() {
             }
           }
 
-          setScenes(result.scenes);
-          setSettings(normalizeProjectSettings(result.settings));
-          setSubtitles(result.subtitles);
-          setSubtitleStyle(normalizeSubtitleStyle(result.subtitleStyle));
-          if (result.scenes[0]) {
-            setSelectedSceneId(result.scenes[0].id);
-          }
+          const shouldCreateNewProject =
+            appView === 'home' || !hasPersistedActiveProjectRef.current;
+          const now = Date.now();
+          const targetId = shouldCreateNewProject
+            ? createId('proj')
+            : latestRef.current.activeProjectId || createId('proj');
+          const createdAt = shouldCreateNewProject
+            ? now
+            : projectCreatedAtRef.current || now;
+          const nextPrefs = normalizeEditorPrefs({
+            ...latestRef.current.editorPrefs,
+            activeTab: 'scene',
+            mobileTab: 'timeline',
+          });
+          const nextRecord = buildSavedProjectRecordFromExternalPlan({
+            id: targetId,
+            planTitle: result.projectTitle || result.plan?.meta?.title,
+            existingName: shouldCreateNewProject ? undefined : latestRef.current.projectName,
+            fallbackName: `Plan Projesi ${savedProjects.length + 1}`,
+            scenes: result.scenes,
+            settings: result.settings,
+            subtitles: result.subtitles,
+            subtitleStyle: result.subtitleStyle,
+            speechClips: shouldCreateNewProject ? [] : latestRef.current.speechClips,
+            editorPrefs: nextPrefs,
+            youtubeCustomTitles: shouldCreateNewProject
+              ? []
+              : latestRef.current.youtubeCustomTitles,
+            thumbnailMeta: shouldCreateNewProject
+              ? null
+              : latestRef.current.projectThumbnailMeta,
+            createdAt,
+            updatedAt: now,
+          });
+
+          hasPersistedActiveProjectRef.current = true;
+          isStorageHydratedRef.current = true;
+          projectCreatedAtRef.current = createdAt;
+          latestRef.current = {
+            ...latestRef.current,
+            activeProjectId: nextRecord.id,
+            projectName: nextRecord.name,
+            scenes: nextRecord.scenes,
+            selectedSceneId: nextRecord.selectedSceneId,
+            settings: nextRecord.settings,
+            subtitles: nextRecord.subtitles,
+            subtitleStyle: nextRecord.subtitleStyle,
+            speechClips: nextRecord.speechClips ?? [],
+            editorPrefs: nextRecord.editorPrefs ?? nextPrefs,
+            youtubeCustomTitles: nextRecord.youtubeCustomTitles ?? [],
+            projectThumbnailMeta: nextRecord.thumbnailMeta ?? null,
+          };
+
+          await saveProjectRecord(nextRecord);
+          await persistActiveProjectId(nextRecord.id);
+          setSavedProjects((prev) =>
+            [nextRecord, ...prev.filter((p) => p.id !== nextRecord.id)].sort(
+              (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+            )
+          );
+
+          applyProjectToWorkspace(nextRecord);
           setBufferSyncVersion((v) => v + 1);
-          setAppView('editor');
           setActiveTab('scene');
           setMobileTab('timeline');
+          setAppView('editor');
         }}
         onRestoreExternalPlanBackup={async (snapshot: ExternalPlanProjectSnapshot) => {
           setIsPlaying(false);
           isPlayingRef.current = false;
+          const nextSettings = normalizeProjectSettings(snapshot.settings);
+          const nextSubStyle = normalizeSubtitleStyle(snapshot.subtitleStyle);
+          const nextSpeechClips = snapshot.speechClips ?? latestRef.current.speechClips;
+          const nextSelectedSceneId = snapshot.scenes[0]?.id ?? latestRef.current.selectedSceneId;
+          const nextName = snapshot.projectTitle?.trim() || latestRef.current.projectName;
+
+          setProjectName(nextName);
           setScenes(snapshot.scenes);
-          setSettings(normalizeProjectSettings(snapshot.settings));
+          setSettings(nextSettings);
           setSubtitles(snapshot.subtitles);
-          setSubtitleStyle(normalizeSubtitleStyle(snapshot.subtitleStyle));
+          setSubtitleStyle(nextSubStyle);
           if (snapshot.speechClips) {
             setSpeechClips(snapshot.speechClips);
           }
           if (snapshot.scenes[0]) {
             setSelectedSceneId(snapshot.scenes[0].id);
           }
+          latestRef.current = {
+            ...latestRef.current,
+            projectName: nextName,
+            scenes: snapshot.scenes,
+            selectedSceneId: nextSelectedSceneId,
+            settings: nextSettings,
+            subtitles: snapshot.subtitles,
+            subtitleStyle: nextSubStyle,
+            speechClips: nextSpeechClips,
+          };
+          await flushCurrentProjectSave();
           setBufferSyncVersion((v) => v + 1);
         }}
         onNotifyBuffersReady={() => setBufferSyncVersion((v) => v + 1)}

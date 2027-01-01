@@ -26,6 +26,19 @@ export interface MediaAssetEntry {
   focalY?: number;
 }
 
+export interface CapturedVideoSlotBox {
+  mediaId: string;
+  slotIndex: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fit: 'contain' | 'cover';
+  focalX: number;
+  focalY: number;
+  radius: number;
+}
+
 export interface SceneRenderContext {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -44,6 +57,8 @@ export interface SceneRenderContext {
   textAnimation: TextAnimation;
   backgroundMotion: BackgroundMotion;
   isExport?: boolean;
+  suppressVideoSlotDraw?: boolean;
+  onCaptureVideoSlotBox?: (slot: CapturedVideoSlotBox) => void;
 }
 
 export function drawSceneText(

@@ -24,7 +24,11 @@ import {
   formatActualExportFileName,
   runWithIntegrityTimeout,
 } from './exportReliability';
-import { releaseRendererScratchBuffers, renderFrame } from './renderer';
+import {
+  CapturedVideoOverlayLayout,
+  releaseRendererScratchBuffers,
+  renderFrame,
+} from './renderer';
 import { resolveSceneAtTime } from './timeline';
 import { isDirectAndroidUri } from './nativeExport';
 import { pushDiagnosticLog, updateDiagnosticStep } from '../diagnostics/crashLogger';
@@ -49,10 +53,14 @@ export const SUPPORTED_CLEAN_EXPORT_PROFILES: readonly CleanExportProfile[] = [
 ];
 
 export const CLEAN_EXPORT_SCENES_PER_CHUNK = 12;
-export const MAX_FRAME_DEDUP_BATCH = 15;
+export const MAX_FRAME_DEDUP_BATCH = 60;
+export const MAX_NATIVE_VIDEO_SPAN_BATCH = 60;
 const AUDIO_STAGE_CHUNK_BYTES = 256 * 1024;
-const JPEG_FRAME_QUALITY = 0.88;
+const VIDEO_STAGE_CHUNK_BYTES = 512 * 1024;
+export const JPEG_FRAME_QUALITY = 0.83;
 const MAX_STATIC_FRAME_CACHE_ENTRIES = 2;
+const MAX_NATIVE_STAGED_VIDEOS = 3;
+const PERF_LOG_INTERVAL_FRAMES = 100;
 
 export interface CleanAudioTrackSpec {
   id: string;
@@ -72,8 +80,10 @@ export interface CleanStartSessionResult {
   actualWidth: number;
   actualHeight: number;
   actualFps: number;
+  actualBitrate?: number;
   inputMode: 'surface' | 'bytebuffer' | string;
   videoEncoderName: string;
+  isHardware?: boolean;
   downgraded: boolean;
   downgradeTag: string;
   downgradeNotice: string | null;
@@ -83,6 +93,7 @@ export interface CleanStartSessionResult {
 export interface CleanStartChunkResult {
   chunkIndex: number;
   videoEncoderName: string;
+  isHardware?: boolean;
   inputMode: string;
   usedSoftwareFallback?: boolean;
 }
@@ -101,6 +112,20 @@ export interface CleanPushFrameResult {
   framesWritten: number;
   inputMode: string;
   cacheHit?: boolean;
+  nativeDecodeMs?: number;
+  muxEncodeMs?: number;
+}
+
+export interface CleanPushNativeVideoSpanResult {
+  accepted: boolean;
+  fallbackToCanvas?: boolean;
+  framesProcessed?: number;
+  framesWritten?: number;
+  inputMode?: string;
+  lastPtsUs?: number;
+  nativeDecodeMs?: number;
+  muxEncodeMs?: number;
+  reason?: string;
 }
 
 export interface CleanFinishSessionResult {
@@ -172,6 +197,39 @@ export interface CleanExportPluginInterface {
     staticCacheKey?: string;
     useCachedFrame?: boolean;
   }): Promise<CleanPushFrameResult>;
+  openVideoStage?(options: {
+    sessionId: string;
+    mediaId: string;
+  }): Promise<{ mediaId: string; alreadyStaged?: boolean; path?: string }>;
+  writeVideoChunk?(options: {
+    sessionId: string;
+    mediaId: string;
+    data: string;
+  }): Promise<{ bytesWritten: number }>;
+  finishVideoStage?(options: {
+    sessionId: string;
+    mediaId: string;
+  }): Promise<{ mediaId: string; path: string }>;
+  pushNativeVideoSpan?(options: {
+    sessionId: string;
+    mediaId: string;
+    uri?: string;
+    startFrameIndex: number;
+    frames: Array<{ sourceTimeMs: number; videoAlpha?: number }>;
+    slot: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      fit: 'contain' | 'cover';
+      focalX: number;
+      focalY: number;
+      radius: number;
+      bgColor: string;
+    };
+    overlayCacheKey?: string;
+    overlayDataBase64?: string;
+  }): Promise<CleanPushNativeVideoSpanResult>;
   openAudioStage(options: { sessionId: string; audioId: string }): Promise<{ audioId: string }>;
   writeAudioChunk(options: {
     sessionId: string;
@@ -265,7 +323,17 @@ export interface CleanExportTestAdapters {
     | 'finishSession'
     | 'cancelSession'
   > &
-    Partial<Pick<CleanExportPluginInterface, 'startChunk' | 'finishChunk'>>;
+    Partial<
+      Pick<
+        CleanExportPluginInterface,
+        | 'startChunk'
+        | 'finishChunk'
+        | 'openVideoStage'
+        | 'writeVideoChunk'
+        | 'finishVideoStage'
+        | 'pushNativeVideoSpan'
+      >
+    >;
   renderFrameToBase64?: (args: {
     frameIndex: number;
     timeSec: number;
@@ -879,8 +947,8 @@ export function computeFrameDedupKey(args: {
   // Enter (0..25%) and exit (85..100%) transitions animate every frame
   const ratio = sceneDuration > 0 ? localTime / sceneDuration : 0;
   const hasTransitionAnim =
-    ratio < 0.28 ||
-    ratio > 0.82 ||
+    ratio < 0.25 ||
+    ratio > 0.85 ||
     (settings.backgroundMotion && settings.backgroundMotion !== 'none');
   if (hasTransitionAnim) {
     return `anim:${scene.id}:${frameIndex}:${subtitleCueKey}`;
@@ -1136,6 +1204,61 @@ async function stageAudioSourceIfNeeded(
   }
 }
 
+async function stageVideoSourceForNativeDecode(args: {
+  plugin: NonNullable<CleanExportTestAdapters['plugin']>;
+  sessionId: string;
+  mediaId: string;
+  mediaItem?: MediaItem;
+  loadMediaBlobById?: CleanExportTestAdapters['loadMediaBlobById'];
+  signal?: AbortSignal;
+}): Promise<{ uri?: string; stagedId?: string } | null> {
+  const { plugin, sessionId, mediaId, mediaItem, loadMediaBlobById, signal } = args;
+  const srcUrl = mediaItem?.url;
+  if (srcUrl && isDirectAndroidUri(srcUrl)) {
+    return { uri: srcUrl };
+  }
+  if (!plugin.openVideoStage || !plugin.writeVideoChunk || !plugin.finishVideoStage) {
+    return null;
+  }
+  try {
+    let blob: Blob | null = null;
+    if (srcUrl) {
+      const resp = await fetch(srcUrl, { signal }).catch(() => null);
+      if (resp?.ok) {
+        blob = await resp.blob();
+      }
+    }
+    if ((!blob || blob.size <= 0) && loadMediaBlobById) {
+      const stored = await loadMediaBlobById(mediaId).catch(() => null);
+      if (stored?.blob && stored.blob.size > 0) {
+        blob = stored.blob;
+      }
+    }
+    if (!blob || blob.size <= 0) return null;
+
+    const opened = await plugin.openVideoStage({ sessionId, mediaId });
+    if (!opened.alreadyStaged) {
+      for (let offset = 0; offset < blob.size; offset += VIDEO_STAGE_CHUNK_BYTES) {
+        if (signal?.aborted) {
+          throw new Error('Dışa aktarma iptal edildi.');
+        }
+        const end = Math.min(blob.size, offset + VIDEO_STAGE_CHUNK_BYTES);
+        const buf = await blob.slice(offset, end).arrayBuffer();
+        await plugin.writeVideoChunk({
+          sessionId,
+          mediaId: opened.mediaId,
+          data: uint8ChunkToBase64(new Uint8Array(buf)),
+        });
+      }
+      await plugin.finishVideoStage({ sessionId, mediaId: opened.mediaId });
+    }
+    return { stagedId: opened.mediaId };
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return null;
+  }
+}
+
 function buildDefaultFileName(caller: CleanExportCaller): string {
   const stamp = Date.now();
   return caller === 'youtube_prepare'
@@ -1264,6 +1387,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
 
   let session: CleanStartSessionResult | null = null;
   let canvas: HTMLCanvasElement | null = null;
+  let overlayCanvas: HTMLCanvasElement | null = null;
   let framesRendered = 0;
   let framesReused = 0;
   let completed = false;
@@ -1383,6 +1507,98 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
   let lastCachedSceneId: string | null = null;
   const emptyFreq = new Uint8Array(32);
 
+  // Native sequential video decoder fast-path state
+  const nativeVideoFastPathSupported =
+    typeof plugin.pushNativeVideoSpan === 'function' &&
+    typeof plugin.openVideoStage === 'function' &&
+    typeof plugin.writeVideoChunk === 'function' &&
+    typeof plugin.finishVideoStage === 'function' &&
+    !request.adapters?.renderFrameToBase64;
+  const stagedVideoCache = new Map<string, { uri?: string; stagedId?: string }>();
+  const nativeVideoUnsupportedIds = new Set<string>();
+  let lastNativeOverlaySentKey = '';
+
+  const resolveOrStageNativeVideo = async (mediaId: string) => {
+    if (nativeVideoUnsupportedIds.has(mediaId)) return null;
+    const cached = stagedVideoCache.get(mediaId);
+    if (cached) {
+      // Refresh LRU insertion order
+      stagedVideoCache.delete(mediaId);
+      stagedVideoCache.set(mediaId, cached);
+      return cached;
+    }
+    const staged = await stageVideoSourceForNativeDecode({
+      plugin,
+      sessionId: session!.sessionId,
+      mediaId,
+      mediaItem: mediaById.get(mediaId),
+      loadMediaBlobById: request.adapters?.loadMediaBlobById,
+      signal: request.signal,
+    });
+    if (!staged) {
+      nativeVideoUnsupportedIds.add(mediaId);
+      return null;
+    }
+    if (staged.stagedId && stagedVideoCache.size >= MAX_NATIVE_STAGED_VIDEOS) {
+      // Evict oldest file-staged key to match Kotlin's bounded 3-file LRU
+      for (const [k, v] of stagedVideoCache.entries()) {
+        if (v.stagedId) {
+          stagedVideoCache.delete(k);
+          break;
+        }
+      }
+    }
+    stagedVideoCache.set(mediaId, staged);
+    return staged;
+  };
+
+  // Per-frame profiling metrics window (logged every 100 frames)
+  const nowPerf = () =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  let perfWindowStartMs = nowPerf();
+  let perfWindowFrames = 0;
+  let perfWindowDrawMs = 0;
+  let perfWindowBridgeMs = 0;
+  let perfWindowNativeDecodeMs = 0;
+  let perfWindowMuxEncodeMs = 0;
+
+  const recordJsPerfWindow = (args: {
+    frames: number;
+    drawMs: number;
+    bridgeMs: number;
+    nativeDecodeMs?: number;
+    muxEncodeMs?: number;
+    currentFrameIdx: number;
+    totalFramesCount: number;
+  }) => {
+    perfWindowFrames += args.frames;
+    perfWindowDrawMs += args.drawMs;
+    perfWindowBridgeMs += args.bridgeMs;
+    perfWindowNativeDecodeMs += args.nativeDecodeMs ?? 0;
+    perfWindowMuxEncodeMs += args.muxEncodeMs ?? 0;
+    if (perfWindowFrames >= PERF_LOG_INTERVAL_FRAMES) {
+      const wallMs = Math.max(1, nowPerf() - perfWindowStartMs);
+      const avgDrawMs = perfWindowDrawMs / perfWindowFrames;
+      const avgBridgeMs = perfWindowBridgeMs / perfWindowFrames;
+      const avgDecodeMs = perfWindowNativeDecodeMs / perfWindowFrames;
+      const avgMuxMs = perfWindowMuxEncodeMs / perfWindowFrames;
+      const effectiveFps = (perfWindowFrames * 1000) / wallMs;
+      pushDiagnosticLog(
+        'INFO',
+        'CleanExportPerf',
+        `kare=${args.currentFrameIdx}/${args.totalFramesCount} | drawMs=${avgDrawMs.toFixed(2)} | encodeBridgeMs=${avgBridgeMs.toFixed(2)} | nativeDecodeMs=${avgDecodeMs.toFixed(2)} | muxEncodeMs=${avgMuxMs.toFixed(2)} | effectiveFps=${effectiveFps.toFixed(2)}`
+      );
+      perfWindowStartMs = nowPerf();
+      perfWindowFrames = 0;
+      perfWindowDrawMs = 0;
+      perfWindowBridgeMs = 0;
+      perfWindowNativeDecodeMs = 0;
+      perfWindowMuxEncodeMs = 0;
+    }
+  };
+
   try {
     if (request.signal?.aborted) {
       throw new Error('Dışa aktarma iptal edildi.');
@@ -1413,6 +1629,16 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
     });
     activeNativeSessionId = session.sessionId;
 
+    const sessionIsHardware =
+      typeof session.isHardware === 'boolean'
+        ? session.isHardware
+        : !session.usedSoftwareFallback;
+    pushDiagnosticLog(
+      'INFO',
+      'CleanExport',
+      `Encoder seçildi | encoderName=${session.videoEncoderName || 'unknown'} | isHardware=${sessionIsHardware} | ${session.actualWidth}x${session.actualHeight}@${session.actualFps}fps | bitrate=${session.actualBitrate ?? 0} | inputMode=${session.inputMode}`
+    );
+
     const actualFps = fpsToExportFps(session.actualFps);
     const actualResolution = resolutionFromHeight(session.actualWidth, session.actualHeight);
     const totalFrames = Math.max(1, Math.round(safeDuration * actualFps));
@@ -1430,8 +1656,14 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       canvas = document.createElement('canvas');
       canvas.width = session.actualWidth;
       canvas.height = session.actualHeight;
+      if (nativeVideoFastPathSupported) {
+        overlayCanvas = document.createElement('canvas');
+        overlayCanvas.width = session.actualWidth;
+        overlayCanvas.height = session.actualHeight;
+      }
     }
     const ctx = canvas ? canvas.getContext('2d', { alpha: false }) : null;
+    const overlayCtx = overlayCanvas ? overlayCanvas.getContext('2d', { alpha: true }) : null;
     if (!request.adapters?.renderFrameToBase64 && !ctx) {
       throw new Error('Canvas 2D çizim bağlamı oluşturulamadı.');
     }
@@ -1464,10 +1696,11 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
           startFrameIndex: chunk.startFrameIndex,
           endFrameIndex: chunk.endFrameIndex,
         });
-        // Native side clears cachedStaticBitmap between chunks
+        // Native side clears cachedStaticBitmap & cachedOverlayBitmap between chunks
         nativeCachedKeys.clear();
         staticFrameCache.clear();
         lastCachedSceneId = null;
+        lastNativeOverlaySentKey = '';
       }
 
       let idx = chunk.startFrameIndex;
@@ -1489,38 +1722,298 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
 
         let hasVideoMovement = false;
         let sceneHasVideo = false;
+        let primaryVideoId: string | null = null;
+        let primaryVideoStartOffset = 0;
+        let videoSlotCount = 0;
         if (scene && scene.type === 'media') {
           const mediaPlaybackMap = getActiveMediaPlaybackMap(scene);
-          // Find the primary video slot for this scene (strict max 1 active video decoder)
-          let primaryVideoId: string | null = null;
-          let primaryVideoStartOffset = 0;
           for (const [mediaId, slotInfo] of mediaPlaybackMap.entries()) {
             const item = mediaById.get(mediaId);
             const existing = activeMediaMap.get(mediaId);
             if (item?.kind === 'video' || existing?.kind === 'video') {
               sceneHasVideo = true;
               hasVideoMovement = true;
+              videoSlotCount++;
               if (!primaryVideoId) {
                 primaryVideoId = mediaId;
                 primaryVideoStartOffset = slotInfo.startOffset ?? 0;
               }
             }
           }
-          if (primaryVideoId) {
-            const videoEntry = await ensureActiveVideoDecoder(primaryVideoId);
-            if (
-              videoEntry &&
-              !request.adapters?.renderFrameToBase64 &&
-              typeof HTMLVideoElement !== 'undefined' &&
-              videoEntry.element instanceof HTMLVideoElement
-            ) {
-              await seekVideoElIfNeeded(videoEntry.element, primaryVideoStartOffset + localTime);
-            }
-          }
         }
         if (!sceneHasVideo && activeVideoId) {
           // Immediately release video decoder when leaving a video scene
           releaseActiveVideoDecoder();
+        }
+
+        // Fast Path: Native MediaExtractor + MediaCodec decoder for single-video scenes outside transitions
+        let handledByNativeVideo = false;
+        const inSceneTransition =
+          Boolean(
+            active?.previous &&
+              active.current.scene.transition !== 'none' &&
+              active.transitionProgress < 1
+          );
+        if (
+          nativeVideoFastPathSupported &&
+          overlayCtx &&
+          overlayCanvas &&
+          sceneHasVideo &&
+          videoSlotCount === 1 &&
+          primaryVideoId &&
+          !inSceneTransition &&
+          !nativeVideoUnsupportedIds.has(primaryVideoId)
+        ) {
+          const stagedVideo = await resolveOrStageNativeVideo(primaryVideoId);
+          if (stagedVideo) {
+            // Provide zero-cost metadata stub if real HTMLVideoElement wasn't opened so drawRawSlot reports slot bounds
+            const hadStubEntry = renderMediaMap.has(primaryVideoId);
+            if (!hadStubEntry) {
+              const existingMeta = activeMediaMap.get(primaryVideoId) ?? activeMediaMap.get(primaryVideoId);
+              const itemMeta = mediaById.get(primaryVideoId);
+              renderMediaMap.set(primaryVideoId, {
+                element: null as unknown as HTMLVideoElement,
+                kind: 'video',
+                width: existingMeta?.width || itemMeta?.width || 1280,
+                height: existingMeta?.height || itemMeta?.height || 720,
+                focalX: existingMeta?.focalX,
+                focalY: existingMeta?.focalY,
+              });
+            }
+
+            try {
+              const renderOverlayProbe = (probeTimeSec: number) => {
+                let capturedLayout: CapturedVideoOverlayLayout | null = null;
+                overlayCtx.save();
+                overlayCtx.setTransform(1, 0, 0, 1, 0, 0);
+                overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+                overlayCtx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+                renderFrame({
+                  ctx: overlayCtx,
+                  timings: request.timings,
+                  settings: config.effectiveSettings,
+                  time: probeTimeSec,
+                  mediaMap: renderMediaMap,
+                  frequencyData: emptyFreq,
+                  hasAudioSource: Boolean(request.hasAnyAudio),
+                  isPlaying: true,
+                  subtitles: request.subtitles,
+                  subtitleStyle: request.subtitleStyle,
+                  isExport: true,
+                  punchOutVideoSlot: true,
+                  onVideoOverlayLayout: (l) => {
+                    capturedLayout = l;
+                  },
+                });
+                overlayCtx.restore();
+                return capturedLayout as CapturedVideoOverlayLayout | null;
+              };
+
+              const overlayDrawStartMs = nowPerf();
+              const layout = renderOverlayProbe(timeSec);
+              const overlayDrawMs = Math.max(0, nowPerf() - overlayDrawStartMs);
+
+              if (layout && layout.mediaId === primaryVideoId) {
+                // Close any lingering HTMLVideoElement decoder immediately
+                if (activeVideoId) {
+                  releaseActiveVideoDecoder();
+                  // Restore stub if we released active entry
+                  if (!renderMediaMap.has(primaryVideoId)) {
+                    const itemMeta = mediaById.get(primaryVideoId);
+                    renderMediaMap.set(primaryVideoId, {
+                      element: null as unknown as HTMLVideoElement,
+                      kind: 'video',
+                      width: itemMeta?.width || 1280,
+                      height: itemMeta?.height || 720,
+                    });
+                  }
+                }
+
+                const computeNativeOverlayKey = (
+                  sc: Scene,
+                  dur: number,
+                  locT: number,
+                  cue: string,
+                  lay: CapturedVideoOverlayLayout,
+                  fIdx: number
+                ): string => {
+                  const r = dur > 0 ? locT / dur : 0;
+                  const isHold =
+                    r >= 0.25 &&
+                    r <= 0.85 &&
+                    (!config.effectiveSettings.backgroundMotion ||
+                      config.effectiveSettings.backgroundMotion === 'none');
+                  const fullBleed =
+                    lay.w >= logicalDims.width * 0.96 &&
+                    lay.h >= logicalDims.height * 0.96;
+                  if (isHold && fullBleed) {
+                    return `nvh:${sc.id}:${cue}`;
+                  }
+                  const qx = Math.round(lay.x);
+                  const qy = Math.round(lay.y);
+                  const qw = Math.round(lay.w);
+                  const qh = Math.round(lay.h);
+                  const qa = Math.round(lay.alpha * 100);
+                  if (isHold) {
+                    return `nvhf:${sc.id}:${cue}:${qx}:${qy}:${qw}:${qh}:${qa}`;
+                  }
+                  return `nva:${sc.id}:${fIdx}:${cue}`;
+                };
+
+                const initialCueKey = getSubtitleCueKey(request.subtitles, timeSec);
+                const overlayKey = computeNativeOverlayKey(
+                  scene!,
+                  sceneDuration,
+                  localTime,
+                  initialCueKey,
+                  layout,
+                  idx
+                );
+                const overlayDataBase64 =
+                  overlayKey === lastNativeOverlaySentKey
+                    ? ''
+                    : stripDataUrlPrefix(overlayCanvas.toDataURL('image/png'));
+                const pngEncodeMs = Math.max(0, nowPerf() - overlayDrawStartMs - overlayDrawMs);
+
+                const spanFrames: Array<{ sourceTimeMs: number; videoAlpha: number }> = [
+                  {
+                    sourceTimeMs: Math.max(0, Math.round((primaryVideoStartOffset + localTime) * 1000)),
+                    videoAlpha: Math.max(0, Math.min(255, Math.round(layout.alpha * 255))),
+                  },
+                ];
+
+                while (
+                  idx + spanFrames.length < chunk.endFrameIndex &&
+                  spanFrames.length < MAX_NATIVE_VIDEO_SPAN_BATCH
+                ) {
+                  const nextIdx = idx + spanFrames.length;
+                  const nextTime = nextIdx / actualFps;
+                  const nextActive = resolveSceneAtTime(request.timings, nextTime);
+                  if (
+                    !nextActive ||
+                    nextActive.current.scene.id !== scene!.id ||
+                    (nextActive.previous &&
+                      nextActive.current.scene.transition !== 'none' &&
+                      nextActive.transitionProgress < 1)
+                  ) {
+                    break;
+                  }
+                  const nextDur = Math.max(0.1, nextActive.current.end - nextActive.current.start);
+                  const nextRatio = nextActive.localTime / nextDur;
+                  const nextCueKey = getSubtitleCueKey(request.subtitles, nextTime);
+                  const fullBleedHold =
+                    overlayKey.startsWith('nvh:') &&
+                    nextRatio >= 0.25 &&
+                    nextRatio <= 0.85 &&
+                    `nvh:${scene!.id}:${nextCueKey}` === overlayKey;
+                  if (!fullBleedHold) {
+                    break;
+                  }
+                  spanFrames.push({
+                    sourceTimeMs: Math.max(
+                      0,
+                      Math.round((primaryVideoStartOffset + nextActive.localTime) * 1000)
+                    ),
+                    videoAlpha: 255,
+                  });
+                }
+
+                const bridgeStartMs = nowPerf();
+                const spanRes = await plugin.pushNativeVideoSpan!({
+                  sessionId: session.sessionId,
+                  mediaId: primaryVideoId,
+                  uri: stagedVideo.uri,
+                  startFrameIndex: idx,
+                  frames: spanFrames,
+                  slot: {
+                    x: layout.x * scaleX,
+                    y: layout.y * scaleY,
+                    w: layout.w * scaleX,
+                    h: layout.h * scaleY,
+                    fit: layout.fit,
+                    focalX: layout.focalX,
+                    focalY: layout.focalY,
+                    radius: layout.radius * Math.min(scaleX, scaleY),
+                    bgColor: layout.bgColor,
+                  },
+                  overlayCacheKey: overlayKey,
+                  overlayDataBase64,
+                });
+                const bridgeMs = Math.max(0, nowPerf() - bridgeStartMs);
+
+                const processedCount = spanRes.accepted
+                  ? spanFrames.length
+                  : Math.max(0, spanRes.framesProcessed ?? 0);
+                if (processedCount > 0) {
+                  lastNativeOverlaySentKey = overlayKey;
+                  framesRendered++;
+                  if (processedCount > 1) {
+                    framesReused += processedCount - 1;
+                  }
+                  recordJsPerfWindow({
+                    frames: processedCount,
+                    drawMs: overlayDrawMs + pngEncodeMs,
+                    bridgeMs,
+                    nativeDecodeMs: spanRes.nativeDecodeMs,
+                    muxEncodeMs: spanRes.muxEncodeMs,
+                    currentFrameIdx: idx + processedCount,
+                    totalFramesCount: totalFrames,
+                  });
+                  idx += processedCount;
+
+                  const pct = Math.min(85, Math.round((idx / totalFrames) * 85));
+                  const stageLabel =
+                    chunks.length > 1
+                      ? `Bölüm ${chunk.chunkIndex + 1}/${chunks.length} · Kareler işleniyor: ${idx}/${totalFrames} (%${pct})`
+                      : `Kareler işleniyor: ${idx}/${totalFrames} (%${pct})`;
+                  request.onProgress?.({
+                    progress: pct,
+                    currentTime: Math.min(safeDuration, idx / actualFps),
+                    stageLabel,
+                    mimeType: 'video/mp4',
+                    extension: 'mp4',
+                    frameIndex: idx,
+                    totalFrames,
+                    notice: downgradeNotice ?? undefined,
+                  });
+                }
+
+                if (spanRes.accepted && !spanRes.fallbackToCanvas) {
+                  handledByNativeVideo = true;
+                  if (!hadStubEntry && activeVideoId !== primaryVideoId) {
+                    renderMediaMap.delete(primaryVideoId);
+                  }
+                  continue;
+                } else {
+                  nativeVideoUnsupportedIds.add(primaryVideoId);
+                  if (!hadStubEntry && activeVideoId !== primaryVideoId) {
+                    renderMediaMap.delete(primaryVideoId);
+                  }
+                }
+              } else {
+                if (!hadStubEntry && activeVideoId !== primaryVideoId) {
+                  renderMediaMap.delete(primaryVideoId);
+                }
+              }
+            } catch {
+              nativeVideoUnsupportedIds.add(primaryVideoId);
+              if (activeVideoId !== primaryVideoId) {
+                renderMediaMap.delete(primaryVideoId);
+              }
+            }
+          }
+        }
+
+        if (!handledByNativeVideo && primaryVideoId) {
+          const videoEntry = await ensureActiveVideoDecoder(primaryVideoId);
+          if (
+            videoEntry &&
+            !request.adapters?.renderFrameToBase64 &&
+            typeof HTMLVideoElement !== 'undefined' &&
+            videoEntry.element instanceof HTMLVideoElement
+          ) {
+            await seekVideoElIfNeeded(videoEntry.element, primaryVideoStartOffset + localTime);
+          }
         }
 
         const cueKey = getSubtitleCueKey(request.subtitles, timeSec);
@@ -1567,6 +2060,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
 
         let base64Frame = '';
         let useCachedFrame = false;
+        let frameDrawMs = 0;
 
         if (staticCacheKey && staticFrameCache.has(staticCacheKey)) {
           // Reuse cached frame without re-rendering Canvas 2D or re-encoding JPEG!
@@ -1578,6 +2072,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
           }
           framesReused += repeatCount;
         } else {
+          const drawStartMs = nowPerf();
           if (request.adapters?.renderFrameToBase64) {
             base64Frame = await request.adapters.renderFrameToBase64({
               frameIndex: idx,
@@ -1605,6 +2100,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
             ctx!.restore();
             base64Frame = stripDataUrlPrefix(canvas!.toDataURL('image/jpeg', JPEG_FRAME_QUALITY));
           }
+          frameDrawMs = Math.max(0, nowPerf() - drawStartMs);
 
           if (staticCacheKey) {
             if (staticFrameCache.size >= MAX_STATIC_FRAME_CACHE_ENTRIES) {
@@ -1624,7 +2120,8 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
         }
 
         // Strict ACK backpressure: wait for native MediaCodec to consume before drawing next frame
-        await plugin.pushFrame({
+        const bridgeStartMs = nowPerf();
+        const pushRes = await plugin.pushFrame({
           sessionId: session.sessionId,
           frameIndex: idx,
           repeatCount,
@@ -1632,8 +2129,18 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
           dataBase64: base64Frame,
           ...(staticCacheKey ? { staticCacheKey, useCachedFrame } : {}),
         });
+        const frameBridgeMs = Math.max(0, nowPerf() - bridgeStartMs);
 
         idx += repeatCount;
+        recordJsPerfWindow({
+          frames: repeatCount,
+          drawMs: frameDrawMs,
+          bridgeMs: frameBridgeMs,
+          nativeDecodeMs: pushRes?.nativeDecodeMs,
+          muxEncodeMs: pushRes?.muxEncodeMs,
+          currentFrameIdx: idx,
+          totalFramesCount: totalFrames,
+        });
 
         const pct = Math.min(85, Math.round((idx / totalFrames) * 85));
         const stageLabel =
@@ -1656,6 +2163,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       releaseActiveVideoDecoder();
       staticFrameCache.clear();
       nativeCachedKeys.clear();
+      lastNativeOverlaySentKey = '';
 
       if (useSegmentedChunks) {
         await plugin.finishChunk!({
@@ -1834,6 +2342,12 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       canvas.height = 0;
       canvas = null;
     }
+    if (overlayCanvas) {
+      overlayCanvas.width = 0;
+      overlayCanvas.height = 0;
+      overlayCanvas = null;
+    }
+    stagedVideoCache.clear();
     if (gateResult.tempObjectUrls.length > 0 && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       for (const tempUrl of gateResult.tempObjectUrls) {
         try {

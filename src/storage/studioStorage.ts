@@ -432,29 +432,140 @@ export async function setActiveProjectId(projectId: string): Promise<void> {
   }
 }
 
-export async function loadAllProjects(): Promise<SavedProjectRecord[]> {
+const FALLBACK_PROJECTS_LS_KEY = 'wero_fallback_projects_v1';
+
+function readFallbackProjectsFromLocalStorage(): SavedProjectRecord[] {
   try {
-    const db = await openStudioDb();
-    const tx = db.transaction(STORE_PROJECTS, 'readonly');
-    const items = await idbRequest<SavedProjectRecord[]>(tx.objectStore(STORE_PROJECTS).getAll());
-    return (items || []).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(FALLBACK_PROJECTS_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedProjectRecord[]) : [];
   } catch {
     return [];
   }
 }
 
+function writeFallbackProjectToLocalStorage(project: SavedProjectRecord): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const existing = readFallbackProjectsFromLocalStorage().filter((p) => p.id !== project.id);
+    const next = [project, ...existing]
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 20);
+    window.localStorage.setItem(FALLBACK_PROJECTS_LS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota errors on fallback mirror
+  }
+}
+
+function removeFallbackProjectFromLocalStorage(projectId: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const existing = readFallbackProjectsFromLocalStorage();
+    if (existing.length === 0) return;
+    const next = existing.filter((p) => p.id !== projectId);
+    if (next.length === 0) {
+      window.localStorage.removeItem(FALLBACK_PROJECTS_LS_KEY);
+    } else {
+      window.localStorage.setItem(FALLBACK_PROJECTS_LS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function buildSavedProjectRecordFromExternalPlan(params: {
+  id: string;
+  planTitle?: string;
+  existingName?: string;
+  fallbackName?: string;
+  scenes: Scene[];
+  settings: ProjectSettings;
+  subtitles: SubtitleSegment[];
+  subtitleStyle: SubtitleStyle;
+  speechClips?: SpeechClip[];
+  editorPrefs?: ProjectEditorPrefs;
+  youtubeCustomTitles?: string[];
+  thumbnailMeta?: SavedThumbnailMeta | null;
+  createdAt?: number;
+  updatedAt?: number;
+}): SavedProjectRecord {
+  const now = params.updatedAt ?? Date.now();
+  const created = params.createdAt ?? now;
+  const firstSceneTitle =
+    params.scenes.find((s) => typeof s.title === 'string' && s.title.trim().length > 0)?.title.trim() ||
+    '';
+  const resolvedName =
+    (params.planTitle && params.planTitle.trim()) ||
+    (params.existingName && params.existingName.trim()) ||
+    firstSceneTitle ||
+    (params.fallbackName && params.fallbackName.trim()) ||
+    'Plan Projesi';
+
+  return {
+    id: params.id,
+    name: resolvedName,
+    scenes: params.scenes,
+    settings: normalizeProjectSettings(params.settings),
+    subtitles: params.subtitles,
+    subtitleStyle: normalizeSubtitleStyle(params.subtitleStyle),
+    speechClips: params.speechClips ?? [],
+    selectedSceneId: params.scenes[0]?.id ?? '',
+    editorPrefs: normalizeEditorPrefs(params.editorPrefs),
+    ...(Array.isArray(params.youtubeCustomTitles) && params.youtubeCustomTitles.length > 0
+      ? { youtubeCustomTitles: params.youtubeCustomTitles }
+      : {}),
+    ...(params.thumbnailMeta !== undefined ? { thumbnailMeta: params.thumbnailMeta } : {}),
+    createdAt: created,
+    updatedAt: now,
+  };
+}
+
+export async function loadAllProjects(): Promise<SavedProjectRecord[]> {
+  try {
+    const db = await openStudioDb();
+    const tx = db.transaction(STORE_PROJECTS, 'readonly');
+    const items = await idbRequest<SavedProjectRecord[]>(tx.objectStore(STORE_PROJECTS).getAll());
+    const idbList = items || [];
+    const fallbackList = readFallbackProjectsFromLocalStorage();
+    if (fallbackList.length === 0) {
+      return idbList.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    }
+    const mergedById = new Map<string, SavedProjectRecord>();
+    for (const p of idbList) {
+      if (p?.id) mergedById.set(p.id, p);
+    }
+    for (const fp of fallbackList) {
+      if (!fp?.id) continue;
+      const existing = mergedById.get(fp.id);
+      if (!existing || (fp.updatedAt || 0) > (existing.updatedAt || 0)) {
+        mergedById.set(fp.id, fp);
+      }
+    }
+    return Array.from(mergedById.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } catch (err) {
+    pushDiagnosticLog('WARN', 'STORAGE', 'IndexedDB projeleri okunamadı; yerel yedekten yükleniyor', err);
+    return readFallbackProjectsFromLocalStorage().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+}
+
 export async function saveProjectRecord(project: SavedProjectRecord): Promise<void> {
+  const sanitized = JSON.parse(JSON.stringify(project)) as SavedProjectRecord;
   try {
     const db = await openStudioDb();
     const tx = db.transaction(STORE_PROJECTS, 'readwrite');
-    tx.objectStore(STORE_PROJECTS).put(project);
+    tx.objectStore(STORE_PROJECTS).put(sanitized);
     await waitTransaction(tx);
-  } catch {
-    // ignore transient storage errors
+    removeFallbackProjectFromLocalStorage(sanitized.id);
+  } catch (err) {
+    pushDiagnosticLog('WARN', 'STORAGE', `Proje IndexedDB'ye yazılamadı (${sanitized.id}), yedekleniyor`, err);
+    writeFallbackProjectToLocalStorage(sanitized);
   }
 }
 
 export async function deleteProjectRecord(projectId: string): Promise<void> {
+  removeFallbackProjectFromLocalStorage(projectId);
   try {
     const db = await openStudioDb();
     const tx = db.transaction(STORE_PROJECTS, 'readwrite');
