@@ -1119,9 +1119,9 @@ function reconcileScenesToAudioDuration(scenes: Scene[], targetTotalSec: number,
       const chunkDur = Math.min(18, Math.max(3, Math.round(remaining * 10) / 10));
       const filler = createSceneByType('title', 6);
       if (filler.type === 'title') {
-        filler.kicker = `BÖLÜM ${adjusted.length}`;
+        filler.kicker = '';
         filler.title = 'Öne Çıkan Detay';
-        filler.subtitle = 'Ses akışındaki bir sonraki vurguya geçiş';
+        filler.subtitle = '';
       }
       filler.duration = chunkDur;
       filler.transition = 'fade';
@@ -1165,9 +1165,9 @@ function reconcileScenesToAudioDuration(scenes: Scene[], targetTotalSec: number,
     const chunkDur = Math.min(18, Math.max(3, Math.round(extraNeeded * 10) / 10));
     const filler = createSceneByType('title', 6);
     if (filler.type === 'title') {
-      filler.kicker = `BÖLÜM ${scaled.length}`;
+      filler.kicker = '';
       filler.title = 'Öne Çıkan Detay';
-      filler.subtitle = 'Ses akışındaki bir sonraki vurguya geçiş';
+      filler.subtitle = '';
     }
     filler.duration = chunkDur;
     filler.transition = 'fade';
@@ -2461,6 +2461,167 @@ function trimToWordBoundary(text: string, maxLen: number): string {
   return trimToCleanBoundary(text, { maxChars: maxLen }).text.replace(/[,:;\-]+$/, '').trim();
 }
 
+export const HYBRID_MIN_WINDOW_WORDS = 3;
+export const HYBRID_MIN_KEYWORD_OVERLAP = 0.25;
+
+const WINDOW_STOP_WORDS = new Set([
+  've', 'ile', 'bir', 'bu', 'da', 'de', 'ki', 'mi', 'mı', 'mu', 'mü', 'ne',
+  'için', 'olan', 'gibi', 'çok', 'daha', 'ama', 'fakat', 'ancak', 'veya',
+  'the', 'and', 'for', 'with', 'this', 'that', 'are', 'was', 'were', 'from',
+]);
+
+export function collectWordsInSceneWindow(
+  subtitles: SubtitleSegment[],
+  windowStartSec: number,
+  windowEndSec: number
+): Array<{ text: string; startSec: number; endSec: number }> {
+  if (
+    !Array.isArray(subtitles) ||
+    subtitles.length === 0 ||
+    !Number.isFinite(windowStartSec) ||
+    !Number.isFinite(windowEndSec) ||
+    windowEndSec <= windowStartSec
+  ) {
+    return [];
+  }
+  const collected: Array<{ text: string; startSec: number; endSec: number }> = [];
+  for (const seg of subtitles) {
+    if (!seg || !Array.isArray(seg.words) || seg.words.length === 0) continue;
+    if (seg.endSec <= windowStartSec || seg.startSec >= windowEndSec) continue;
+    for (const w of seg.words) {
+      if (!w || typeof w.text !== 'string') continue;
+      const trimmed = w.text.trim();
+      if (!trimmed) continue;
+      if (w.endSec > windowStartSec && w.startSec < windowEndSec) {
+        collected.push({ text: trimmed, startSec: w.startSec, endSec: w.endSec });
+      }
+    }
+  }
+  return collected;
+}
+
+function extractWindowKeywordTokens(text: string): string[] {
+  const matches = (text || '').toLocaleLowerCase('tr-TR').match(/[\p{L}\p{N}]+/gu) ?? [];
+  return matches.filter((tok) => tok.length >= 3 && !WINDOW_STOP_WORDS.has(tok));
+}
+
+/**
+ * Measures keyword overlap ratio (0..1) between a scene overlay text candidate
+ * and the scene's own [start, end] transcript window text.
+ */
+export function computeWindowKeywordOverlap(
+  candidateText: string,
+  windowText: string
+): number {
+  const candTokens = extractWindowKeywordTokens(candidateText);
+  const winTokens = extractWindowKeywordTokens(windowText);
+  if (candTokens.length === 0 || winTokens.length === 0) return 0;
+
+  const winExact = new Set(winTokens);
+  const winStems = new Set(winTokens.filter((t) => t.length >= 5).map((t) => t.slice(0, 5)));
+  let matched = 0;
+  for (const tok of candTokens) {
+    if (winExact.has(tok) || (tok.length >= 5 && winStems.has(tok.slice(0, 5)))) {
+      matched += 1;
+    }
+  }
+  return matched / candTokens.length;
+}
+
+function extractWindowPhraseForKind(
+  windowText: string,
+  kind: OverlayTextKind,
+  maxChars: number
+): string {
+  const normalized = windowText.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+
+  // Prefer the first complete sentence inside the window; otherwise use the clean window text
+  const sentenceMatch = normalized.match(/^[^.!?…\n]+[.!?…]/);
+  const rawCandidate = (sentenceMatch ? sentenceMatch[0] : normalized).trim();
+  return formatOverlayText(rawCandidate, { kind, maxChars });
+}
+
+/**
+ * Hybrid-mode per-scene transcript window grounding:
+ * - Collects ONLY words strictly inside each scene's [start, end] interval.
+ * - Leaves overlay text empty when the window has fewer than HYBRID_MIN_WINDOW_WORDS words.
+ * - Drops/replaces texts whose keyword overlap with the window falls below HYBRID_MIN_KEYWORD_OVERLAP.
+ * - Formats all resulting texts via TextPolicy `formatOverlayText`.
+ */
+export function applyHybridWindowTextGrounding(
+  scenes: Scene[],
+  subtitles: SubtitleSegment[]
+): Scene[] {
+  if (!Array.isArray(scenes) || scenes.length === 0 || !Array.isArray(subtitles) || subtitles.length === 0) {
+    return scenes;
+  }
+
+  let cursorSec = 0;
+  return scenes.map((scene) => {
+    const startSec = cursorSec;
+    const dur = typeof scene.duration === 'number' && scene.duration > 0 ? scene.duration : 0;
+    const endSec = startSec + dur;
+    cursorSec = endSec;
+
+    const words = collectWordsInSceneWindow(subtitles, startSec, endSec);
+    if (words.length < HYBRID_MIN_WINDOW_WORDS) {
+      if (scene.type === 'cards') {
+        return {
+          ...scene,
+          title: '',
+          subtitle: '',
+          cards: scene.cards.map((c) => ({ ...c, title: '', description: '' })),
+        };
+      }
+      return {
+        ...scene,
+        title: '',
+        subtitle: '',
+      };
+    }
+
+    const windowText = words.map((w) => w.text).join(' ');
+    const isValidGrounded = (candidate: string | undefined): boolean => {
+      if (!candidate || !candidate.trim()) return false;
+      if (isRawCameraFileName(candidate) || isSuspiciousBoilerplateText(candidate)) return false;
+      return computeWindowKeywordOverlap(candidate, windowText) >= HYBRID_MIN_KEYWORD_OVERLAP;
+    };
+
+    const nextTitle = isValidGrounded(scene.title)
+      ? formatOverlayText(scene.title, { kind: 'title', maxChars: 64 })
+      : extractWindowPhraseForKind(windowText, 'title', 64);
+
+    const nextSubtitle = isValidGrounded(scene.subtitle)
+      ? formatOverlayText(scene.subtitle, { kind: 'subtitle', maxChars: 120 })
+      : extractWindowPhraseForKind(windowText, 'subtitle', 120);
+
+    if (scene.type === 'cards') {
+      const nextCards = scene.cards.map((card) => ({
+        ...card,
+        title: isValidGrounded(card.title)
+          ? formatOverlayText(card.title, { kind: 'card', maxChars: 48 })
+          : '',
+        description: isValidGrounded(card.description)
+          ? formatOverlayText(card.description, { kind: 'card', maxChars: 96 })
+          : '',
+      }));
+      return {
+        ...scene,
+        title: nextTitle,
+        subtitle: nextSubtitle,
+        cards: nextCards,
+      };
+    }
+
+    return {
+      ...scene,
+      title: nextTitle,
+      subtitle: nextSubtitle,
+    };
+  });
+}
+
 export function extractShortTranscriptSentence(params: {
   subtitles?: SubtitleSegment[];
   windowStartSec?: number;
@@ -2496,13 +2657,18 @@ export function extractShortTranscriptSentence(params: {
       typeof params.windowEndSec === 'number' &&
       Number.isFinite(params.windowEndSec) &&
       params.windowEndSec > params.windowStartSec;
-    const pool = hasWindow
-      ? params.subtitles.filter(
-          (s) => s.endSec > params.windowStartSec! + 0.05 && s.startSec < params.windowEndSec! - 0.05
-        )
-      : params.subtitles;
-    const sourceSegs = pool.length > 0 ? pool : params.subtitles;
-    const joined = sourceSegs
+    if (hasWindow) {
+      const windowWords = collectWordsInSceneWindow(
+        params.subtitles,
+        params.windowStartSec!,
+        params.windowEndSec!
+      );
+      if (windowWords.length < HYBRID_MIN_WINDOW_WORDS) {
+        return '';
+      }
+      return pickSentence(windowWords.map((w) => w.text).join(' '));
+    }
+    const joined = params.subtitles
       .map((s) => (Array.isArray(s.words) ? s.words.map((w) => w.text).join(' ') : ''))
       .join(' ');
     const picked = pickSentence(joined);
@@ -3503,50 +3669,41 @@ export function enforceVideoWideTemplateDiversity(params: {
     const eligibleRolePool = rolePool.filter((id) => id <= 20 && isEligibleId(id));
     const eligibleCategoryPool = Array.from(new Set([...categoryPool, ...fullSlotPool])).filter(isEligibleId);
     const avoidIds = [avoidPrevId, avoidNextId].filter((x): x is number => x !== undefined && x > 0);
-    const neutralFallbackId =
-      sType === 'media' && availableVisualCount === 0
-        ? SAFE_NEUTRAL_TEMPLATE.title
-        : sType === 'media' && hasLandscapeAssigned && reqSlots === 2 && (availableVisualCount ?? 2) >= 2
-          ? 9
-          : sType === 'media' && hasLandscapeAssigned
-            ? 1
-            : SAFE_NEUTRAL_TEMPLATE[sType];
-    const safeFallback = [neutralFallbackId];
-
-    // Semantic gate FIRST: if no semantically eligible candidate exists at all, use safe neutral template
+    // Semantic gate FIRST: if no semantically eligible candidate exists at all, fall back to a plain title template
+    // (verified through the semantic gate itself) and strictly remap extraFields.
     if (eligibleRolePool.length === 0 && eligibleCategoryPool.length === 0) {
-      if (sType === 'media' && availableVisualCount === 0) {
+      const plainTitleId = SAFE_NEUTRAL_TEMPLATE.title;
+      const plainTitleCheck = isTemplateSemanticallyAllowed('title', plainTitleId, semanticContext, 0);
+      if (plainTitleCheck.allowed) {
+        const prevType = sc.type;
         const swapRes = remapExtraFieldsOnTemplateSwap({
           sceneType: 'title',
           fromTemplateId: currTid,
-          toTemplateId: SAFE_NEUTRAL_TEMPLATE.title,
+          toTemplateId: plainTitleId,
           extraFields: sc.extraFields,
           sceneIndex: i,
         });
         sc.type = 'title';
-        sc.templateId = SAFE_NEUTRAL_TEMPLATE.title;
+        sc.templateId = plainTitleId;
         if (swapRes.remapped) sc.extraFields = swapRes.remapped;
         else delete sc.extraFields;
-        delete sc.mediaSlots;
+        if (prevType === 'media') delete sc.mediaSlots;
         recordFieldProvenance({
           sceneIndex: i,
-          templateId: SAFE_NEUTRAL_TEMPLATE.title,
+          templateId: plainTitleId,
           fieldKey: 'templateId',
-          value: `title:${SAFE_NEUTRAL_TEMPLATE.title}`,
+          value: `${prevType}:${currTid}->title:${plainTitleId}`,
           source: 'template_swap',
         });
         replacedCount += 1;
-        continue;
       }
-      sc.templateId = neutralFallbackId;
-      replacedCount += 1;
       continue;
     }
 
     const picked = tracker.pickNext({
       sceneType: sType,
       rolePool: eligibleRolePool.length > 0 ? eligibleRolePool : eligibleCategoryPool,
-      categoryPool: eligibleCategoryPool.length > 0 ? eligibleCategoryPool : safeFallback,
+      categoryPool: eligibleCategoryPool.length > 0 ? eligibleCategoryPool : eligibleRolePool,
       avoidIds,
       maxUsagePerTemplate: maxAllowedPerTemplate,
       bagKey: `div:${sType}:${reqSlots ?? 1}`,
@@ -4176,7 +4333,10 @@ export function applyDeterministicCriticalRepairs(params: {
       if (updated.subtitle) {
         const words = updated.subtitle.trim().split(/\s+/);
         if (words.length > maxWordsSub && dur < 5.5) {
-          updated.subtitle = words.slice(0, maxWordsSub).join(' ').replace(/[.,;:\-–—]+$/, '');
+          updated.subtitle = formatOverlayText(updated.subtitle, {
+            kind: 'subtitle',
+            maxWords: maxWordsSub,
+          });
           semanticRepairs += 1;
         }
       }

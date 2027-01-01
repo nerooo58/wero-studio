@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyLatestApkSha256 } from './apkSha256Check';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -20,9 +21,6 @@ import { createAgentSessionContext } from '../src/aiDirector/agentProviders';
 import { buildDefaultAgentConfigs } from '../src/aiDirector/settings';
 import { getDiagnosticBufferLines } from '../src/diagnostics/crashLogger';
 import { MediaItem } from '../src/types';
-
-const PRESERVED_SHA256 =
-  '5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d';
 
 test('v1.0.79: Stage 02 caps Vision to 1 safe group (max 6 representative frames) and enforces 30s hard cap', async () => {
   assert.equal(MAX_LONG_VIDEO_VISION_FRAMES, 6);
@@ -137,7 +135,7 @@ test('v1.0.79: skipVision fast path bypasses Vision network calls and logs [Stag
   assert.ok(stage02Logs.some((l) => l.includes('stage_02_done')));
 });
 
-test('v1.0.79: version files match 1.0.79 / versionCode 80 and preserve latest.json sha256', () => {
+test('v1.0.79: version files match 1.0.79 / versionCode 80 and preserve latest.json sha256', (t) => {
   const root = process.cwd();
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
     version: string;
@@ -153,17 +151,17 @@ test('v1.0.79: version files match 1.0.79 / versionCode 80 and preserve latest.j
   const storage = fs.readFileSync(path.join(root, 'src/storage/studioStorage.ts'), 'utf8');
   const logger = fs.readFileSync(path.join(root, 'src/diagnostics/crashLogger.ts'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.84');
-  assert.equal(pkg.versionCode, 85);
-  assert.equal(latest.version, '1.0.84');
-  assert.equal(latest.versionCode, 85);
+  assert.equal(pkg.version, '1.0.85');
+  assert.equal(pkg.versionCode, 86);
+  assert.equal(latest.version, '1.0.85');
+  assert.equal(latest.versionCode, 86);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.84+85/wero-studio-1.0.84-85.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
   );
-  assert.equal(latest.sha256, PRESERVED_SHA256);
-  assert.match(gradle, /version:\s*'1\.0\.84',\s*versionCode:\s*85/);
-  assert.match(storage, /'1\.0\.84'/);
-  assert.match(logger, /'1\.0\.84'/);
-  assert.match(logger, /:\s*85;/);
+  verifyLatestApkSha256(t, latest);
+  assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
+  assert.match(storage, /'1\.0\.85'/);
+  assert.match(logger, /'1\.0\.85'/);
+  assert.match(logger, /:\s*86;/);
 });

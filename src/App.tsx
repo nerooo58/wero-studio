@@ -50,6 +50,10 @@ import {
 import { computeMidRollMarkers } from './engine/horizontalYouTubeProfile';
 import { validateExportTimelineSources } from './engine/exporter';
 import {
+  createUnavailableQualityReport,
+  measureExportQuality,
+} from './engine/exportQualityGuard';
+import {
   isNativeExportSupported,
   reopenNativeVideoShare,
   saveAndShareExportedVideo,
@@ -482,6 +486,8 @@ const INITIAL_EXPORT_STATE: ExportState = {
   fileName: '',
   nativeUri: null,
   savedLocation: null,
+  qualityStatus: null,
+  qualityReport: null,
   errorMessage: null,
 };
 
@@ -571,6 +577,8 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [mediaVersion, setMediaVersion] = useState(0);
   const [exportState, setExportState] = useState<ExportState>(INITIAL_EXPORT_STATE);
+  const exportQualityRunIdRef = useRef(0);
+  const exportQualityAbortRef = useRef<AbortController | null>(null);
   const [storageNotice, setStorageNotice] = useState<{
     id: number;
     tone: 'error' | 'warning';
@@ -2454,6 +2462,13 @@ export default function App() {
     await flushCurrentProjectSave();
     setIsPlaying(false);
 
+    // Invalidate any previous background quality check before revoking old blob URL
+    exportQualityRunIdRef.current += 1;
+    if (exportQualityAbortRef.current) {
+      exportQualityAbortRef.current.abort();
+      exportQualityAbortRef.current = null;
+    }
+
     // Revoke previous export blob URL if any
     if (exportState.downloadUrl && exportState.downloadUrl.startsWith('blob:')) {
       URL.revokeObjectURL(exportState.downloadUrl);
@@ -2473,6 +2488,8 @@ export default function App() {
       fileExtension: '',
       downloadUrl: null,
       fileName: '',
+      qualityStatus: null,
+      qualityReport: null,
       errorMessage: null,
     });
     updateDiagnosticStep('export', 'Dışa Aktar başlatılıyor', `${scenes.length} sahne`, true);
@@ -2651,6 +2668,12 @@ export default function App() {
         ? result.integrityMessage || INTEGRITY_TIMEOUT_SKIPPED_MESSAGE
         : null;
       updateDiagnosticStep('export', 'Tamamlandı', `${resolvedRoute} — ${result.fileName}`, true);
+      const qualityCheckUrl = result.downloadUrl;
+      const qualityRunId = exportQualityRunIdRef.current + 1;
+      exportQualityRunIdRef.current = qualityRunId;
+      const qualityAbort = new AbortController();
+      exportQualityAbortRef.current = qualityAbort;
+
       setExportState({
         status: 'done',
         progress: 100,
@@ -2659,7 +2682,7 @@ export default function App() {
         stageLabel: 'Tamamlandı',
         mimeType: result.mimeType,
         fileExtension: result.extension,
-        downloadUrl: result.downloadUrl,
+        downloadUrl: qualityCheckUrl,
         fileName: result.fileName,
         nativeUri: result.nativeUri,
         savedLocation: result.savedLocation,
@@ -2670,8 +2693,57 @@ export default function App() {
         integrityNotice,
         actualResolution: result.actualResolution,
         actualFps: result.actualFps,
+        qualityStatus: qualityCheckUrl ? 'checking' : 'unavailable',
+        qualityReport: qualityCheckUrl
+          ? null
+          : createUnavailableQualityReport('Önizleme adresi bulunamadı'),
         errorMessage: null,
       });
+
+      // Run technical quality guard strictly in background — never blocks or fails export
+      if (qualityCheckUrl) {
+        const expectedHasAudio = hasAnyAudio;
+        const expectedDuration = totalDuration;
+        void measureExportQuality({
+          blobUrl: qualityCheckUrl,
+          targetDurationSec: expectedDuration,
+          hasExpectedAudio: expectedHasAudio,
+          signal: qualityAbort.signal,
+        })
+          .then((report) => {
+            if (exportQualityRunIdRef.current !== qualityRunId || qualityAbort.signal.aborted) {
+              return;
+            }
+            setExportState((prev) => {
+              if (prev.status !== 'done' || prev.downloadUrl !== qualityCheckUrl) {
+                return prev;
+              }
+              return {
+                ...prev,
+                qualityStatus: report.status === 'unavailable' ? 'unavailable' : 'done',
+                qualityReport: report,
+              };
+            });
+          })
+          .catch((qErr) => {
+            if (exportQualityRunIdRef.current !== qualityRunId || qualityAbort.signal.aborted) {
+              return;
+            }
+            const unavailable = createUnavailableQualityReport(
+              qErr instanceof Error ? qErr.message : 'Kontrol yapılamadı'
+            );
+            setExportState((prev) => {
+              if (prev.status !== 'done' || prev.downloadUrl !== qualityCheckUrl) {
+                return prev;
+              }
+              return {
+                ...prev,
+                qualityStatus: 'unavailable',
+                qualityReport: unavailable,
+              };
+            });
+          });
+      }
 
       // Trigger automatic browser file download when running on web
       if (!isNativeExportSupported() && result.downloadUrl) {
@@ -3010,6 +3082,11 @@ export default function App() {
   }, []);
 
   const handleCancelExport = useCallback(() => {
+    exportQualityRunIdRef.current += 1;
+    if (exportQualityAbortRef.current) {
+      exportQualityAbortRef.current.abort();
+      exportQualityAbortRef.current = null;
+    }
     if (exportAbortRef.current) {
       exportAbortRef.current.abort();
       exportAbortRef.current = null;
@@ -5147,6 +5224,11 @@ export default function App() {
         fps={settings.exportFps ?? 30}
         onCancel={handleCancelExport}
         onClose={() => {
+          exportQualityRunIdRef.current += 1;
+          if (exportQualityAbortRef.current) {
+            exportQualityAbortRef.current.abort();
+            exportQualityAbortRef.current = null;
+          }
           setExportState(INITIAL_EXPORT_STATE);
         }}
         onShareNative={(uri, name) => {

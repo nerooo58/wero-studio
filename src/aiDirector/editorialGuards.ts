@@ -51,7 +51,7 @@ const SETUP_GUIDE_INTENT_RE =
   /(?:\bkurulum(?:u|da|un|a)?\b|\bnasıl\s+kurulur\b|\badım\s+adım\b|\brehber(?:i|inde)?\b|\böğretici\b|\byükleme\s+(?:adımları|rehberi)\b|\bkurma(?:k|ya|nın)?\b|\bbaşlangıç\s+adımları\b|\bkurulumu\s+yap|\bayar(?:lama|ları\s+yap)\b|\byapılandırma\b)/i;
 
 const SERIES_EPISODE_INTENT_RE =
-  /(?:\bbölüm\s*\d+\b|\bbolum\s*\d+\b|\bbölüm(?:ün|de|ü|leri)?\b|\bseri(?:si|nin|de|mizin)?\b|\bdevlog(?:\s*#?\d+)?\b|\bepisode\s*#?\d*\b|\bep\.?\s*#?\d+\b|\bpart\s*\d+\b|\bsezon\s*\d*\b|\bseason\s*\d*\b)/i;
+  /(?:\b(?:bölüm|bolum|seri(?:si|nin)?|sezon|season|episode|ep\.?|part|devlog)(?:ün|un|de|da|ü|u|i|leri|lar)?\s*#?\s*\d+\b|\b\d+\s*\.?\s*(?:bölüm|bolum|seri(?:si|nin)?|sezon|season|episode|ep\.?|part)(?:ün|un|de|da|ü|u|i|ünde|unda|de|da|inde|ında)?\b)/i;
 
 export function hasReviewScoreIntent(text: string): boolean {
   return REVIEW_SCORE_INTENT_RE.test(text.toLocaleLowerCase('tr-TR'));

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyLatestApkSha256 } from './apkSha256Check';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -36,7 +37,7 @@ function makeImg(id: string): MediaItem {
   };
 }
 
-describe('Kalite İyileştirme Adım 3 — Semantik Kapı, Slot Uyumu, Alan Kaynağı Tanılama & v1.0.84', () => {
+describe('Kalite İyileştirme Adım 3 — Semantik Kapı, Slot Uyumu, Alan Kaynağı Tanılama & v1.0.85', () => {
   it('blocks episode/series templates without explicit signal and allows them when signaled', () => {
     assert.equal(hasSeriesEpisodeIntent('Yıldızların doğuşu hakkında belgesel.'), false);
     assert.equal(hasSeriesEpisodeIntent('Bu serinin 4. bölümünde galaksilere bakıyoruz.'), true);
@@ -187,24 +188,21 @@ describe('Kalite İyileştirme Adım 3 — Semantik Kapı, Slot Uyumu, Alan Kayn
     assert.equal(divRes.scenes[0].extraFields?.epNumber, undefined);
   });
 
-  it('aligns all version files to 1.0.84 / versionCode 85 and preserves latest.json sha256', () => {
+  it('aligns all version files to 1.0.85 / versionCode 86 and preserves latest.json sha256', (t) => {
     const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
     const latest = JSON.parse(readFileSync(resolve('latest.json'), 'utf8'));
     const gradle = readFileSync(resolve('android/app/build.gradle'), 'utf8');
 
-    assert.equal(pkg.version, '1.0.84');
-    assert.equal(pkg.versionCode, 85);
-    assert.equal(latest.version, '1.0.84');
-    assert.equal(latest.versionCode, 85);
+    assert.equal(pkg.version, '1.0.85');
+    assert.equal(pkg.versionCode, 86);
+    assert.equal(latest.version, '1.0.85');
+    assert.equal(latest.versionCode, 86);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.84+85/wero-studio-1.0.84-85.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
     );
-    assert.equal(
-      latest.sha256,
-      '5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d'
-    );
-    assert.match(gradle, /version:\s*'1\.0\.84',\s*versionCode:\s*85/);
-    assert.equal(getCurrentAppVersion(), '1.0.84');
+    verifyLatestApkSha256(t, latest);
+    assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
+    assert.equal(getCurrentAppVersion(), '1.0.85');
   });
 });

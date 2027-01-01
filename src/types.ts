@@ -1,3 +1,5 @@
+import type { ExportQualityReport } from './engine/exportQualityGuard';
+
 export type VideoFormat = '16:9' | '9:16';
 
 export type TransitionDirection = 'left' | 'right' | 'up' | 'down';
@@ -342,6 +344,8 @@ export interface ExportState {
   integrityNotice?: string | null;
   actualResolution?: ExportResolution;
   actualFps?: ExportFps;
+  qualityStatus?: 'checking' | 'done' | 'unavailable' | null;
+  qualityReport?: ExportQualityReport | null;
   errorMessage: string | null;
 }
 

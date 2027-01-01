@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, Download, FileText, Share2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Download, FileText, Info, Share2, X } from 'lucide-react';
 import {
   ExportFps,
   ExportResolution,
@@ -38,6 +38,7 @@ export function ExportModal({
     ok: boolean;
     message: string;
   } | null>(null);
+  const [qualityNoticeDismissed, setQualityNoticeDismissed] = useState(false);
 
   useEffect(() => {
     if (state.status !== 'recording') return;
@@ -51,6 +52,9 @@ export function ExportModal({
   }, [state.status, state.startedAt]);
 
   useEffect(() => {
+    if (state.status === 'idle' || state.status === 'recording') {
+      setQualityNoticeDismissed(false);
+    }
     if (state.status === 'idle') {
       setLogSaveFeedback(null);
       setElapsedSec(0);
@@ -228,6 +232,88 @@ export function ExportModal({
                     )}
                   </div>
                 )}
+                {!qualityNoticeDismissed && state.qualityStatus === 'checking' && (
+                  <div className="mt-3 rounded-xl border border-[#1E222B] bg-[#0B0D11] px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-[#98A0AF]">
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <Info className="w-3.5 h-3.5 text-[#22D3EE] shrink-0" />
+                      <span className="truncate">Teknik kalite kontrolü arka planda yapılıyor…</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQualityNoticeDismissed(true)}
+                      aria-label="Uyarıyı kapat"
+                      className="p-1 rounded-lg text-[#64748B] hover:text-[#E2E8F0] hover:bg-[#1B1F27] transition-colors shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                {!qualityNoticeDismissed && state.qualityStatus === 'unavailable' && (
+                  <div className="mt-3 rounded-xl border border-[#334155]/70 bg-[#11151C] px-3 py-2.5 flex items-start justify-between gap-2 text-[11px] text-[#CBD5E1] leading-snug">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Info className="w-3.5 h-3.5 text-[#94A3B8] shrink-0 mt-0.5" />
+                      <div>
+                        <div className="font-medium text-[#E2E8F0]">Teknik kalite kontrolü yapılamadı</div>
+                        <div className="text-[#94A3B8] mt-0.5">
+                          {state.qualityReport?.errorMessage ||
+                            'Video yine de hazır; bu ortamda otomatik kontrol çalıştırılamadı.'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQualityNoticeDismissed(true)}
+                      aria-label="Uyarıyı kapat"
+                      className="p-1 rounded-lg text-[#64748B] hover:text-[#E2E8F0] hover:bg-[#1B1F27] transition-colors shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                {!qualityNoticeDismissed &&
+                  state.qualityStatus === 'done' &&
+                  state.qualityReport &&
+                  state.qualityReport.status === 'checked' && (
+                    <div
+                      className={`mt-3 rounded-xl border px-3 py-2.5 flex items-start justify-between gap-2 text-[11px] leading-snug ${
+                        state.qualityReport.level === 'ok'
+                          ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[#A7F3D0]'
+                          : 'border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FDE68A]'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        {state.qualityReport.level === 'ok' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399] shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 text-[#FBBF24] shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-medium">
+                            {state.qualityReport.level === 'ok'
+                              ? 'Teknik kalite kontrolü temiz'
+                              : `${state.qualityReport.summary} (Bilgi amaçlı)`}
+                          </div>
+                          {state.qualityReport.level !== 'ok' && (
+                            <ul className="mt-1 space-y-0.5 text-[10.5px] text-[#FEF3C7]/90 list-disc list-inside">
+                              {state.qualityReport.checks
+                                .filter((c) => c.level !== 'ok')
+                                .map((c) => (
+                                  <li key={c.id}>{c.message}</li>
+                                ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setQualityNoticeDismissed(true)}
+                        aria-label="Uyarıyı kapat"
+                        className="p-1 rounded-lg opacity-75 hover:opacity-100 hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 {onSelectQualityPreset && (
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     {(

@@ -19,7 +19,8 @@ import {
   sanitizePromptLeak,
   stripPromptCommandSentences,
 } from './promptLeakSanitizer';
-import { OverlayTextKind, formatOverlayText } from './textPolicy';
+import { compactDisplayText } from './textPolicy';
+export { compactDisplayText };
 
 export interface LocalCopyInsights {
   keywords: string[];
@@ -62,17 +63,6 @@ export function isClicheTurkishCopy(text: string): boolean {
  */
 export function sanitizeForbiddenWords(text: string, rulebook?: PromptRulebook): string {
   return sanitizeWithRulebookDeep(text, rulebook);
-}
-
-/**
- * Clamps headline length cleanly so text never overflows 9:16 or 16:9 canvas templates.
- */
-export function compactDisplayText(
-  text: string,
-  maxChars: number,
-  kind: OverlayTextKind = 'card'
-): string {
-  return formatOverlayText(text, { kind, maxChars });
 }
 
 /**

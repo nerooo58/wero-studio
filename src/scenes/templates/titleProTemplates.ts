@@ -1154,14 +1154,16 @@ function titleProEpisodeIntro(scene: TitleScene, sctx: SceneRenderContext): void
   ctx.translate(-width / 2, -height * 0.46);
   ctx.globalAlpha = masterAlpha;
 
-  // Giant translucent watermark number
-  const wmNum = epNumber.match(/\d+/)?.[0] || '07';
-  const wmAlpha = (light ? 0.048 : 0.055) * easeOutCubic(stageP(phase.enterRaw, 0, 0.6));
-  ctx.font = `900 ${isPortrait ? 430 : 520}px ${FONT_DISPLAY}`;
-  ctx.fillStyle = hexToRgba(palette.text, wmAlpha);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(wmNum, width / 2, height * (isPortrait ? 0.43 : 0.48) + Math.sin(globalTime * 0.6) * 8);
+  // Giant translucent watermark number (only when an episode number is actually supplied)
+  const wmNum = epNumber.match(/\d+/)?.[0] || '';
+  if (wmNum) {
+    const wmAlpha = (light ? 0.048 : 0.055) * easeOutCubic(stageP(phase.enterRaw, 0, 0.6));
+    ctx.font = `900 ${isPortrait ? 430 : 520}px ${FONT_DISPLAY}`;
+    ctx.fillStyle = hexToRgba(palette.text, wmAlpha);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(wmNum, width / 2, height * (isPortrait ? 0.43 : 0.48) + Math.sin(globalTime * 0.6) * 8);
+  }
   ctx.restore();
 
   // Letterbox cinema bars (top & subtle bottom frame line above safeBottom)
@@ -1211,7 +1213,7 @@ function titleProEpisodeIntro(scene: TitleScene, sctx: SceneRenderContext): void
   const serY = midY - (isPortrait ? 170 : 140);
   ctx.save();
   ctx.globalAlpha *= serIn;
-  const serText = `${seriesName}   ◆   ${epNumber}`;
+  const serText = [seriesName, epNumber].filter(Boolean).join('   ◆   ');
   const serFit = fitTextLayout(
     ctx,
     serText,

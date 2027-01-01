@@ -104,6 +104,7 @@ import {
 import {
   applyDesignerAudioPlacements,
   applyDeterministicCriticalRepairs,
+  applyHybridWindowTextGrounding,
   applyMinorInPlacePolishes,
   auditAssembledProjectPlan,
   enforceRulebookOnDraft,
@@ -3068,6 +3069,10 @@ export async function runAIDirectorPipeline(
     rulebook,
     outputLanguage: pipelineOutputLanguage,
   });
+
+  if (runMode === 'hybrid' && result.subtitles.length > 0) {
+    result.scenes = applyHybridWindowTextGrounding(result.scenes, result.subtitles);
+  }
 
   // Always honor explicit user music auto-duck toggle when bgMusic + speech coexist
   const explicitAutoDuck =

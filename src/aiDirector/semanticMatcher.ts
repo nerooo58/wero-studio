@@ -661,6 +661,8 @@ export class TemplateVarietyTracker {
       new Set([...(params.categoryPool ?? []), ...primaryUnique])
     );
     const fallbackItems = categoryUnique.filter((id) => !primaryUnique.includes(id));
+    const primarySet = new Set(primaryUnique);
+    const fallbackSet = new Set(fallbackItems);
 
     const roleBagKey = params.bagKey ?? `${params.sceneType}:role:${primaryUnique.join(',')}`;
     const catBagKey = `${params.sceneType}:cat:${roleBagKey}:${fallbackItems.join(',')}`;
@@ -672,10 +674,16 @@ export class TemplateVarietyTracker {
       this.ensureBag(catBagKey, fallbackItems);
     }
 
-    const pickBestFromList = (list: number[], enforceCap: boolean, enforceAvoid: boolean): number | undefined => {
+    const pickBestFromList = (
+      list: number[],
+      enforceCap: boolean,
+      enforceAvoid: boolean,
+      allowedSet?: Set<number>
+    ): number | undefined => {
       let bestId: number | undefined;
       let bestCount = Infinity;
       for (const id of list) {
+        if (allowedSet && !allowedSet.has(id)) continue;
         if (enforceAvoid && avoid.has(id)) continue;
         const cnt = this.getUsageCount(params.sceneType, id);
         if (enforceCap && cnt >= cap) continue;
@@ -691,8 +699,8 @@ export class TemplateVarietyTracker {
     let roleBag = this.bags.get(roleBagKey) ?? [];
     let catBag = this.bags.get(catBagKey) ?? [];
 
-    // 1. Prefer an unseen/eligible candidate from current roleBag
-    const roleCand = pickBestFromList(roleBag, true, true);
+    // 1. Prefer an unseen/eligible candidate from current roleBag (strictly within primarySet)
+    const roleCand = pickBestFromList(roleBag, true, true, primarySet);
     const roleCandCnt =
       roleCand !== undefined ? this.getUsageCount(params.sceneType, roleCand) : Infinity;
     if (roleCand !== undefined && roleCandCnt === 0) {
@@ -702,8 +710,9 @@ export class TemplateVarietyTracker {
       return roleCand;
     }
 
-    // 2. Spill over to remaining full-category templates before repeating rolePool
-    const catCand = fallbackItems.length > 0 ? pickBestFromList(catBag, true, true) : undefined;
+    // 2. Spill over to remaining full-category templates (strictly within fallbackSet)
+    const catCand =
+      fallbackItems.length > 0 ? pickBestFromList(catBag, true, true, fallbackSet) : undefined;
     const catCandCnt =
       catCand !== undefined ? this.getUsageCount(params.sceneType, catCand) : Infinity;
     if (catCand !== undefined && (roleCand === undefined || catCandCnt <= roleCandCnt)) {
@@ -726,7 +735,7 @@ export class TemplateVarietyTracker {
       catBag = this.ensureBag(catBagKey, fallbackItems);
     }
 
-    const refilledRole = pickBestFromList(roleBag, true, true);
+    const refilledRole = pickBestFromList(roleBag, true, true, primarySet);
     if (refilledRole !== undefined) {
       const idx = roleBag.indexOf(refilledRole);
       if (idx >= 0) roleBag.splice(idx, 1);

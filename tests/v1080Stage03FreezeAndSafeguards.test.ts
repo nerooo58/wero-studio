@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyLatestApkSha256 } from './apkSha256Check';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -19,9 +20,6 @@ import { getDiagnosticBufferLines } from '../src/diagnostics/crashLogger';
 import { applyHorizontalYouTubeProfile } from '../src/engine/horizontalYouTubeProfile';
 import { SpeechClip, SubtitleSegment } from '../src/subtitles/types';
 import { MediaItem, Scene } from '../src/types';
-
-const EXPECTED_SHA256 =
-  '5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d';
 
 test('v1.0.80: 10:11 (611s) + 21 cards + Zero Mod + minTemplates=25 completes Stages 03->06 cleanly under 2s', async () => {
   const prompt =
@@ -225,7 +223,7 @@ test('v1.0.80: source files leave zero unbounded mid-roll or Stage 03 regex exec
   assert.match(alignSrc, /cutGuard\+\+\s*<\s*maxCutGuard/);
 });
 
-test('v1.0.80: version files match 1.0.81 / versionCode 82 and preserve latest.json sha256', () => {
+test('v1.0.80: version files match 1.0.81 / versionCode 82 and preserve latest.json sha256', (t) => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as {
     version: string;
     versionCode: number;
@@ -238,14 +236,14 @@ test('v1.0.80: version files match 1.0.81 / versionCode 82 and preserve latest.j
   };
   const gradle = fs.readFileSync(path.resolve('android/app/build.gradle'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.84');
-  assert.equal(pkg.versionCode, 85);
-  assert.equal(latest.version, '1.0.84');
-  assert.equal(latest.versionCode, 85);
+  assert.equal(pkg.version, '1.0.85');
+  assert.equal(pkg.versionCode, 86);
+  assert.equal(latest.version, '1.0.85');
+  assert.equal(latest.versionCode, 86);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.84+85/wero-studio-1.0.84-85.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
   );
-  assert.equal(latest.sha256, EXPECTED_SHA256);
-  assert.match(gradle, /version:\s*'1\.0\.84',\s*versionCode:\s*85/);
+  verifyLatestApkSha256(t, latest);
+  assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
 });

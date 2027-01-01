@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyLatestApkSha256 } from './apkSha256Check';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -338,18 +339,15 @@ describe('Wero Studio v1.0.66 — Akıllı Prompt Anlama, Uyum Denetimi, Metin v
     );
   });
 
-  it('Sürüm dosyaları güncel sürümle (1.0.75 / versionCode 76) tutarlı güncellenmiş ve sha256 korunmuştur', () => {
+  it('Sürüm dosyaları güncel sürümle (1.0.75 / versionCode 76) tutarlı güncellenmiş ve sha256 korunmuştur', (t) => {
     const root = process.cwd();
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
     const latest = JSON.parse(fs.readFileSync(path.join(root, 'latest.json'), 'utf-8'));
 
-    assert.equal(pkg.version, '1.0.84');
-    assert.equal(pkg.versionCode, 85);
-    assert.equal(latest.version, '1.0.84');
-    assert.equal(latest.versionCode, 85);
-    assert.equal(
-      latest.sha256,
-      '5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d'
-    );
+    assert.equal(pkg.version, '1.0.85');
+    assert.equal(pkg.versionCode, 86);
+    assert.equal(latest.version, '1.0.85');
+    assert.equal(latest.versionCode, 86);
+    verifyLatestApkSha256(t, latest);
   });
 });

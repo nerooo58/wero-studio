@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyLatestApkSha256 } from './apkSha256Check';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -500,7 +501,7 @@ describe('Wero Studio v1.0.67 — 6 Ajanlı Ortak Beyin, Anlamsal Şablon ve İn
     }
   });
 
-  it('Tek Gemini modeli kuralı (gemini-3.5-flash-lite) ve v1.0.75 / versionCode 76 tutarlılığı korunur', () => {
+  it('Tek Gemini modeli kuralı (gemini-3.5-flash-lite) ve v1.0.75 / versionCode 76 tutarlılığı korunur', (t) => {
     assert.equal(GEMINI_MODEL, 'gemini-3.5-flash-lite');
 
     const root = process.cwd();
@@ -508,14 +509,11 @@ describe('Wero Studio v1.0.67 — 6 Ajanlı Ortak Beyin, Anlamsal Şablon ve İn
     const latest = JSON.parse(fs.readFileSync(path.join(root, 'latest.json'), 'utf-8'));
     const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle'), 'utf-8');
 
-    assert.equal(pkg.version, '1.0.84');
-    assert.equal(pkg.versionCode, 85);
-    assert.equal(latest.version, '1.0.84');
-    assert.equal(latest.versionCode, 85);
-    assert.equal(
-      latest.sha256,
-      '5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d'
-    );
-    assert.match(gradle, /version:\s*'1\.0\.84',\s*versionCode:\s*85/);
+    assert.equal(pkg.version, '1.0.85');
+    assert.equal(pkg.versionCode, 86);
+    assert.equal(latest.version, '1.0.85');
+    assert.equal(latest.versionCode, 86);
+    verifyLatestApkSha256(t, latest);
+    assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
   });
 });

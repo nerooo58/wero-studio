@@ -20,6 +20,7 @@ export interface TrimBoundaryOptions {
 
 const TRAILING_CLAUSE_DELIM_RE = /[,;:\-–—]+$/;
 const TR_WORD_TOKEN_RE = /[\p{L}\p{N}]+/gu;
+export const OVERLAY_WORD_BOUNDARY_MIN_RATIO = 0.35;
 
 /**
  * Single Turkish-safe uppercase helper preserving İ/I, Ş, Ğ, Ü, Ö, Ç.
@@ -105,12 +106,14 @@ export function trimToCleanBoundary(
         current = slice.slice(0, clauseBoundary).trim();
       } else {
         const lastSpace = slice.lastIndexOf(' ');
-        if (lastSpace > 0 && lastSpace >= Math.floor(maxChars * 0.35)) {
+        const minWordBoundary = Math.floor(maxChars * OVERLAY_WORD_BOUNDARY_MIN_RATIO);
+        if (lastSpace > 0 && lastSpace >= minWordBoundary) {
           current = slice.slice(0, lastSpace).trim();
         } else if (lastSpace > 0) {
+          // Even below the preferred ratio, preserve whole-word integrity over cutting mid-word
           current = slice.slice(0, lastSpace).trim();
         } else {
-          // Single unbroken word longer than maxChars: keep word whole if very close, else slice cleanly
+          // Single unbroken word longer than maxChars: keep slice prefix cleanly
           current = slice.trim();
         }
       }
@@ -187,6 +190,18 @@ export function formatOverlayText(
     ellipsisOnTrim: options.ellipsisOnTrim,
     uppercaseTr: options.uppercaseTr,
   });
+}
+
+/**
+ * Single authoritative display-text compaction helper backed by TextPolicy.
+ * Clamps length cleanly on sentence/clause/word boundaries and applies kind-aware punctuation.
+ */
+export function compactDisplayText(
+  text: string,
+  maxChars: number,
+  kind: OverlayTextKind = 'card'
+): string {
+  return formatOverlayText(text, { kind, maxChars });
 }
 
 function extractOverlapTokens(text: string): string[] {

@@ -5,7 +5,7 @@ import {
 } from '../subtitles/groqTranscriber';
 import { SpeechClip, SubtitleSegment } from '../subtitles/types';
 import { MediaItem, OutputLanguage, SceneType, VideoFormat } from '../types';
-import { OverlayTextKind, formatOverlayText } from './textPolicy';
+import { compactDisplayText } from './textPolicy';
 import {
   AgentSessionContext,
   MultimodalFrame,
@@ -277,10 +277,6 @@ function getSafeVisualFallbackSummary(kind: 'video' | 'image', tag?: string): st
     return kind === 'video' ? `${cleanTag} sahnesi` : `${cleanTag} görseli`;
   }
   return kind === 'video' ? 'Videodan öne çıkan kesit' : 'Görsel içerik detayı';
-}
-
-function compactDisplayText(raw: string, maxLen: number, kind: OverlayTextKind = 'card'): string {
-  return formatOverlayText(raw, { kind, maxChars: maxLen });
 }
 
 function sanitizeVisionField(raw: unknown, maxLen: number): string {

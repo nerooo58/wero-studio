@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { verifyLatestApkSha256 } from './apkSha256Check';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -34,9 +35,6 @@ import {
 } from '../src/zero/stockMediaFetcher';
 import { SpeechClip, SubtitleSegment } from '../src/subtitles/types';
 import { MediaItem } from '../src/types';
-
-const PRESERVED_SHA256 =
-  '5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d';
 
 function makeWordTimedSubtitles(count: number, stepSec = 4): SubtitleSegment[] {
   const topics = [
@@ -679,7 +677,7 @@ test('v1.0.82: Hybrid Stage 02 Vision processes ONLY uncertain candidates and sk
   }
 });
 
-test('v1.0.82: version files align at 1.0.82 / versionCode 83 and preserve latest.json sha256', () => {
+test('v1.0.82: version files align at 1.0.82 / versionCode 83 and preserve latest.json sha256', (t) => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as {
     version: string;
     versionCode: number;
@@ -694,17 +692,17 @@ test('v1.0.82: version files align at 1.0.82 / versionCode 83 and preserve lates
   const storage = fs.readFileSync(path.resolve('src/storage/studioStorage.ts'), 'utf8');
   const logger = fs.readFileSync(path.resolve('src/diagnostics/crashLogger.ts'), 'utf8');
 
-  assert.equal(pkg.version, '1.0.84');
-  assert.equal(pkg.versionCode, 85);
-  assert.equal(latest.version, '1.0.84');
-  assert.equal(latest.versionCode, 85);
+  assert.equal(pkg.version, '1.0.85');
+  assert.equal(pkg.versionCode, 86);
+  assert.equal(latest.version, '1.0.85');
+  assert.equal(latest.versionCode, 86);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.84+85/wero-studio-1.0.84-85.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
   );
-  assert.equal(latest.sha256, PRESERVED_SHA256);
-  assert.match(gradle, /version:\s*'1\.0\.84',\s*versionCode:\s*85/);
-  assert.match(storage, /'1\.0\.84'/);
-  assert.match(logger, /'1\.0\.84'/);
-  assert.match(logger, /:\s*85;/);
+  verifyLatestApkSha256(t, latest);
+  assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
+  assert.match(storage, /'1\.0\.85'/);
+  assert.match(logger, /'1\.0\.85'/);
+  assert.match(logger, /:\s*86;/);
 });

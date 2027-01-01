@@ -1357,25 +1357,11 @@ export function hydrateCardsSceneDefaults(scene: CardsScene, templateId: number)
     return { ...scene, templateId };
   }
 
-  const nextExtra: Record<string, string> = { ...(scene.extraFields || {}) };
-  let nextTitle = scene.title;
-  let nextSubtitle = scene.subtitle;
-
-  for (const field of schema) {
-    if (field.key === 'title') {
-      nextTitle = field.defaultValue;
-    } else if (field.key === 'subtitle') {
-      nextSubtitle = field.defaultValue;
-    } else if (nextExtra[field.key] === undefined) {
-      nextExtra[field.key] = field.defaultValue;
-    }
-  }
-
   return {
     ...scene,
     templateId,
-    title: nextTitle,
-    subtitle: nextSubtitle,
-    extraFields: nextExtra,
+    title: scene.title ?? '',
+    subtitle: scene.subtitle ?? '',
+    extraFields: { ...(scene.extraFields || {}) },
   };
 }

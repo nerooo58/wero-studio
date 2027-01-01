@@ -1,4 +1,5 @@
 import { describe, it } from 'node:test';
+import { verifyLatestApkSha256 } from './apkSha256Check';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
@@ -342,7 +343,7 @@ describe('Wero Studio v1.0.71 — Yerel Telifsiz SFX, -22 dB Müzik Kalibrasyonu
     assert.ok((capturedSfx?.length ?? 0) >= 1, 'SFX açıkken en az 1 efekt native miksere gitmeli');
   });
 
-  it('CleanExportPlugin.kt native PCM SFX mikserini içerir ve sürüm v1.0.71 / versionCode 72 ile tutarlıdır', () => {
+  it('CleanExportPlugin.kt native PCM SFX mikserini içerir ve sürüm v1.0.71 / versionCode 72 ile tutarlıdır', (t) => {
     const kotlinSrc = readFileSync(
       'android/app/src/main/java/com/nerooo58/werostudio/CleanExportPlugin.kt',
       'utf-8'
@@ -356,20 +357,17 @@ describe('Wero Studio v1.0.71 — Yerel Telifsiz SFX, -22 dB Müzik Kalibrasyonu
     const gradle = readFileSync('android/app/build.gradle', 'utf-8');
     const logger = readFileSync('src/diagnostics/crashLogger.ts', 'utf-8');
 
-    assert.equal(pkg.version, '1.0.84');
-    assert.equal(pkg.versionCode, 85);
-    assert.equal(latest.version, '1.0.84');
-    assert.equal(latest.versionCode, 85);
+    assert.equal(pkg.version, '1.0.85');
+    assert.equal(pkg.versionCode, 86);
+    assert.equal(latest.version, '1.0.85');
+    assert.equal(latest.versionCode, 86);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.84+85/wero-studio-1.0.84-85.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.85+86/wero-studio-1.0.85-86.apk'
     );
-    assert.equal(
-      latest.sha256,
-      '5610b0603bf595334f1518a5865613243221e11438bebc258bfed1a39956601d'
-    );
-    assert.match(gradle, /version:\s*'1\.0\.84',\s*versionCode:\s*85/);
-    assert.match(logger, /'1\.0\.84'/);
-    assert.match(logger, /:\s*85;/);
+    verifyLatestApkSha256(t, latest);
+    assert.match(gradle, /version:\s*'1\.0\.85',\s*versionCode:\s*86/);
+    assert.match(logger, /'1\.0\.85'/);
+    assert.match(logger, /:\s*86;/);
   });
 });

@@ -6,6 +6,7 @@ import {
   sanitizeForbiddenTextDeep,
 } from './editorialGuards';
 import { isPromptCommandText } from './promptLeakSanitizer';
+import { formatOverlayText } from './textPolicy';
 
 function uniqueCleanList(items: string[], maxCount = 12): string[] {
   const seen = new Set<string>();
@@ -207,7 +208,7 @@ function extractMainTopicAndSubtopics(raw: string): {
   const firstTopicRaw = stripBoilerplate(contentSentences[0] ?? '');
   const mainTopic =
     firstTopicRaw.length >= 4 && !isPromptCommandText(firstTopicRaw)
-      ? firstTopicRaw.slice(0, 110).replace(/[.,;:\-–—]+$/, '').trim()
+      ? formatOverlayText(firstTopicRaw, { kind: 'title', maxChars: 110 })
       : undefined;
 
   const subtopics: string[] = [];
