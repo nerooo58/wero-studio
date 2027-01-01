@@ -509,11 +509,11 @@ describe('Wero Studio v1.0.67 — 6 Ajanlı Ortak Beyin, Anlamsal Şablon ve İn
     const latest = JSON.parse(fs.readFileSync(path.join(root, 'latest.json'), 'utf-8'));
     const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle'), 'utf-8');
 
-    assert.equal(pkg.version, '1.0.95');
-    assert.equal(pkg.versionCode, 96);
-    assert.equal(latest.version, '1.0.95');
-    assert.equal(latest.versionCode, 96);
+    assert.equal(pkg.version, '1.0.96');
+    assert.equal(pkg.versionCode, 97);
+    assert.equal(latest.version, '1.0.96');
+    assert.equal(latest.versionCode, 97);
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.95',\s*versionCode:\s*96/);
+    assert.match(gradle, /version:\s*'1\.0\.96',\s*versionCode:\s*97/);
   });
 });

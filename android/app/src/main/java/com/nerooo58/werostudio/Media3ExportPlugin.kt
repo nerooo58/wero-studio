@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -31,6 +32,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
@@ -242,6 +244,17 @@ class Media3ExportPlugin : Plugin() {
         }
 
         private val TURKISH_LOCALE = Locale("tr", "TR")
+        private val SPACE_REGEX = Regex("\\s+")
+
+        private fun computeOverlayDimensions(targetWidth: Int, targetHeight: Int, lowMemory: Boolean): Pair<Int, Int> {
+            val isPortrait = targetHeight > targetWidth
+            val maxW = if (isPortrait) (if (lowMemory) 360 else 540) else (if (lowMemory) 640 else 960)
+            val maxH = if (isPortrait) (if (lowMemory) 640 else 960) else (if (lowMemory) 360 else 540)
+            val scale = min(1f, min(maxW.toFloat() / max(1, targetWidth).toFloat(), maxH.toFloat() / max(1, targetHeight).toFloat()))
+            val ovW = ensureEvenDimension((targetWidth * scale).roundToInt(), if (isPortrait) 360 else 640)
+            val ovH = ensureEvenDimension((targetHeight * scale).roundToInt(), if (isPortrait) 640 else 360)
+            return Pair(ovW, ovH)
+        }
     }
 
     private interface ManagedOverlay {
@@ -270,6 +283,8 @@ class Media3ExportPlugin : Plugin() {
     private class SceneManifestSpec(
         val sceneId: String,
         val templateId: Int,
+        val startUs: Long,
+        val endUs: Long,
         val durationUs: Long,
         val transition: String,
         val transitionDurationUs: Long,
@@ -289,6 +304,44 @@ class Media3ExportPlugin : Plugin() {
             if (cues.isNotEmpty()) return true
             // Enable subtle exit fade for scenes >= 0.9s
             return durationUs >= 900_000L
+        }
+    }
+
+    /**
+     * Zero-cost GPU vertex-shader motion for static image/template scenes.
+     * Uses slight overscan scale so subtle upward slides never reveal black borders.
+     */
+    private class ImageSceneMotionTransform(
+        private val durationUs: Long
+    ) : MatrixTransformation {
+        private val matrix = Matrix()
+        @Volatile
+        private var itemStartUs: Long = C.TIME_UNSET
+        private val enterUs = 550_000L
+        private val exitUs = 400_000L
+
+        override fun getMatrix(presentationTimeUs: Long): Matrix {
+            if (presentationTimeUs >= 0L && itemStartUs == C.TIME_UNSET) {
+                itemStartUs = presentationTimeUs
+            }
+            val localUs = if (itemStartUs == C.TIME_UNSET) 0L else (presentationTimeUs - itemStartUs).coerceAtLeast(0L)
+            var scale = 1.04f
+            var ty = 0f
+
+            if (localUs < enterUs) {
+                val e = easeOutCubic(localUs.toFloat() / enterUs.toFloat())
+                scale = 1.015f + 0.025f * e
+                ty = -0.014f * (1f - e)
+            } else if (durationUs >= 900_000L && localUs >= durationUs - exitUs) {
+                val ex = easeInQuad((localUs - (durationUs - exitUs)).toFloat() / exitUs.toFloat())
+                scale = 1.04f - 0.02f * ex
+                ty = 0.014f * ex
+            }
+
+            matrix.reset()
+            matrix.postScale(scale, scale)
+            matrix.postTranslate(0f, ty)
+            return matrix
         }
     }
 
@@ -383,15 +436,15 @@ class Media3ExportPlugin : Plugin() {
     }
 
     /**
-     * Dynamic GPU-composited scene overlay rendered on Android Canvas directly from presentationTimeUs:
-     * - Entry animation (0.0s - 0.6s): fade-in + soft upward translateY + subtle scale.
-     * - Exit animation (last 0.4s): smooth fade-out.
-     * - Transitions: fade veil or expanding center irisCircle mask.
-     * - Moving karaoke subtitles: active cue pop/fade-in + word-by-word highlight.
-     * - Dirty-flag caching skips redraw & texture upload completely on static intermediate frames.
+     * Single global GPU-composited overlay rendered on Android Canvas directly from global presentationTimeUs:
+     * - Eliminates per-scene baseOffsetUs drift and cross-scene buffer clobbering.
+     * - Scales canvas buffer down (960x540 max, 640x360 on low-RAM) for smooth encoding on SM-T510.
+     * - Uses reduced quantization steps and zero-GC StaticLayout / subtitle row caches.
      */
     private class DynamicSceneCanvasOverlay(
-        private val manifest: SceneManifestSpec,
+        private val scenes: List<SceneManifestSpec>,
+        private val globalCues: List<SubtitleCueSpec>,
+        private val totalDurationUs: Long,
         private val pool: OverlayCanvasPool
     ) : BitmapOverlay(), ManagedOverlay {
 
@@ -400,7 +453,7 @@ class Media3ExportPlugin : Plugin() {
         private val isPortrait: Boolean = pool.height > pool.width
         private val logicalW: Float = if (isPortrait) 1080f else 1920f
         private val logicalH: Float = if (isPortrait) 1920f else 1080f
-        private val uiScale: Float = min(width / logicalW, height / logicalH).coerceAtLeast(0.4f)
+        private val uiScale: Float = min(width / logicalW, height / logicalH).coerceAtLeast(0.25f)
 
         private val ENTER_US = 600_000L
         private val EXIT_US = 400_000L
@@ -443,11 +496,34 @@ class Media3ExportPlugin : Plugin() {
         }
         private val irisPath = Path()
         private val rectTmp = RectF()
-        private val boldWordsBuffer = ArrayList<String>(12)
-        private val rowWidthsBuffer = FloatArray(4)
+        private val rowWidthsBuffer = FloatArray(2)
 
-        @Volatile
-        private var baseOffsetUs: Long = C.TIME_UNSET
+        // Zero-GC cached StaticLayouts for active scene text card
+        private var cachedTitleText: String = ""
+        private var cachedTitleW: Int = -1
+        private var cachedTitleSize: Float = -1f
+        private var cachedTitleLayout: StaticLayout? = null
+        private var cachedSubText: String = ""
+        private var cachedSubW: Int = -1
+        private var cachedSubSize: Float = -1f
+        private var cachedSubLayout: StaticLayout? = null
+
+        // Zero-GC cached subtitle word tokens and row wrapping
+        private var cachedCueIdx: Int = -1
+        private var cachedCueUpper: Boolean = false
+        private val cachedCueWords = ArrayList<String>(16)
+        private val cachedCueBaseWidths = FloatArray(32)
+        private var cachedRowsCueIdx: Int = -1
+        private var cachedRowsActiveWordIdx: Int = -2
+        private var cachedRowsFontSize: Float = -1f
+        private var cachedRowsCount: Int = 0
+        private var cachedRow0Len: Int = 0
+        private var cachedRow1Len: Int = 0
+        private val cachedRow0 = IntArray(32)
+        private val cachedRow1 = IntArray(32)
+        private var cachedFontSize: Float = 24f
+        private var cachedSpaceW: Float = 8f
+
         @Volatile
         private var lastStateKey: Long = Long.MIN_VALUE
         @Volatile
@@ -455,117 +531,137 @@ class Media3ExportPlugin : Plugin() {
         @Volatile
         private var released = false
 
-        private fun resolveLocalUs(presentationTimeUs: Long): Long {
-            if (presentationTimeUs < 0L) return 0L
-            if (baseOffsetUs == C.TIME_UNSET) {
-                baseOffsetUs = presentationTimeUs
+        private fun findActiveSceneIndex(globalUs: Long): Int {
+            if (scenes.isEmpty()) return -1
+            for (i in scenes.indices) {
+                val sc = scenes[i]
+                if (globalUs >= sc.startUs && globalUs < sc.endUs) {
+                    return i
+                }
             }
-            return (presentationTimeUs - baseOffsetUs).coerceAtLeast(0L)
+            val last = scenes.last()
+            return if (globalUs >= last.endUs && globalUs <= max(totalDurationUs, last.endUs)) {
+                scenes.lastIndex
+            } else {
+                -1
+            }
         }
 
-        private fun findActiveCueIndex(localUs: Long): Int {
-            val cues = manifest.cues
-            for (i in cues.indices.reversed()) {
-                val c = cues[i]
-                if (localUs >= c.startUs - 15_000L && localUs <= c.endUs + 15_000L) {
+        private fun findActiveCueIndex(globalUs: Long): Int {
+            for (i in globalCues.indices.reversed()) {
+                val c = globalCues[i]
+                if (globalUs >= c.startUs - 15_000L && globalUs <= c.endUs + 15_000L) {
                     return i
                 }
             }
             return -1
         }
 
-        private fun findActiveWordIndex(cue: SubtitleCueSpec, localUs: Long): Int {
+        private fun findActiveWordIndex(cue: SubtitleCueSpec, globalUs: Long): Int {
             val words = cue.words
             if (words.isEmpty()) return -1
             for (i in words.indices.reversed()) {
                 val w = words[i]
-                if (localUs >= w.startUs - 15_000L && localUs <= w.endUs + 15_000L) {
+                if (globalUs >= w.startUs - 15_000L && globalUs <= w.endUs + 15_000L) {
                     return i
                 }
             }
             for (i in words.indices.reversed()) {
-                if (localUs >= words[i].startUs - 15_000L) {
+                if (globalUs >= words[i].startUs - 15_000L) {
                     return i
                 }
             }
             return 0
         }
 
-        private fun computeFrameNeeds(localUs: Long): FrameEval {
-            val transDur = manifest.transitionDurationUs
-            val inTransition = manifest.transition != "none" && transDur > 0L && localUs < transDur
-            val transQ = if (inTransition) {
-                ((localUs.toFloat() / transDur.toFloat()) * 32f).roundToInt().coerceIn(0, 31)
-            } else {
-                32
-            }
+        private fun computeFrameNeeds(rawUs: Long): FrameEval {
+            val globalUs = rawUs.coerceAtLeast(0L)
+            val sceneIdx = findActiveSceneIndex(globalUs)
+            val scene = if (sceneIdx >= 0) scenes[sceneIdx] else null
+            val localUs = if (scene != null) (globalUs - scene.startUs).coerceAtLeast(0L) else 0L
 
-            val hasText = manifest.drawTextOverlay && (manifest.title.isNotBlank() || manifest.subtitle.isNotBlank())
-            val enterQ = if (hasText && localUs < ENTER_US) {
-                ((localUs.toFloat() / ENTER_US.toFloat()) * 24f).roundToInt().coerceIn(0, 23)
-            } else {
-                24
-            }
+            var inTransition = false
+            var transQ = 8
+            var transProgress = 1f
+            var hasText = false
+            var enterQ = 8
+            var enterProgress = 1f
+            var inExit = false
+            var exitQ = 0
+            var exitProgress = 0f
 
-            val allowExit = manifest.durationUs >= 900_000L
-            val exitStartUs = (manifest.durationUs - EXIT_US).coerceAtLeast(0L)
-            val inExit = allowExit && localUs >= exitStartUs
-            val exitQ = if (inExit) {
-                (((localUs - exitStartUs).toFloat() / EXIT_US.toFloat()) * 16f).roundToInt().coerceIn(1, 16)
-            } else {
-                0
-            }
-
-            val cueIdx = findActiveCueIndex(localUs)
-            var cuePopQ = 0
-            var activeWordIdx = -1
-            var wordPopQ = 0
-            if (cueIdx >= 0) {
-                val cue = manifest.cues[cueIdx]
-                val ageUs = (localUs - cue.startUs).coerceAtLeast(0L)
-                cuePopQ = if (ageUs < SUB_POP_US) {
-                    ((ageUs.toFloat() / SUB_POP_US.toFloat()) * 8f).roundToInt().coerceIn(0, 7)
+            if (scene != null) {
+                val transDur = scene.transitionDurationUs
+                inTransition = scene.transition != "none" && transDur > 0L && localUs < transDur
+                transQ = if (inTransition) {
+                    ((localUs.toFloat() / transDur.toFloat()) * 8f).roundToInt().coerceIn(0, 7)
                 } else {
                     8
                 }
-                activeWordIdx = findActiveWordIndex(cue, localUs)
-                if (activeWordIdx >= 0 && activeWordIdx < cue.words.size) {
-                    val w = cue.words[activeWordIdx]
-                    val wAge = (localUs - w.startUs).coerceAtLeast(0L)
-                    val wSpan = max(80_000L, w.endUs - w.startUs)
-                    val wP = (wAge.toFloat() / wSpan.toFloat()) * 3.4f
-                    wordPopQ = (wP.coerceIn(0f, 1f) * 6f).roundToInt().coerceIn(0, 6)
+                transProgress = if (inTransition) (transQ.toFloat() / 8f).coerceIn(0f, 1f) else 1f
+
+                hasText = scene.drawTextOverlay && (scene.title.isNotBlank() || scene.subtitle.isNotBlank())
+                enterQ = if (hasText && localUs < ENTER_US) {
+                    ((localUs.toFloat() / ENTER_US.toFloat()) * 8f).roundToInt().coerceIn(0, 7)
+                } else {
+                    8
                 }
+                enterProgress = if (hasText) (enterQ.toFloat() / 8f).coerceIn(0f, 1f) else 1f
+
+                val allowExit = scene.durationUs >= 900_000L
+                val exitStartUs = (scene.durationUs - EXIT_US).coerceAtLeast(0L)
+                inExit = allowExit && localUs >= exitStartUs
+                exitQ = if (inExit) {
+                    (((localUs - exitStartUs).toFloat() / EXIT_US.toFloat()) * 8f).roundToInt().coerceIn(1, 8)
+                } else {
+                    0
+                }
+                exitProgress = if (inExit) (exitQ.toFloat() / 8f).coerceIn(0f, 1f) else 0f
+            }
+
+            val cueIdx = findActiveCueIndex(globalUs)
+            var cuePopQ = 0
+            var activeWordIdx = -1
+            if (cueIdx >= 0) {
+                val cue = globalCues[cueIdx]
+                val ageUs = (globalUs - cue.startUs).coerceAtLeast(0L)
+                cuePopQ = if (ageUs < SUB_POP_US) {
+                    ((ageUs.toFloat() / SUB_POP_US.toFloat()) * 3f).roundToInt().coerceIn(0, 2)
+                } else {
+                    3
+                }
+                activeWordIdx = findActiveWordIndex(cue, globalUs)
             }
 
             val needsDraw = inTransition || hasText || inExit || cueIdx >= 0
-            // Pack quantized state into a single Long key so static intermediate frames hit cache cleanly
-            val stateKey = (transQ.toLong() and 0x3F) or
-                ((enterQ.toLong() and 0x3F) shl 6) or
-                ((exitQ.toLong() and 0x1F) shl 12) or
-                (((cueIdx + 1).toLong() and 0x3FF) shl 17) or
-                ((cuePopQ.toLong() and 0x0F) shl 27) or
-                (((activeWordIdx + 1).toLong() and 0x3F) shl 31) or
-                ((wordPopQ.toLong() and 0x0F) shl 37)
+            // Quantized 46-bit key: skips redraw & texture upload completely on static frames
+            val stateKey = (((sceneIdx + 1).toLong() and 0xFFF) shl 0) or
+                ((transQ.toLong() and 0x0F) shl 12) or
+                ((enterQ.toLong() and 0x0F) shl 16) or
+                ((exitQ.toLong() and 0x0F) shl 20) or
+                (((cueIdx + 1).toLong() and 0xFFF) shl 24) or
+                ((cuePopQ.toLong() and 0x07) shl 36) or
+                (((activeWordIdx + 1).toLong() and 0x7F) shl 39)
 
             return FrameEval(
                 needsDraw = needsDraw,
+                sceneIdx = sceneIdx,
                 inTransition = inTransition,
-                transProgress = if (inTransition) (localUs.toFloat() / transDur.toFloat()).coerceIn(0f, 1f) else 1f,
+                transProgress = transProgress,
                 hasText = hasText,
-                enterProgress = if (hasText) (localUs.toFloat() / ENTER_US.toFloat()).coerceIn(0f, 1f) else 1f,
+                enterProgress = enterProgress,
                 inExit = inExit,
-                exitProgress = if (inExit) ((localUs - exitStartUs).toFloat() / EXIT_US.toFloat()).coerceIn(0f, 1f) else 0f,
+                exitProgress = exitProgress,
                 cueIdx = cueIdx,
-                cuePopProgress = if (cueIdx >= 0) (cuePopQ.toFloat() / 8f).coerceIn(0f, 1f) else 0f,
+                cuePopProgress = if (cueIdx >= 0) (cuePopQ.toFloat() / 3f).coerceIn(0f, 1f) else 0f,
                 activeWordIdx = activeWordIdx,
-                wordPopProgress = (wordPopQ.toFloat() / 6f).coerceIn(0f, 1f),
                 stateKey = stateKey
             )
         }
 
         private class FrameEval(
             val needsDraw: Boolean,
+            val sceneIdx: Int,
             val inTransition: Boolean,
             val transProgress: Float,
             val hasText: Boolean,
@@ -575,22 +671,21 @@ class Media3ExportPlugin : Plugin() {
             val cueIdx: Int,
             val cuePopProgress: Float,
             val activeWordIdx: Int,
-            val wordPopProgress: Float,
             val stateKey: Long
         )
 
         override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
             if (released) return hiddenSettings
-            val localUs = resolveLocalUs(presentationTimeUs)
-            val eval = computeFrameNeeds(localUs)
+            val eval = computeFrameNeeds(presentationTimeUs)
             return if (eval.needsDraw) visibleSettings else hiddenSettings
         }
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
             if (released) return pool.getTransparentStub()
-            val localUs = resolveLocalUs(presentationTimeUs)
-            val eval = computeFrameNeeds(localUs)
+            val eval = computeFrameNeeds(presentationTimeUs)
             if (!eval.needsDraw) {
+                lastStateKey = Long.MIN_VALUE
+                lastBitmap = null
                 return pool.getTransparentStub()
             }
 
@@ -606,21 +701,23 @@ class Media3ExportPlugin : Plugin() {
 
             bmp.eraseColor(Color.TRANSPARENT)
 
-            // 1. Animated Title / Subtitle Overlay Card (video scenes)
-            if (eval.hasText) {
-                val cueIsBottom = eval.cueIdx >= 0 && manifest.cues[eval.cueIdx].positionY == "bottom"
-                drawAnimatedTextCard(canvas, eval, cueIsBottom)
+            val activeScene = if (eval.sceneIdx >= 0) scenes[eval.sceneIdx] else null
+
+            // 1. Animated Title / Subtitle Overlay Card
+            if (activeScene != null && eval.hasText) {
+                val cueIsBottom = eval.cueIdx >= 0 && globalCues[eval.cueIdx].positionY == "bottom"
+                drawAnimatedTextCard(canvas, activeScene, eval, cueIsBottom)
             }
 
-            // 2. Animated Word-by-Word Subtitles (both image & video scenes)
+            // 2. Animated Global Word-by-Word Subtitles
             if (eval.cueIdx >= 0) {
-                drawAnimatedSubtitleCue(canvas, manifest.cues[eval.cueIdx], eval)
+                drawAnimatedSubtitleCue(canvas, globalCues[eval.cueIdx], eval)
             }
 
             // 3. Scene Entry Transition (fade / irisCircle)
-            if (eval.inTransition) {
+            if (activeScene != null && eval.inTransition) {
                 val eased = easeOutCubic(eval.transProgress)
-                if (manifest.transition == "irisCircle") {
+                if (activeScene.transition == "irisCircle") {
                     val cx = width * 0.5f
                     val cy = height * 0.5f
                     val maxRadius = hypot(cx.toDouble(), cy.toDouble()).toFloat() * 1.05f
@@ -628,7 +725,7 @@ class Media3ExportPlugin : Plugin() {
                     irisPath.reset()
                     irisPath.fillType = Path.FillType.INVERSE_EVEN_ODD
                     irisPath.addCircle(cx, cy, radius, Path.Direction.CW)
-                    veilPaint.color = withAlpha(manifest.bgColor, 1f)
+                    veilPaint.color = withAlpha(activeScene.bgColor, 1f)
                     canvas.save()
                     canvas.clipRect(0f, 0f, width, height)
                     canvas.drawPath(irisPath, veilPaint)
@@ -636,17 +733,17 @@ class Media3ExportPlugin : Plugin() {
                 } else {
                     val veilAlpha = (1f - eased).coerceIn(0f, 1f)
                     if (veilAlpha > 0.01f) {
-                        veilPaint.color = withAlpha(manifest.bgColor, veilAlpha)
+                        veilPaint.color = withAlpha(activeScene.bgColor, veilAlpha)
                         canvas.drawRect(0f, 0f, width, height, veilPaint)
                     }
                 }
             }
 
             // 4. Subtle Exit Fade (last 0.4s)
-            if (eval.inExit) {
+            if (activeScene != null && eval.inExit) {
                 val exitVeil = easeInQuad(eval.exitProgress) * (if (eval.hasText) 0.25f else 0.36f)
                 if (exitVeil > 0.01f) {
-                    veilPaint.color = withAlpha(manifest.bgColor, exitVeil)
+                    veilPaint.color = withAlpha(activeScene.bgColor, exitVeil)
                     canvas.drawRect(0f, 0f, width, height, veilPaint)
                 }
             }
@@ -656,7 +753,37 @@ class Media3ExportPlugin : Plugin() {
             return bmp
         }
 
-        private fun drawAnimatedTextCard(canvas: Canvas, eval: FrameEval, avoidBottomSubtitle: Boolean) {
+        private fun getOrBuildTitleLayout(text: String, contentW: Int, textSize: Float): StaticLayout? {
+            if (text.isEmpty()) return null
+            val existing = cachedTitleLayout
+            if (existing != null && cachedTitleText == text && cachedTitleW == contentW && cachedTitleSize == textSize) {
+                return existing
+            }
+            @Suppress("DEPRECATION")
+            val built = StaticLayout(text, titlePaint, contentW, Layout.Alignment.ALIGN_NORMAL, 1.12f, 0f, false)
+            cachedTitleText = text
+            cachedTitleW = contentW
+            cachedTitleSize = textSize
+            cachedTitleLayout = built
+            return built
+        }
+
+        private fun getOrBuildSubLayout(text: String, contentW: Int, textSize: Float): StaticLayout? {
+            if (text.isEmpty()) return null
+            val existing = cachedSubLayout
+            if (existing != null && cachedSubText == text && cachedSubW == contentW && cachedSubSize == textSize) {
+                return existing
+            }
+            @Suppress("DEPRECATION")
+            val built = StaticLayout(text, subTextPaint, contentW, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
+            cachedSubText = text
+            cachedSubW = contentW
+            cachedSubSize = textSize
+            cachedSubLayout = built
+            return built
+        }
+
+        private fun drawAnimatedTextCard(canvas: Canvas, scene: SceneManifestSpec, eval: FrameEval, avoidBottomSubtitle: Boolean) {
             val enterEased = easeOutCubic(eval.enterProgress)
             val exitEased = if (eval.inExit) easeInQuad(eval.exitProgress) else 0f
             val alpha = (enterEased * (1f - exitEased)).coerceIn(0f, 1f)
@@ -668,34 +795,25 @@ class Media3ExportPlugin : Plugin() {
             val padX = (if (isPortrait) 38f else 42f) * uiScale
             val padY = (if (isPortrait) 26f else 24f) * uiScale
             val maxCardW = width * (if (isPortrait) 0.84f else 0.62f)
-            val contentW = (maxCardW - padX * 2f - 18f * uiScale).roundToInt().coerceAtLeast(120)
+            val contentW = (maxCardW - padX * 2f - 18f * uiScale).roundToInt().coerceAtLeast(80)
 
-            val kickerText = manifest.kicker.trim()
-            val titleText = manifest.title.trim()
-            val subText = manifest.subtitle.trim()
+            val kickerText = scene.kicker.trim()
+            val titleText = scene.title.trim()
+            val subText = scene.subtitle.trim()
 
             kickerPaint.textSize = (if (isPortrait) 24f else 21f) * uiScale
-            kickerPaint.color = withAlpha(manifest.accentColor, alpha)
+            kickerPaint.color = withAlpha(scene.accentColor, alpha)
 
-            titlePaint.textSize = (if (isPortrait) 48f else 44f) * uiScale
+            val titleSize = (if (isPortrait) 48f else 44f) * uiScale
+            titlePaint.textSize = titleSize
             titlePaint.color = withAlpha(Color.WHITE, alpha)
 
-            subTextPaint.textSize = (if (isPortrait) 30f else 27f) * uiScale
+            val subSize = (if (isPortrait) 30f else 27f) * uiScale
+            subTextPaint.textSize = subSize
             subTextPaint.color = withAlpha(Color.rgb(226, 232, 240), alpha * 0.92f)
 
-            @Suppress("DEPRECATION")
-            val titleLayout = if (titleText.isNotEmpty()) {
-                StaticLayout(titleText, titlePaint, contentW, Layout.Alignment.ALIGN_NORMAL, 1.12f, 0f, false)
-            } else {
-                null
-            }
-
-            @Suppress("DEPRECATION")
-            val subLayout = if (subText.isNotEmpty()) {
-                StaticLayout(subText, subTextPaint, contentW, Layout.Alignment.ALIGN_NORMAL, 1.15f, 0f, false)
-            } else {
-                null
-            }
+            val titleLayout = getOrBuildTitleLayout(titleText, contentW, titleSize)
+            val subLayout = getOrBuildSubLayout(subText, contentW, subSize)
 
             val kickerH = if (kickerText.isNotEmpty()) kickerPaint.textSize * 1.45f else 0f
             val titleH = titleLayout?.height?.toFloat() ?: 0f
@@ -726,13 +844,13 @@ class Media3ExportPlugin : Plugin() {
             canvas.drawRoundRect(rectTmp, cornerR, cornerR, cardPaint)
 
             strokePaint.color = withAlpha(Color.WHITE, 0.16f * alpha)
-            strokePaint.strokeWidth = max(1.5f, 2f * uiScale)
+            strokePaint.strokeWidth = max(1.2f, 2f * uiScale)
             canvas.drawRoundRect(rectTmp, cornerR, cornerR, strokePaint)
 
             // Crisp left accent bar
-            val barW = max(5f, 7f * uiScale)
+            val barW = max(3f, 7f * uiScale)
             rectTmp.set(16f * uiScale, padY, 16f * uiScale + barW, cardH - padY)
-            accentPaint.color = withAlpha(manifest.accentColor, alpha)
+            accentPaint.color = withAlpha(scene.accentColor, alpha)
             canvas.drawRoundRect(rectTmp, barW * 0.5f, barW * 0.5f, accentPaint)
 
             val textX = padX + barW + 8f * uiScale
@@ -759,71 +877,110 @@ class Media3ExportPlugin : Plugin() {
             canvas.restore()
         }
 
-        private fun drawAnimatedSubtitleCue(canvas: Canvas, cue: SubtitleCueSpec, eval: FrameEval) {
-            val cueAlpha = easeOutCubic(eval.cuePopProgress).coerceIn(0f, 1f)
-            if (cueAlpha <= 0.02f) return
-            val cueScale = 0.92f + 0.08f * cueAlpha
-
-            val words = cue.words
-            val isUpper = cue.preset == "shorts_bold"
-            val maxSafeW = width * 0.78f
-            var fontSize = (cue.fontSizePx * uiScale).coerceIn(18f, 92f * uiScale)
-
-            boldWordsBuffer.clear()
-            if (words.isNotEmpty()) {
-                for (w in words) {
-                    boldWordsBuffer.add(if (isUpper) w.text.uppercase(TURKISH_LOCALE) else w.text)
+        private fun ensureCueWordsCached(cueIdx: Int, cue: SubtitleCueSpec, isUpper: Boolean) {
+            if (cachedCueIdx == cueIdx && cachedCueUpper == isUpper) return
+            cachedCueIdx = cueIdx
+            cachedCueUpper = isUpper
+            cachedCueWords.clear()
+            if (cue.words.isNotEmpty()) {
+                val limit = min(cue.words.size, 32)
+                for (i in 0 until limit) {
+                    val t = cue.words[i].text
+                    cachedCueWords.add(if (isUpper) t.uppercase(TURKISH_LOCALE) else t)
                 }
             } else {
-                val split = cue.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val split = cue.text.trim().split(SPACE_REGEX)
                 for (s in split) {
-                    boldWordsBuffer.add(if (isUpper) s.uppercase(TURKISH_LOCALE) else s)
+                    if (s.isNotEmpty() && cachedCueWords.size < 32) {
+                        cachedCueWords.add(if (isUpper) s.uppercase(TURKISH_LOCALE) else s)
+                    }
                 }
             }
-            if (boldWordsBuffer.isEmpty()) return
+            cachedRowsCueIdx = -1
+        }
 
+        private fun ensureCueRowsCached(cueIdx: Int, cue: SubtitleCueSpec, activeWordIdx: Int, maxSafeW: Float, baseFontSize: Float) {
+            if (cachedRowsCueIdx == cueIdx && cachedRowsActiveWordIdx == activeWordIdx && cachedRowsFontSize == baseFontSize) {
+                captionFillPaint.textSize = cachedFontSize
+                return
+            }
+            var fontSize = baseFontSize
             captionFillPaint.textSize = fontSize
             var spaceW = captionFillPaint.measureText(" ") * 1.15f
 
-            // Measure and shrink font if a single row overflows safe width
+            val wordCount = cachedCueWords.size
             var totalSingleRowW = 0f
-            for (i in boldWordsBuffer.indices) {
-                val w = captionFillPaint.measureText(boldWordsBuffer[i]) * (if (i == eval.activeWordIdx) 1.12f else 1f)
+            for (i in 0 until wordCount) {
+                val bw = captionFillPaint.measureText(cachedCueWords[i])
+                cachedCueBaseWidths[i] = bw
+                val w = bw * (if (i == activeWordIdx) 1.08f else 1f)
                 totalSingleRowW += w + (if (i > 0) spaceW else 0f)
             }
-            if (totalSingleRowW > maxSafeW * 1.85f && fontSize > 18f) {
-                fontSize = max(18f, fontSize * ((maxSafeW * 1.85f) / totalSingleRowW))
+            if (totalSingleRowW > maxSafeW * 1.85f && fontSize > 12f) {
+                fontSize = max(12f, fontSize * ((maxSafeW * 1.85f) / totalSingleRowW))
                 captionFillPaint.textSize = fontSize
                 spaceW = captionFillPaint.measureText(" ") * 1.15f
+                for (i in 0 until wordCount) {
+                    cachedCueBaseWidths[i] = captionFillPaint.measureText(cachedCueWords[i])
+                }
             }
 
-            // Build up to 2 balanced rows
-            val rows = ArrayList<List<Int>>(2)
-            var currentRow = ArrayList<Int>(boldWordsBuffer.size)
+            cachedFontSize = fontSize
+            cachedSpaceW = spaceW
+            cachedRow0Len = 0
+            cachedRow1Len = 0
             var rowW = 0f
-            for (i in boldWordsBuffer.indices) {
-                val padExtra = if (cue.preset == "box_highlight" && i == eval.activeWordIdx) fontSize * 0.36f else 0f
-                val ww = captionFillPaint.measureText(boldWordsBuffer[i]) * (if (i == eval.activeWordIdx) 1.12f else 1f) + padExtra
-                val nextW = if (currentRow.isEmpty()) ww else rowW + spaceW + ww
-                if (currentRow.isNotEmpty() && nextW > maxSafeW && rows.isEmpty()) {
-                    rows.add(currentRow)
+            var onSecondRow = false
+
+            for (i in 0 until wordCount) {
+                val padExtra = if (cue.preset == "box_highlight" && i == activeWordIdx) fontSize * 0.36f else 0f
+                val ww = cachedCueBaseWidths[i] * (if (i == activeWordIdx) 1.08f else 1f) + padExtra
+                val currentLen = if (onSecondRow) cachedRow1Len else cachedRow0Len
+                val nextW = if (currentLen == 0) ww else rowW + spaceW + ww
+                if (!onSecondRow && currentLen > 0 && nextW > maxSafeW) {
                     rowWidthsBuffer[0] = rowW
-                    currentRow = ArrayList()
-                    currentRow.add(i)
+                    onSecondRow = true
+                    cachedRow1[cachedRow1Len++] = i
                     rowW = ww
+                } else if (onSecondRow) {
+                    cachedRow1[cachedRow1Len++] = i
+                    rowW = nextW
                 } else {
-                    currentRow.add(i)
+                    cachedRow0[cachedRow0Len++] = i
                     rowW = nextW
                 }
             }
-            if (currentRow.isNotEmpty()) {
-                val idx = rows.size
-                rows.add(currentRow)
-                if (idx < rowWidthsBuffer.size) rowWidthsBuffer[idx] = rowW
+            if (onSecondRow) {
+                rowWidthsBuffer[1] = rowW
+                cachedRowsCount = 2
+            } else {
+                rowWidthsBuffer[0] = rowW
+                cachedRowsCount = if (cachedRow0Len > 0) 1 else 0
             }
 
+            cachedRowsCueIdx = cueIdx
+            cachedRowsActiveWordIdx = activeWordIdx
+            cachedRowsFontSize = baseFontSize
+        }
+
+        private fun drawAnimatedSubtitleCue(canvas: Canvas, cue: SubtitleCueSpec, eval: FrameEval) {
+            val cueAlpha = easeOutCubic(eval.cuePopProgress).coerceIn(0f, 1f)
+            if (cueAlpha <= 0.02f) return
+            val cueScale = 0.94f + 0.06f * cueAlpha
+
+            val isUpper = cue.preset == "shorts_bold"
+            ensureCueWordsCached(eval.cueIdx, cue, isUpper)
+            if (cachedCueWords.isEmpty()) return
+
+            val maxSafeW = width * 0.78f
+            val baseFontSize = (cue.fontSizePx * uiScale).coerceIn(12f, 92f * uiScale)
+            ensureCueRowsCached(eval.cueIdx, cue, eval.activeWordIdx, maxSafeW, baseFontSize)
+            if (cachedRowsCount == 0) return
+
+            val fontSize = cachedFontSize
+            val spaceW = cachedSpaceW
             val lineHeight = fontSize * 1.32f
-            val totalBlockH = rows.size * lineHeight
+            val totalBlockH = cachedRowsCount * lineHeight
             val topY = when (cue.positionY) {
                 "top" -> (if (isPortrait) 185f else 96f) * uiScale
                 "center" -> (height - totalBlockH) * 0.5f
@@ -833,10 +990,8 @@ class Media3ExportPlugin : Plugin() {
                 }
             }
 
-            var widestRow = 0f
-            for (r in rows.indices) {
-                if (rowWidthsBuffer[r] > widestRow) widestRow = rowWidthsBuffer[r]
-            }
+            var widestRow = rowWidthsBuffer[0]
+            if (cachedRowsCount > 1 && rowWidthsBuffer[1] > widestRow) widestRow = rowWidthsBuffer[1]
 
             val boxPadX = fontSize * 0.36f
             val boxPadY = fontSize * 0.2f
@@ -858,34 +1013,34 @@ class Media3ExportPlugin : Plugin() {
                 cardPaint.color = withAlpha(cue.boxColor, 0.84f * cueAlpha)
                 canvas.drawRoundRect(rectTmp, rad, rad, cardPaint)
                 strokePaint.color = withAlpha(Color.WHITE, 0.14f * cueAlpha)
-                strokePaint.strokeWidth = max(1.5f, 2f * uiScale)
+                strokePaint.strokeWidth = max(1.2f, 2f * uiScale)
                 canvas.drawRoundRect(rectTmp, rad, rad, strokePaint)
             }
 
-            val strokeW = max(4f, fontSize * 0.15f)
+            val strokeW = max(2.5f, fontSize * 0.15f)
             captionStrokePaint.textSize = fontSize
             captionStrokePaint.strokeWidth = strokeW
             val fm = captionFillPaint.fontMetrics
             val textCenterOffset = -(fm.ascent + fm.descent) * 0.5f
 
-            for (r in rows.indices) {
-                val rowIndices = rows[r]
+            for (r in 0 until cachedRowsCount) {
+                val rowArr = if (r == 0) cachedRow0 else cachedRow1
+                val rowLen = if (r == 0) cachedRow0Len else cachedRow1Len
                 val rowCenterY = topY + r * lineHeight + lineHeight * 0.5f
                 val thisRowW = rowWidthsBuffer[r]
                 var cursorX = (width - thisRowW) * 0.5f
 
-                for (pos in rowIndices.indices) {
-                    val wordIdx = rowIndices[pos]
-                    val display = boldWordsBuffer[wordIdx]
+                for (pos in 0 until rowLen) {
+                    val wordIdx = rowArr[pos]
+                    val display = cachedCueWords[wordIdx]
                     val isActive = wordIdx == eval.activeWordIdx
-                    val baseW = captionFillPaint.measureText(display)
+                    val baseW = cachedCueBaseWidths[wordIdx]
                     val boxExtra = if (cue.preset == "box_highlight" && isActive) fontSize * 0.36f else 0f
-                    val slotW = baseW * (if (isActive) 1.12f else 1f) + boxExtra
+                    val slotW = baseW * (if (isActive) 1.08f else 1f) + boxExtra
                     val wordCenterX = cursorX + slotW * 0.5f
 
                     val popBoost = if (isActive) {
-                        val maxBoost = if (cue.preset == "neon_pop") 0.14f else 0.12f
-                        1f + maxBoost * easeOutCubic(eval.wordPopProgress)
+                        if (cue.preset == "neon_pop") 1.10f else 1.08f
                     } else {
                         1f
                     }
@@ -913,7 +1068,7 @@ class Media3ExportPlugin : Plugin() {
                     }
 
                     canvas.restore()
-                    cursorX += slotW + (if (pos < rowIndices.size - 1) spaceW else 0f)
+                    cursorX += slotW + (if (pos < rowLen - 1) spaceW else 0f)
                 }
             }
 
@@ -924,6 +1079,8 @@ class Media3ExportPlugin : Plugin() {
             released = true
             lastBitmap = null
             lastStateKey = Long.MIN_VALUE
+            cachedTitleLayout = null
+            cachedSubLayout = null
         }
 
         override fun release() {
@@ -932,7 +1089,53 @@ class Media3ExportPlugin : Plugin() {
         }
     }
 
-    private fun parseSceneManifest(obj: JSONObject, fallbackDurationMs: Long): SceneManifestSpec? {
+    private fun parseSubtitleCue(cObj: JSONObject): SubtitleCueSpec? {
+        val cText = cObj.optString("text", "").trim()
+        if (cText.isEmpty()) return null
+        val cStartUs = cObj.optDouble("startMs", 0.0).toLong().coerceAtLeast(0L) * 1000L
+        val cEndUs = cObj.optDouble("endMs", 0.0).toLong().coerceAtLeast(0L) * 1000L
+        if (cEndUs <= cStartUs + 20_000L) return null
+
+        val wordsList = mutableListOf<SubtitleWordSpec>()
+        val wArr = cObj.optJSONArray("words")
+        if (wArr != null) {
+            for (wIdx in 0 until wArr.length()) {
+                val wObj = wArr.optJSONObject(wIdx) ?: continue
+                val wt = wObj.optString("text", "").trim()
+                if (wt.isEmpty()) continue
+                val ws = wObj.optDouble("startMs", 0.0).toLong().coerceAtLeast(0L) * 1000L
+                val we = wObj.optDouble("endMs", 0.0).toLong().coerceAtLeast(0L) * 1000L
+                if (we > ws) {
+                    wordsList.add(SubtitleWordSpec(wt, ws, we))
+                }
+            }
+        }
+
+        return SubtitleCueSpec(
+            text = cText,
+            startUs = cStartUs,
+            endUs = cEndUs,
+            color = parseHexColor(cObj.optString("color", "#FFFFFF"), Color.WHITE),
+            activeColor = parseHexColor(cObj.optString("activeColor", "#FACC15"), Color.rgb(250, 204, 21)),
+            boxColor = parseHexColor(cObj.optString("boxColor", "#0F172A"), Color.rgb(15, 23, 42)),
+            fontSizePx = cObj.optDouble("fontSize", 54.0).toFloat().coerceIn(24f, 110f),
+            positionY = cObj.optString("positionY", "bottom").trim(),
+            preset = cObj.optString("preset", "shorts_bold").trim(),
+            words = wordsList
+        )
+    }
+
+    private fun parseGlobalSubtitles(subArr: org.json.JSONArray?): List<SubtitleCueSpec> {
+        if (subArr == null || subArr.length() == 0) return emptyList()
+        val list = mutableListOf<SubtitleCueSpec>()
+        for (i in 0 until subArr.length()) {
+            val cObj = subArr.optJSONObject(i) ?: continue
+            parseSubtitleCue(cObj)?.let { list.add(it) }
+        }
+        return list.sortedBy { it.startUs }
+    }
+
+    private fun parseSceneManifest(obj: JSONObject, fallbackDurationMs: Long, sceneStartUs: Long): SceneManifestSpec? {
         val mObj = obj.optJSONObject("manifest") ?: return null
         val startMs = mObj.optDouble("startMs", 0.0).toLong().coerceAtLeast(0L)
         val endMs = mObj.optDouble("endMs", (startMs + fallbackDurationMs).toDouble()).toLong()
@@ -960,47 +1163,15 @@ class Media3ExportPlugin : Plugin() {
         if (subArr != null) {
             for (sIdx in 0 until subArr.length()) {
                 val cObj = subArr.optJSONObject(sIdx) ?: continue
-                val cText = cObj.optString("text", "").trim()
-                if (cText.isEmpty()) continue
-                val cStartUs = cObj.optDouble("startMs", 0.0).toLong().coerceAtLeast(0L) * 1000L
-                val cEndUs = cObj.optDouble("endMs", 0.0).toLong().coerceAtLeast(0L) * 1000L
-                if (cEndUs <= cStartUs + 20_000L) continue
-
-                val wordsList = mutableListOf<SubtitleWordSpec>()
-                val wArr = cObj.optJSONArray("words")
-                if (wArr != null) {
-                    for (wIdx in 0 until wArr.length()) {
-                        val wObj = wArr.optJSONObject(wIdx) ?: continue
-                        val wt = wObj.optString("text", "").trim()
-                        if (wt.isEmpty()) continue
-                        val ws = wObj.optDouble("startMs", 0.0).toLong().coerceAtLeast(0L) * 1000L
-                        val we = wObj.optDouble("endMs", 0.0).toLong().coerceAtLeast(0L) * 1000L
-                        if (we > ws) {
-                            wordsList.add(SubtitleWordSpec(wt, ws, we))
-                        }
-                    }
-                }
-
-                cues.add(
-                    SubtitleCueSpec(
-                        text = cText,
-                        startUs = cStartUs,
-                        endUs = cEndUs,
-                        color = parseHexColor(cObj.optString("color", "#FFFFFF"), Color.WHITE),
-                        activeColor = parseHexColor(cObj.optString("activeColor", "#FACC15"), Color.rgb(250, 204, 21)),
-                        boxColor = parseHexColor(cObj.optString("boxColor", "#0F172A"), Color.rgb(15, 23, 42)),
-                        fontSizePx = cObj.optDouble("fontSize", 54.0).toFloat().coerceIn(24f, 110f),
-                        positionY = cObj.optString("positionY", "bottom").trim(),
-                        preset = cObj.optString("preset", "shorts_bold").trim(),
-                        words = wordsList
-                    )
-                )
+                parseSubtitleCue(cObj)?.let { cues.add(it) }
             }
         }
 
         return SceneManifestSpec(
             sceneId = mObj.optString("sceneId", obj.optString("id", "scene")),
             templateId = mObj.optInt("templateId", 1),
+            startUs = sceneStartUs,
+            endUs = sceneStartUs + durationUs,
             durationUs = durationUs,
             transition = transition,
             transitionDurationUs = transitionDurationUs,
@@ -1392,7 +1563,13 @@ class Media3ExportPlugin : Plugin() {
                 }
 
                 val overlaysToTrack = mutableListOf<ManagedOverlay>()
-                val overlayPool = OverlayCanvasPool(targetWidth, targetHeight)
+                val memInfo = ActivityManager.MemoryInfo()
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                am?.getMemoryInfo(memInfo)
+                val totalRamMb = if (memInfo.totalMem > 0L) (memInfo.totalMem / (1024L * 1024L)).toInt() else 0
+                val isLowMemory = memInfo.lowMemory || (totalRamMb in 1..2560)
+                val (ovW, ovH) = computeOverlayDimensions(targetWidth, targetHeight, isLowMemory)
+                val overlayPool = OverlayCanvasPool(ovW, ovH)
                 val tempSilentFiles = mutableListOf<File>()
                 val outDir = File(context.cacheDir, "media3_out")
                 if (!outDir.exists()) outDir.mkdirs()
@@ -1401,6 +1578,8 @@ class Media3ExportPlugin : Plugin() {
 
                 try {
                     val videoEditedItems = mutableListOf<EditedMediaItem>()
+                    val manifestSpecs = mutableListOf<SceneManifestSpec>()
+                    var timelineCursorUs = 0L
                     var primaryAudioPathLog = "none"
                     val hasAnyVideoTrackAudio = (0 until videoItemsJson.length()).any { idx ->
                         val obj = videoItemsJson.optJSONObject(idx) ?: return@any false
@@ -1440,14 +1619,13 @@ class Media3ExportPlugin : Plugin() {
                         val mediaItem = mediaItemBuilder.build()
 
                         val videoEffects = mutableListOf<Effect>(presentationEffect)
-                        val manifestSpec = parseSceneManifest(obj, durationMs)
-                        if (manifestSpec != null && manifestSpec.hasAnyDynamicEffect()) {
-                            val overlay = DynamicSceneCanvasOverlay(
-                                manifest = manifestSpec,
-                                pool = overlayPool
-                            )
-                            overlaysToTrack.add(overlay)
-                            videoEffects.add(OverlayEffect(ImmutableList.of<TextureOverlay>(overlay)))
+                        if (kind == "image") {
+                            videoEffects.add(ImageSceneMotionTransform(durationMs * 1000L))
+                        }
+
+                        val manifestSpec = parseSceneManifest(obj, durationMs, timelineCursorUs)
+                        if (manifestSpec != null) {
+                            manifestSpecs.add(manifestSpec)
                         } else {
                             val overlayPngRaw = obj.optString("overlayPngPath", "").trim()
                             val overlayFile = fileFromUriOrPath(overlayPngRaw)
@@ -1455,15 +1633,17 @@ class Media3ExportPlugin : Plugin() {
                                 val ovStartMs = obj.optDouble("overlayStartMs", 0.0).toLong().coerceAtLeast(0L)
                                 val ovEndMs = obj.optDouble("overlayEndMs", durationMs.toDouble()).toLong()
                                     .coerceAtLeast(ovStartMs + 100L)
-                                val overlay = TimedSceneBitmapOverlay(
+                                val legacyOverlay = TimedSceneBitmapOverlay(
                                     overlayFile = overlayFile,
                                     startUs = ovStartMs * 1000L,
                                     endUs = ovEndMs * 1000L
                                 )
-                                overlaysToTrack.add(overlay)
-                                videoEffects.add(OverlayEffect(ImmutableList.of<TextureOverlay>(overlay)))
+                                overlaysToTrack.add(legacyOverlay)
+                                videoEffects.add(OverlayEffect(ImmutableList.of<TextureOverlay>(legacyOverlay)))
                             }
                         }
+
+                        timelineCursorUs += durationMs * 1000L
 
                         val editedBuilder = EditedMediaItem.Builder(mediaItem)
                             .setEffects(Effects(emptyList(), videoEffects))
@@ -1554,7 +1734,48 @@ class Media3ExportPlugin : Plugin() {
                         }
                     }
 
-                    val composition = Composition.Builder(sequences).build()
+                    val parsedGlobalCues = parseGlobalSubtitles(call.getArray("subtitles"))
+                    val resolvedGlobalCues = if (parsedGlobalCues.isNotEmpty()) {
+                        parsedGlobalCues
+                    } else {
+                        manifestSpecs.flatMap { sc ->
+                            sc.cues.map { c ->
+                                SubtitleCueSpec(
+                                    text = c.text,
+                                    startUs = sc.startUs + c.startUs,
+                                    endUs = sc.startUs + c.endUs,
+                                    color = c.color,
+                                    activeColor = c.activeColor,
+                                    boxColor = c.boxColor,
+                                    fontSizePx = c.fontSizePx,
+                                    positionY = c.positionY,
+                                    preset = c.preset,
+                                    words = c.words.map { w ->
+                                        SubtitleWordSpec(w.text, sc.startUs + w.startUs, sc.startUs + w.endUs)
+                                    }
+                                )
+                            }
+                        }.sortedBy { it.startUs }
+                    }
+
+                    val needsGlobalOverlay = manifestSpecs.any { it.hasAnyDynamicEffect() } || resolvedGlobalCues.isNotEmpty()
+                    val compositionBuilder = Composition.Builder(sequences)
+                    if (needsGlobalOverlay) {
+                        val overlay = DynamicSceneCanvasOverlay(
+                            scenes = manifestSpecs,
+                            globalCues = resolvedGlobalCues,
+                            totalDurationUs = max(timelineCursorUs, totalDurationMs * 1000L),
+                            pool = overlayPool
+                        )
+                        overlaysToTrack.add(overlay)
+                        compositionBuilder.setEffects(
+                            Effects(
+                                emptyList(),
+                                listOf(OverlayEffect(ImmutableList.of<TextureOverlay>(overlay)))
+                            )
+                        )
+                    }
+                    val composition = compositionBuilder.build()
 
                     val encoderSettings = VideoEncoderSettings.Builder()
                         .setBitrate(targetBitrate)

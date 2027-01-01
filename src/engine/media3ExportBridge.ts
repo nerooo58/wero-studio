@@ -237,6 +237,7 @@ export interface Media3ExportPluginInterface {
     videoItems: Media3VideoScenePayload[];
     audioTracks: Media3AudioTrackPayload[];
     subtitleStyle?: Media3SubtitleStylePayload;
+    subtitles?: Media3SubtitleCuePayload[];
     animationManifest?: Media3SceneManifestPayload[];
   }): Promise<Media3ExportResultPayload>;
   cancelMedia3Export(options?: { sessionId?: string }): Promise<{ cancelled: boolean }>;
@@ -395,12 +396,78 @@ export function buildSceneSubtitleCues(
   return cues;
 }
 
+/**
+ * Converts timeline subtitle segments into a single global cue array (in ms)
+ * so native Media3 renders subtitles on a single Composition-level GPU overlay
+ * with zero scene-boundary slicing, drops, or preroll offset drift.
+ */
+export function buildGlobalSubtitles(
+  subtitles?: SubtitleSegment[],
+  subtitleStyle?: SubtitleStyle,
+  totalDurationSec?: number
+): Media3SubtitleCuePayload[] {
+  if (!subtitleStyle?.enabled || !subtitles || subtitles.length === 0) return [];
+  const offsetSec = Number.isFinite(subtitleStyle.offsetSec) ? subtitleStyle.offsetSec : 0;
+  const wordsPerLine = Math.max(2, Math.min(7, Math.round(subtitleStyle.wordsPerLine || 4)));
+  const maxDurationMs =
+    typeof totalDurationSec === 'number' && Number.isFinite(totalDurationSec) && totalDurationSec > 0
+      ? Math.round(totalDurationSec * 1000)
+      : Number.POSITIVE_INFINITY;
+  const cues: Media3SubtitleCuePayload[] = [];
+
+  for (const seg of subtitles) {
+    const segWords = seg.words ?? [];
+    if (segWords.length === 0) continue;
+
+    for (let i = 0; i < segWords.length; i += wordsPerLine) {
+      const pageWords = segWords.slice(i, i + wordsPerLine);
+      if (pageWords.length === 0) continue;
+      const pageStartMs = Math.round((pageWords[0].startSec + offsetSec) * 1000);
+      const pageEndMs = Math.round((pageWords[pageWords.length - 1].endSec + offsetSec) * 1000);
+      if (pageEndMs <= 0 || pageStartMs >= maxDurationMs) continue;
+
+      const startMs = Math.max(0, pageStartMs);
+      const endMs = Math.min(maxDurationMs, pageEndMs);
+      if (endMs <= startMs + 20) continue;
+
+      const wordsPayload: Media3SubtitleWordPayload[] = pageWords
+        .map((w) => {
+          const wStart = Math.max(startMs, Math.round((w.startSec + offsetSec) * 1000));
+          const wEnd = Math.min(
+            endMs,
+            Math.max(wStart + 20, Math.round((w.endSec + offsetSec) * 1000))
+          );
+          return { text: w.text, startMs: wStart, endMs: wEnd };
+        })
+        .filter((w) => w.text.trim().length > 0);
+
+      if (wordsPayload.length === 0) continue;
+      cues.push({
+        text: wordsPayload.map((w) => w.text).join(' '),
+        startMs,
+        endMs,
+        color: subtitleStyle.textColor || '#FFFFFF',
+        activeColor: subtitleStyle.activeColor || '#FACC15',
+        boxColor: subtitleStyle.boxColor || '#0F172A',
+        fontSize: Math.max(24, Math.min(110, Math.round(subtitleStyle.fontSize || 54))),
+        positionY: subtitleStyle.positionY || 'bottom',
+        preset: subtitleStyle.preset || 'shorts_bold',
+        words: wordsPayload,
+      });
+    }
+  }
+
+  cues.sort((a, b) => a.startMs - b.startMs);
+  return cues;
+}
+
 export function buildSceneAnimationManifest(
   scenePlan: PlannedMedia3Scene,
   settings: ProjectSettings,
   sceneIndex: number,
   subtitles?: SubtitleSegment[],
-  subtitleStyle?: SubtitleStyle
+  subtitleStyle?: SubtitleStyle,
+  useGlobalSubtitles = false
 ): Media3SceneManifestPayload {
   const sc = scenePlan.scene;
   const startMs = Math.max(0, Math.round(scenePlan.startSec * 1000));
@@ -416,8 +483,16 @@ export function buildSceneAnimationManifest(
   const subtitleText = (sc.subtitle || '').trim();
   const kickerText = 'kicker' in sc && typeof sc.kicker === 'string' ? sc.kicker.trim() : '';
   const palette = settings.palette;
+  // Animate title/subtitle/kicker natively on GPU CanvasOverlay for video clips AND
+  // text-led template scenes (title/media/cta). Cards/list/stat preserve their full multi-item
+  // layout in the JPEG backdrop and receive GPU MatrixTransformation enter/exit motion.
+  const canOverlaySceneText =
+    scenePlan.kind === 'video' ||
+    sc.type === 'title' ||
+    sc.type === 'media' ||
+    sc.type === 'cta';
   const drawTextOverlay =
-    scenePlan.kind === 'video' && (titleText.length > 0 || subtitleText.length > 0);
+    canOverlaySceneText && (titleText.length > 0 || subtitleText.length > 0);
 
   return {
     sceneId: sc.id || `scene_${sceneIndex}`,
@@ -437,7 +512,9 @@ export function buildSceneAnimationManifest(
       ...(kickerText ? { kicker: kickerText } : {}),
     },
     subtitleStyle: buildSubtitleStylePayload(subtitleStyle),
-    subtitles: buildSceneSubtitleCues(scenePlan.startSec, scenePlan.endSec, subtitles, subtitleStyle),
+    subtitles: useGlobalSubtitles
+      ? []
+      : buildSceneSubtitleCues(scenePlan.startSec, scenePlan.endSec, subtitles, subtitleStyle),
   };
 }
 
@@ -766,7 +843,8 @@ export async function tryRunMedia3Export(args: {
 
     const renderSceneDataUrlOnce = (
       scenePlan: PlannedMedia3Scene,
-      transparentBg: boolean
+      transparentBg: boolean,
+      suppressSceneText = false
     ): { dataUrl: string; ext: 'jpg' | 'png' } => {
       if (args.renderStaticScenePng) {
         const custom = args.renderStaticScenePng(scenePlan, plan.width, plan.height);
@@ -798,6 +876,7 @@ export async function tryRunMedia3Export(args: {
         subtitleStyle: undefined,
         isExport: true,
         punchOutVideoSlot: transparentBg,
+        suppressSceneText,
       });
       ctx.restore();
       if (transparentBg) {
@@ -891,6 +970,7 @@ export async function tryRunMedia3Export(args: {
     const videoItems: Media3VideoScenePayload[] = [];
     const animationManifest: Media3SceneManifestPayload[] = [];
     const subtitleStylePayload = buildSubtitleStylePayload(args.subtitleStyle);
+    const globalSubtitles = buildGlobalSubtitles(args.subtitles, args.subtitleStyle, safeDuration);
 
     for (let i = 0; i < plan.scenes.length; i++) {
       if (args.signal?.aborted) {
@@ -902,7 +982,8 @@ export async function tryRunMedia3Export(args: {
         args.config.effectiveSettings,
         i,
         args.subtitles,
-        args.subtitleStyle
+        args.subtitleStyle,
+        true
       );
 
       if (sc.kind === 'video' && sc.mediaId) {
@@ -923,13 +1004,13 @@ export async function tryRunMedia3Export(args: {
             manifest: baseManifest,
           });
         } else {
-          // Graceful fallback: render a clean static card when video source timed out or failed
+          // Graceful fallback: render template background JPEG; animate text, transitions & subtitles on GPU.
           pushDiagnosticLog(
             'WARN',
             'Media3Export',
             `Sahne ${i + 1}/${plan.scenes.length} video kaynağı alınamadı (${sc.mediaId}); sade kart ile devam ediliyor.`
           );
-          const fallbackImg = renderSceneDataUrlOnce(sc, false);
+          const fallbackImg = renderSceneDataUrlOnce(sc, false, baseManifest.drawTextOverlay);
           const imgStaged = await stageBase64DataToMedia3({
             plugin,
             sessionId,
@@ -938,22 +1019,17 @@ export async function tryRunMedia3Export(args: {
             dataUrlOrBase64: fallbackImg.dataUrl,
             signal: args.signal,
           });
-          // Fallback card already has template text baked into the JPEG; animate transitions & subtitles natively.
-          const imgManifest: Media3SceneManifestPayload = {
-            ...baseManifest,
-            drawTextOverlay: false,
-          };
-          animationManifest.push(imgManifest);
+          animationManifest.push(baseManifest);
           videoItems.push({
             id: sc.scene.id || `scene_${i}`,
             kind: 'image',
             uri: imgStaged.uri,
             durationMs: sc.durationMs,
-            manifest: imgManifest,
+            manifest: baseManifest,
           });
         }
       } else {
-        const sceneImg = renderSceneDataUrlOnce(sc, false);
+        const sceneImg = renderSceneDataUrlOnce(sc, false, baseManifest.drawTextOverlay);
         const imgStaged = await stageBase64DataToMedia3({
           plugin,
           sessionId,
@@ -1081,6 +1157,7 @@ export async function tryRunMedia3Export(args: {
       videoItems,
       audioTracks,
       subtitleStyle: subtitleStylePayload,
+      subtitles: globalSubtitles,
       animationManifest,
     });
 

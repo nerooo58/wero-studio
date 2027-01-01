@@ -54,6 +54,8 @@ export interface RenderFrameOptions {
   isExport?: boolean;
   /** When true, video slots are carved out as transparent regions for native hardware decode compositing. */
   punchOutVideoSlot?: boolean;
+  /** When true, skips drawing scene text onto the rasterized frame so native GPU overlay animates text cleanly. */
+  suppressSceneText?: boolean;
   /** Receives final screen-space slot geometry when punchOutVideoSlot succeeds for a single unrotated video slot. */
   onVideoOverlayLayout?: (layout: CapturedVideoOverlayLayout | null) => void;
 }
@@ -154,6 +156,29 @@ function withExportShadowBypass<T>(
   }
 }
 
+function withSuppressTextBypass<T>(
+  ctx: CanvasRenderingContext2D | null | undefined,
+  suppress: boolean,
+  fn: () => T
+): T {
+  if (!suppress || !ctx) return fn();
+  const origFillText = ctx.fillText;
+  const origStrokeText = ctx.strokeText;
+  const noop = () => {};
+  try {
+    ctx.fillText = noop as typeof ctx.fillText;
+    ctx.strokeText = noop as typeof ctx.strokeText;
+    return fn();
+  } finally {
+    try {
+      ctx.fillText = origFillText;
+      ctx.strokeText = origStrokeText;
+    } catch {
+      // Ignore cleanup failures
+    }
+  }
+}
+
 /**
  * Draws a scene wrapped in deterministic Enter (0..0.25) + Hold (0.25..0.85 live motion) + Exit (0.85..1.0)
  * choreography so NO template across any of the 6 categories ever sits static.
@@ -163,7 +188,8 @@ function drawSceneWithPhase(
   scene: Scene,
   sctx: SceneRenderContext,
   punchOutSlots?: CapturedVideoSlotBox[],
-  onTransform?: (layout: CapturedVideoOverlayLayout | null) => void
+  onTransform?: (layout: CapturedVideoOverlayLayout | null) => void,
+  suppressSceneText = false
 ): void {
   const { ctx, width, height, palette, phase } = sctx;
 
@@ -171,7 +197,7 @@ function drawSceneWithPhase(
   scratchPhase = ensureScratchCanvas(scratchPhase, width, height);
   const sCtx = scratchPhase.getContext('2d');
   if (!sCtx) {
-    drawRawScene(scene, sctx);
+    withSuppressTextBypass(ctx, suppressSceneText, () => drawRawScene(scene, sctx));
     return;
   }
 
@@ -184,7 +210,7 @@ function drawSceneWithPhase(
     sCtx.fillStyle = palette.background;
     sCtx.fillRect(0, 0, width, height);
 
-    if (sctx.textAnimation && sctx.textAnimation !== 'normal') {
+    if (!suppressSceneText && sctx.textAnimation && sctx.textAnimation !== 'normal') {
       setActiveWrappedTextHook((tCtx, text, x, y, maxW, lh, opts) =>
         drawAnimatedTextLines(tCtx, text, x, y, maxW, lh, {
           align: opts?.align,
@@ -198,7 +224,9 @@ function drawSceneWithPhase(
       );
     }
     try {
-      drawRawScene(scene, { ...sctx, ctx: sCtx });
+      withSuppressTextBypass(sCtx, suppressSceneText, () => {
+        drawRawScene(scene, { ...sctx, ctx: sCtx });
+      });
     } finally {
       setActiveWrappedTextHook(null);
     }
@@ -415,7 +443,8 @@ export function renderFrame(opts: RenderFrameOptions): void {
           punchOut
         ),
         punchOut ? capturedSlots : undefined,
-        punchOut ? opts.onVideoOverlayLayout : undefined
+        punchOut ? opts.onVideoOverlayLayout : undefined,
+        opts.suppressSceneText === true
       );
       ctx.restore();
     } else {

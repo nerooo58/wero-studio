@@ -296,7 +296,10 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.equal(exportPayload!.videoItems[1].manifest?.drawTextOverlay, true);
     assert.equal(exportPayload!.videoItems[1].manifest?.text.title, 'Ana Video');
     assert.equal(exportPayload!.animationManifest?.length, 2);
-    assert.equal(exportPayload!.animationManifest?.[0].drawTextOverlay, false);
+    assert.equal(exportPayload!.animationManifest?.[0].drawTextOverlay, true);
+    assert.equal(exportPayload!.animationManifest?.[0].subtitles?.length, 0);
+    assert.equal(exportPayload!.animationManifest?.[1].subtitles?.length, 0);
+    assert.ok(Array.isArray(exportPayload!.subtitles));
   });
 
   it('Media3 hata verdiğinde kullanıcıya hata fırlatmadan otomatik olarak CleanExport fallback yapar', async () => {
@@ -397,6 +400,20 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.match(media3Kt, /class DynamicSceneCanvasOverlay/);
     assert.match(media3Kt, /INVERSE_EVEN_ODD/);
     assert.match(media3Kt, /stateKey == lastStateKey/);
+    assert.match(media3Kt, /Composition\.Builder\(sequences\)/);
+    assert.match(media3Kt, /compositionBuilder\.setEffects\(/);
+    assert.match(media3Kt, /class ImageSceneMotionTransform/);
+    assert.match(media3Kt, /MatrixTransformation/);
+    assert.match(media3Kt, /SPACE_REGEX = Regex\("\\\\s\+"\)/);
+    assert.match(media3Kt, /computeOverlayDimensions/);
+    assert.match(media3Kt, /960/);
+    assert.match(media3Kt, /540/);
+    assert.match(media3Kt, /640/);
+    assert.match(media3Kt, /360/);
+    assert.match(media3Kt, /cachedTitleLayout/);
+    assert.match(media3Kt, /cachedSubLayout/);
+    assert.match(media3Kt, /lastStateKey = Long\.MIN_VALUE\s*lastBitmap = null/);
+    assert.match(media3Kt, /parseGlobalSubtitles/);
     assert.doesNotMatch(cleanKt, /import\s+androidx\.media3/);
   });
 
@@ -419,6 +436,7 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.match(bridgeSrc, /writeSingleMediaFile/);
     assert.match(bridgeSrc, /buildSceneAnimationManifest/);
     assert.match(bridgeSrc, /buildSceneSubtitleCues/);
+    assert.match(bridgeSrc, /buildGlobalSubtitles/);
   });
 
   it('buildSceneSubtitleCues ve normalizeMedia3Transition sahne-içi zaman damgalı manifest üretir', async () => {
@@ -469,5 +487,42 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.equal(cues[1].text, 'GPU hızlı');
     assert.equal(cues[1].startMs, 1800);
     assert.equal(cues[1].endMs, 3400);
+  });
+
+  it('buildGlobalSubtitles altyazıları sahne sınırında bölmeden tek global dizide korur', async () => {
+    const { buildGlobalSubtitles } = await import('../src/engine/media3ExportBridge');
+    const cues = buildGlobalSubtitles(
+      [
+        {
+          id: 'seg-boundary',
+          startSec: 2.5,
+          endSec: 4.5,
+          words: [
+            { text: 'Sahne', startSec: 2.5, endSec: 3.1 },
+            { text: 'sınırını', startSec: 3.1, endSec: 3.8 },
+            { text: 'geçer', startSec: 3.8, endSec: 4.5 },
+          ],
+        },
+      ],
+      {
+        enabled: true,
+        preset: 'shorts_bold',
+        textColor: '#FFFFFF',
+        activeColor: '#FACC15',
+        boxColor: '#0F172A',
+        fontSize: 54,
+        positionY: 'bottom',
+        wordsPerLine: 4,
+        offsetSec: 0,
+      },
+      9
+    );
+
+    assert.equal(cues.length, 1);
+    assert.equal(cues[0].text, 'Sahne sınırını geçer');
+    assert.equal(cues[0].startMs, 2500);
+    assert.equal(cues[0].endMs, 4500);
+    assert.equal(cues[0].words?.length, 3);
+    assert.equal(cues[0].words?.[1].startMs, 3100);
   });
 });
