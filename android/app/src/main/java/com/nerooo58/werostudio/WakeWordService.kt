@@ -44,28 +44,33 @@ class WakeWordService : Service() {
         @Volatile
         var isPausedForLiveSession: Boolean = false
 
+        @JvmStatic
         fun isEnabledInPrefs(context: Context): Boolean {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getBoolean(KEY_ENABLED, false)
         }
 
+        @JvmStatic
         fun setEnabledInPrefs(context: Context, enabled: Boolean) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
         }
 
+        @JvmStatic
         fun getWakePhrasesRaw(context: Context): String {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val saved = prefs.getString(KEY_WAKE_PHRASES, DEFAULT_WAKE_PHRASES)?.trim()
             return if (saved.isNullOrEmpty()) DEFAULT_WAKE_PHRASES else saved
         }
 
+        @JvmStatic
         fun setWakePhrasesRaw(context: Context, raw: String) {
             val cleaned = raw.trim().ifEmpty { DEFAULT_WAKE_PHRASES }
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putString(KEY_WAKE_PHRASES, cleaned).apply()
         }
 
+        @JvmStatic
         fun getWakePhrasesList(context: Context): List<String> {
             val tr = Locale("tr", "TR")
             return getWakePhrasesRaw(context)
@@ -75,6 +80,7 @@ class WakeWordService : Service() {
                 .ifEmpty { listOf("hey pedro", "pedro") }
         }
 
+        @JvmStatic
         fun start(context: Context) {
             val appCtx = context.applicationContext
             if (ContextCompat.checkSelfPermission(
@@ -92,6 +98,7 @@ class WakeWordService : Service() {
             }
         }
 
+        @JvmStatic
         fun stop(context: Context) {
             val appCtx = context.applicationContext
             appCtx.stopService(Intent(appCtx, WakeWordService::class.java))

@@ -18,6 +18,7 @@ class WakeWordPlugin : Plugin() {
         @Volatile
         private var activeInstance: WakeWordPlugin? = null
 
+        @JvmStatic
         fun markWakeTriggered() {
             pendingWakeTrigger = true
             activeInstance?.notifyWakeEvent()
