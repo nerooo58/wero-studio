@@ -10,6 +10,7 @@ import {
   Database,
   Film,
   GripVertical,
+  ImagePlus,
   Mic,
   Music,
   Plus,
@@ -23,7 +24,7 @@ import {
   formatTokenCount,
   loadDailyUsage,
 } from '../aiDirector/usageTracker';
-import { Scene, SceneTiming, SceneType } from '../types';
+import { MediaScene, Scene, SceneTiming, SceneType } from '../types';
 import { SCENE_TYPE_META } from '../presets';
 import { formatTime } from '../engine/easing';
 import { formatMidRollMarkersCopyText } from '../engine/horizontalYouTubeProfile';
@@ -40,6 +41,7 @@ interface TimelineProps {
   onDeleteScene: (sceneId: string) => void;
   onMoveScene: (sceneId: string, direction: -1 | 1) => void;
   onReorderScene: (fromIndex: number, toIndex: number) => void;
+  onOpenQuickMediaMenu?: (scene: MediaScene, slotIndex?: number) => void;
   onSeek?: (timeSec: number) => void;
   currentTime?: number;
   totalDuration?: number;
@@ -55,6 +57,7 @@ const SCENE_TRACK_COLOR: Record<SceneType, string> = {
   list: '#A855F7',
   stat: '#06B6D4',
   cta: '#F43F5E',
+  chart: '#22D3EE',
 };
 
 function formatClock(sec: number): string {
@@ -75,6 +78,7 @@ export function Timeline({
   onDeleteScene,
   onMoveScene,
   onReorderScene,
+  onOpenQuickMediaMenu,
   onSeek,
   currentTime = 0,
   totalDuration = 0,
@@ -655,6 +659,17 @@ export function Timeline({
                         </button>
                       </div>
                       <div className="flex items-center gap-0.5">
+                        {item.scene.type === 'media' && onOpenQuickMediaMenu && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenQuickMediaMenu(item.scene as MediaScene, 0)}
+                            aria-label="Medya Değiştir"
+                            title="Medya Değiştir"
+                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[#22D3EE] hover:text-white hover:bg-[#06B6D4]/20 cursor-pointer"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onDuplicateScene(item.scene.id)}

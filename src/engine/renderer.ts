@@ -6,6 +6,7 @@ import { renderListScene } from '../scenes/listScene';
 import { renderMediaScene } from '../scenes/mediaScene';
 import { renderStatScene } from '../scenes/statScene';
 import { renderTitleScene } from '../scenes/titleScene';
+import { renderChartScene } from '../scenes/chartScene';
 import { drawAnimatedTextLines, getScenePhase, renderTransitionFrame } from './animations';
 import {
   computeTemplateChoreography,
@@ -120,6 +121,9 @@ function drawRawScene(scene: Scene, sctx: SceneRenderContext): void {
       break;
     case 'cta':
       renderCtaScene(scene, sctx);
+      break;
+    case 'chart':
+      renderChartScene(scene, sctx);
       break;
   }
 }

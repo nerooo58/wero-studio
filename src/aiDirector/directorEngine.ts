@@ -36,7 +36,6 @@ import {
   recordSceneFieldsProvenance,
 } from './fieldProvenance';
 import {
-  MISSING_STOCK_KEY_MESSAGE,
   alignZeroModeStockToSceneWindows,
   buildFocusedSceneStockQueries,
   buildSceneNarrationStockWindows,
@@ -922,11 +921,10 @@ export async function runAIDirectorPipeline(
   let stockAttributions: StockMediaAttribution[] = [];
   const stockPexelsKey = (options.pexelsApiKey ?? '').trim();
   const stockPixabayKey = (options.pixabayApiKey ?? '').trim();
-  const canFetchMissingStock =
-    autoFetchMissingStockMedia && Boolean(stockPexelsKey || stockPixabayKey);
+  const canFetchMissingStock = autoFetchMissingStockMedia;
   if (autoFetchMissingStockMedia && !stockPexelsKey && !stockPixabayKey) {
     pushHandoffNote(
-      `${MISSING_STOCK_KEY_MESSAGE} — eksik medya sahneleri nötr/metin kartı olarak bırakıldı.`
+      'Pexels/Pixabay anahtarı girilmedi — eksik medya sahneleri için ücretsiz (anahtarsız) Wikimedia Commons kullanılacak.'
     );
   }
 
@@ -3053,6 +3051,7 @@ export async function runAIDirectorPipeline(
           geminiApiKey: geminiKeyForQueries,
           strictRelevance: true,
           allowGenericMoodFallback: false,
+          allowWikimedia: true,
           signal: options.signal,
           onProgress: (info) => {
             emit({

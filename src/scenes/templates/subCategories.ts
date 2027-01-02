@@ -248,6 +248,27 @@ export const TEMPLATE_SUB_CATEGORIES: Record<SceneType, TemplateSubCategory[]> =
       match: idIn([3, 4, 5, 6, 7, 8, 9, 16, 17, 26, 27, 28, 29, 30, 31, 32, 34, 38, 39, 40]),
     },
   ],
+
+  chart: [
+    {
+      id: 'all',
+      label: 'Tümü',
+      description: 'Tüm animasyonlu veri grafik ve tablo şablonları',
+      match: () => true,
+    },
+    {
+      id: 'series',
+      label: 'Trend & Kıyas',
+      description: 'Çizgi/alan ve sütun grafik şablonları',
+      match: idIn([1, 2]),
+    },
+    {
+      id: 'ratio_table',
+      label: 'Dağılım & Tablo',
+      description: 'Halka grafik ve veri tablosu şablonları',
+      match: idIn([3, 4]),
+    },
+  ],
 };
 
 export interface SubCategoryWithCount extends TemplateSubCategory {

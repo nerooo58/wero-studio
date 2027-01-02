@@ -59,7 +59,9 @@ export type BackgroundMotion =
   | 'risingParticles'
   | 'diagonalLines';
 
-export type SceneType = 'title' | 'media' | 'cards' | 'list' | 'stat' | 'cta';
+export type SceneType = 'title' | 'media' | 'cards' | 'list' | 'stat' | 'cta' | 'chart';
+
+export type ChartType = 'line' | 'bar' | 'pie' | 'table';
 
 export type MediaKind = 'audio' | 'image' | 'video';
 
@@ -84,7 +86,7 @@ export interface ThemePalette {
 }
 
 export interface StockMediaAttribution {
-  provider: 'pexels' | 'pixabay';
+  provider: 'pexels' | 'pixabay' | 'wikimedia';
   id: string;
   author: string;
   authorUrl?: string;
@@ -209,13 +211,31 @@ export interface CtaScene extends SceneBase {
   extraFields?: Record<string, string>;
 }
 
+export interface ChartSceneData {
+  type: ChartType;
+  unit?: string;
+  accentColor?: string;
+  source?: string;
+  labels?: string[];
+  values?: number[];
+  columns?: string[];
+  rows?: string[][];
+}
+
+export interface ChartScene extends SceneBase {
+  type: 'chart';
+  chart: ChartSceneData;
+  extraFields?: Record<string, string>;
+}
+
 export type Scene =
   | TitleScene
   | MediaScene
   | CardsScene
   | ListScene
   | StatScene
-  | CtaScene;
+  | CtaScene
+  | ChartScene;
 
 export type ExportResolution = '720p' | '1080p' | '2k' | '4k';
 

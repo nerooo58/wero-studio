@@ -9,6 +9,7 @@ import {
 } from '../engine/transitionFamilies';
 import { createId, createSceneByType, THEME_PALETTES } from '../presets';
 import { getMediaSlotCount } from '../scenes/mediaSlots';
+import { normalizeChartData, templateIdFromChartType } from '../scenes/chartUtils';
 import { TEMPLATE_CATALOG } from '../scenes/templates/catalog';
 import { sanitizeSubtitleSegments } from '../subtitles/groqTranscriber';
 import { lockSubtitlesToSpeechClips } from '../subtitles/syncHelpers';
@@ -92,7 +93,7 @@ import {
   VirtualVideoClip,
 } from './types';
 
-const VALID_SCENE_TYPES: SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'cta'];
+const VALID_SCENE_TYPES: SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'cta', 'chart'];
 const VALID_TRANSITIONS = new Set<string>(ALL_TRANSITIONS);
 const VALID_DIRECTIONS: TransitionDirection[] = ['left', 'right', 'up', 'down'];
 const VALID_MOTION_STYLES: MotionStyle[] = ['smooth', 'bouncy', 'elastic', 'sharp'];
@@ -582,6 +583,7 @@ const CLASSIC_FALLBACK_TEMPLATE: Record<SceneType, number> = {
   list: 1,
   stat: 2,
   cta: 1,
+  chart: 1,
 };
 
 function getClassicMediaTemplateForSlots(slotCount: number): number {
@@ -832,6 +834,8 @@ function computeSmartFallbackDuration(
       return 3.2;
     case 'stat':
       return 3.6;
+    case 'chart':
+      return 5.5;
     case 'cta':
       return 3.5;
     case 'cards': {
@@ -1298,7 +1302,7 @@ export function auditDirectorDraftPlan(params: AuditDraftParams): string[] {
 
     const rawType = sc.type as SceneType;
     if (!VALID_SCENE_TYPES.includes(rawType)) {
-      issues.push(`Sahne ${idx + 1}: "${String(sc.type ?? '')}" geçersiz kategori; title|media|cards|list|stat|cta olmalı.`);
+      issues.push(`Sahne ${idx + 1}: "${String(sc.type ?? '')}" geçersiz kategori; title|media|cards|list|stat|cta|chart olmalı.`);
     } else {
       if (rawType === 'media' && params.visualItems.length === 0) {
         issues.push(
@@ -2094,6 +2098,19 @@ export function validateAndBuildDirectorPlan(params: ValidatePlanParams): Direct
           safeStr(rawScene.buttonText, 28) ?? (isEn ? 'Subscribe' : scene.buttonText),
         ...(multiResolved.extraFields ? { extraFields: multiResolved.extraFields } : {}),
       };
+    } else if (type === 'chart' && scene.type === 'chart') {
+      const normalizedChart = normalizeChartData(rawScene.chart, templateId);
+      const syncedTemplateId = templateIdFromChartType(normalizedChart.type);
+      scene = {
+        ...scene,
+        templateId: syncedTemplateId,
+        title:
+          multiResolved.titleOverride ||
+          cleanTitle ||
+          (isEn ? 'Data Overview' : 'Veri Analizi'),
+        subtitle: resolvedSubtitle,
+        chart: normalizedChart,
+      };
     }
 
     builtScenes.push(scene);
@@ -2384,6 +2401,16 @@ function collectSceneAllText(sc: DirectorPlanSceneRaw): string {
       if (it?.value) parts.push(it.value);
     });
   }
+  if (sc.chart && typeof sc.chart === 'object') {
+    if (typeof sc.chart.source === 'string') parts.push(sc.chart.source);
+    if (Array.isArray(sc.chart.labels)) sc.chart.labels.forEach((l) => parts.push(String(l)));
+    if (Array.isArray(sc.chart.columns)) sc.chart.columns.forEach((c) => parts.push(String(c)));
+    if (Array.isArray(sc.chart.rows)) {
+      sc.chart.rows.forEach((row) => {
+        if (Array.isArray(row)) row.forEach((cell) => parts.push(String(cell)));
+      });
+    }
+  }
   return parts.join(' ').trim();
 }
 
@@ -2406,6 +2433,11 @@ function collectSceneSemanticText(sc: DirectorPlanSceneRaw): string {
       if (it?.title) parts.push(it.title);
       if (it?.value) parts.push(it.value);
     });
+  }
+  if (sc.chart && typeof sc.chart === 'object') {
+    if (typeof sc.chart.source === 'string') parts.push(sc.chart.source);
+    if (Array.isArray(sc.chart.labels)) sc.chart.labels.forEach((l) => parts.push(String(l)));
+    if (Array.isArray(sc.chart.columns)) sc.chart.columns.forEach((c) => parts.push(String(c)));
   }
   return parts.join(' ').trim();
 }
@@ -2452,6 +2484,17 @@ export function hasVisibleSceneText(sc: DirectorPlanSceneRaw): boolean {
       if (isCleanVisibleTextCandidate(it?.title, 120) || isCleanVisibleTextCandidate(it?.value, 120)) {
         return true;
       }
+    }
+  }
+  if (sc.chart && typeof sc.chart === 'object') {
+    if (Array.isArray(sc.chart.labels) && sc.chart.labels.some((l) => Boolean(isCleanVisibleTextCandidate(l, 80)))) {
+      return true;
+    }
+    if (Array.isArray(sc.chart.columns) && sc.chart.columns.some((c) => Boolean(isCleanVisibleTextCandidate(c, 80)))) {
+      return true;
+    }
+    if (Array.isArray(sc.chart.rows) && sc.chart.rows.length > 0) {
+      return true;
     }
   }
   return false;

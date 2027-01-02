@@ -1,4 +1,5 @@
 import { Scene, SceneType, ThemePalette } from './types';
+import { chartTypeFromTemplateId, createDefaultChartData } from './scenes/chartUtils';
 
 export const THEME_PALETTES: ThemePalette[] = [
   {
@@ -220,6 +221,11 @@ export const SCENE_TYPE_META: Record<
     shortLabel: 'Kapanış',
     description: 'Kanal adı, mesaj ve sade kapanış animasyonu',
   },
+  chart: {
+    label: 'Grafik & Veri Tablosu',
+    shortLabel: 'Grafik',
+    description: 'Gerçek veriyle animasyonlu çizgi, sütun, halka grafik ve tablo',
+  },
 };
 
 export { TRANSITION_LABELS_FULL as TRANSITION_LABELS } from './engine/animations';
@@ -354,6 +360,40 @@ export function createSceneByType(type: SceneType, templateId = 1): Scene {
         handle: '@kanaladiniz',
         buttonText: 'Abone Ol',
       };
+    case 'chart': {
+      const chartType = chartTypeFromTemplateId(templateId);
+      const titlesByType = {
+        line: {
+          title: 'Büyüme Trendi',
+          subtitle: 'Dönemsel sayısal yükseliş eğrisi',
+        },
+        bar: {
+          title: 'Karşılaştırmalı Sütun Verisi',
+          subtitle: 'Dönemlere göre net artış analizi',
+        },
+        pie: {
+          title: 'Oransal Dağılım',
+          subtitle: 'Kategorilere göre toplam paylar',
+        },
+        table: {
+          title: 'Dönemsel Veri Tablosu',
+          subtitle: 'Karşılaştırmalı özet kayıtlar',
+        },
+      } as const;
+      return {
+        id,
+        type: 'chart',
+        templateId,
+        title: titlesByType[chartType].title,
+        subtitle: titlesByType[chartType].subtitle,
+        duration: 5.5,
+        transition: 'fade',
+        transitionDuration: 0.5,
+        motionStyle: 'smooth',
+        textAnimation: 'normal',
+        chart: createDefaultChartData(chartType),
+      };
+    }
   }
 }
 

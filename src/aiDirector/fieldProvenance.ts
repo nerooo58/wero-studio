@@ -109,6 +109,9 @@ export function getAllowedFieldKeysForTemplate(
     case 'stat':
       defs = getStatTemplateFields(templateId);
       break;
+    case 'chart':
+      defs = [{ key: 'title' }, { key: 'subtitle' }];
+      break;
   }
   return new Set(defs.map((d) => d.key));
 }

@@ -10,7 +10,7 @@ import {
 import { getMediaSlotCount } from '../scenes/mediaSlots';
 import { TemplateThumbnail } from './TemplatePicker';
 
-const CATEGORIES: SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'cta'];
+const CATEGORIES: SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'chart', 'cta'];
 
 export type TemplatePickerModalMode =
   | { open: false }
@@ -328,12 +328,18 @@ export function TemplatePickerModal({
                   proTemplates,
                   studioTemplates.length === 0
                 )}
-              {renderSection(
-                'Oyun & İçerik Şablonları (11–20)',
-                gamingTemplates,
-                proTemplates.length === 0 && studioTemplates.length === 0
-              )}
-              {renderSection('Klasik Şablonlar (01–10)', classicTemplates, false)}
+              {gamingTemplates.length > 0 &&
+                renderSection(
+                  'Oyun & İçerik Şablonları (11–20)',
+                  gamingTemplates,
+                  proTemplates.length === 0 && studioTemplates.length === 0
+                )}
+              {classicTemplates.length > 0 &&
+                renderSection(
+                  currentType === 'chart' ? 'Animasyonlu Veri Grafikleri (01–04)' : 'Klasik Şablonlar (01–10)',
+                  classicTemplates,
+                  false
+                )}
             </>
           ) : (
             renderSection(

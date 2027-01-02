@@ -81,7 +81,7 @@ test('_weroExportContext includes templateSchemas covering all 240 templates acc
   assert.deepEqual(schemas, exported.templateSchemas);
 
   const schemaKeys = Object.keys(schemas);
-  assert.equal(schemaKeys.length, 240);
+  assert.equal(schemaKeys.length, 244);
 
   // Every availableTemplate entry must exist in templateSchemas with unique non-empty field keys
   const families: SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'cta'];

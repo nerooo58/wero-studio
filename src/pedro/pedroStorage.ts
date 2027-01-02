@@ -93,6 +93,26 @@ export function saveWakePhrases(raw: string): string {
   return cleaned;
 }
 
+const PEDRO_OVERLAY_ENABLED_STORAGE_KEY = 'pedro_overlay_enabled_v1';
+
+export function loadOverlayEnabled(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return window.localStorage.getItem(PEDRO_OVERLAY_ENABLED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveOverlayEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(PEDRO_OVERLAY_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
 export interface PedroApiKeys {
   geminiKey: string;
   groqKey: string;

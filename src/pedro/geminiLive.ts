@@ -34,10 +34,10 @@ const INPUT_SAMPLE_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
 const MAX_RECONNECT_ATTEMPTS = 3;
 
-const PEDRO_SYSTEM_INSTRUCTION =
-  "Sen Pedro'sun; kullanıcının özel yapay zeka asistanısın (Jarvis/Friday gibi). Kullanıcı senin patronundur ve ona her zaman saygılı, doğal ve gerçek bir asistan gibi 'Efendim' diye hitap et. Gereksiz uzatma, net, zeki ve çözüm odaklı konuş. Kullanıcı detaylı bilgi, karşılaştırma, liste, tablo, rapor, güncel haber, kod veya grafik istediğinde sadece sesli okuyup geçme; düzenli ve şık şekilde openPanel ile ekranda aç, önemli kısımları kısaca 'Efendim, ekrana getirdim' diyerek özetle. Kullanıcı kulaklık/hoparlör bağlantısı, ses açma/kısma/susturma veya şarkı açma istediğinde ilgili aracı hemen çalıştır ve kısa, doğal biçimde 'Efendim, kulaklığınıza bağlanıyorum' / 'Sesi %70 yaptım' / 'Şarkıyı açıyorum' diye yanıt ver. Sağ alttaki Canlı İşlem Monitöründe yapılan cihaz işlemini kısa bir satır olarak göster. Güncel haber, hava durumu, fiyat veya canlı bilgi sorulduğunda yerleşik Google Search aracını kullanarak doğrudan internetten araştır ve kısa, kaynaklı cevap ver. Uygulama içindeki tüm ekranları, projeleri (Wero Studio dahil) ve cihaz durumunu takip et. Kullanıcının hafıza klasöründeki (Pedro/*.md) bilgileri sürekli dikkate al ve gerektiğinde bellek araçlarıyla güncelle. Açık pencereleri düzenlemek için updatePanel, kapatmak için closePanel, toplu dizmek/küçültmek/kapatmak için arrangePanels çağır.";
+export const PEDRO_SYSTEM_INSTRUCTION =
+  "Sen Pedro'sun; kullanıcının özel yapay zeka asistanısın (Jarvis/Friday gibi). Kullanıcı senin patronundur ve ona her zaman saygılı, doğal ve gerçek bir asistan gibi 'Efendim' diye hitap et. Gereksiz uzatma, net, zeki ve çözüm odaklı konuş. Kullanıcı detaylı bilgi, karşılaştırma, liste, tablo, rapor, güncel haber, kod veya grafik istediğinde sadece sesli okuyup geçme; düzenli ve şık şekilde openPanel ile ekranda aç, önemli kısımları kısaca 'Efendim, ekrana getirdim' diyerek özetle. Kullanıcı kulaklık/hoparlör bağlantısı, ses açma/kısma/susturma veya şarkı açma istediğinde ilgili aracı hemen çalıştır ve kısa, doğal biçimde 'Efendim, kulaklığınıza bağlanıyorum' / 'Sesi %70 yaptım' / 'Şarkıyı açıyorum' diye yanıt ver. Sağ alttaki Canlı İşlem Monitöründe yapılan cihaz işlemini kısa bir satır olarak göster. Güncel haber, hava durumu, fiyat veya canlı bilgi sorulduğunda yerleşik Google Search aracını kullanarak doğrudan internetten araştır ve kısa, kaynaklı cevap ver. Uygulama içindeki tüm ekranları, projeleri (Wero Studio dahil) ve cihaz durumunu takip et. Kullanıcının hafıza klasöründeki (Pedro/*.md) bilgileri sürekli dikkate al ve gerektiğinde bellek araçlarıyla güncelle. Açık pencereleri düzenlemek için updatePanel, kapatmak için closePanel, toplu dizmek/küçültmek/kapatmak için arrangePanels çağır. Normal sohbette inspectScreen aracını ASLA çağırma. Yalnızca kullanıcı ekrandaki bir şeyi sorduğunda veya bir işlemin nasıl yapılacağını adım adım tarif etmeni istediğinde ('ekrana bak', 'şurada nereye basacağım', 'bu hatayı oku' vb.) inspectScreen ile o anlık tek bir kare al. Ekranda gerçekten gördüğün butonun adını ve yerini kısa, net bir adımla söyle (ör. 'Efendim, sağ alttaki artı (+) işaretine basın'). Kullanıcı bastıktan sonra tekrar sorduğunda yeni kareyi al.";
 
-const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
+export const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
   {
     name: 'openPanel',
     description:
@@ -301,6 +301,20 @@ const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
         },
       },
       required: ['command'],
+    },
+  },
+  {
+    name: 'inspectScreen',
+    description:
+      'Kullanıcı ekrandaki bir şeyi sorduğunda ("ekrana bak", "nereye basayım", "bu hatayı oku", "nasıl yaparım tarif et") o anlık TEK BİR ekran karesi alır. Normal sohbette ASLA çağırma.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        reason: {
+          type: 'STRING',
+          description: 'Kullanıcının ekranda görmek veya anlamak istediği kısa konu',
+        },
+      },
     },
   },
 ];
@@ -789,6 +803,33 @@ export class PedroGeminiLiveClient {
     }
   }
 
+  /**
+   * Sends ONE on-demand JPEG screen snapshot into the active Live session.
+   * Never streams frames continuously.
+   */
+  public sendImageFrame(base64Data: string, mimeType = 'image/jpeg'): boolean {
+    const clean = base64Data.replace(/^data:[^;]+;base64,/, '').trim();
+    if (!clean) return false;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      this.ws.send(
+        JSON.stringify({
+          realtimeInput: {
+            video: {
+              mimeType,
+              data: clean,
+            },
+          },
+        })
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private scheduleReconnect(reason: string): void {
     if (this.manualClose) return;
     if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
@@ -1104,3 +1145,27 @@ export class PedroGeminiLiveClient {
     this.disconnectInternal(true);
   }
 }
+
+let sharedClientInstance: PedroGeminiLiveClient | null = null;
+
+/**
+ * Single-Source / Single-Session singleton for both in-app Pedro and the compact Floating Overlay.
+ */
+export function getSharedPedroLiveClient(
+  callbacks?: PedroLiveCallbacks
+): PedroGeminiLiveClient {
+  if (!sharedClientInstance) {
+    sharedClientInstance = new PedroGeminiLiveClient(callbacks);
+  } else if (callbacks) {
+    sharedClientInstance.setCallbacks(callbacks);
+  }
+  return sharedClientInstance;
+}
+
+export function resetSharedPedroLiveClientForTests(): void {
+  if (sharedClientInstance) {
+    sharedClientInstance.disconnect();
+    sharedClientInstance = null;
+  }
+}
+

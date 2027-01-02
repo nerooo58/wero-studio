@@ -215,7 +215,12 @@ export function formatStockAttributionBlock(
   const lines = Array.from(unique.values())
     .slice(0, 8)
     .map((a) => {
-      const providerName = a.provider === 'pexels' ? 'Pexels' : 'Pixabay';
+      const providerName =
+        a.provider === 'pexels'
+          ? 'Pexels'
+          : a.provider === 'wikimedia'
+            ? 'Wikimedia Commons'
+            : 'Pixabay';
       const author = (a.author || providerName).replace(/\s+/g, ' ').trim();
       return `- ${author} (${providerName})`;
     });

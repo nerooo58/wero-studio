@@ -200,7 +200,7 @@ export function enforceCentralRulePriorities(params: {
     return { draft: params.raw, resolutionNotes, conflictsResolved: 0 };
   }
 
-  const validTypes = new Set<SceneType>(['title', 'media', 'cards', 'list', 'stat', 'cta']);
+  const validTypes = new Set<SceneType>(['title', 'media', 'cards', 'list', 'stat', 'cta', 'chart']);
   const forbidden = params.rulebook?.forbiddenWords ?? [];
   const nextScenes: DirectorPlanSceneRaw[] = scenesIn.map((orig) => ({
     ...orig,

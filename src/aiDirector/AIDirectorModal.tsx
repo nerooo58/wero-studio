@@ -2230,7 +2230,7 @@ export function AIDirectorModal({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <Globe className="w-4 h-4 text-[#34D399] shrink-0" />
                         <span className="text-xs text-[#A7F3D0] truncate">
-                          Stok arama açık — Ayarlar&apos;dan ücretsiz Pexels/Pixabay anahtarı ekleyin.
+                          Stok arama açık — ücretsiz Wikimedia Commons aktif (Pexels/Pixabay isteğe bağlı).
                         </span>
                       </div>
                       <span className="text-xs font-semibold text-[#34D399] shrink-0 whitespace-nowrap">Anahtar Ekle →</span>

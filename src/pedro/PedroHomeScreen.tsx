@@ -1,74 +1,16 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Mic, MicOff, Send, X } from 'lucide-react';
-import {
-  DynamicPanelArrangeMode,
-  DynamicPanelContentType,
-  DynamicPanelEngine,
-  DynamicPanelItem,
-  computeTiledLayouts,
-} from './DynamicPanelEngine';
-import { PedroGeminiLiveClient, PedroLiveStatus, PedroToolCall } from './geminiLive';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard, Mic, MicOff, PictureInPicture2, Send, X } from 'lucide-react';
+import { DynamicPanelEngine } from './DynamicPanelEngine';
+import { PedroLiveStatus } from './geminiLive';
+import { resolveOverlayStatusBadge } from './overlayBridge';
 import { PedroCore } from './PedroCore';
-import {
-  API_VAULT_UPDATED_EVENT,
-  callExternalApi,
-  getActiveKey,
-  getActiveVaultSummaryForPrompt,
-  getPrimaryGeminiEntryFromVault,
-  getPrimaryGeminiKeyFromVault,
-  listConfiguredApis,
-  markVaultKeyCooldown,
-} from './apiVault';
-import { getActiveConnectorsSummaryForPrompt } from './connectors';
-import {
-  deleteMemory,
-  ensurePedroMemoryAccess,
-  listMemoryFiles,
-  loadBootstrapMemoryContext,
-  readMemory,
-  updateMemory,
-  writeMemory,
-} from './pedroMemory';
-import { loadPedroVoice } from './pedroStorage';
-import { TaskConfirmRequest, TaskFileChip, TaskLogEntry, TaskMonitor } from './TaskMonitor';
-import {
-  isVoicePrintEnabled,
-  loadVoicePrintProfile,
-  verifySpeakerWithLiveSample,
-} from './voicePrint';
-import { notifyWakeWordSessionActive } from './wakeWordBridge';
-import {
-  MediaCommandType,
-  VolumeActionType,
-  VolumeStreamType,
-  connectBluetoothDevice,
-  listBluetoothDevices,
-  playDeviceMusic,
-  sendDeviceMediaControl,
-  setDeviceVolume,
-} from './deviceControlBridge';
+import { pedroSession } from './pedroSession';
+import { TaskMonitor } from './TaskMonitor';
 
 interface PedroHomeScreenProps {
   onOpenDrawer: () => void;
   onOpenApiSettings: () => void;
   wakeTriggerNonce?: number;
-}
-
-const VALID_PANEL_TYPES = new Set<DynamicPanelContentType>([
-  'table',
-  'list',
-  'markdown',
-  'html',
-  'chart',
-  'gallery',
-  'image',
-  'code',
-  'sources',
-]);
-
-function toPanelContentType(raw: unknown): DynamicPanelContentType {
-  const val = String(raw || '').toLowerCase() as DynamicPanelContentType;
-  return VALID_PANEL_TYPES.has(val) ? val : 'markdown';
 }
 
 const STATUS_LABELS: Record<PedroLiveStatus, string> = {
@@ -88,709 +30,69 @@ export function PedroHomeScreen({
   onOpenApiSettings,
   wakeTriggerNonce = 0,
 }: PedroHomeScreenProps) {
-  const clientRef = useRef<PedroGeminiLiveClient | null>(null);
-  const [status, setStatus] = useState<PedroLiveStatus>(() => {
-    const key = getPrimaryGeminiKeyFromVault() || getActiveKey('gemini');
-    return key ? 'idle' : 'no_api_key';
+  const [snap, setSnap] = useState(() => {
+    pedroSession.ensureInitialized();
+    return pedroSession.getSnapshot();
   });
-  const [statusDetail, setStatusDetail] = useState<string>('');
-  const [muted, setMuted] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [textDraft, setTextDraft] = useState('');
-  const [lastCaption, setLastCaption] = useState<{ role: 'user' | 'model'; text: string } | null>(
-    null
-  );
-  const [voiceWarning, setVoiceWarning] = useState<string>('');
-  const voiceWarningTimerRef = useRef<number | null>(null);
-  const captionTimerRef = useRef<number | null>(null);
-  const zCounterRef = useRef<number>(40);
-  const activeGeminiEntryIdRef = useRef<string | null>(null);
-  const failoverAttemptsRef = useRef<Set<string>>(new Set());
-  const connectPedroRef = useRef<
-    ((geminiKey: string, entryId?: string | null, enforceVoicePrint?: boolean) => Promise<void>) | null
-  >(null);
-
-  const showVoiceWarning = useCallback((message: string) => {
-    setVoiceWarning(message);
-    if (voiceWarningTimerRef.current !== null) {
-      window.clearTimeout(voiceWarningTimerRef.current);
-    }
-    voiceWarningTimerRef.current = window.setTimeout(() => {
-      setVoiceWarning('');
-      voiceWarningTimerRef.current = null;
-    }, 4200);
-  }, []);
-
-  const [panels, setPanels] = useState<DynamicPanelItem[]>([]);
-  const [monitorVisible, setMonitorVisible] = useState(false);
-  const [monitorLogs, setMonitorLogs] = useState<TaskLogEntry[]>([]);
-  const [monitorFiles] = useState<TaskFileChip[]>([]);
-  const [confirmRequest, setConfirmRequest] = useState<TaskConfirmRequest | null>(null);
-
-  const appendTaskLog = useCallback((text: string, logStatus: TaskLogEntry['status'] = 'done') => {
-    setMonitorVisible(true);
-    setMonitorLogs((prev) => {
-      const next: TaskLogEntry[] = [
-        ...prev.slice(-14),
-        {
-          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          text,
-          status: logStatus,
-          timestamp: Date.now(),
-        },
-      ];
-      return next;
-    });
-  }, []);
-
-  const handleFocusPanel = useCallback((id: string) => {
-    zCounterRef.current += 1;
-    const nextZ = zCounterRef.current;
-    setPanels((prev) => prev.map((p) => (p.id === id ? { ...p, zIndex: nextZ } : p)));
-  }, []);
-
-  const handleUpdatePanel = useCallback((id: string, patch: Partial<DynamicPanelItem>) => {
-    setPanels((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
-  }, []);
-
-  const handleClosePanel = useCallback((id: string) => {
-    setPanels((prev) => prev.map((p) => (p.id === id ? { ...p, closing: true } : p)));
-    window.setTimeout(() => {
-      setPanels((prev) => prev.filter((p) => p.id !== id));
-    }, 190);
-  }, []);
-
-  const handleArrangePanels = useCallback(
-    (mode: DynamicPanelArrangeMode, targetId?: string) => {
-      if (mode === 'closeAll') {
-        setPanels((prev) => prev.map((p) => ({ ...p, closing: true })));
-        window.setTimeout(() => {
-          setPanels([]);
-        }, 190);
-        appendTaskLog('Tüm pencereler kapatıldı', 'done');
-        return;
-      }
-
-      if (mode === 'minimizeAll') {
-        setPanels((prev) => prev.map((p) => ({ ...p, minimized: true, maximized: false })));
-        appendTaskLog('Tüm pencereler docka indirildi', 'done');
-        return;
-      }
-
-      if (mode === 'focus' && targetId) {
-        zCounterRef.current += 1;
-        const nextZ = zCounterRef.current;
-        setPanels((prev) =>
-          prev.map((p) =>
-            p.id === targetId ? { ...p, minimized: false, closing: false, zIndex: nextZ } : p
-          )
-        );
-        return;
-      }
-
-      if (mode === 'tile') {
-        setPanels((prev) => {
-          const layoutMap = computeTiledLayouts(prev);
-          return prev.map((p) => {
-            const rect = layoutMap.get(p.id);
-            if (!rect) return p;
-            return {
-              ...p,
-              minimized: false,
-              maximized: false,
-              snap: 'none',
-              position: { x: rect.x, y: rect.y },
-              size: { width: rect.width, height: rect.height },
-            };
-          });
-        });
-        appendTaskLog('Pencereler ızgara düzeninde dizildi', 'done');
-        return;
-      }
-
-      if (mode === 'cascade') {
-        setPanels((prev) => {
-          const vpW = typeof window !== 'undefined' ? window.innerWidth : 1024;
-          const vpH = typeof window !== 'undefined' ? window.innerHeight : 768;
-          const cardW = Math.min(460, Math.max(280, vpW - 64));
-          const cardH = Math.min(360, Math.max(220, vpH - 180));
-          return prev.map((p, idx) => {
-            zCounterRef.current += 1;
-            const step = (idx % 6) * 28;
-            return {
-              ...p,
-              minimized: false,
-              maximized: false,
-              snap: 'none',
-              position: {
-                x: Math.max(12, Math.round((vpW - cardW) / 3) + step),
-                y: 72 + step,
-              },
-              size: { width: cardW, height: cardH },
-              zIndex: zCounterRef.current,
-            };
-          });
-        });
-        appendTaskLog('Pencereler basamaklı dizildi', 'done');
-      }
-    },
-    [appendTaskLog]
-  );
-
-  const handlePedroToolCall = useCallback(
-    (call: PedroToolCall) => {
-      const args = call.args || {};
-
-      if (call.name === 'openPanel') {
-        const panelId =
-          typeof args.id === 'string' && args.id.trim()
-            ? args.id.trim()
-            : `panel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        const title =
-          typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Pedro Panel';
-        const contentType = toPanelContentType(args.contentType);
-        const badge = typeof args.badge === 'string' && args.badge.trim() ? args.badge.trim() : undefined;
-        const pinned = Boolean(args.pinned);
-        const rawPos = args.position as { x?: number; y?: number } | undefined;
-        const rawSize = args.size as { width?: number; height?: number } | undefined;
-
-        zCounterRef.current += 1;
-        const nextZ = zCounterRef.current;
-
-        setPanels((prev) => {
-          const offset = (prev.length % 5) * 26;
-          const vpW = typeof window !== 'undefined' ? window.innerWidth : 1024;
-          const defaultW = Math.min(
-            contentType === 'chart' || contentType === 'table' ? 500 : 440,
-            Math.max(280, vpW - 32)
-          );
-          const nextItem: DynamicPanelItem = {
-            id: panelId,
-            title,
-            contentType,
-            badge,
-            pinned,
-            data: args.data ?? '',
-            position: {
-              x:
-                typeof rawPos?.x === 'number'
-                  ? rawPos.x
-                  : Math.max(12, Math.round((vpW - defaultW) / 2) + offset),
-              y: typeof rawPos?.y === 'number' ? rawPos.y : 84 + offset,
-            },
-            size: {
-              width: typeof rawSize?.width === 'number' ? rawSize.width : defaultW,
-              height:
-                typeof rawSize?.height === 'number'
-                  ? rawSize.height
-                  : contentType === 'chart'
-                    ? 340
-                    : 330,
-            },
-            minimized: false,
-            maximized: false,
-            snap: 'none',
-            zIndex: nextZ,
-            closing: false,
-          };
-          const exists = prev.some((p) => p.id === panelId);
-          return exists ? prev.map((p) => (p.id === panelId ? nextItem : p)) : [...prev, nextItem];
-        });
-
-        appendTaskLog(`Panel açıldı: ${title}`, 'done');
-        return { ok: true, id: panelId };
-      }
-
-      if (call.name === 'updatePanel') {
-        const panelId = typeof args.id === 'string' ? args.id.trim() : '';
-        if (!panelId) return { ok: false, error: 'Geçersiz panel id.' };
-        zCounterRef.current += 1;
-        const nextZ = zCounterRef.current;
-
-        setPanels((prev) =>
-          prev.map((p) => {
-            if (p.id !== panelId) return p;
-            const rawPos = args.position as { x?: number; y?: number } | undefined;
-            const rawSize = args.size as { width?: number; height?: number } | undefined;
-            return {
-              ...p,
-              title: typeof args.title === 'string' && args.title.trim() ? args.title.trim() : p.title,
-              badge: typeof args.badge === 'string' ? args.badge.trim() || undefined : p.badge,
-              pinned: typeof args.pinned === 'boolean' ? args.pinned : p.pinned,
-              contentType: args.contentType ? toPanelContentType(args.contentType) : p.contentType,
-              data: args.data !== undefined ? args.data : p.data,
-              position: rawPos
-                ? {
-                    x: typeof rawPos.x === 'number' ? rawPos.x : p.position.x,
-                    y: typeof rawPos.y === 'number' ? rawPos.y : p.position.y,
-                  }
-                : p.position,
-              size: rawSize
-                ? {
-                    width: typeof rawSize.width === 'number' ? rawSize.width : p.size.width,
-                    height: typeof rawSize.height === 'number' ? rawSize.height : p.size.height,
-                  }
-                : p.size,
-              minimized: typeof args.minimized === 'boolean' ? args.minimized : p.minimized,
-              maximized: typeof args.maximized === 'boolean' ? args.maximized : p.maximized,
-              zIndex: nextZ,
-            };
-          })
-        );
-
-        appendTaskLog(`Panel güncellendi: ${panelId}`, 'done');
-        return { ok: true, id: panelId };
-      }
-
-      if (call.name === 'closePanel') {
-        const panelId = typeof args.id === 'string' ? args.id.trim() : '';
-        if (!panelId) return { ok: false, error: 'Geçersiz panel id.' };
-        handleClosePanel(panelId);
-        appendTaskLog(`Panel kapatıldı: ${panelId}`, 'done');
-        return { ok: true, id: panelId };
-      }
-
-      if (call.name === 'arrangePanels') {
-        const rawMode = String(args.mode || 'tile') as DynamicPanelArrangeMode;
-        const targetId = typeof args.targetId === 'string' ? args.targetId.trim() : undefined;
-        const validModes: DynamicPanelArrangeMode[] = [
-          'tile',
-          'cascade',
-          'minimizeAll',
-          'closeAll',
-          'focus',
-        ];
-        if (!validModes.includes(rawMode)) {
-          return { ok: false, error: 'Geçersiz arrangePanels modu.' };
-        }
-        handleArrangePanels(rawMode, targetId);
-        return { ok: true, mode: rawMode };
-      }
-
-      if (call.name === 'readMemory') {
-        const fileName = typeof args.fileName === 'string' ? args.fileName : 'hafiza.md';
-        return readMemory({ fileName }).then((res) => {
-          appendTaskLog(
-            res.ok ? `Hafıza okundu: ${res.fileName}` : `Hafıza bulunamadı: ${fileName}`,
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      if (call.name === 'writeMemory') {
-        const fileName = typeof args.fileName === 'string' ? args.fileName : 'hafiza.md';
-        const content = typeof args.content === 'string' ? args.content : '';
-        return writeMemory({ fileName, content }).then((res) => {
-          appendTaskLog(`Hafızaya yazıldı: ${res.fileName}`, res.ok ? 'done' : 'error');
-          if (res.permissionRequired) {
-            setConfirmRequest({
-              id: `mem-perm-${Date.now()}`,
-              title: 'Depolama İzni Gerekli',
-              description: 'Pedro/ klasörüne kalıcı yazma için izin verilsin mi?',
-              confirmLabel: 'İzin Ver',
-              cancelLabel: 'Sonra',
-              onConfirm: () => {
-                setConfirmRequest(null);
-                void ensurePedroMemoryAccess().then((perm) => {
-                  appendTaskLog(
-                    perm.granted ? 'Pedro/ klasör izni onaylandı.' : 'Yerel bellek kullanılıyor.',
-                    perm.granted ? 'done' : 'error'
-                  );
-                });
-              },
-              onCancel: () => setConfirmRequest(null),
-            });
-          }
-          return res;
-        });
-      }
-
-      if (call.name === 'updateMemory') {
-        const fileName = typeof args.fileName === 'string' ? args.fileName : 'hafiza.md';
-        const oldText = typeof args.oldText === 'string' ? args.oldText : '';
-        const newText = typeof args.newText === 'string' ? args.newText : '';
-        return updateMemory({ fileName, oldText, newText }).then((res) => {
-          appendTaskLog(`Hafıza güncellendi: ${res.fileName}`, res.ok ? 'done' : 'error');
-          return res;
-        });
-      }
-
-      if (call.name === 'deleteMemory') {
-        const fileName = typeof args.fileName === 'string' ? args.fileName : 'hafiza.md';
-        const targetText = typeof args.targetText === 'string' ? args.targetText : '';
-        return deleteMemory({ fileName, targetText }).then((res) => {
-          appendTaskLog(
-            targetText ? `Hafızadan silindi: ${res.fileName}` : `Dosya silindi: ${res.fileName}`,
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      if (call.name === 'listMemoryFiles') {
-        return listMemoryFiles().then((res) => {
-          appendTaskLog(
-            `Hafıza dosyaları listelendi (${res.files?.length ?? 0})`,
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      if (call.name === 'listConfiguredApis') {
-        const res = listConfiguredApis();
-        appendTaskLog(`Aktif API listesi okundu (${res.apis.length})`, 'done');
-        return res;
-      }
-
-      if (call.name === 'callExternalApi') {
-        const apiName = typeof args.apiName === 'string' ? args.apiName : 'API';
-        appendTaskLog(`API Çağrısı: ${apiName}...`, 'running');
-        return callExternalApi(
-          {
-            apiName,
-            url: typeof args.url === 'string' ? args.url : '',
-            method: typeof args.method === 'string' ? args.method : 'GET',
-            headers:
-              args.headers && typeof args.headers === 'object'
-                ? (args.headers as Record<string, string>)
-                : undefined,
-            body: args.body,
-          },
-          {
-            onFailover: (fromLabel, toLabel) => {
-              appendTaskLog(
-                `Kota doldu → Yedek API'ye geçildi (${fromLabel} → ${toLabel})`,
-                'running'
-              );
-            },
-          }
-        ).then((res) => {
-          appendTaskLog(
-            res.ok
-              ? `API Yanıtı: ${res.apiName || apiName} (${res.status ?? 200})`
-              : `API Hatası: ${res.apiName || apiName}`,
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      if (call.name === 'listBluetoothDevices') {
-        appendTaskLog('Bluetooth cihazları taranıyor...', 'running');
-        return listBluetoothDevices().then((res) => {
-          appendTaskLog(
-            res.ok
-              ? `Bluetooth: ${res.devices.length} eşleşmiş cihaz`
-              : res.message || 'Bluetooth listesi alınamadı',
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      if (call.name === 'connectBluetooth') {
-        const deviceQuery =
-          typeof args.deviceQuery === 'string'
-            ? args.deviceQuery
-            : typeof args.query === 'string'
-              ? args.query
-              : '';
-        appendTaskLog(
-          deviceQuery ? `Bluetooth bağlanıyor: ${deviceQuery}...` : 'Bluetooth cihaza bağlanıyor...',
-          'running'
-        );
-        return connectBluetoothDevice(deviceQuery).then((res) => {
-          appendTaskLog(
-            res.message ||
-              (res.connected
-                ? `Bağlandı: ${res.deviceName || deviceQuery || 'Cihaz'}`
-                : 'Bluetooth bağlantısı başlatılamadı'),
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      if (call.name === 'setVolume') {
-        const rawAction =
-          typeof args.action === 'string' ? (args.action as VolumeActionType) : undefined;
-        const rawStream =
-          typeof args.stream === 'string' ? (args.stream as VolumeStreamType) : 'music';
-        const rawLevel =
-          typeof args.level === 'number' && Number.isFinite(args.level)
-            ? Math.round(args.level)
-            : undefined;
-        appendTaskLog('Ses seviyesi ayarlanıyor...', 'running');
-        return setDeviceVolume({
-          stream: rawStream,
-          action: rawAction,
-          level: rawLevel,
-        }).then((res) => {
-          appendTaskLog(
-            res.message || (res.ok ? `Ses: %${res.level ?? 0}` : 'Ses ayarlanamadı'),
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      if (call.name === 'playMusic') {
-        const query = typeof args.query === 'string' ? args.query.trim() : '';
-        const app = typeof args.app === 'string' ? args.app.trim() : undefined;
-        appendTaskLog(
-          query ? `Müzik açılıyor: ${query}` : 'Müzik başlatılıyor...',
-          'running'
-        );
-        return playDeviceMusic({ query, app }).then((res) => {
-          appendTaskLog(
-            res.message || (res.ok ? `Çalınıyor: ${query}` : 'Müzik açılamadı'),
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      if (call.name === 'mediaControl') {
-        const command = (
-          typeof args.command === 'string' ? args.command : 'play'
-        ) as MediaCommandType;
-        return sendDeviceMediaControl(command).then((res) => {
-          appendTaskLog(
-            res.message || `Medya: ${command}`,
-            res.ok ? 'done' : 'error'
-          );
-          return res;
-        });
-      }
-
-      appendTaskLog(`Bilinmeyen araç çağrısı: ${call.name}`, 'error');
-      return { ok: false, error: `Desteklenmeyen araç: ${call.name}` };
-    },
-    [appendTaskLog, handleArrangePanels, handleClosePanel]
-  );
-
-  const showCaption = useCallback((role: 'user' | 'model', text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    setLastCaption({ role, text: trimmed.slice(0, 140) });
-    if (captionTimerRef.current !== null) {
-      window.clearTimeout(captionTimerRef.current);
-    }
-    captionTimerRef.current = window.setTimeout(() => {
-      setLastCaption(null);
-      captionTimerRef.current = null;
-    }, 5500);
-  }, []);
+  const lastWakeNonceRef = useRef<number>(0);
 
   useEffect(() => {
-    const client = new PedroGeminiLiveClient({
-      onStatusChange: (next, detail) => {
-        setStatus(next);
-        setStatusDetail(detail || '');
-        if (next === 'listening' || next === 'speaking') {
-          failoverAttemptsRef.current.clear();
-        }
-      },
-      onTranscript: (role, text) => {
-        showCaption(role, text);
-      },
-      onToolCall: handlePedroToolCall,
-      onSearchStatus: (message, sources) => {
-        appendTaskLog(message, sources && sources.length > 0 ? 'done' : 'running');
-      },
-      onQuotaOrAuthError: (reason) => {
-        const failedId = activeGeminiEntryIdRef.current;
-        if (failedId && failedId !== 'legacy-gemini') {
-          failoverAttemptsRef.current.add(failedId);
-          markVaultKeyCooldown(failedId, reason);
-        }
-        const nextEntry = getPrimaryGeminiEntryFromVault();
-        if (
-          nextEntry &&
-          nextEntry.id !== failedId &&
-          !failoverAttemptsRef.current.has(nextEntry.id)
-        ) {
-          failoverAttemptsRef.current.add(nextEntry.id);
-          appendTaskLog(`Kota doldu → Yedek API'ye geçildi (${nextEntry.label})`, 'running');
-          void connectPedroRef.current?.(nextEntry.key, nextEntry.id, false);
-          return true;
-        }
-        return false;
-      },
-      onError: (msg) => {
-        setStatusDetail(msg);
-      },
+    const unsub = pedroSession.subscribe(() => {
+      setSnap(pedroSession.getSnapshot());
     });
-    clientRef.current = client;
-
-    // Refresh key status on mount without auto-failing loudly if key is missing
-    const syncGeminiKeyStatus = () => {
-      const geminiEntry = getPrimaryGeminiEntryFromVault();
-      if (!geminiEntry) {
-        setStatus((prev) => (prev === 'idle' || prev === 'no_api_key' ? 'no_api_key' : prev));
-        activeGeminiEntryIdRef.current = null;
-      } else {
-        activeGeminiEntryIdRef.current = geminiEntry.id;
-        setStatus((prev) => (prev === 'no_api_key' ? 'idle' : prev));
-        setStatusDetail((prev) =>
-          prev === 'Gemini Live API anahtarı girilmemiş.' ? '' : prev
-        );
-      }
-    };
-    syncGeminiKeyStatus();
-
-    const handleVaultSync = () => syncGeminiKeyStatus();
-    window.addEventListener(API_VAULT_UPDATED_EVENT, handleVaultSync);
-    window.addEventListener('storage', handleVaultSync);
-    window.addEventListener('focus', handleVaultSync);
-
-    return () => {
-      window.removeEventListener(API_VAULT_UPDATED_EVENT, handleVaultSync);
-      window.removeEventListener('storage', handleVaultSync);
-      window.removeEventListener('focus', handleVaultSync);
-      if (captionTimerRef.current !== null) {
-        window.clearTimeout(captionTimerRef.current);
-      }
-      if (voiceWarningTimerRef.current !== null) {
-        window.clearTimeout(voiceWarningTimerRef.current);
-      }
-      client.disconnect();
-      clientRef.current = null;
-    };
-  }, [appendTaskLog, handlePedroToolCall, showCaption]);
-
-  const sampleWaveform = useCallback((out: Float32Array) => {
-    return clientRef.current ? clientRef.current.sampleWaveform(out) : 0;
+    void pedroSession.refreshOverlayState();
+    return unsub;
   }, []);
 
-  const connectPedroWithContext = useCallback(
-    async (geminiKey: string, entryId?: string | null, enforceVoicePrint = false) => {
-      const client = clientRef.current;
-      if (!client) return;
-
-      if (enforceVoicePrint && isVoicePrintEnabled() && loadVoicePrintProfile()) {
-        appendTaskLog('Ses izi doğrulanıyor...', 'running');
-        const check = await verifySpeakerWithLiveSample(1150);
-        if (!check.allowed) {
-          appendTaskLog('Yabancı Ses Yok Sayıldı', 'error');
-          showVoiceWarning('Yabancı Ses Yok Sayıldı');
-          return;
-        }
-        appendTaskLog(`Ses izi doğrulandı (%${Math.round(check.score * 100)})`, 'done');
-      }
-
-      activeGeminiEntryIdRef.current = entryId ?? null;
-      const voiceName = loadPedroVoice();
-      const memoryContext = await loadBootstrapMemoryContext();
-      const vaultSummary = getActiveVaultSummaryForPrompt();
-      const connectorSummary = getActiveConnectorsSummaryForPrompt();
-      const apiVaultContext = [
-        vaultSummary,
-        connectorSummary ? `[BAĞLI KONEKTÖRLER]\n${connectorSummary}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-      setMuted(false);
-      client.setMuted(false);
-      await client.connect(geminiKey, { voiceName, memoryContext, apiVaultContext });
-    },
-    [appendTaskLog, showVoiceWarning]
-  );
-
+  // Auto-start single Pedro Live session when woken by wake phrase or Android Digital Assistant
   useEffect(() => {
-    connectPedroRef.current = connectPedroWithContext;
-  }, [connectPedroWithContext]);
+    if (wakeTriggerNonce <= 0 || wakeTriggerNonce === lastWakeNonceRef.current) return;
+    lastWakeNonceRef.current = wakeTriggerNonce;
+    void pedroSession.triggerWakeWordStart();
+  }, [wakeTriggerNonce]);
+
+  const {
+    status,
+    statusDetail,
+    muted,
+    isProcessing,
+    lastCaption,
+    voiceWarning,
+    panels,
+    monitorVisible,
+    monitorLogs,
+    monitorFiles,
+    confirmRequest,
+    overlayState,
+    overlayNotice,
+  } = snap;
 
   const isLiveActive = status === 'listening' || status === 'speaking' || status === 'ready';
-
-  useEffect(() => {
-    void notifyWakeWordSessionActive(isLiveActive);
-  }, [isLiveActive]);
-
-  // Auto-start Pedro Live when woken by custom wake phrase or Android Digital Assistant
-  useEffect(() => {
-    if (wakeTriggerNonce <= 0) return;
-    const geminiEntry = getPrimaryGeminiEntryFromVault();
-    if (!geminiEntry) {
-      setStatus('no_api_key');
-      setStatusDetail('Gemini Live API anahtarı girilmemiş.');
-      return;
-    }
-    failoverAttemptsRef.current.clear();
-    void connectPedroWithContext(geminiEntry.key, geminiEntry.id, true);
-  }, [connectPedroWithContext, wakeTriggerNonce]);
+  const overlayBadgeText = resolveOverlayStatusBadge(overlayState);
+  const isOverlayActive = overlayBadgeText === 'Aktif (Tek Oturum)';
+  const isOverlayPermNeeded = overlayBadgeText === 'İzin Gerekli';
 
   const handleToggleMic = async () => {
-    const client = clientRef.current;
-    if (!client) return;
-
-    const geminiEntry = getPrimaryGeminiEntryFromVault();
-    if (!geminiEntry) {
-      setStatus('no_api_key');
-      setStatusDetail('Gemini Live API anahtarı girilmemiş.');
-      return;
-    }
-
-    if (
-      status === 'idle' ||
-      status === 'error' ||
-      status === 'no_api_key' ||
-      status === 'mic_permission_denied'
-    ) {
-      failoverAttemptsRef.current.clear();
-      await connectPedroWithContext(geminiEntry.key, geminiEntry.id, true);
-      return;
-    }
-
-    const nextMuted = !muted;
-    setMuted(nextMuted);
-    client.setMuted(nextMuted);
+    await pedroSession.toggleMic();
   };
 
   const handleCloseSession = () => {
-    clientRef.current?.disconnect();
-    failoverAttemptsRef.current.clear();
-    setMuted(false);
+    pedroSession.closeSession();
     setKeyboardOpen(false);
-    const geminiKey = getPrimaryGeminiKeyFromVault();
-    setStatus(geminiKey ? 'idle' : 'no_api_key');
-    setStatusDetail('');
   };
 
   const handleSubmitText = async (e: FormEvent) => {
     e.preventDefault();
     const clean = textDraft.trim();
     if (!clean) return;
+    await pedroSession.sendText(clean);
+    setTextDraft('');
+  };
 
-    const geminiEntry = getPrimaryGeminiEntryFromVault();
-    if (!geminiEntry) {
-      setStatus('no_api_key');
-      setStatusDetail('Gemini Live API anahtarı girilmemiş.');
-      return;
-    }
-
-    const client = clientRef.current;
-    if (!client) return;
-
-    if (
-      status === 'idle' ||
-      status === 'error' ||
-      status === 'no_api_key' ||
-      status === 'mic_permission_denied'
-    ) {
-      failoverAttemptsRef.current.clear();
-      await connectPedroWithContext(geminiEntry.key, geminiEntry.id, false);
-    }
-
-    const sent = client.sendTextMessage(clean);
-    if (sent) {
-      setTextDraft('');
-    } else {
-      showCaption('user', clean);
-      setTextDraft('');
-    }
+  const handleToggleOverlay = async () => {
+    await pedroSession.toggleOverlay();
   };
 
   const statusLabel = STATUS_LABELS[status] || 'HAZIR';
@@ -858,19 +160,40 @@ export function PedroHomeScreen({
           </div>
         </div>
 
-        {/* Phone Right Live Dot inside dark halo ring */}
-        <div className="sm:hidden flex items-center justify-center w-11 h-11 rounded-full bg-[#0D0E12]/70 border border-[#F59E0B]/20 shadow-[0_0_24px_rgba(245,158,11,0.18)]">
-          <span className={`h-3 w-3 rounded-full ${statusDotClass}`} aria-label={statusLabel} />
-        </div>
+        {/* Right: Quick 1-click Overlay status pill (desktop/tablet) + Phone live dot */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleOverlay}
+            aria-pressed={isOverlayActive}
+            aria-label={`Yüzen Çekirdek (Overlay): ${overlayBadgeText}`}
+            className={`hidden sm:inline-flex items-center gap-2 h-10 px-3.5 rounded-full border backdrop-blur-xl text-[11px] font-medium tracking-wide transition-all active:scale-[0.96] cursor-pointer ${
+              isOverlayActive
+                ? 'bg-[#22D3EE]/14 border-[#22D3EE]/45 text-[#E0F2FE]'
+                : isOverlayPermNeeded
+                  ? 'bg-[#F59E0B]/14 border-[#F59E0B]/45 text-[#FEF3C7]'
+                  : 'bg-[#0D0E12]/85 border-white/[0.1] text-[#CBD5E1] hover:border-white/[0.22]'
+            }`}
+          >
+            <PictureInPicture2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Yüzen Çekirdek</span>
+            <span className="text-[10px] opacity-80">• {overlayBadgeText}</span>
+          </button>
 
-        {/* Tablet right spacer */}
-        <div className="hidden sm:block w-11" aria-hidden="true" />
+          <div className="sm:hidden flex items-center justify-center w-11 h-11 rounded-full bg-[#0D0E12]/70 border border-[#F59E0B]/20 shadow-[0_0_24px_rgba(245,158,11,0.18)]">
+            <span className={`h-3 w-3 rounded-full ${statusDotClass}`} aria-label={statusLabel} />
+          </div>
+        </div>
       </header>
 
       {/* Center Stage: Live Animated Pedro Core */}
       <main className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-2 sm:px-6">
         <div className="w-full flex-1 min-h-[240px] max-h-[62dvh] flex items-center justify-center">
-          <PedroCore status={status} sampleWaveform={sampleWaveform} />
+          <PedroCore
+            status={status}
+            sampleWaveform={pedroSession.sampleWaveform}
+            isProcessing={isProcessing}
+          />
         </div>
 
         {/* Status Text + Micro Dots */}
@@ -922,6 +245,13 @@ export function PedroHomeScreen({
           {voiceWarning && (
             <div className="mt-3 px-3.5 py-1.5 rounded-full border border-[#EF4444]/40 bg-[#EF4444]/12 text-[#FECACA] text-[11px] font-medium tracking-wide">
               {voiceWarning}
+            </div>
+          )}
+
+          {/* Overlay permission or activation feedback */}
+          {overlayNotice && (
+            <div className="mt-2.5 px-3.5 py-1.5 rounded-full border border-[#22D3EE]/35 bg-[#22D3EE]/10 text-[#E0F2FE] text-[11px] font-medium tracking-wide">
+              {overlayNotice}
             </div>
           )}
 
@@ -977,7 +307,7 @@ export function PedroHomeScreen({
       )}
 
       {/* Bottom Floating Dark Glass Control Pill Bar */}
-      <footer className="relative z-20 shrink-0 pb-6 sm:pb-8 flex items-center justify-center px-4">
+      <footer className="relative z-20 shrink-0 pb-6 sm:pb-8 flex flex-col items-center justify-center gap-2 px-4">
         <div className="inline-flex items-center rounded-full bg-[#0D0E12]/88 border border-white/[0.1] backdrop-blur-2xl shadow-[0_14px_40px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.06)] px-2 py-1.5 gap-1">
           {/* Keyboard Input Toggle */}
           <button
@@ -985,7 +315,7 @@ export function PedroHomeScreen({
             onClick={() => setKeyboardOpen((prev) => !prev)}
             aria-label="Yazılı giriş"
             title="Yazılı giriş"
-            className={`w-12 h-10 sm:w-11 sm:h-9 rounded-full flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+            className={`w-12 h-11 sm:w-11 sm:h-9 rounded-full flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
               keyboardOpen
                 ? 'bg-[#F59E0B]/18 text-[#FEF3C7]'
                 : 'text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06]'
@@ -1002,7 +332,7 @@ export function PedroHomeScreen({
             onClick={handleToggleMic}
             aria-label={isLiveActive && !muted ? 'Mikrofonu sessize al' : 'Mikrofonu aç'}
             title={isLiveActive && !muted ? 'Mikrofonu sessize al' : 'Mikrofonu aç'}
-            className={`w-12 h-10 sm:w-11 sm:h-9 rounded-full flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+            className={`w-12 h-11 sm:w-11 sm:h-9 rounded-full flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
               isLiveActive && !muted
                 ? 'bg-[#F59E0B]/18 text-[#FEF3C7] shadow-[0_0_18px_rgba(245,158,11,0.22)]'
                 : muted
@@ -1019,26 +349,62 @@ export function PedroHomeScreen({
 
           <span className="h-5 w-px bg-white/[0.08]" aria-hidden="true" />
 
+          {/* 1-Click Floating Core Overlay Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleOverlay}
+            aria-pressed={isOverlayActive}
+            aria-label={`Yüzen Çekirdek (Overlay): ${overlayBadgeText}`}
+            title={`Yüzen Çekirdek (Overlay) • ${overlayBadgeText}`}
+            className={`w-12 h-11 sm:w-11 sm:h-9 rounded-full flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+              isOverlayActive
+                ? 'bg-[#22D3EE]/20 text-[#E0F2FE] shadow-[0_0_18px_rgba(34,211,238,0.24)]'
+                : isOverlayPermNeeded
+                  ? 'text-[#FBBF24] hover:bg-[#F59E0B]/14'
+                  : 'text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06]'
+            }`}
+          >
+            <PictureInPicture2 className="w-[18px] h-[18px]" />
+          </button>
+
+          <span className="h-5 w-px bg-white/[0.08]" aria-hidden="true" />
+
           {/* End / Close Session */}
           <button
             type="button"
             onClick={handleCloseSession}
             aria-label="Oturumu kapat"
             title="Oturumu kapat"
-            className="w-12 h-10 sm:w-11 sm:h-9 rounded-full flex items-center justify-center text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition-all active:scale-[0.94] cursor-pointer"
+            className="w-12 h-11 sm:w-11 sm:h-9 rounded-full flex items-center justify-center text-[#CBD5E1] hover:text-[#F8FAFC] hover:bg-white/[0.06] transition-all active:scale-[0.94] cursor-pointer"
           >
             <X className="w-[18px] h-[18px]" />
           </button>
+        </div>
+
+        {/* Compact Phone Overlay Status Text (no extra chrome when idle) */}
+        <div className="sm:hidden text-[10.5px] font-medium tracking-wide text-[#94A3B8]">
+          Yüzen Çekirdek:{' '}
+          <span
+            className={
+              isOverlayActive
+                ? 'text-[#22D3EE]'
+                : isOverlayPermNeeded
+                  ? 'text-[#FBBF24]'
+                  : 'text-[#CBD5E1]'
+            }
+          >
+            {overlayBadgeText}
+          </span>
         </div>
       </footer>
 
       {/* DynamicPanelEngine v2: Multi-Window Dark-Glass System & Mini Dock */}
       <DynamicPanelEngine
         panels={panels}
-        onFocus={handleFocusPanel}
-        onUpdate={handleUpdatePanel}
-        onClose={handleClosePanel}
-        onArrange={handleArrangePanels}
+        onFocus={(id) => pedroSession.focusPanel(id)}
+        onUpdate={(id, patch) => pedroSession.updatePanel(id, patch)}
+        onClose={(id) => pedroSession.closePanel(id)}
+        onArrange={(mode, targetId) => pedroSession.arrangePanels(mode, targetId)}
       />
 
       {/* Faz 2: Live Task Monitor (bottom-right draggable dark-glass card) */}
@@ -1047,7 +413,7 @@ export function PedroHomeScreen({
         logs={monitorLogs}
         files={monitorFiles}
         confirmRequest={confirmRequest}
-        onDismiss={() => setMonitorVisible(false)}
+        onDismiss={() => pedroSession.dismissMonitor()}
       />
     </div>
   );

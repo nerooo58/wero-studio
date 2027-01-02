@@ -1,5 +1,6 @@
 import {
   BackgroundMotion,
+  ChartSceneData,
   HorizontalYouTubeReport,
   MediaItem,
   MidRollMarker,
@@ -486,6 +487,7 @@ export interface DirectorPlanSceneRaw {
   evidenceId?: string;
   /** Concise Turkish explanation of why this templateId fits the scene semantically. */
   templateReason?: string;
+  chart?: ChartSceneData;
 }
 
 export interface DirectorPlanScenePatchRaw extends DirectorPlanSceneRaw {

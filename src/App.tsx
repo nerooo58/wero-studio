@@ -21,14 +21,17 @@ import {
   ExportResolution,
   MediaItem,
   MediaKind,
+  MediaScene,
   ProjectSettings,
   Scene,
   SceneType,
   ThemePalette,
+  TitleScene,
   TransitionDirection,
   TransitionType,
 } from './types';
 import { THEME_PALETTES, createId, createSceneByType } from './presets';
+import { chartTypeFromTemplateId } from './scenes/chartUtils';
 import { buildSceneTimings, getTotalDuration, resolveSceneAtTime } from './engine/timeline';
 import { renderFrame } from './engine/renderer';
 import { audioEngine } from './engine/audioEngine';
@@ -58,6 +61,7 @@ import { MediaAssetEntry } from './scenes/common';
 import {
   clearDeletedMediaFromScene,
   getActiveMediaPlaybackMap,
+  getMediaSlotLabel,
   getResolvedMediaSlots,
   updateMediaSlot,
 } from './scenes/mediaSlots';
@@ -105,6 +109,8 @@ import {
 import { keepScreenAwake } from './engine/keepScreenAwake';
 import { EXPORT_ROUTE_LABELS } from './engine/exportReliability';
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
+import { SceneMediaQuickModal } from './components/SceneMediaQuickModal';
+import { StockCandidate, downloadStockCandidateAsMediaItem } from './zero/stockMediaFetcher';
 import { MyVideosModal } from './components/MyVideosModal';
 import { HomeScreen } from './components/HomeScreen';
 import { NavigationDrawer, PedroShellView } from './pedro/NavigationDrawer';
@@ -114,6 +120,7 @@ import {
   consumeWakeWordLaunchTrigger,
   subscribeWakeWordTriggered,
 } from './pedro/wakeWordBridge';
+import { pedroSession } from './pedro/pedroSession';
 import { ThumbnailStudioModal } from './components/ThumbnailStudioModal';
 import { YouTubeReviewModal } from './components/YouTubeReviewModal';
 import { YouTubeSettingsModal } from './components/YouTubeSettingsModal';
@@ -488,6 +495,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    pedroSession.ensureInitialized();
     const triggerPedroWake = () => {
       if (!active) return;
       setAppView('home');
@@ -561,6 +569,10 @@ export default function App() {
 
   const [scenes, setScenes] = useState<Scene[]>([]);
   const [selectedSceneId, setSelectedSceneId] = useState<string>('');
+  const [quickMediaTarget, setQuickMediaTarget] = useState<{
+    sceneId: string;
+    slotIndex: number;
+  } | null>(null);
   const [settings, setSettings] = useState<ProjectSettings>(() => initialDefaultsRef.current.settings);
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleSegment[]>([]);
@@ -1773,6 +1785,15 @@ export default function App() {
         handleUpdateScene(hydrateStatSceneDefaults(selectedScene, templateId));
       } else if (selectedScene.type === 'cta' && isMultiFieldCtaTemplate(templateId)) {
         handleUpdateScene(hydrateCtaSceneDefaults(selectedScene, templateId));
+      } else if (selectedScene.type === 'chart') {
+        handleUpdateScene({
+          ...selectedScene,
+          templateId,
+          chart: {
+            ...selectedScene.chart,
+            type: chartTypeFromTemplateId(templateId),
+          },
+        });
       } else {
         handleUpdateScene({ ...selectedScene, templateId });
       }
@@ -2504,6 +2525,115 @@ export default function App() {
       }
     },
     [mediaItems, selectedScene, commitScenesMutation, handleUpdateScene, syncVideosForTime, drawAtTime]
+  );
+
+  const handleOpenQuickMediaMenu = useCallback((scene: MediaScene, slotIndex = 0) => {
+    setSelectedSceneId(scene.id);
+    setQuickMediaTarget({ sceneId: scene.id, slotIndex });
+  }, []);
+
+  const handlePickStockCandidateForScene = useCallback(
+    async (
+      candidate: StockCandidate,
+      sceneId: string,
+      slotIndex: number
+    ): Promise<boolean> => {
+      const downloaded = await downloadStockCandidateAsMediaItem(candidate);
+      if (!downloaded) return false;
+
+      const nextMediaList = [...latestRef.current.mediaItems, downloaded];
+      latestRef.current = { ...latestRef.current, mediaItems: nextMediaList };
+      setMediaItems(nextMediaList);
+      hydrateMediaElement(downloaded, false);
+      setMediaVersion((v) => v + 1);
+
+      // Persist stock media blob in background so it survives reload safely
+      void (async () => {
+        try {
+          const resp = await fetch(downloaded.url);
+          if (!resp.ok) return;
+          const blob = await resp.blob();
+          if (!blob || blob.size === 0) return;
+          await saveMediaRecord({
+            id: downloaded.id,
+            name: downloaded.name,
+            kind: downloaded.kind,
+            mimeType:
+              downloaded.mimeType ||
+              blob.type ||
+              (downloaded.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+            size: blob.size || downloaded.size,
+            duration: downloaded.duration,
+            width: downloaded.width,
+            height: downloaded.height,
+            blob,
+            createdAt: Date.now(),
+          });
+        } catch {
+          // Non-fatal: session objectURL remains active
+        }
+      })();
+
+      commitScenesMutation((prev) =>
+        prev.map((sc) =>
+          sc.id === sceneId && sc.type === 'media'
+            ? updateMediaSlot(sc, slotIndex, { mediaId: downloaded.id })
+            : sc
+        )
+      );
+      setSelectedSceneId(sceneId);
+      setTimeout(() => {
+        drawAtTime(playTimeRef.current, false);
+      }, 60);
+      return true;
+    },
+    [commitScenesMutation, drawAtTime, hydrateMediaElement]
+  );
+
+  const handlePickGalleryFilesForScene = useCallback(
+    async (files: FileList, sceneId: string, slotIndex: number): Promise<void> => {
+      const uploaded = await handleUploadFiles(files);
+      const visual = uploaded.find((m) => m.kind === 'image' || m.kind === 'video');
+      if (!visual) return;
+      commitScenesMutation((prev) =>
+        prev.map((sc) =>
+          sc.id === sceneId && sc.type === 'media'
+            ? updateMediaSlot(sc, slotIndex, { mediaId: visual.id })
+            : sc
+        )
+      );
+      setSelectedSceneId(sceneId);
+      setTimeout(() => {
+        drawAtTime(playTimeRef.current, false);
+      }, 60);
+    },
+    [commitScenesMutation, drawAtTime, handleUploadFiles]
+  );
+
+  const handleConvertMediaSceneToTitle = useCallback(
+    (scene: MediaScene) => {
+      const converted: TitleScene = {
+        id: scene.id,
+        type: 'title',
+        templateId: (((scene.templateId || 1) - 1) % 12) + 1,
+        kicker: '',
+        title: scene.title || '',
+        subtitle: scene.subtitle || '',
+        duration: scene.duration,
+        transition: scene.transition,
+        transitionDuration: scene.transitionDuration,
+        ...(scene.transitionDirection ? { transitionDirection: scene.transitionDirection } : {}),
+        motionStyle: scene.motionStyle,
+        textAnimation: scene.textAnimation,
+        ...(scene.speechClipId ? { speechClipId: scene.speechClipId } : {}),
+        ...(scene.source ? { source: scene.source } : {}),
+      };
+      handleUpdateScene(converted);
+      setTimeout(() => {
+        drawAtTime(playTimeRef.current, false);
+      }, 30);
+    },
+    [drawAtTime, handleUpdateScene]
   );
 
   // Project & "Videolarım" handlers
@@ -4782,6 +4912,7 @@ export default function App() {
                 onDeleteScene={handleDeleteScene}
                 onMoveScene={handleMoveScene}
                 onReorderScene={handleReorderScene}
+                onOpenQuickMediaMenu={handleOpenQuickMediaMenu}
                 onSeek={handleSeek}
                 currentTime={currentTime}
                 totalDuration={totalDuration}
@@ -4805,6 +4936,7 @@ export default function App() {
                 }}
                 onOpenAddSceneModal={handleOpenAddSceneModal}
                 onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
+                onOpenQuickMediaMenu={handleOpenQuickMediaMenu}
                 onApplyTransitionToAll={handleApplyTransitionToAll}
               />
             )}
@@ -4906,6 +5038,7 @@ export default function App() {
                   onOpenMediaTab={() => setActiveTab('media')}
                   onOpenAddSceneModal={handleOpenAddSceneModal}
                   onOpenChangeTemplateModal={handleOpenChangeTemplateModal}
+                  onOpenQuickMediaMenu={handleOpenQuickMediaMenu}
                   onApplyTransitionToAll={handleApplyTransitionToAll}
                 />
               )}
@@ -4968,6 +5101,7 @@ export default function App() {
             onDeleteScene={handleDeleteScene}
             onMoveScene={handleMoveScene}
             onReorderScene={handleReorderScene}
+            onOpenQuickMediaMenu={handleOpenQuickMediaMenu}
             onSeek={handleSeek}
             currentTime={currentTime}
             totalDuration={totalDuration}
@@ -5092,6 +5226,40 @@ export default function App() {
         onAddScene={handleAddScene}
         onChangeTemplate={handleChangeSelectedTemplate}
       />
+
+      {(() => {
+        const targetSceneRaw = quickMediaTarget
+          ? scenes.find((s) => s.id === quickMediaTarget.sceneId)
+          : undefined;
+        const targetMediaScene =
+          targetSceneRaw && targetSceneRaw.type === 'media' ? targetSceneRaw : undefined;
+        const targetSlotIdx = quickMediaTarget?.slotIndex ?? 0;
+        const resolvedSlotMediaId = targetMediaScene
+          ? getResolvedMediaSlots(targetMediaScene)[targetSlotIdx]?.mediaId ??
+            targetMediaScene.mediaId
+          : undefined;
+        const currentAssignedMedia = resolvedSlotMediaId
+          ? mediaItems.find((m) => m.id === resolvedSlotMediaId)
+          : undefined;
+        return (
+          <SceneMediaQuickModal
+            open={Boolean(targetMediaScene)}
+            scene={targetMediaScene}
+            slotIndex={targetSlotIdx}
+            slotLabel={
+              targetMediaScene
+                ? getMediaSlotLabel(targetMediaScene.templateId, targetSlotIdx)
+                : undefined
+            }
+            currentMedia={currentAssignedMedia}
+            format={settings.format}
+            onClose={() => setQuickMediaTarget(null)}
+            onPickStockCandidate={handlePickStockCandidateForScene}
+            onPickGalleryFiles={handlePickGalleryFilesForScene}
+            onConvertToTitleScene={handleConvertMediaSceneToTitle}
+          />
+        );
+      })()}
 
       <NewExportModal
         state={newExportState}

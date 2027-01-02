@@ -2004,6 +2004,54 @@ export function TemplateThumbnail({
       }
     }
 
+    if (type === 'chart') {
+      switch (id) {
+        case 1: // Çizgi Grafik
+          return (
+            <>
+              <line x1="6" y1="22" x2="42" y2="22" stroke={fill} strokeWidth="1" />
+              <path d="M8 20 L18 16 L29 12 L40 6 L40 22 L8 22 Z" fill={accent} opacity="0.2" />
+              <polyline points="8,20 18,16 29,12 40,6" fill="none" stroke={accent} strokeWidth="1.6" />
+              <circle cx="8" cy="20" r="1.5" fill={line} />
+              <circle cx="18" cy="16" r="1.5" fill={line} />
+              <circle cx="29" cy="12" r="1.5" fill={line} />
+              <circle cx="40" cy="6" r="1.8" fill={accent} />
+            </>
+          );
+        case 2: // Sütun Grafik
+          return (
+            <>
+              <line x1="6" y1="23" x2="42" y2="23" stroke={fill} strokeWidth="1" />
+              <rect x="8" y="16" width="6" height="7" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="17" y="12" width="6" height="11" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="26" y="9" width="6" height="14" rx="1" fill={fill} stroke={line} strokeWidth="0.6" />
+              <rect x="35" y="5" width="6" height="18" rx="1" fill={accent} />
+            </>
+          );
+        case 3: // Halka Grafik
+          return (
+            <>
+              <circle cx="16" cy="14" r="7" fill="none" stroke={fill} strokeWidth="3.5" />
+              <circle cx="16" cy="14" r="7" fill="none" stroke={accent} strokeWidth="3.5" strokeDasharray="24 22" />
+              <rect x="28" y="8" width="14" height="2.4" rx="1" fill={accent} />
+              <rect x="28" y="13" width="12" height="2.4" rx="1" fill={line} opacity="0.8" />
+              <rect x="28" y="18" width="10" height="2.4" rx="1" fill={line} opacity="0.5" />
+            </>
+          );
+        case 4: // Veri Tablosu
+        default:
+          return (
+            <>
+              <rect x="6" y="5" width="36" height="4.5" rx="1" fill={accent} opacity="0.85" />
+              <rect x="6" y="11" width="36" height="4" rx="0.8" fill={fill} />
+              <rect x="6" y="16.5" width="36" height="4" rx="0.8" fill={fill} opacity="0.55" />
+              <line x1="18" y1="5" x2="18" y2="21" stroke="#0A0D12" strokeWidth="1" />
+              <line x1="30" y1="5" x2="30" y2="21" stroke="#0A0D12" strokeWidth="1" />
+            </>
+          );
+      }
+    }
+
     // CTA
     switch (id) {
       case 1:
@@ -2527,12 +2575,14 @@ export function TemplatePicker({ sceneType, selectedId, onSelect }: TemplatePick
               proTemplates,
               studioTemplates.length === 0
             )}
-          {renderGroup(
-            'Oyun & İçerik (11–20)',
-            gamingTemplates,
-            proTemplates.length === 0 && studioTemplates.length === 0
-          )}
-          {renderGroup('Klasik (01–10)', classicTemplates)}
+          {gamingTemplates.length > 0 &&
+            renderGroup(
+              'Oyun & İçerik (11–20)',
+              gamingTemplates,
+              proTemplates.length === 0 && studioTemplates.length === 0
+            )}
+          {classicTemplates.length > 0 &&
+            renderGroup(sceneType === 'chart' ? 'Grafikler (01–04)' : 'Klasik (01–10)', classicTemplates)}
         </>
       ) : (
         renderGroup(

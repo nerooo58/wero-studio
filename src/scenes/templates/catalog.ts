@@ -263,6 +263,12 @@ export const TEMPLATE_CATALOG: Record<SceneType, TemplateMeta[]> = {
     { id: 39, group: 'studio', name: 'Başarım Açıldı Finali', shortDesc: 'Kupa armalı konsol bildirimi ve dolan XP çubuğu' },
     { id: 40, group: 'studio', name: 'Sade Sinematik Kararma', shortDesc: 'Nefes alan ışık halkalı minimal final cümlesi ve imza' },
   ],
+  chart: [
+    { id: 1, group: 'classic', name: 'Çizgi Grafik (chart:line)', shortDesc: 'Soldan sağa çizilen akışkan çizgi ve alan grafiği' },
+    { id: 2, group: 'classic', name: 'Sütun Grafik (chart:bar)', shortDesc: 'Aşağıdan yukarı büyüyen vurgulu karşılaştırma sütunları' },
+    { id: 3, group: 'classic', name: 'Halka Grafik (chart:pie)', shortDesc: 'Saat yönünde dolan yüzde ve dağılım halka grafiği' },
+    { id: 4, group: 'classic', name: 'Veri Tablosu (chart:table)', shortDesc: 'Satır satır beliren zebra çizgili karşılaştırma tablosu' },
+  ],
 };
 
 export function getTemplateMeta(type: SceneType, templateId: number): TemplateMeta {

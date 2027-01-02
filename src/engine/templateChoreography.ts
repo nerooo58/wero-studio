@@ -118,7 +118,9 @@ export type ChoreographyArchetype =
   | 'poll_bob'
   | 'loop_snap'
   | 'monogram_poise'
-  | 'frame_pull';
+  | 'frame_pull'
+  // Chart
+  | 'chart_clean_settle';
 
 export interface ChoreographyTransform {
   offsetX: number;
@@ -433,6 +435,8 @@ export function resolveChoreographyArchetype(
       return STAT_MAP[id] ?? 'flip_counter';
     case 'cta':
       return CTA_MAP[id] ?? 'endscreen_frame';
+    case 'chart':
+      return 'chart_clean_settle';
   }
 }
 
@@ -1149,6 +1153,14 @@ export function computeTemplateChoreography(
       scaleX = lerp(1.06, 1, ee) * (1 - h * 0.014) * (1 - ex * 0.08);
       scaleY = scaleX;
       chromeCue = 'cinema_bars';
+      break;
+    }
+    case 'chart_clean_settle': {
+      const ee = easeOutCubic(e);
+      scaleX = lerp(0.985, 1, ee) * (1 - ex * 0.02);
+      scaleY = scaleX;
+      offsetY = (1 - ee) * 14 * u;
+      alpha = clamp(0.25 + e * 0.9) * (1 - ex * 0.45);
       break;
     }
   }

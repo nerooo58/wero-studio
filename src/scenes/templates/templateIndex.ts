@@ -87,7 +87,7 @@ function inferVisualNeed(category: SceneType, id: number): TemplateVisualNeed {
   return count as TemplateVisualNeed;
 }
 
-const SCENE_TYPES: readonly SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'cta'];
+const SCENE_TYPES: readonly SceneType[] = ['title', 'media', 'cards', 'list', 'stat', 'cta', 'chart'];
 
 export const TEMPLATE_INDEX: IndexedTemplateEntry[] = [];
 
@@ -98,6 +98,7 @@ export const TEMPLATE_INDEX_BY_CATEGORY: Record<SceneType, IndexedTemplateEntry[
   list: [],
   stat: [],
   cta: [],
+  chart: [],
 };
 
 export const TEMPLATE_INDEX_BY_VISUAL_NEED: Record<TemplateVisualNeed, IndexedTemplateEntry[]> = {

@@ -230,7 +230,7 @@ export function generateTimelineSfxEvents(params: GenerateSfxEventsParams): SfxE
       candidates.push({ type: 'whoosh', startSec: t.start + 0.02, priority: 75 });
     } else if (scene.type === 'cards' || scene.type === 'title') {
       candidates.push({ type: 'pop', startSec: t.start + 0.08, priority: 70 });
-    } else if (scene.type === 'stat' || scene.type === 'list') {
+    } else if (scene.type === 'stat' || scene.type === 'list' || scene.type === 'chart') {
       candidates.push({ type: 'click', startSec: t.start + 0.08, priority: 68 });
     }
 
@@ -238,7 +238,7 @@ export function generateTimelineSfxEvents(params: GenerateSfxEventsParams): SfxE
     if (dur >= 3.2) {
       if (scene.type === 'cards' || scene.type === 'title') {
         candidates.push({ type: 'pop', startSec: t.start + 1.4, priority: 45 });
-      } else if (scene.type === 'stat' || scene.type === 'list') {
+      } else if (scene.type === 'stat' || scene.type === 'list' || scene.type === 'chart') {
         candidates.push({ type: 'click', startSec: t.start + 1.35, priority: 45 });
       }
     }
@@ -327,7 +327,7 @@ export function detectMusicDropWindows(params: DetectMusicDropsParams): MusicDro
     if (evidence?.hasLaughterOrEmotion) {
       score += 20;
     }
-    if (scene.type === 'stat') {
+    if (scene.type === 'stat' || scene.type === 'chart') {
       score += 12;
     }
 

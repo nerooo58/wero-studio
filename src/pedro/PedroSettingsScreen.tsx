@@ -13,6 +13,7 @@ import {
   Loader2,
   Mic,
   Network,
+  PictureInPicture2,
   Plug,
   Plus,
   Presentation,
@@ -73,6 +74,8 @@ import {
   setWakeWordPhrases,
   setWakeWordServiceEnabled,
 } from './wakeWordBridge';
+import { resolveOverlayStatusBadge } from './overlayBridge';
+import { pedroSession } from './pedroSession';
 
 export type PedroSettingsSection = 'root' | 'apis' | 'connectors' | 'storage' | 'version';
 
@@ -143,6 +146,20 @@ export function PedroSettingsScreen({
   const [storage, setStorage] = useState<PedroStorageSummary | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState('');
+
+  // Floating Core Overlay state (single shared session)
+  const [sessionSnap, setSessionSnap] = useState(() => {
+    pedroSession.ensureInitialized();
+    return pedroSession.getSnapshot();
+  });
+
+  useEffect(() => {
+    const unsub = pedroSession.subscribe(() => {
+      setSessionSnap(pedroSession.getSnapshot());
+    });
+    void pedroSession.refreshOverlayState();
+    return unsub;
+  }, []);
 
   const showApiNotice = (text: string) => {
     setApiBannerText(text);
@@ -407,7 +424,7 @@ export function PedroSettingsScreen({
   const appVersion =
     typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
       ? __APP_VERSION__
-      : '2.0.7';
+      : '2.1.0';
 
   const sectionSubtitle =
     section === 'apis'
@@ -554,7 +571,73 @@ export function PedroSettingsScreen({
               <ChevronRight className="w-4.5 h-4.5 text-[#94A3B8] group-hover:text-[#F59E0B] group-hover:translate-x-0.5 transition-all shrink-0" />
             </button>
 
-            {/* 4) Uygulama Sürümü */}
+            {/* 4) Overlay Modu (Yüzen Çekirdek) */}
+            {(() => {
+              const overlayStatusText = resolveOverlayStatusBadge(sessionSnap.overlayState);
+              const overlayOn = overlayStatusText === 'Aktif (Tek Oturum)';
+              const overlayPerm = overlayStatusText === 'İzin Gerekli';
+              return (
+                <div className="rounded-2xl bg-[#0D0E12]/90 border border-white/[0.08] backdrop-blur-xl px-5 sm:px-6 py-4.5 sm:py-5 space-y-2.5 shadow-[0_10px_30px_rgba(0,0,0,0.4)]">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-4 min-w-0">
+                      <div className="w-10 h-10 rounded-xl flex items-center justify-center text-[#22D3EE] shrink-0">
+                        <PictureInPicture2 className="w-6 h-6 stroke-[1.7]" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-display text-[15px] sm:text-base font-semibold text-[#F8FAFC] tracking-wide">
+                            Yüzen Çekirdek (Overlay Modu)
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10.5px] font-medium whitespace-nowrap ${
+                              overlayOn
+                                ? 'bg-[#22D3EE]/14 border-[#22D3EE]/35 text-[#BAE6FD]'
+                                : overlayPerm
+                                  ? 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#FCD34D]'
+                                  : 'bg-white/[0.06] border-white/[0.12] text-[#94A3B8]'
+                            }`}
+                          >
+                            {overlayStatusText}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-[#94A3B8]">
+                          56dp kompakt yüzen küre · Tek dokunuş mikrofon, basılı tut kapat. Ekranı yalnızca sorulduğunda tek kare okur.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={overlayOn}
+                      aria-label="Yüzen Çekirdek Overlay Modu"
+                      onClick={() => {
+                        void pedroSession.toggleOverlay();
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                        overlayOn
+                          ? 'bg-[#22D3EE] border-[#67E8F9]'
+                          : 'bg-[#050507] border-white/[0.15]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          overlayOn ? 'translate-x-5.5' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {sessionSnap.overlayNotice && (
+                    <p className="text-[11px] font-medium text-[#BAE6FD] pl-14">
+                      {sessionSnap.overlayNotice}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* 5) Uygulama Sürümü */}
             <button
               type="button"
               onClick={() => setSection('version')}

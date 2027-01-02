@@ -1,12 +1,27 @@
 import { ReactNode, useEffect, useState } from 'react';
-import { Check, ChevronDown, Copy, LayoutGrid, Plus, Trash2, Upload, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  Film,
+  Image as ImageIcon,
+  LayoutGrid,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   BackgroundMotion,
   CardItem,
+  ChartSceneData,
+  ChartType,
   ListItem,
   ListStyle,
   MediaFit,
   MediaItem,
+  MediaScene,
   MotionStyle,
   ProjectSettings,
   Scene,
@@ -65,6 +80,12 @@ import {
   isMultiFieldCtaTemplate,
   setCtaFieldValue,
 } from '../scenes/ctaTemplateFields';
+import {
+  CHART_TYPE_LABELS,
+  CHART_TYPE_LIST,
+  createDefaultChartData,
+  templateIdFromChartType,
+} from '../scenes/chartUtils';
 import { StudioSelect } from './StudioSelect';
 import {
   buildBackgroundMotionOptions,
@@ -83,6 +104,7 @@ interface SceneEditorProps {
   onOpenMediaTab: () => void;
   onOpenAddSceneModal: () => void;
   onOpenChangeTemplateModal: (scene: Scene) => void;
+  onOpenQuickMediaMenu?: (scene: MediaScene, slotIndex?: number) => void;
   onApplyTransitionToAll?: (
     transition: TransitionType,
     transitionDuration: number,
@@ -195,6 +217,7 @@ export function SceneEditor({
   onOpenMediaTab,
   onOpenAddSceneModal,
   onOpenChangeTemplateModal,
+  onOpenQuickMediaMenu,
   onApplyTransitionToAll,
 }: SceneEditorProps) {
   const [appliedAllFeedback, setAppliedAllFeedback] = useState(false);
@@ -230,15 +253,33 @@ export function SceneEditor({
     scene && scene.type === 'cta' && isMultiFieldCtaTemplate(scene.templateId || 1)
   );
 
+  const isChartSelected = Boolean(scene && scene.type === 'chart');
+
   useEffect(() => {
-    if (isProTitleSelected || isProCardsSelected || isProListSelected || isProStatSelected || isProCtaSelected) {
+    if (
+      isProTitleSelected ||
+      isProCardsSelected ||
+      isProListSelected ||
+      isProStatSelected ||
+      isProCtaSelected ||
+      isChartSelected
+    ) {
       setOpenSections((prev) => (prev.content ? prev : { ...prev, content: true }));
     } else if (isProMediaSelected) {
       setOpenSections((prev) =>
         prev.content && prev.media ? prev : { ...prev, content: true, media: true }
       );
     }
-  }, [sceneKey, isProTitleSelected, isProMediaSelected, isProCardsSelected, isProListSelected, isProStatSelected, isProCtaSelected]);
+  }, [
+    sceneKey,
+    isProTitleSelected,
+    isProMediaSelected,
+    isProCardsSelected,
+    isProListSelected,
+    isProStatSelected,
+    isProCtaSelected,
+    isChartSelected,
+  ]);
 
   if (!scene) {
     return (
@@ -327,6 +368,46 @@ export function SceneEditor({
             Değiştir
           </button>
         </div>
+
+        {scene.type === 'media' && onOpenQuickMediaMenu && (
+          <div className="flex items-center justify-between gap-2.5 pl-2.5 pr-2 py-2 rounded-xl bg-[#08090B] border border-[#1E222B]">
+            <button
+              type="button"
+              onClick={() => onOpenQuickMediaMenu(scene, 0)}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+            >
+              <div className="w-9 h-9 rounded-lg bg-[#13161C] border border-[#252A34] overflow-hidden flex items-center justify-center shrink-0">
+                {singleAssignedMedia?.kind === 'image' ? (
+                  <img
+                    src={singleAssignedMedia.url}
+                    alt={singleAssignedMedia.name}
+                    className="w-full h-full object-cover"
+                  />
+                ) : singleAssignedMedia?.kind === 'video' ? (
+                  <Film className="w-4 h-4 text-[#34D399]" />
+                ) : (
+                  <ImageIcon className="w-4 h-4 text-[#64748B]" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-[#98A0AF] group-hover:text-[#CBD5E1] transition-colors">
+                  Sahne Medyası
+                </div>
+                <div className="text-xs text-[#F2F4F7] truncate">
+                  {singleAssignedMedia ? singleAssignedMedia.name : 'Medya seçilmedi'}
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenQuickMediaMenu(scene, 0)}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg bg-[#06B6D4]/15 hover:bg-[#06B6D4]/25 border border-[#06B6D4]/35 text-xs font-semibold text-[#67E8F9] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Medya Değiştir</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Accordion 1: İçerik & Metin */}
@@ -1017,6 +1098,337 @@ export function SceneEditor({
             </div>
           </div>
         )}
+        {scene.type === 'chart' && (() => {
+          const chartData: ChartSceneData = scene.chart ?? createDefaultChartData('line');
+          const labels = chartData.labels ?? [];
+          const values = chartData.values ?? [];
+          const columns = chartData.columns ?? [];
+          const rows = chartData.rows ?? [];
+          const colGridClass =
+            columns.length <= 1
+              ? 'grid-cols-1'
+              : columns.length === 2
+                ? 'grid-cols-2'
+                : columns.length === 3
+                  ? 'grid-cols-3'
+                  : columns.length === 4
+                    ? 'grid-cols-4'
+                    : 'grid-cols-5';
+          const updateChart = (patch: Partial<ChartSceneData>) => {
+            onChange({
+              ...scene,
+              chart: {
+                ...chartData,
+                ...patch,
+              },
+            });
+          };
+          const handleSwitchChartType = (nextType: ChartType) => {
+            const defaults = createDefaultChartData(nextType);
+            onChange({
+              ...scene,
+              templateId: templateIdFromChartType(nextType),
+              chart: {
+                ...chartData,
+                type: nextType,
+                unit:
+                  nextType === 'pie' && !chartData.unit
+                    ? '%'
+                    : nextType === 'table' && chartData.unit === '%'
+                      ? ''
+                      : chartData.unit ?? defaults.unit,
+                labels: labels.length > 0 ? labels : defaults.labels,
+                values: values.length > 0 ? values : defaults.values,
+                columns: columns.length > 0 ? columns : defaults.columns,
+                rows: rows.length > 0 ? rows : defaults.rows,
+              },
+            });
+          };
+
+          return (
+            <div className="pt-3 border-t border-[#1A1D24] space-y-4">
+              <div>
+                <span className={labelCls}>Grafik Türü</span>
+                <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-[#08090B] border border-[#1E222B]">
+                  {CHART_TYPE_LIST.map((ctype) => (
+                    <button
+                      key={ctype}
+                      type="button"
+                      onClick={() => handleSwitchChartType(ctype)}
+                      className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        chartData.type === ctype
+                          ? 'bg-[#1B1F27] text-[#22D3EE] border border-[#22D3EE]/35'
+                          : 'text-[#8A92A2] hover:text-[#F2F4F7]'
+                      }`}
+                    >
+                      {CHART_TYPE_LABELS[ctype]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="chart-unit" className={labelCls}>
+                    Birim
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="chart-unit"
+                      type="text"
+                      value={chartData.unit ?? ''}
+                      onChange={(e) => updateChart({ unit: e.target.value })}
+                      placeholder="M, K, $, %"
+                      className={`${inputCls} font-mono text-xs flex-1 min-w-0`}
+                    />
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(['', 'M', 'K', '%', '$'] as const).map((preset) => (
+                        <button
+                          key={preset || 'none'}
+                          type="button"
+                          onClick={() => updateChart({ unit: preset })}
+                          className={`min-h-[38px] px-2 rounded-lg text-[11px] font-mono border cursor-pointer ${
+                            (chartData.unit ?? '') === preset
+                              ? 'bg-[#1B1F27] border-[#06B6D4] text-[#67E8F9]'
+                              : 'bg-[#08090B] border-[#252A34] text-[#8A92A2] hover:text-[#F2F4F7]'
+                          }`}
+                        >
+                          {preset || 'Yok'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="chart-accent" className={labelCls}>
+                    Vurgu Rengi
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="chart-accent"
+                      type="color"
+                      value={/^#[0-9a-f]{6}$/i.test(chartData.accentColor ?? '') ? chartData.accentColor! : '#22D3EE'}
+                      onChange={(e) => updateChart({ accentColor: e.target.value.toUpperCase() })}
+                      aria-label="Grafik vurgu rengi seçici"
+                      className="w-11 h-[42px] rounded-xl bg-[#08090B] border border-[#252A34] p-1 cursor-pointer shrink-0"
+                    />
+                    <input
+                      type="text"
+                      value={chartData.accentColor ?? '#22D3EE'}
+                      onChange={(e) => updateChart({ accentColor: e.target.value })}
+                      aria-label="Grafik vurgu rengi kodu"
+                      placeholder="#22D3EE"
+                      className={`${inputCls} font-mono text-xs flex-1 min-w-0`}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="chart-source" className={labelCls}>
+                  Kaynak Notu
+                </label>
+                <input
+                  id="chart-source"
+                  type="text"
+                  value={chartData.source ?? ''}
+                  onChange={(e) => updateChart({ source: e.target.value })}
+                  placeholder="Ör. Kaynak: Appfigures / Wikipedia"
+                  className={inputCls}
+                />
+              </div>
+
+              {chartData.type !== 'table' ? (
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#98A0AF]">
+                      Veri Noktaları ({labels.length}/16)
+                    </span>
+                    {labels.length < 16 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lastVal = values[values.length - 1] ?? 10;
+                          updateChart({
+                            labels: [...labels, `Veri ${labels.length + 1}`],
+                            values: [...values, Math.max(1, Math.round(lastVal * 1.2 * 10) / 10)],
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1B1F27] hover:bg-[#252B36] text-xs font-semibold text-[#67E8F9] cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Veri Ekle</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {labels.map((lbl, idx) => (
+                    <div key={`chart-pt-${idx}`} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={lbl}
+                        onChange={(e) => {
+                          const nextLabels = [...labels];
+                          nextLabels[idx] = e.target.value;
+                          updateChart({ labels: nextLabels });
+                        }}
+                        aria-label={`${idx + 1}. etiket`}
+                        placeholder="Etiket (ör. Şub 2014)"
+                        className={`${inputCls} flex-1 min-w-0`}
+                      />
+                      <input
+                        type="number"
+                        step="any"
+                        value={values[idx] ?? 0}
+                        onChange={(e) => {
+                          const nextValues = [...values];
+                          const parsed = Number(e.target.value);
+                          nextValues[idx] = Number.isFinite(parsed) ? parsed : 0;
+                          updateChart({ values: nextValues });
+                        }}
+                        aria-label={`${idx + 1}. sayısal değer`}
+                        className="w-24 sm:w-28 min-h-[42px] shrink-0 rounded-xl bg-[#08090B] border border-[#252A34] px-2.5 text-xs font-mono tabular-nums text-[#22D3EE] focus:outline-none focus:border-[#06B6D4]"
+                      />
+                      {labels.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateChart({
+                              labels: labels.filter((_, i) => i !== idx),
+                              values: values.filter((_, i) => i !== idx),
+                            });
+                          }}
+                          aria-label="Veri noktasını sil"
+                          className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#8A92A2] hover:text-[#FCA5A5] hover:bg-[#2D1B20] shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-3 pt-1">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[#98A0AF]">
+                        Sütun Başlıkları ({columns.length}/5)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {columns.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextCols = columns.slice(0, -1);
+                              const nextRows = rows.map((r) => r.slice(0, nextCols.length));
+                              updateChart({ columns: nextCols, rows: nextRows });
+                            }}
+                            className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1B1F27] hover:bg-[#2D1B20] text-xs font-semibold text-[#FCA5A5] cursor-pointer"
+                          >
+                            <span>Sütun Sil</span>
+                          </button>
+                        )}
+                        {columns.length < 5 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextCols = [...columns, `Sütun ${columns.length + 1}`];
+                              const nextRows = rows.map((r) => [...r, '']);
+                              updateChart({ columns: nextCols, rows: nextRows });
+                            }}
+                            className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1B1F27] hover:bg-[#252B36] text-xs font-semibold text-[#67E8F9] cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Sütun</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className={`grid gap-1.5 ${colGridClass}`}>
+                      {columns.map((col, cIdx) => (
+                        <input
+                          key={`chart-col-${cIdx}`}
+                          type="text"
+                          value={col}
+                          onChange={(e) => {
+                            const nextCols = [...columns];
+                            nextCols[cIdx] = e.target.value;
+                            updateChart({ columns: nextCols });
+                          }}
+                          aria-label={`${cIdx + 1}. sütun başlığı`}
+                          placeholder={`Sütun ${cIdx + 1}`}
+                          className={`${inputCls} text-xs`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[#98A0AF]">
+                        Tablo Satırları ({rows.length}/10)
+                      </span>
+                      {rows.length < 10 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const emptyRow = columns.map((_, i) => (i === 0 ? `Satır ${rows.length + 1}` : '—'));
+                            updateChart({ rows: [...rows, emptyRow] });
+                          }}
+                          className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[#1B1F27] hover:bg-[#252B36] text-xs font-semibold text-[#67E8F9] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Satır Ekle</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {rows.map((row, rIdx) => (
+                      <div key={`chart-row-${rIdx}`} className="flex items-center gap-1.5">
+                        <div className={`grid gap-1.5 flex-1 min-w-0 ${colGridClass}`}>
+                          {columns.map((_, cIdx) => (
+                            <input
+                              key={`chart-cell-${rIdx}-${cIdx}`}
+                              type="text"
+                              value={row[cIdx] ?? ''}
+                              onChange={(e) => {
+                                const nextRows = rows.map((r, ri) => {
+                                  if (ri !== rIdx) return r;
+                                  const copy = [...r];
+                                  copy[cIdx] = e.target.value;
+                                  return copy;
+                                });
+                                updateChart({ rows: nextRows });
+                              }}
+                              aria-label={`${rIdx + 1}. satır, ${cIdx + 1}. hücre`}
+                              className={`${inputCls} text-xs px-2.5`}
+                            />
+                          ))}
+                        </div>
+                        {rows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateChart({
+                                rows: rows.filter((_, i) => i !== rIdx),
+                              })
+                            }
+                            aria-label="Tablo satırını sil"
+                            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#8A92A2] hover:text-[#FCA5A5] hover:bg-[#2D1B20] shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
           </AccordionSection>
         );
       })()}
@@ -1085,13 +1497,45 @@ export function SceneEditor({
                     )}
                   </div>
 
+                  {onOpenQuickMediaMenu && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenQuickMediaMenu(scene, idx)}
+                      className="w-full rounded-xl border border-[#222732] hover:border-[#06B6D4]/60 bg-[#08090B] p-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer group"
+                    >
+                      <div className="w-14 h-10 rounded-lg bg-[#13161C] border border-[#252A34] overflow-hidden flex items-center justify-center shrink-0">
+                        {slotMedia?.kind === 'image' ? (
+                          <img
+                            src={slotMedia.url}
+                            alt={slotMedia.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        ) : slotMedia?.kind === 'video' ? (
+                          <Film className="w-4 h-4 text-[#34D399]" />
+                        ) : (
+                          <ImageIcon className="w-4 h-4 text-[#64748B]" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-[#F2F4F7] truncate">
+                          {slotMedia ? slotMedia.name : 'Medya ekle veya ara'}
+                        </div>
+                        <div className="text-[11px] text-[#67E8F9] mt-0.5">
+                          Dokun: Farklı Ara · Galeri · Başlık Yap
+                        </div>
+                      </div>
+                    </button>
+                  )}
+
                   {visualMedia.length === 0 ? (
                     <button
                       type="button"
-                      onClick={onOpenMediaTab}
-                      className="w-full min-h-[52px] py-3 px-3 rounded-xl border border-dashed border-[#343B4A] bg-[#08090B] text-xs text-[#98A0AF] hover:text-[#F2F4F7] hover:border-[#06B6D4] transition-colors cursor-pointer"
+                      onClick={() =>
+                        onOpenQuickMediaMenu ? onOpenQuickMediaMenu(scene, idx) : onOpenMediaTab()
+                      }
+                      className="w-full min-h-[44px] py-2.5 px-3 rounded-xl border border-dashed border-[#343B4A] bg-[#08090B] text-xs text-[#98A0AF] hover:text-[#F2F4F7] hover:border-[#06B6D4] transition-colors cursor-pointer"
                     >
-                      Görsel veya video yüklemek için dokunun.
+                      Görsel/video yüklemek veya Wikimedia&apos;da aramak için dokunun.
                     </button>
                   ) : (
                     <StudioSelect

@@ -297,7 +297,7 @@ test('v1.0.86 rejects TTS audioSource and supports backup/restore plus AI prompt
   });
   assert.equal(exported.plan.schemaVersion, '1.0');
   assert.equal(exported.mediaInventory.length, 1);
-  assert.equal(exported.availableTemplateCount, 240);
+  assert.equal(exported.availableTemplateCount, 244);
   assert.equal(validateExternalPlanJson(exported.formattedJson).valid, true);
 
   // Backup & restore undo round-trip

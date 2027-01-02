@@ -26,6 +26,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CrashLogPlugin.class);
         registerPlugin(WakeWordPlugin.class);
         registerPlugin(DeviceControlPlugin.class);
+        registerPlugin(OverlayPlugin.class);
         super.onCreate(savedInstanceState);
 
         handleWakeIntent(getIntent());
@@ -36,6 +37,11 @@ public class MainActivity extends BridgeActivity {
                 && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED) {
             WakeWordService.start(this);
+        }
+
+        if (OverlayVisionService.isEnabledInPrefs(this)
+                && OverlayVisionService.canDrawOverlays(this)) {
+            OverlayVisionService.start(this);
         }
     }
 

@@ -98,6 +98,8 @@ export function getTemplateMultiFieldSchema(
       return STAT_MULTI_FIELD_SCHEMAS[templateId] ?? null;
     case 'cta':
       return CTA_MULTI_FIELD_SCHEMAS[templateId] ?? null;
+    case 'chart':
+      return null;
   }
 }
 
@@ -119,6 +121,7 @@ export function getTemplateFieldDefs(
     list: LIST_MULTI_FIELD_SCHEMAS,
     stat: STAT_MULTI_FIELD_SCHEMAS,
     cta: CTA_MULTI_FIELD_SCHEMAS,
+    chart: {},
   };
   const multiDefs = multiMap[type]?.[templateId];
   if (multiDefs && multiDefs.length > 0) {
@@ -256,6 +259,8 @@ export function getTemplateExpectedFields(type: SceneType, templateId: number): 
     }
     case 'cta':
       return [...(CLASSIC_CTA_FIELDS[templateId] ?? ['title', 'subtitle', 'channelName', 'handle', 'buttonText'])];
+    case 'chart':
+      return ['title', 'subtitle', 'chart'];
   }
 }
 
@@ -265,7 +270,7 @@ export function getTemplateExpectedFields(type: SceneType, templateId: number): 
  */
 export function buildTemplateSchemasMap(): Record<string, string[]> {
   const schemas: Record<string, string[]> = {};
-  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {
+  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta', 'chart'] as SceneType[]) {
     for (const meta of TEMPLATE_CATALOG[type]) {
       schemas[`${type}:${meta.id}`] = getTemplateExpectedFields(type, meta.id);
     }
@@ -305,9 +310,10 @@ export function buildLiveCatalogPromptBlock(): string {
     list: 'KATEGORİ "list" (Madde / Sıralama / Liste) — klasik (1-20): style(numbered|check|comparison),items[{title,value}] | çoklu alanlı (21-40): extraFields',
     stat: 'KATEGORİ "stat" (İstatistik / Sayaç) — klasik (1-20): value,prefix,suffix,decimals,barProgress,showBar,unitLabel | çoklu alanlı (21-40): extraFields',
     cta: 'KATEGORİ "cta" (Kapanış / Çağrı) — klasik (1-20): title,subtitle,channelName,handle,buttonText | çoklu alanlı (21-40): extraFields',
+    chart: 'KATEGORİ "chart" (Animasyonlu Grafik / Tablo) — 1:line, 2:bar, 3:pie, 4:table (chart: {type, unit, accentColor, source, labels, values, columns, rows})',
   };
 
-  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {
+  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta', 'chart'] as SceneType[]) {
     lines.push(typeHeaders[type]);
     for (const meta of TEMPLATE_CATALOG[type]) {
       const parts: string[] = [`#${meta.id} ${meta.name} (${meta.shortDesc})`];
@@ -359,7 +365,7 @@ export function buildLiveCatalogPromptBlock(): string {
 export function buildCompactCatalogPromptBlock(): string {
   const lines: string[] = [];
   lines.push(`ŞABLONLAR (toplam ${getTotalCatalogTemplateCount()}):`);
-  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {
+  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta', 'chart'] as SceneType[]) {
     const entries = TEMPLATE_CATALOG[type].map((meta) => {
       const schema = getTemplateMultiFieldSchema(type, meta.id);
       const mediaTag = type === 'media' ? `|m${getMediaSlotCount(meta.id)}` : '';
@@ -389,7 +395,7 @@ export function buildUltraCompactCatalogPromptBlock(): string {
   lines.push(
     'NOT: 1-20 arası şablonlar standart alanları (kicker/title/subtitle, cards[], items[], value/unitLabel, mediaSlots[]) kullanır. 21-40 şablonlarını yalnızca tüm extraFields anahtarlarını biliyorsan seç; aksi halde 1-20 şablonlarını tercih et.'
   );
-  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta'] as SceneType[]) {
+  for (const type of ['title', 'media', 'cards', 'list', 'stat', 'cta', 'chart'] as SceneType[]) {
     const entries = TEMPLATE_CATALOG[type].map((meta) => {
       const mTag = type === 'media' && getMediaSlotCount(meta.id) > 1 ? `(m${getMediaSlotCount(meta.id)})` : '';
       return `${meta.id}:${meta.name}${mTag}`;

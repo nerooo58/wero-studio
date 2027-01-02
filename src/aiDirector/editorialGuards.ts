@@ -39,6 +39,7 @@ export const SAFE_NEUTRAL_TEMPLATE: Record<SceneType, number> = {
   list: 1,
   stat: 1,
   cta: 1,
+  chart: 1,
 };
 
 const REVIEW_SCORE_INTENT_RE =

@@ -13,6 +13,9 @@ import {
   BackgroundMotion,
   CardItem,
   CardsScene,
+  ChartScene,
+  ChartSceneData,
+  ChartType,
   CtaScene,
   ExportFps,
   ExportResolution,
@@ -41,6 +44,12 @@ import {
   TransitionType,
   VideoFormat,
 } from '../types';
+import {
+  CHART_TEMPLATE_ID_BY_TYPE,
+  chartTypeFromTemplateId,
+  normalizeChartData,
+  templateIdFromChartType,
+} from '../scenes/chartUtils';
 import {
   buildTemplateSchemasMap,
   getTemplateExpectedFields,
@@ -80,6 +89,7 @@ const SCENE_TYPES: readonly SceneType[] = [
   'list',
   'stat',
   'cta',
+  'chart',
 ] as const;
 
 const SCENE_TYPE_SET = new Set<string>(SCENE_TYPES);
@@ -217,6 +227,7 @@ export interface ExternalPlanScene {
   buttonText?: string;
   endScreenSafeZone?: boolean;
   endScreenBridgeText?: string;
+  chart?: ChartSceneData;
 }
 
 export interface ExternalPlanSubtitle {
@@ -497,6 +508,7 @@ const CATALOG_ID_SET_BY_TYPE: Record<SceneType, Set<number>> = {
   list: new Set(TEMPLATE_CATALOG.list.map((t) => t.id)),
   stat: new Set(TEMPLATE_CATALOG.stat.map((t) => t.id)),
   cta: new Set(TEMPLATE_CATALOG.cta.map((t) => t.id)),
+  chart: new Set(TEMPLATE_CATALOG.chart.map((t) => t.id)),
 };
 
 export function templateExistsInCatalog(type: SceneType, numericId: number): boolean {
@@ -504,8 +516,8 @@ export function templateExistsInCatalog(type: SceneType, numericId: number): boo
 }
 
 /**
- * Resolves a string templateId (e.g. "title:21", "media_5", "cards-12", "stat#3", or bare "1")
- * against the real 240-template catalog. Falls back to `title:1` when invalid or missing.
+ * Resolves a string templateId (e.g. "title:21", "chart:line", "media_5", "cards-12", "stat#3", or bare "1")
+ * against the real catalog. Falls back to `title:1` when invalid or missing.
  */
 export function parseExternalTemplateId(
   rawTemplateId: string | undefined | null,
@@ -522,6 +534,22 @@ export function parseExternalTemplateId(
     };
   }
 
+  // Named chart form: "chart:line", "chart:bar", "chart:pie", "chart:table"
+  const namedChartMatch = trimmed.match(/^chart\s*[:_\-/#]\s*(line|bar|pie|table)$/i);
+  if (namedChartMatch) {
+    const chartType = namedChartMatch[1].toLowerCase() as ChartType;
+    const numericId = CHART_TEMPLATE_ID_BY_TYPE[chartType];
+    if (templateExistsInCatalog('chart', numericId)) {
+      return {
+        found: true,
+        type: 'chart',
+        numericId,
+        canonicalId: `chart:${chartType}`,
+        usedFallback: false,
+      };
+    }
+  }
+
   // Canonical form: "<sceneType>[:_-/#]<number>" (e.g. "title:21", "media_4", "cta-1")
   const typedMatch = trimmed.match(/^([a-z]+)\s*[:_\-/#]\s*(\d+)$/i);
   if (typedMatch) {
@@ -534,7 +562,10 @@ export function parseExternalTemplateId(
           found: true,
           type,
           numericId,
-          canonicalId: `${type}:${numericId}`,
+          canonicalId:
+            type === 'chart'
+              ? `chart:${chartTypeFromTemplateId(numericId)}`
+              : `${type}:${numericId}`,
           usedFallback: false,
         };
       }
@@ -1602,6 +1633,155 @@ export function validateExternalPlanJson(
         if (typeof rawScene.endScreenSafeZone === 'boolean') extraSceneProps.endScreenSafeZone = rawScene.endScreenSafeZone;
         if (typeof rawScene.endScreenBridgeText === 'string') extraSceneProps.endScreenBridgeText = rawScene.endScreenBridgeText;
 
+        // Optional chart data (backwards compatible when omitted)
+        if (rawScene.chart !== undefined) {
+          if (!isPlainObject(rawScene.chart)) {
+            pushIssue(issues, {
+              severity: 'error',
+              code: 'INVALID_SCENE_CHART',
+              path: `${basePath}.chart`,
+              sceneIndex: index,
+              sceneId: sceneId || undefined,
+              field: 'chart',
+              message: `${index + 1}. sahnede "chart" bir nesne olmalıdır.`,
+            });
+          } else {
+            const rawChart = rawScene.chart;
+            const validChartTypes = new Set(['line', 'bar', 'pie', 'table']);
+            const rawChartType =
+              typeof rawChart.type === 'string' ? rawChart.type.trim().toLowerCase() : '';
+            if (rawChart.type !== undefined && !validChartTypes.has(rawChartType)) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_CHART_TYPE',
+                path: `${basePath}.chart.type`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'type',
+                message: `${index + 1}. sahnede "chart.type" line, bar, pie veya table olmalıdır.`,
+              });
+            }
+            if (rawChart.unit !== undefined && typeof rawChart.unit !== 'string') {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_CHART_UNIT',
+                path: `${basePath}.chart.unit`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'unit',
+                message: `${index + 1}. sahnede "chart.unit" metin (string) olmalıdır.`,
+              });
+            }
+            if (rawChart.accentColor !== undefined && typeof rawChart.accentColor !== 'string') {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_CHART_ACCENT_COLOR',
+                path: `${basePath}.chart.accentColor`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'accentColor',
+                message: `${index + 1}. sahnede "chart.accentColor" renk metni olmalıdır.`,
+              });
+            }
+            if (rawChart.source !== undefined && typeof rawChart.source !== 'string') {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_CHART_SOURCE',
+                path: `${basePath}.chart.source`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'source',
+                message: `${index + 1}. sahnede "chart.source" metin (string) olmalıdır.`,
+              });
+            }
+            if (
+              rawChart.labels !== undefined &&
+              (!Array.isArray(rawChart.labels) || rawChart.labels.some((item) => typeof item !== 'string'))
+            ) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_CHART_LABELS',
+                path: `${basePath}.chart.labels`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'labels',
+                message: `${index + 1}. sahnede "chart.labels" metinlerden oluşan bir dizi olmalıdır.`,
+              });
+            }
+            if (
+              rawChart.values !== undefined &&
+              (!Array.isArray(rawChart.values) || rawChart.values.some((v) => !isFiniteNumber(v)))
+            ) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_CHART_VALUES',
+                path: `${basePath}.chart.values`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'values',
+                message: `${index + 1}. sahnede "chart.values" sayılardan oluşan bir dizi olmalıdır.`,
+              });
+            }
+            if (
+              rawChart.columns !== undefined &&
+              (!Array.isArray(rawChart.columns) || rawChart.columns.some((c) => typeof c !== 'string'))
+            ) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_CHART_COLUMNS',
+                path: `${basePath}.chart.columns`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'columns',
+                message: `${index + 1}. sahnede "chart.columns" metinlerden oluşan bir dizi olmalıdır.`,
+              });
+            }
+            if (
+              rawChart.rows !== undefined &&
+              (!Array.isArray(rawChart.rows) ||
+                rawChart.rows.some(
+                  (r) =>
+                    !Array.isArray(r) ||
+                    r.some((cell) => typeof cell !== 'string' && !isFiniteNumber(cell))
+                ))
+            ) {
+              pushIssue(issues, {
+                severity: 'error',
+                code: 'INVALID_CHART_ROWS',
+                path: `${basePath}.chart.rows`,
+                sceneIndex: index,
+                sceneId: sceneId || undefined,
+                field: 'rows',
+                message: `${index + 1}. sahnede "chart.rows" hücre dizilerinden (string[][]) oluşmalıdır.`,
+              });
+            }
+
+            const inferredType: ChartType = validChartTypes.has(rawChartType)
+              ? (rawChartType as ChartType)
+              : chartTypeFromTemplateId(parsedTemplate.type === 'chart' ? parsedTemplate.numericId : 1);
+
+            extraSceneProps.chart = normalizeChartData(
+              {
+                type: inferredType,
+                ...(typeof rawChart.unit === 'string' ? { unit: rawChart.unit } : {}),
+                ...(typeof rawChart.accentColor === 'string' ? { accentColor: rawChart.accentColor } : {}),
+                ...(typeof rawChart.source === 'string' ? { source: rawChart.source } : {}),
+                ...(Array.isArray(rawChart.labels) ? { labels: rawChart.labels.map(String) } : {}),
+                ...(Array.isArray(rawChart.values) ? { values: rawChart.values.filter(isFiniteNumber) } : {}),
+                ...(Array.isArray(rawChart.columns) ? { columns: rawChart.columns.map(String) } : {}),
+                ...(Array.isArray(rawChart.rows)
+                  ? {
+                      rows: rawChart.rows
+                        .filter(Array.isArray)
+                        .map((r) => r.map((cell) => String(cell))),
+                    }
+                  : {}),
+              },
+              parsedTemplate.type === 'chart' ? parsedTemplate.numericId : 1
+            );
+          }
+        }
+
         normalizedScenes.push({
           id: sceneId,
           start: rawScene.start as number,
@@ -2267,6 +2447,36 @@ function buildExactSceneObject(
             }
           : {}),
         ...(extraFields ? { extraFields } : {}),
+      };
+      return scene;
+    }
+    case 'chart': {
+      const normalized = normalizeChartData(sceneSpec.chart, parsedTemplate.numericId);
+      const syncedTemplateId = templateIdFromChartType(normalized.type);
+      const sanitizedChart: ChartSceneData = {
+        ...normalized,
+        ...(normalized.source !== undefined
+          ? { source: guardFilenameLeakOnly(normalized.source, mediaFilenames, onLeakStripped) }
+          : {}),
+        ...(normalized.labels
+          ? { labels: normalized.labels.map((l) => guardFilenameLeakOnly(l, mediaFilenames, onLeakStripped)) }
+          : {}),
+        ...(normalized.columns
+          ? { columns: normalized.columns.map((c) => guardFilenameLeakOnly(c, mediaFilenames, onLeakStripped)) }
+          : {}),
+        ...(normalized.rows
+          ? {
+              rows: normalized.rows.map((row) =>
+                row.map((cell) => guardFilenameLeakOnly(cell, mediaFilenames, onLeakStripped))
+              ),
+            }
+          : {}),
+      };
+      const scene: ChartScene = {
+        ...base,
+        templateId: syncedTemplateId,
+        type: 'chart',
+        chart: sanitizedChart,
       };
       return scene;
     }
@@ -3178,6 +3388,7 @@ export async function resolveExternalPlanMedia(
             pixelCheckImpl: options.pixelCheckImpl,
             strictRelevance: true,
             allowGenericMoodFallback: false,
+            allowWikimedia: true,
           });
 
           if (stockRes.missingKeys) {
@@ -3512,13 +3723,21 @@ function buildAvailableTemplatesSummary(): {
     list: [],
     stat: [],
     cta: [],
+    chart: [],
   };
   const templateFieldDefs: Record<string, TemplateFieldFullDef[]> = {};
   let count = 0;
   for (const type of SCENE_TYPES) {
     const entries = TEMPLATE_CATALOG[type].map((meta) => {
-      templateFieldDefs[`${type}:${meta.id}`] = getTemplateFieldDefs(type, meta.id);
-      return `${type}:${meta.id}`;
+      const key =
+        type === 'chart'
+          ? `chart:${chartTypeFromTemplateId(meta.id)}`
+          : `${type}:${meta.id}`;
+      templateFieldDefs[key] = getTemplateFieldDefs(type, meta.id);
+      if (type === 'chart') {
+        templateFieldDefs[`chart:${meta.id}`] = templateFieldDefs[key];
+      }
+      return key;
     });
     availableTemplates[type] = entries;
     count += entries.length;
@@ -3572,6 +3791,7 @@ export function generateExternalPlanPromptForAI(
     'list:1..20 (sade) | 21..40 (çoklu alanlı)',
     'stat:1..20 (sade) | 21..40 (çoklu alanlı)',
     'cta:1..20 (sade) | 21..40 (çoklu alanlı)',
+    'chart:line | chart:bar | chart:pie | chart:table (animasyonlu grafik/tablo, opsiyonel scene.chart nesnesi)',
   ].join('\n');
 
   return [
@@ -3584,7 +3804,7 @@ export function generateExternalPlanPromptForAI(
     '3. meta.audioSource yalnızca "user" veya "none" olabilir. "tts" KESİNLİKLE YASAKTIR (desteklenmiyor).',
     '4. Sahnelerde end > start olmalı ve ardışık sahneler birbiriyle ÇAKIŞMAMALIDIR.',
     '5. Görünür ekran yazılarında (title, subtitle, extraFields, text.fields, subtitles) ASLA ham dosya adı (.mp4, .jpg, alt çizgili slug vb.) yazma.',
-    '6. templateId için "kategori:no" formatını kullan (toplam 240 gerçek şablon: title:1..40, media:1..40, cards:1..40, list:1..40, stat:1..40, cta:1..40).',
+    '6. templateId için "kategori:no" formatını kullan (title:1..40, media:1..40, cards:1..40, list:1..40, stat:1..40, cta:1..40 ve grafikler için chart:line, chart:bar, chart:pie, chart:table).',
     '7. ŞABLON YAZI ALANLARINI BOŞ BIRAKMA (ZORUNLU): Seçtiğin şablonun TÜM yazı alanlarını (_weroExportContext.templateFieldDefs içindeki key, label ve maxLength sınırlarına göre) anlamlı ve karakter sınırına uygun metinlerle eksiksiz doldur; hiçbir alanı "" bırakma!',
     '8. Tüm sahne özelliklerini eksiksiz doldur: transitionDuration, transitionDirection (yönlü geçişlerde), motionStyle (smooth|bouncy|elastic|sharp), textAnimation (normal|wordBounce|typewriter|maskSlide|expandFade).',
     '9. Medya sahnelerinde layout (framed|fullscreen), fit (cover|contain|template), showCaption, muteVideo, mediaStartOffset, focusX, focusY, kenBurns ve mediaSlots[] alanlarını koru. Yerelde yoksa stockQuery ile filigransız İngilizce stok sorgusu ver.',
@@ -3751,6 +3971,9 @@ function readSceneTemplateFieldValue(scene: Scene, key: string): string {
   if (scene.type === 'list' && key === 'style') {
     return scene.style ?? 'numbered';
   }
+  if (scene.type === 'chart' && key === 'chart') {
+    return JSON.stringify(scene.chart || {});
+  }
   return typeof extra?.[key] === 'string' ? extra[key] : '';
 }
 
@@ -3894,13 +4117,18 @@ export function exportCurrentProjectPlanJson(
       typedProps.buttonText = scene.buttonText;
       if (scene.endScreenSafeZone !== undefined) typedProps.endScreenSafeZone = scene.endScreenSafeZone;
       if (scene.endScreenBridgeText !== undefined) typedProps.endScreenBridgeText = scene.endScreenBridgeText;
+    } else if (scene.type === 'chart') {
+      typedProps.chart = safeCloneJson(scene.chart);
     }
 
     return {
       id: scene.id || `scene-${idx + 1}`,
       start,
       end,
-      templateId: `${scene.type}:${scene.templateId}`,
+      templateId:
+        scene.type === 'chart'
+          ? `chart:${scene.chart?.type || chartTypeFromTemplateId(scene.templateId)}`
+          : `${scene.type}:${scene.templateId}`,
       transition: scene.transition || 'fade',
       transitionDuration: scene.transitionDuration,
       ...(scene.transitionDirection !== undefined

@@ -47,8 +47,8 @@ test('Faz 3: kaynakta ham dosya adı sızıntısını keser ve export öncesi g�
   assert.equal((res.scenes[1].cards as Array<{ description: string }>)[0].description, 'Doğrulanmış özet');
 });
 
-test('Faz 3: 240 şablonu indeksler, sadece en uygun 3-5 adayı puanlar ve 2-3 sahnelik tekrar yasağı uygular', () => {
-  assert.equal(TEMPLATE_INDEX.length, 240);
+test('Faz 3: 240+ şablonu indeksler, sadece en uygun 3-5 adayı puanlar ve 2-3 sahnelik tekrar yasağı uygular', () => {
+  assert.equal(TEMPLATE_INDEX.length, 244);
   assert.equal(TEMPLATE_INDEX_BY_CATEGORY.media.length, 40);
   assert.equal(TEMPLATE_INDEX_BY_CATEGORY.cards.length, 40);
 

@@ -7,6 +7,8 @@ export const MISSING_STOCK_KEY_MESSAGE =
 
 const PEXELS_API_BASE = 'https://api.pexels.com';
 const PIXABAY_API_BASE = 'https://pixabay.com/api';
+const WIKIMEDIA_COMMONS_API_BASE = 'https://commons.wikimedia.org/w/api.php';
+const ALLOWED_WIKIMEDIA_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_VIDEO_DIMENSION = 1080; // 2 GB RAM protection: strictly cap at 1080p, NEVER 4K
 const MIN_DIMENSION_PX = 480;
 const MIN_VIDEO_DURATION_SEC = 2;
@@ -86,8 +88,10 @@ export const LOW_STOCK_CONFIDENCE_THRESHOLD = 0.35;
 export const STOCK_QUERY_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min bounded TTL
 export const STOCK_QUERY_CACHE_MAX_ENTRIES = 64; // 2 GB RAM protection
 
+export type StockMediaSource = 'wikimedia' | 'pixabay';
+
 export interface StockCandidate {
-  provider: 'pexels' | 'pixabay';
+  provider: 'pexels' | 'pixabay' | 'wikimedia';
   id: string;
   kind: 'video' | 'image';
   width: number;
@@ -165,6 +169,10 @@ export interface FetchStockMediaOptions {
   strictRelevance?: boolean;
   /** When false (default), disables generic clouds/nature fallback when no topic pattern matches. */
   allowGenericMoodFallback?: boolean;
+  /** Enables keyless Wikimedia Commons search (true in interactive/Zero/PlanJson modes). */
+  allowWikimedia?: boolean;
+  /** Forces Wikimedia Commons priority ahead of Pexels/Pixabay. */
+  preferWikimedia?: boolean;
 }
 
 export interface FetchStockMediaResult {
@@ -239,7 +247,10 @@ function isSafeHttpsUrl(url: string): boolean {
   }
 }
 
-function isAllowedStockHost(url: string, provider: 'pexels' | 'pixabay'): boolean {
+function isAllowedStockHost(
+  url: string,
+  provider: 'pexels' | 'pixabay' | 'wikimedia'
+): boolean {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:') return false;
@@ -249,6 +260,13 @@ function isAllowedStockHost(url: string, provider: 'pexels' | 'pixabay'): boolea
         parsed.hostname === 'images.pexels.com' ||
         parsed.hostname.endsWith('.pexels.com') ||
         parsed.hostname.endsWith('.pexels.net')
+      );
+    }
+    if (provider === 'wikimedia') {
+      return (
+        parsed.hostname === 'commons.wikimedia.org' ||
+        parsed.hostname === 'upload.wikimedia.org' ||
+        parsed.hostname.endsWith('.wikimedia.org')
       );
     }
     return parsed.hostname === 'pixabay.com' || parsed.hostname.endsWith('.pixabay.com');
@@ -279,6 +297,51 @@ export function isIrrelevantStockCandidate(
     }
   }
   return false;
+}
+
+const KNOWN_PROPER_ENTITY_RE =
+  /\b(flappy\s*bird|angry\s*birds|minecraft|super\s*mario|mario|zelda|pokemon|pokémon|tetris|fortnite|roblox|pac-?man|gta|grand\s*theft\s*auto|counter-?strike|valorant|league\s*of\s*legends|dota|among\s*us|android|ios|iphone|ipad|macbook|macos|windows|linux|ubuntu|github|gitlab|google|youtube|netflix|spotify|instagram|tiktok|whatsapp|telegram|discord|reddit|twitch|steam|playstation|xbox|nintendo|sega|atari|nvidia|intel|amd|apple|microsoft|amazon|tesla|spacex|nasa|cern|wikipedia|wikimedia|openai|chatgpt|gemini|python|javascript|typescript|docker|kubernetes|titanic|apollo\s*\d*|chernobyl|einstein|tesla|newton|galileo|edison|da\s*vinci|ottoman|osmanl[ıi]|atat[uü]rk|istanbul|hagia\s*sophia|ayasofya|eiffel|colosseum|parthenon|stonehenge|machu\s*picchu|pyramids|world\s*war|wwii|ww2|cold\s*war|renaissance|mars\s*rover|voyager|hubble|james\s*webb)\b/i;
+
+const GENERIC_TITLECASE_WORDS = new Set([
+  'cinematic', 'dramatic', 'realistic', 'documentary', 'modern', 'ancient', 'dark', 'deep',
+  'bright', 'vertical', 'horizontal', 'landscape', 'portrait', 'closeup', 'footage', 'video',
+  'photo', 'image', 'scene', 'view', 'shot', 'clip', 'night', 'day', 'sunset', 'sunrise',
+  'space', 'ocean', 'forest', 'mountain', 'city', 'skyline', 'clouds', 'volcano', 'science',
+  'technology', 'nature', 'wildlife', 'history', 'future', 'background', 'stock',
+]);
+
+/**
+ * Detects proper nouns, games, apps, brands, historical events, monuments, or specific named entities
+ * that generic stock libraries (Pixabay/Pexels) typically lack and Wikimedia Commons handles accurately.
+ */
+export function isProperNounOrBrandQuery(query: string): boolean {
+  const raw = String(query || '').trim();
+  if (!raw || raw.length < 2) return false;
+
+  if (KNOWN_PROPER_ENTITY_RE.test(raw)) return true;
+  if (/["'«»“”][^"'«»“”]{2,}["'«»“”]/.test(raw)) return true;
+
+  // CamelCase / mixed brand casing like GitHub, iPhone, YouTube, PlayStation, macOS, OpenAI
+  if (/(?:[a-z][A-Z]|[A-Z]{2,}[a-z]|[A-Z][a-z]+[A-Z])/.test(raw)) return true;
+
+  // Model numbers / coded historical entities like PS5, F-16, B-29, Apollo 11, V2
+  if (/\b(?:[A-Z]{1,4}-?\d{1,4}|[A-Za-z]+\s+\d{1,4})\b/.test(raw)) return true;
+
+  const words = raw.split(/\s+/).filter((w) => w.length >= 2);
+  let titleCasedNonGeneric = 0;
+  for (let i = 0; i < words.length; i += 1) {
+    const clean = words[i].replace(/^[^A-Za-zÇĞIİÖŞÜçğıöşü]+|[^A-Za-zÇĞIİÖŞÜçğıöşü0-9]+$/g, '');
+    if (!clean || clean.length < 2) continue;
+    const isUpperFirst = /^[A-ZÇĞIİÖŞÜ]/.test(clean) && /[a-zçğıöşü]/.test(clean);
+    const isAcronym = /^[A-ZÇĞIİÖŞÜ]{2,}$/.test(clean);
+    const lower = clean.toLowerCase();
+    if ((isUpperFirst || isAcronym) && !GENERIC_TITLECASE_WORDS.has(lower)) {
+      // Mid-sentence TitleCase strongly indicates a proper noun; >=2 TitleCase words too
+      if (i > 0 || isAcronym) return true;
+      titleCasedNonGeneric += 1;
+    }
+  }
+  return titleCasedNonGeneric >= 2;
 }
 
 /**
@@ -565,9 +628,18 @@ export async function inspectCandidateThumbnailPixels(
  * and strips any accidental green-screen/isolated keywords.
  */
 export function enhanceStockQueryForCinema(rawQuery: string, seedIdx = 0): string {
-  let clean = (rawQuery || '')
-    .toLowerCase()
+  const cleanedRaw = (rawQuery || '')
     .replace(/\b(green\s*screen|greenscreen|chroma\s*key|chroma|blue\s*screen|isolated|3d\s*render|transparent|alpha\s*channel|mockup|clipart|sticker|emoji|cartoon|white\s*background|solid\s*background)\b/gi, ' ')
+    .replace(/[^a-zA-Z0-9ÇĞIİÖŞÜçğıöşü\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleanedRaw && isProperNounOrBrandQuery(cleanedRaw)) {
+    return cleanedRaw.slice(0, 64).trim();
+  }
+
+  let clean = cleanedRaw
+    .toLowerCase()
     .replace(/[^a-zA-Z0-9\s-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -941,6 +1013,9 @@ export function buildStockQueryFromTimedIntent(
   intent: Pick<TimedSceneIntent, 'subject' | 'action' | 'context' | 'spokenText'>,
   seedIdx = 0
 ): string {
+  if (intent.subject && isProperNounOrBrandQuery(intent.subject)) {
+    return enhanceStockQueryForCinema(intent.subject.trim(), seedIdx);
+  }
   const parts: string[] = [];
   if (intent.subject && intent.subject.trim()) {
     parts.push(intent.subject.trim());
@@ -995,6 +1070,10 @@ export function buildDeterministicStockQueries(
   };
 
   const maxWanted = Math.max(2, Math.round(targetCount || 6));
+
+  if (prompt && isProperNounOrBrandQuery(prompt)) {
+    add(prompt.trim());
+  }
 
   if (Array.isArray(timedIntents) && timedIntents.length > 0) {
     for (let i = 0; i < timedIntents.length; i += 1) {
@@ -1301,13 +1380,14 @@ export function scoreAndFilterStockCandidates(
   targetFormat: VideoFormat,
   usedIds: Set<string>,
   usedUrls: Set<string>,
-  onBlacklistReject?: (c: StockCandidate) => void
+  onBlacklistReject?: (c: StockCandidate) => void,
+  preferWikimedia = false
 ): StockCandidate[] {
   const scored: Array<{ c: StockCandidate; score: number }> = [];
   const seenLocal = new Set<string>();
 
   for (const c of candidates) {
-    if (isBlacklistedStockCandidate(c)) {
+    if (isBlacklistedStockCandidate(c, c.matchedQuery)) {
       onBlacklistReject?.(c);
       continue;
     }
@@ -1341,6 +1421,7 @@ export function scoreAndFilterStockCandidates(
     score += c.kind === 'video' ? 18 : 12;
     if (shortSide >= 720 && shortSide <= MAX_VIDEO_DIMENSION) score += 15;
     if (c.provider === 'pexels') score += 5;
+    if (preferWikimedia && c.provider === 'wikimedia') score += 20;
 
     if (c.kind === 'video' && c.durationSec) {
       if (c.durationSec >= 4 && c.durationSec <= 15) score += 12;
@@ -1607,6 +1688,331 @@ async function searchPixabayCandidates(params: {
   return out;
 }
 
+function stripWikimediaHtml(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Searches Wikimedia Commons File namespace (`gsrnamespace=6`) with `origin=*` (CORS-safe, keyless),
+ * strictly filtering to valid raster images (`image/jpeg`, `image/png`, `image/webp`) and clean resolution.
+ */
+export async function searchWikimediaCommonsCandidates(params: {
+  query: string;
+  fetchImpl: typeof fetch;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<StockCandidate[]> {
+  const cleanQuery = (params.query || '').trim();
+  if (!cleanQuery) return [];
+  const timeoutMs = params.timeoutMs ?? 12_000;
+
+  const url = `${WIKIMEDIA_COMMONS_API_BASE}?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(
+    cleanQuery
+  )}&gsrlimit=12&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiurlwidth=1280&format=json&origin=*`;
+
+  const json = (await fetchJsonSafely(url, {}, params.fetchImpl, timeoutMs, params.signal)) as {
+    query?: {
+      pages?: Record<
+        string,
+        {
+          pageid?: number;
+          title?: string;
+          index?: number;
+          imageinfo?: Array<{
+            url?: string;
+            thumburl?: string;
+            thumbwidth?: number;
+            thumbheight?: number;
+            descriptionurl?: string;
+            mime?: string;
+            width?: number;
+            height?: number;
+            extmetadata?: {
+              Artist?: { value?: string };
+              ImageDescription?: { value?: string };
+              ObjectName?: { value?: string };
+              Categories?: { value?: string };
+            };
+          }>;
+        }
+      >;
+    };
+  } | null;
+
+  const pages = Object.values(json?.query?.pages ?? {}).sort(
+    (a, b) => Number(a.index ?? 999) - Number(b.index ?? 999)
+  );
+  const out: StockCandidate[] = [];
+
+  for (const page of pages) {
+    const info = page.imageinfo?.[0];
+    if (!info) continue;
+    const mime = (info.mime || '').toLowerCase().trim();
+    if (!ALLOWED_WIKIMEDIA_MIMES.has(mime)) continue;
+
+    const origW = Number(info.width || 0);
+    const origH = Number(info.height || 0);
+    if (origW < MIN_DIMENSION_PX || origH < MIN_DIMENSION_PX) continue;
+
+    const origOkForRam = Math.max(origW, origH) <= 1920 && Math.min(origW, origH) <= MAX_VIDEO_DIMENSION;
+    let downloadUrl = '';
+    let width = origW;
+    let height = origH;
+
+    if (origOkForRam && info.url && isAllowedStockHost(info.url, 'wikimedia')) {
+      downloadUrl = info.url;
+    } else if (info.thumburl && isAllowedStockHost(info.thumburl, 'wikimedia')) {
+      downloadUrl = info.thumburl;
+      width = Number(info.thumbwidth || 0);
+      height = Number(info.thumbheight || 0);
+      if (width <= 0 || height <= 0) {
+        const scale = Math.min(1, 1280 / Math.max(1, origW));
+        width = Math.round(origW * scale);
+        height = Math.round(origH * scale);
+      }
+    } else if (info.url && isAllowedStockHost(info.url, 'wikimedia')) {
+      downloadUrl = info.url;
+      const scale = Math.min(1, MAX_VIDEO_DIMENSION / Math.max(1, Math.min(origW, origH)));
+      width = Math.round(origW * scale);
+      height = Math.round(origH * scale);
+    }
+
+    if (!downloadUrl || width < MIN_DIMENSION_PX || height < MIN_DIMENSION_PX) continue;
+    if (Math.min(width, height) > MAX_VIDEO_DIMENSION || Math.max(width, height) > 1920) {
+      if (info.thumburl && isAllowedStockHost(info.thumburl, 'wikimedia')) {
+        downloadUrl = info.thumburl;
+        const scale = Math.min(1, MAX_VIDEO_DIMENSION / Math.max(1, Math.min(origW, origH)), 1920 / Math.max(1, Math.max(origW, origH)));
+        width = Math.round(origW * scale);
+        height = Math.round(origH * scale);
+      } else {
+        continue;
+      }
+    }
+
+    const thumbUrl =
+      info.thumburl && isAllowedStockHost(info.thumburl, 'wikimedia')
+        ? info.thumburl
+        : downloadUrl;
+
+    const cleanFileTitle = (page.title || '')
+      .replace(/^File:/i, '')
+      .replace(/\.[a-z0-9]{2,5}$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .trim();
+    const metaDesc = stripWikimediaHtml(
+      info.extmetadata?.ImageDescription?.value || info.extmetadata?.ObjectName?.value
+    ).slice(0, 220);
+    const categories = stripWikimediaHtml(info.extmetadata?.Categories?.value)
+      .split('|')
+      .map((c) => c.trim())
+      .filter((c) => c.length >= 2)
+      .slice(0, 8)
+      .join(', ');
+    const artist = stripWikimediaHtml(info.extmetadata?.Artist?.value).slice(0, 80) || 'Wikimedia Commons';
+    const description = [cleanFileTitle, metaDesc].filter(Boolean).join(' — ').slice(0, 240);
+    const tags = [cleanFileTitle, categories].filter(Boolean).join(', ');
+    const sourceUrl =
+      info.descriptionurl && isSafeHttpsUrl(info.descriptionurl)
+        ? info.descriptionurl
+        : page.title
+          ? `https://commons.wikimedia.org/wiki/${encodeURIComponent(page.title.replace(/\s+/g, '_'))}`
+          : 'https://commons.wikimedia.org';
+
+    out.push({
+      provider: 'wikimedia',
+      id: `wm_${page.pageid ?? out.length + 1}`,
+      kind: 'image',
+      width,
+      height,
+      downloadUrl,
+      thumbnailUrl: thumbUrl,
+      sourceUrl,
+      author: artist,
+      mimeType: mime,
+      tags,
+      description: description || cleanFileTitle,
+      matchedQuery: cleanQuery,
+    });
+  }
+
+  return out;
+}
+
+export function buildMediaItemFromStockCandidate(
+  cand: StockCandidate,
+  blob: Blob,
+  suffixIndex = 0
+): { item: MediaItem; attribution: StockMediaAttribution } {
+  const objectUrl =
+    typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+      ? URL.createObjectURL(blob)
+      : cand.downloadUrl;
+
+  const tagList = (cand.tags || '')
+    .split(/[,;]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2)
+    .slice(0, 12);
+
+  const attribution: StockMediaAttribution = {
+    provider: cand.provider,
+    id: cand.id,
+    author: cand.author,
+    authorUrl: cand.authorUrl,
+    sourceUrl: cand.sourceUrl,
+    kind: cand.kind,
+    description: (cand.description || cand.tags || '').trim() || undefined,
+    tags: tagList.length > 0 ? tagList : undefined,
+    matchedQuery: cand.matchedQuery,
+    confidence: cand.confidence,
+    lowConfidence: cand.lowConfidence,
+  };
+
+  const ext =
+    cand.kind === 'video'
+      ? 'mp4'
+      : cand.mimeType === 'image/png'
+        ? 'png'
+        : cand.mimeType === 'image/webp'
+          ? 'webp'
+          : 'jpg';
+  const rawLabel = (cand.description || cand.tags || '')
+    .replace(/[^a-zA-Z0-9ÇĞIİÖŞÜçğıöşü\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 28);
+  const item: MediaItem = {
+    id: `stock_${cand.provider}_${cand.id}_${Date.now()}_${suffixIndex}`,
+    name: rawLabel ? `${rawLabel}.${ext}` : `Stok Sahne ${suffixIndex + 1}.${ext}`,
+    kind: cand.kind,
+    mimeType: cand.mimeType || blob.type || (cand.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+    url: objectUrl,
+    size: blob.size,
+    duration: cand.kind === 'video' ? cand.durationSec : undefined,
+    width: cand.width,
+    height: cand.height,
+    lastModified: Date.now(),
+    isTemporaryStock: true,
+    stockAttribution: attribution,
+  };
+
+  return { item, attribution };
+}
+
+/**
+ * Interactive single-source stock search used by Wero Studio's per-scene "Medya Değiştir" modal
+ * with a one-click Wikimedia Commons / Pixabay tab switcher.
+ */
+export async function searchInteractiveStockMedia(params: {
+  query: string;
+  source: StockMediaSource;
+  targetFormat: VideoFormat;
+  pixabayApiKey?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  candidates: StockCandidate[];
+  warning?: string;
+  missingKeyForSource?: boolean;
+}> {
+  const cleanQuery = (params.query || '').trim();
+  if (!cleanQuery) {
+    return { candidates: [], warning: 'Arama yapmak için bir ifade yazın.' };
+  }
+  const fetchImpl = params.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (!fetchImpl) {
+    return { candidates: [], warning: 'Ağ bağlantısı kullanılamıyor.' };
+  }
+  const timeoutMs = params.timeoutMs ?? 12_000;
+
+  let rawCandidates: StockCandidate[] = [];
+  if (params.source === 'wikimedia') {
+    rawCandidates = await searchWikimediaCommonsCandidates({
+      query: cleanQuery,
+      fetchImpl,
+      timeoutMs,
+      signal: params.signal,
+    });
+  } else {
+    const key = (params.pixabayApiKey ?? '').trim();
+    if (!key) {
+      return {
+        candidates: [],
+        missingKeyForSource: true,
+        warning: 'Pixabay araması için API anahtarı gerekli; ücretsiz Wikimedia sekmesini kullanabilirsiniz.',
+      };
+    }
+    rawCandidates = await searchPixabayCandidates({
+      query: cleanQuery,
+      targetFormat: params.targetFormat,
+      apiKey: key,
+      fetchImpl,
+      timeoutMs,
+      signal: params.signal,
+    });
+  }
+
+  const ranked = scoreAndFilterStockCandidates(
+    rawCandidates,
+    params.targetFormat,
+    new Set(),
+    new Set(),
+    undefined,
+    params.source === 'wikimedia'
+  );
+
+  return {
+    candidates: ranked.slice(0, 12),
+    warning:
+      ranked.length === 0
+        ? `"${cleanQuery}" için ${params.source === 'wikimedia' ? 'Wikimedia Commons' : 'Pixabay'} üzerinde uygun medya bulunamadı.`
+        : undefined,
+  };
+}
+
+/**
+ * Downloads a single user-selected stock candidate into a session MediaItem ready for scene assignment.
+ */
+export async function downloadStockCandidateAsMediaItem(
+  cand: StockCandidate,
+  fetchImplArg?: typeof fetch,
+  signal?: AbortSignal,
+  timeoutMs = 15_000
+): Promise<MediaItem | null> {
+  const fetchImpl = fetchImplArg ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (!fetchImpl || !isSafeHttpsUrl(cand.downloadUrl) || signal?.aborted) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  try {
+    const res = await fetchImpl(cand.downloadUrl, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return null;
+    return buildMediaItemFromStockCandidate(cand, blob, 0).item;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
 interface StockQueryCacheEntry {
   cachedAt: number;
   candidates: StockCandidate[];
@@ -1636,12 +2042,15 @@ function buildStockQueryCacheKey(
   query: string,
   targetFormat: VideoFormat,
   pexelsKey: string,
-  pixabayKey: string
+  pixabayKey: string,
+  allowWikimedia: boolean,
+  preferWikimedia: boolean
 ): string {
   const normalizedQ = normalizeTokenText(query);
   const pxFp = pexelsKey ? `px_${hashKeyFingerprint(pexelsKey)}` : '-';
   const pbFp = pixabayKey ? `pb_${hashKeyFingerprint(pixabayKey)}` : '-';
-  return `${pxFp}:${pbFp}:${targetFormat}:${normalizedQ}`;
+  const wmFp = allowWikimedia ? (preferWikimedia ? 'wm1' : 'wmF') : 'wm0';
+  return `${pxFp}:${pbFp}:${wmFp}:${targetFormat}:${normalizedQ}`;
 }
 
 async function queryPoolForBothProviders(params: {
@@ -1649,16 +2058,21 @@ async function queryPoolForBothProviders(params: {
   targetFormat: VideoFormat;
   pexelsKey: string;
   pixabayKey: string;
+  allowWikimedia: boolean;
+  preferWikimedia: boolean;
   fetchImpl: typeof fetch;
   timeoutMs: number;
   signal?: AbortSignal;
   nowMs?: number;
 }): Promise<{ candidates: StockCandidate[]; cacheHit: boolean }> {
+  const isEntityQuery = params.preferWikimedia || isProperNounOrBrandQuery(params.query);
   const cacheKey = buildStockQueryCacheKey(
     params.query,
     params.targetFormat,
     params.pexelsKey,
-    params.pixabayKey
+    params.pixabayKey,
+    params.allowWikimedia,
+    isEntityQuery
   );
   const now = params.nowMs ?? Date.now();
   const cached = stockQueryCache.get(cacheKey);
@@ -1675,29 +2089,72 @@ async function queryPoolForBothProviders(params: {
   }
 
   const pool: StockCandidate[] = [];
-  if (params.pexelsKey) {
-    pool.push(
-      ...(await searchPexelsCandidates({
-        query: params.query,
-        targetFormat: params.targetFormat,
-        apiKey: params.pexelsKey,
-        fetchImpl: params.fetchImpl,
-        timeoutMs: params.timeoutMs,
-        signal: params.signal,
-      }))
-    );
-  }
-  if (params.pixabayKey) {
-    pool.push(
-      ...(await searchPixabayCandidates({
-        query: params.query,
-        targetFormat: params.targetFormat,
-        apiKey: params.pixabayKey,
-        fetchImpl: params.fetchImpl,
-        timeoutMs: params.timeoutMs,
-        signal: params.signal,
-      }))
-    );
+  const queryStockApis = async (): Promise<StockCandidate[]> => {
+    const stockHits: StockCandidate[] = [];
+    if (params.pexelsKey) {
+      stockHits.push(
+        ...(await searchPexelsCandidates({
+          query: params.query,
+          targetFormat: params.targetFormat,
+          apiKey: params.pexelsKey,
+          fetchImpl: params.fetchImpl,
+          timeoutMs: params.timeoutMs,
+          signal: params.signal,
+        }))
+      );
+    }
+    if (params.pixabayKey) {
+      stockHits.push(
+        ...(await searchPixabayCandidates({
+          query: params.query,
+          targetFormat: params.targetFormat,
+          apiKey: params.pixabayKey,
+          fetchImpl: params.fetchImpl,
+          timeoutMs: params.timeoutMs,
+          signal: params.signal,
+        }))
+      );
+    }
+    return stockHits;
+  };
+
+  if (params.allowWikimedia && isEntityQuery) {
+    // Smart priority: proper noun / brand / game / app / historical event -> Wikimedia Commons first
+    const wmHits = await searchWikimediaCommonsCandidates({
+      query: params.query,
+      fetchImpl: params.fetchImpl,
+      timeoutMs: params.timeoutMs,
+      signal: params.signal,
+    });
+    pool.push(...wmHits);
+    const cleanWmCount = wmHits.filter((c) => !isBlacklistedStockCandidate(c, params.query)).length;
+    if (cleanWmCount < 2 && (params.pexelsKey || params.pixabayKey) && !params.signal?.aborted) {
+      pool.push(...(await queryStockApis()));
+    }
+  } else {
+    const stockHits = await queryStockApis();
+    pool.push(...stockHits);
+
+    // Smart fallback: if Pexels/Pixabay keys are absent OR yielded 0 clean/confident hits -> fall back to Wikimedia Commons
+    if (params.allowWikimedia && !params.signal?.aborted) {
+      const usableStockHits = stockHits.filter((c) => !isBlacklistedStockCandidate(c, params.query));
+      const hasConfidentStockHit = usableStockHits.some((c) => {
+        const res = scoreStockMetadataConfidence(params.query, {
+          description: c.description,
+          tags: c.tags,
+        });
+        return res.confidence >= LOW_STOCK_CONFIDENCE_THRESHOLD;
+      });
+      if (usableStockHits.length === 0 || !hasConfidentStockHit) {
+        const wmFallbackHits = await searchWikimediaCommonsCandidates({
+          query: params.query,
+          fetchImpl: params.fetchImpl,
+          timeoutMs: params.timeoutMs,
+          signal: params.signal,
+        });
+        pool.push(...wmFallbackHits);
+      }
+    }
   }
 
   if (pool.length > 0 && !params.signal?.aborted) {
@@ -1741,6 +2198,7 @@ export function cleanupTemporaryStockMedia(items: MediaItem[]): number {
  * - Strict green-screen / chroma-key / junk metadata blacklist
  * - Tiny shared 64x36 thumbnail pixel pre-check before video download
  * - 3-tier search fallback (specific -> broader 2-word -> atmospheric cinematic mood)
+ * - Smart proper-noun & empty/low-confidence routing to keyless Wikimedia Commons
  * - Highest-contrast clean clip flagged as hero opener
  * - Sequential <=1080p downloads (2 GB RAM safe) + abort cleanup
  */
@@ -1749,8 +2207,10 @@ export async function fetchStockMediaForZeroMode(
 ): Promise<FetchStockMediaResult> {
   const pexelsKey = (options.pexelsApiKey ?? '').trim();
   const pixabayKey = (options.pixabayApiKey ?? '').trim();
+  const allowWikimedia =
+    options.allowWikimedia ?? (typeof window !== 'undefined' || Boolean(options.fetchImpl));
 
-  if (!pexelsKey && !pixabayKey) {
+  if (!pexelsKey && !pixabayKey && !allowWikimedia) {
     return {
       items: [],
       attributions: [],
@@ -1918,11 +2378,14 @@ export async function fetchStockMediaForZeroMode(
       if (!tq) continue;
       if (!queriesActuallyTried.includes(tq)) queriesActuallyTried.push(tq);
 
+      const queryPrefersWikimedia = Boolean(options.preferWikimedia) || isProperNounOrBrandQuery(tq);
       const poolRes = await queryPoolForBothProviders({
         query: tq,
         targetFormat: options.targetFormat,
         pexelsKey,
         pixabayKey,
+        allowWikimedia,
+        preferWikimedia: queryPrefersWikimedia,
         fetchImpl,
         timeoutMs,
         signal,
@@ -1936,7 +2399,8 @@ export async function fetchStockMediaForZeroMode(
         usedUrls,
         () => {
           rejectedByBlacklistCount += 1;
-        }
+        },
+        queryPrefersWikimedia
       );
 
       if (ranked.length === 0) {
@@ -2079,11 +2543,17 @@ export async function fetchStockMediaForZeroMode(
     }
 
     const cand = selectedCandidates[i];
+    const providerLabel =
+      cand.provider === 'pexels'
+        ? 'Pexels'
+        : cand.provider === 'wikimedia'
+          ? 'Wikimedia Commons'
+          : 'Pixabay';
     options.onProgress?.({
       current: i + 1,
       total: selectedCandidates.length,
       message: `Stok medya indiriliyor: ${i + 1}/${selectedCandidates.length}`,
-      detail: `${cand.provider === 'pexels' ? 'Pexels' : 'Pixabay'} · ${cand.kind === 'video' ? 'Video' : 'Fotoğraf'} (${cand.width}×${cand.height})`,
+      detail: `${providerLabel} · ${cand.kind === 'video' ? 'Video' : 'Fotoğraf'} (${cand.width}×${cand.height})`,
     });
 
     const controller = new AbortController();
@@ -2100,48 +2570,7 @@ export async function fetchStockMediaForZeroMode(
       const blob = await res.blob();
       if (!blob || blob.size === 0) continue;
 
-      const objectUrl =
-        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-          ? URL.createObjectURL(blob)
-          : cand.downloadUrl;
-
-      const tagList = (cand.tags || '')
-        .split(/[,;]+/)
-        .map((t) => t.trim())
-        .filter((t) => t.length >= 2)
-        .slice(0, 12);
-
-      const attribution: StockMediaAttribution = {
-        provider: cand.provider,
-        id: cand.id,
-        author: cand.author,
-        authorUrl: cand.authorUrl,
-        sourceUrl: cand.sourceUrl,
-        kind: cand.kind,
-        description: (cand.description || cand.tags || '').trim() || undefined,
-        tags: tagList.length > 0 ? tagList : undefined,
-        matchedQuery: cand.matchedQuery,
-        confidence: cand.confidence,
-        lowConfidence: cand.lowConfidence,
-      };
-
-      const ext = cand.kind === 'video' ? 'mp4' : 'jpg';
-      const cleanLabel = (cand.tags || '').replace(/[^a-zA-Z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 28);
-      const item: MediaItem = {
-        id: `stock_${cand.provider}_${cand.id}_${Date.now()}_${i}`,
-        name: cleanLabel ? `${cleanLabel}.${ext}` : `Stok Sahne ${i + 1}.${ext}`,
-        kind: cand.kind,
-        mimeType: cand.mimeType || blob.type || (cand.kind === 'video' ? 'video/mp4' : 'image/jpeg'),
-        url: objectUrl,
-        size: blob.size,
-        duration: cand.kind === 'video' ? cand.durationSec : undefined,
-        width: cand.width,
-        height: cand.height,
-        lastModified: Date.now(),
-        isTemporaryStock: true,
-        stockAttribution: attribution,
-      };
-
+      const { item, attribution } = buildMediaItemFromStockCandidate(cand, blob, i);
       items.push(item);
       attributions.push(attribution);
     } catch {
@@ -2381,7 +2810,14 @@ export function collectCleanStockAttributions(
       dedup.set(key, {
         provider: attr.provider,
         id: attr.id,
-        author: (attr.author || (attr.provider === 'pexels' ? 'Pexels' : 'Pixabay')).trim(),
+        author: (
+          attr.author ||
+          (attr.provider === 'pexels'
+            ? 'Pexels'
+            : attr.provider === 'wikimedia'
+              ? 'Wikimedia Commons'
+              : 'Pixabay')
+        ).trim(),
         ...(attr.authorUrl ? { authorUrl: attr.authorUrl } : {}),
         sourceUrl: attr.sourceUrl,
         kind: attr.kind,
