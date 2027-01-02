@@ -71,7 +71,8 @@ class WakeWordPlugin : Plugin() {
     private fun isBatteryOptimized(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            !(pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false)
+            val ignoring = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            !ignoring
         } else {
             false
         }
