@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "2.1.0",
-  "versionCode": 110,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.1.0+110/wero-studio-2.1.0-110.apk",
-  "sha256": "c36f66064cf032fed4877460245068a97ce125d4032921abb9edd68c4ec1a265",
-  "releaseNotes": "feat(pedro): enhance API vault error handling and failover mechanics"
+  "version": "2.1.1",
+  "versionCode": 111,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.1.1+111/wero-studio-2.1.1-111.apk",
+  "sha256": "0c434a7804642dc00e66f2a12ac051804c29f85b717f7aeece8a1be188b5ae0b",
+  "releaseNotes": "chore(android): bump version and update app branding config"
 }
