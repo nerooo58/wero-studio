@@ -134,7 +134,7 @@ export function PedroSettingsScreen({
   const appVersion =
     typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
       ? __APP_VERSION__
-      : '2.0.0';
+      : '2.0.1';
 
   const sectionSubtitle =
     section === 'apis'
@@ -303,7 +303,7 @@ export function PedroSettingsScreen({
 
               <div className="flex items-center gap-3 shrink-0">
                 <span className="px-2.5 py-1 rounded-full border border-[#F59E0B]/45 bg-[#F59E0B]/12 text-[#FBBF24] text-[11px] font-medium whitespace-nowrap">
-                  {hasUpdateBadge ? 'Güncelleme Var' : 'v2.0 Güncel'}
+                  {hasUpdateBadge ? 'Güncelleme Var' : `v${appVersion} Güncel`}
                 </span>
                 <ChevronRight className="w-4.5 h-4.5 text-[#94A3B8] group-hover:text-[#F59E0B] group-hover:translate-x-0.5 transition-all shrink-0" />
               </div>
@@ -524,7 +524,7 @@ export function PedroSettingsScreen({
                 </p>
               </div>
               <span className="px-3 py-1 rounded-full border border-[#F59E0B]/45 bg-[#F59E0B]/12 text-[#FBBF24] text-xs font-medium shrink-0">
-                v2.0 Güncel
+                {`v${appVersion} Güncel`}
               </span>
             </div>
 

@@ -1,12 +1,25 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Mic, MicOff, Send, X } from 'lucide-react';
-import { PedroGeminiLiveClient, PedroLiveStatus } from './geminiLive';
+import {
+  DynamicPanelContentType,
+  DynamicPanelEngine,
+  DynamicPanelItem,
+} from './DynamicPanelEngine';
+import { PedroGeminiLiveClient, PedroLiveStatus, PedroToolCall } from './geminiLive';
 import { PedroCore } from './PedroCore';
 import { loadPedroApiKeys } from './pedroStorage';
+import { TaskConfirmRequest, TaskFileChip, TaskLogEntry, TaskMonitor } from './TaskMonitor';
 
 interface PedroHomeScreenProps {
   onOpenDrawer: () => void;
   onOpenApiSettings: () => void;
+}
+
+const VALID_PANEL_TYPES = new Set<DynamicPanelContentType>(['table', 'list', 'markdown', 'html']);
+
+function toPanelContentType(raw: unknown): DynamicPanelContentType {
+  const val = String(raw || '').toLowerCase() as DynamicPanelContentType;
+  return VALID_PANEL_TYPES.has(val) ? val : 'markdown';
 }
 
 const STATUS_LABELS: Record<PedroLiveStatus, string> = {
@@ -17,6 +30,7 @@ const STATUS_LABELS: Record<PedroLiveStatus, string> = {
   speaking: 'KONUŞUYOR',
   reconnecting: 'YENİDEN BAĞLANIYOR...',
   no_api_key: 'API GEREKLİ',
+  mic_permission_denied: 'MİKROFON İZNİ GEREKLİ',
   error: 'BAĞLANTI HATASI',
 };
 
@@ -37,6 +51,146 @@ export function PedroHomeScreen({
     null
   );
   const captionTimerRef = useRef<number | null>(null);
+  const zCounterRef = useRef<number>(40);
+
+  const [panels, setPanels] = useState<DynamicPanelItem[]>([]);
+  const [monitorVisible, setMonitorVisible] = useState(false);
+  const [monitorLogs, setMonitorLogs] = useState<TaskLogEntry[]>([]);
+  const [monitorFiles] = useState<TaskFileChip[]>([]);
+  const [confirmRequest] = useState<TaskConfirmRequest | null>(null);
+
+  const appendTaskLog = useCallback((text: string, logStatus: TaskLogEntry['status'] = 'done') => {
+    setMonitorVisible(true);
+    setMonitorLogs((prev) => {
+      const next: TaskLogEntry[] = [
+        ...prev.slice(-14),
+        {
+          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          status: logStatus,
+          timestamp: Date.now(),
+        },
+      ];
+      return next;
+    });
+  }, []);
+
+  const handleFocusPanel = useCallback((id: string) => {
+    zCounterRef.current += 1;
+    const nextZ = zCounterRef.current;
+    setPanels((prev) => prev.map((p) => (p.id === id ? { ...p, zIndex: nextZ } : p)));
+  }, []);
+
+  const handleUpdatePanel = useCallback((id: string, patch: Partial<DynamicPanelItem>) => {
+    setPanels((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  }, []);
+
+  const handleClosePanel = useCallback((id: string) => {
+    setPanels((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  const handlePedroToolCall = useCallback(
+    (call: PedroToolCall) => {
+      const args = call.args || {};
+
+      if (call.name === 'openPanel') {
+        const panelId =
+          typeof args.id === 'string' && args.id.trim()
+            ? args.id.trim()
+            : `panel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const title =
+          typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Pedro Panel';
+        const contentType = toPanelContentType(args.contentType);
+        const rawPos = args.position as { x?: number; y?: number } | undefined;
+        const rawSize = args.size as { width?: number; height?: number } | undefined;
+
+        zCounterRef.current += 1;
+        const nextZ = zCounterRef.current;
+
+        setPanels((prev) => {
+          const offset = (prev.length % 5) * 24;
+          const vpW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+          const defaultW = Math.min(440, Math.max(280, vpW - 32));
+          const nextItem: DynamicPanelItem = {
+            id: panelId,
+            title,
+            contentType,
+            data: args.data ?? '',
+            position: {
+              x:
+                typeof rawPos?.x === 'number'
+                  ? rawPos.x
+                  : Math.max(12, Math.round((vpW - defaultW) / 2) + offset),
+              y: typeof rawPos?.y === 'number' ? rawPos.y : 88 + offset,
+            },
+            size: {
+              width: typeof rawSize?.width === 'number' ? rawSize.width : defaultW,
+              height: typeof rawSize?.height === 'number' ? rawSize.height : 320,
+            },
+            minimized: false,
+            maximized: false,
+            zIndex: nextZ,
+          };
+          const exists = prev.some((p) => p.id === panelId);
+          return exists ? prev.map((p) => (p.id === panelId ? nextItem : p)) : [...prev, nextItem];
+        });
+
+        appendTaskLog(`Panel açıldı: ${title}`, 'done');
+        return { ok: true, id: panelId };
+      }
+
+      if (call.name === 'updatePanel') {
+        const panelId = typeof args.id === 'string' ? args.id.trim() : '';
+        if (!panelId) return { ok: false, error: 'Geçersiz panel id.' };
+        zCounterRef.current += 1;
+        const nextZ = zCounterRef.current;
+
+        setPanels((prev) =>
+          prev.map((p) => {
+            if (p.id !== panelId) return p;
+            const rawPos = args.position as { x?: number; y?: number } | undefined;
+            const rawSize = args.size as { width?: number; height?: number } | undefined;
+            return {
+              ...p,
+              title: typeof args.title === 'string' && args.title.trim() ? args.title.trim() : p.title,
+              contentType: args.contentType ? toPanelContentType(args.contentType) : p.contentType,
+              data: args.data !== undefined ? args.data : p.data,
+              position: rawPos
+                ? {
+                    x: typeof rawPos.x === 'number' ? rawPos.x : p.position.x,
+                    y: typeof rawPos.y === 'number' ? rawPos.y : p.position.y,
+                  }
+                : p.position,
+              size: rawSize
+                ? {
+                    width: typeof rawSize.width === 'number' ? rawSize.width : p.size.width,
+                    height: typeof rawSize.height === 'number' ? rawSize.height : p.size.height,
+                  }
+                : p.size,
+              minimized: typeof args.minimized === 'boolean' ? args.minimized : p.minimized,
+              maximized: typeof args.maximized === 'boolean' ? args.maximized : p.maximized,
+              zIndex: nextZ,
+            };
+          })
+        );
+
+        appendTaskLog(`Panel güncellendi: ${panelId}`, 'done');
+        return { ok: true, id: panelId };
+      }
+
+      if (call.name === 'closePanel') {
+        const panelId = typeof args.id === 'string' ? args.id.trim() : '';
+        if (!panelId) return { ok: false, error: 'Geçersiz panel id.' };
+        handleClosePanel(panelId);
+        appendTaskLog(`Panel kapatıldı: ${panelId}`, 'done');
+        return { ok: true, id: panelId };
+      }
+
+      appendTaskLog(`Bilinmeyen araç çağrısı: ${call.name}`, 'error');
+      return { ok: false, error: `Desteklenmeyen araç: ${call.name}` };
+    },
+    [appendTaskLog, handleClosePanel]
+  );
 
   const showCaption = useCallback((role: 'user' | 'model', text: string) => {
     const trimmed = text.trim();
@@ -60,6 +214,7 @@ export function PedroHomeScreen({
       onTranscript: (role, text) => {
         showCaption(role, text);
       },
+      onToolCall: handlePedroToolCall,
       onError: (msg) => {
         setStatusDetail(msg);
       },
@@ -79,7 +234,7 @@ export function PedroHomeScreen({
       client.disconnect();
       clientRef.current = null;
     };
-  }, [showCaption]);
+  }, [handlePedroToolCall, showCaption]);
 
   const sampleWaveform = useCallback((out: Float32Array) => {
     return clientRef.current ? clientRef.current.sampleWaveform(out) : 0;
@@ -96,7 +251,12 @@ export function PedroHomeScreen({
       return;
     }
 
-    if (status === 'idle' || status === 'error' || status === 'no_api_key') {
+    if (
+      status === 'idle' ||
+      status === 'error' ||
+      status === 'no_api_key' ||
+      status === 'mic_permission_denied'
+    ) {
       setMuted(false);
       client.setMuted(false);
       await client.connect(geminiKey);
@@ -132,7 +292,12 @@ export function PedroHomeScreen({
     const client = clientRef.current;
     if (!client) return;
 
-    if (status === 'idle' || status === 'error' || status === 'no_api_key') {
+    if (
+      status === 'idle' ||
+      status === 'error' ||
+      status === 'no_api_key' ||
+      status === 'mic_permission_denied'
+    ) {
       await client.connect(geminiKey);
     }
 
@@ -149,7 +314,7 @@ export function PedroHomeScreen({
   const statusLabel = STATUS_LABELS[status] || 'HAZIR';
 
   const statusDotClass = useMemo(() => {
-    if (status === 'no_api_key' || status === 'error') {
+    if (status === 'no_api_key' || status === 'error' || status === 'mic_permission_denied') {
       return 'bg-[#EF4444] shadow-[0_0_12px_rgba(239,68,68,0.85)]';
     }
     if (status === 'connecting' || status === 'reconnecting') {
@@ -227,7 +392,7 @@ export function PedroHomeScreen({
         <div className="shrink-0 flex flex-col items-center text-center mt-1 sm:mt-2 mb-3 sm:mb-4 px-4">
           <div
             className={`font-display text-[12px] sm:text-[13px] font-medium tracking-[0.34em] uppercase transition-colors ${
-              status === 'no_api_key' || status === 'error'
+              status === 'no_api_key' || status === 'error' || status === 'mic_permission_denied'
                 ? 'text-[#FBBF24]'
                 : status === 'speaking'
                   ? 'text-[#FEF3C7]'
@@ -252,6 +417,17 @@ export function PedroHomeScreen({
               />
             ))}
           </div>
+
+          {/* Graceful mic permission denied retry pill */}
+          {status === 'mic_permission_denied' && (
+            <button
+              type="button"
+              onClick={handleToggleMic}
+              className="mt-3 px-3.5 py-1.5 rounded-full border border-[#F59E0B]/45 bg-[#F59E0B]/12 hover:bg-[#F59E0B]/20 text-[#FEF3C7] text-[11px] font-medium tracking-wide transition-all active:scale-[0.97] cursor-pointer"
+            >
+              Mikrofon izni ver ve tekrar dene
+            </button>
+          )}
 
           {/* Graceful API key missing / error action pill */}
           {(status === 'no_api_key' || status === 'error') && (
@@ -359,6 +535,23 @@ export function PedroHomeScreen({
           </button>
         </div>
       </footer>
+
+      {/* Faz 2: Universal Draggable Dynamic Floating Panels */}
+      <DynamicPanelEngine
+        panels={panels}
+        onFocus={handleFocusPanel}
+        onUpdate={handleUpdatePanel}
+        onClose={handleClosePanel}
+      />
+
+      {/* Faz 2: Live Task Monitor (bottom-right draggable dark-glass card) */}
+      <TaskMonitor
+        visible={monitorVisible}
+        logs={monitorLogs}
+        files={monitorFiles}
+        confirmRequest={confirmRequest}
+        onDismiss={() => setMonitorVisible(false)}
+      />
     </div>
   );
 }

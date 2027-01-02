@@ -6,11 +6,19 @@ export type PedroLiveStatus =
   | 'speaking'
   | 'reconnecting'
   | 'no_api_key'
+  | 'mic_permission_denied'
   | 'error';
+
+export interface PedroToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
 
 export interface PedroLiveCallbacks {
   onStatusChange?: (status: PedroLiveStatus, detail?: string) => void;
   onTranscript?: (role: 'user' | 'model', text: string) => void;
+  onToolCall?: (call: PedroToolCall) => unknown | Promise<unknown>;
   onError?: (message: string) => void;
 }
 
@@ -23,7 +31,104 @@ const OUTPUT_SAMPLE_RATE = 24000;
 const MAX_RECONNECT_ATTEMPTS = 3;
 
 const PEDRO_SYSTEM_INSTRUCTION =
-  'Sen Pedro’sun. Kullanıcının sıcak, zeki, sakin, kısa ve doğal Türkçe konuşan kişisel yapay zeka asistanısın. Yanıtların anlaşılır ve öz olsun.';
+  'Sen Pedro’sun. Kullanıcının sıcak, zeki, sakin, kısa ve doğal Türkçe konuşan kişisel yapay zeka asistanısın. Yanıtların anlaşılır ve öz olsun. Kullanıcı tablo, liste, not/markdown veya HTML önizleme istediğinde openPanel aracını kullan; açık panelleri düzenlemek için updatePanel, kapatmak için closePanel çağır.';
+
+const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
+  {
+    name: 'openPanel',
+    description:
+      'Kullanıcı ekranında sürüklenebilir koyu cam bir yüzen pencere açar. Tablo, liste, markdown veya güvenli HTML önizleme gösterebilir.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        id: { type: 'STRING', description: 'Benzersiz pencere kimliği' },
+        title: { type: 'STRING', description: 'Pencere başlığı' },
+        contentType: {
+          type: 'STRING',
+          enum: ['table', 'list', 'markdown', 'html'],
+          description: 'İçerik tipi: table, list, markdown veya html',
+        },
+        data: {
+          type: 'OBJECT',
+          description:
+            'Pencere içeriği. table için {headers, rows}, list için {items}, markdown için {text}, html için {html}.',
+        },
+        position: {
+          type: 'OBJECT',
+          properties: {
+            x: { type: 'NUMBER' },
+            y: { type: 'NUMBER' },
+          },
+        },
+        size: {
+          type: 'OBJECT',
+          properties: {
+            width: { type: 'NUMBER' },
+            height: { type: 'NUMBER' },
+          },
+        },
+      },
+      required: ['title', 'contentType', 'data'],
+    },
+  },
+  {
+    name: 'updatePanel',
+    description: 'Açık bir yüzen pencerenin konumunu, boyutunu, durumunu veya içeriğini günceller.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        id: { type: 'STRING', description: 'Güncellenecek pencere kimliği' },
+        title: { type: 'STRING' },
+        position: {
+          type: 'OBJECT',
+          properties: {
+            x: { type: 'NUMBER' },
+            y: { type: 'NUMBER' },
+          },
+        },
+        size: {
+          type: 'OBJECT',
+          properties: {
+            width: { type: 'NUMBER' },
+            height: { type: 'NUMBER' },
+          },
+        },
+        minimized: { type: 'BOOLEAN' },
+        maximized: { type: 'BOOLEAN' },
+        contentType: {
+          type: 'STRING',
+          enum: ['table', 'list', 'markdown', 'html'],
+        },
+        data: { type: 'OBJECT' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'closePanel',
+    description: 'Açık bir yüzen pencereyi kapatır.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        id: { type: 'STRING', description: 'Kapatılacak pencere kimliği' },
+      },
+      required: ['id'],
+    },
+  },
+];
+
+function isMicPermissionDeniedError(err: unknown): boolean {
+  if (!err) return false;
+  const name =
+    typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+  const message =
+    err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  return (
+    name === 'NotAllowedError' ||
+    name === 'PermissionDeniedError' ||
+    /permission\s*denied|not\s*allowed|mikrofon\s*izni/i.test(message)
+  );
+}
 
 function float32ToPcm16Base64(floatData: Float32Array): string {
   const pcm16 = new Int16Array(floatData.length);
@@ -166,6 +271,12 @@ export class PedroGeminiLiveClient {
       await this.ensureAudioInput();
       this.ensureAudioOutput();
     } catch (err) {
+      if (isMicPermissionDeniedError(err)) {
+        const deniedMsg = 'Mikrofon izni reddedildi. Lütfen uygulama ayarlarından izin verin.';
+        this.callbacks.onError?.(deniedMsg);
+        this.setStatus('mic_permission_denied', deniedMsg);
+        return;
+      }
       const msg =
         err instanceof Error
           ? err.message
@@ -208,6 +319,11 @@ export class PedroGeminiLiveClient {
           systemInstruction: {
             parts: [{ text: PEDRO_SYSTEM_INSTRUCTION }],
           },
+          tools: [
+            {
+              functionDeclarations: PEDRO_PANEL_FUNCTION_DECLARATIONS,
+            },
+          ],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
         },
@@ -269,6 +385,21 @@ export class PedroGeminiLiveClient {
       return;
     }
 
+    const toolCall = msg.toolCall as
+      | {
+          functionCalls?: Array<{
+            id?: string;
+            name?: string;
+            args?: Record<string, unknown>;
+          }>;
+        }
+      | undefined;
+
+    if (toolCall?.functionCalls && toolCall.functionCalls.length > 0) {
+      void this.handleToolCalls(toolCall.functionCalls);
+      return;
+    }
+
     const serverContent = msg.serverContent as Record<string, unknown> | undefined;
     if (!serverContent) return;
 
@@ -304,6 +435,58 @@ export class PedroGeminiLiveClient {
 
     if (serverContent.turnComplete) {
       this.scheduleSpeakingReset();
+    }
+  }
+
+  private async handleToolCalls(
+    calls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>
+  ): Promise<void> {
+    const functionResponses: Array<{
+      id: string;
+      name: string;
+      response: Record<string, unknown>;
+    }> = [];
+
+    for (const raw of calls) {
+      const id = raw.id || `call-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const name = raw.name || '';
+      const args = raw.args && typeof raw.args === 'object' ? raw.args : {};
+      try {
+        const result = this.callbacks.onToolCall
+          ? await this.callbacks.onToolCall({ id, name, args })
+          : { ok: false, error: 'Araç yöneticisi bağlı değil.' };
+        functionResponses.push({
+          id,
+          name,
+          response:
+            result && typeof result === 'object' && !Array.isArray(result)
+              ? (result as Record<string, unknown>)
+              : { result },
+        });
+      } catch (err) {
+        functionResponses.push({
+          id,
+          name,
+          response: {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Araç çalıştırılamadı.',
+          },
+        });
+      }
+    }
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && functionResponses.length > 0) {
+      try {
+        this.ws.send(
+          JSON.stringify({
+            toolResponse: {
+              functionResponses,
+            },
+          })
+        );
+      } catch {
+        // Ignore send error if socket closed mid-execution
+      }
     }
   }
 
