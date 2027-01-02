@@ -324,15 +324,15 @@ test('v1.0.86 aligns all version files to 1.0.86 / versionCode 87 and preserves 
   const latest = JSON.parse(readFileSync('latest.json', 'utf8'));
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.equal(pkg.version, '1.0.99');
-  assert.equal(pkg.versionCode, 100);
-  assert.equal(latest.version, '1.0.99');
-  assert.equal(latest.versionCode, 100);
+  assert.equal(pkg.version, '1.1.0');
+  assert.equal(pkg.versionCode, 101);
+  assert.equal(latest.version, '1.1.0');
+  assert.equal(latest.versionCode, 101);
   assert.equal(
     latest.apkUrl,
-    'https://github.com/nerooo58/wero-studio/releases/download/v1.0.99+100/wero-studio-1.0.99-100.apk'
+    'https://github.com/nerooo58/wero-studio/releases/download/v1.1.0+101/wero-studio-1.1.0-101.apk'
   );
   assert.match(latest.sha256, /^[a-f0-9]{64}$/i);
-  assert.match(gradle, /version:\s*'1\.0\.99',\s*versionCode:\s*100/);
-  assert.equal(getCurrentAppVersion(), '1.0.99');
+  assert.match(gradle, /version:\s*'1\.1\.0',\s*versionCode:\s*101/);
+  assert.equal(getCurrentAppVersion(), '1.1.0');
 });

@@ -15,4 +15,12 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CrashLogPlugin.class);
         super.onCreate(savedInstanceState);
     }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (MediaGalleryPlugin.isKeepScreenOnRequested()) {
+            MediaGalleryPlugin.applyKeepScreenOn(this, true);
+        }
+    }
 }

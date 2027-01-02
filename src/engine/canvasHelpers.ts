@@ -526,7 +526,7 @@ export function computeKenBurnsCrop(
  */
 export function drawUnmodifiedMedia(
   ctx: CanvasRenderingContext2D,
-  source: HTMLImageElement | HTMLVideoElement,
+  source: CanvasImageSource,
   srcW: number,
   srcH: number,
   box: DrawMediaRect,

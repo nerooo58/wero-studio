@@ -18,7 +18,7 @@ export const FONT_BODY = '"DM Sans", system-ui, -apple-system, sans-serif';
 export const FONT_MONO = '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
 
 export interface MediaAssetEntry {
-  element: HTMLImageElement | HTMLVideoElement;
+  element: HTMLImageElement | HTMLVideoElement | CanvasImageSource;
   kind: 'image' | 'video';
   width: number;
   height: number;

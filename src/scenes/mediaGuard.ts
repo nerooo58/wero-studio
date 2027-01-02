@@ -11,6 +11,9 @@ export function isDrawableSource(el: unknown): el is CanvasImageSource {
   if (typeof HTMLVideoElement !== 'undefined' && el instanceof HTMLVideoElement) {
     return el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0;
   }
+  if (typeof VideoFrame !== 'undefined' && el instanceof VideoFrame) {
+    return el.codedWidth > 0 && el.codedHeight > 0 && (el.displayWidth > 0 || el.codedWidth > 0);
+  }
   if (typeof HTMLCanvasElement !== 'undefined' && el instanceof HTMLCanvasElement) {
     return el.width > 0 && el.height > 0;
   }

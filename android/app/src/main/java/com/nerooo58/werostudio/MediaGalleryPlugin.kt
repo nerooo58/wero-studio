@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -28,6 +29,31 @@ import java.util.concurrent.Executors
  */
 @CapacitorPlugin(name = "MediaGallery")
 class MediaGalleryPlugin : Plugin() {
+
+    companion object {
+        @Volatile
+        private var keepScreenOnRequested: Boolean = false
+
+        @JvmStatic
+        fun isKeepScreenOnRequested(): Boolean = keepScreenOnRequested
+
+        @JvmStatic
+        fun applyKeepScreenOn(activity: android.app.Activity?, enabled: Boolean): Boolean {
+            if (activity == null) return false
+            return try {
+                if (enabled) {
+                    activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    activity.window.decorView.keepScreenOn = true
+                } else {
+                    activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    activity.window.decorView.keepScreenOn = false
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
 
     private data class StreamSession(
         val id: String,
@@ -510,7 +536,41 @@ class MediaGalleryPlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun setKeepScreenOn(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", false) ?: false
+        keepScreenOnRequested = enabled
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().apply { put("active", false) })
+            return
+        }
+        act.runOnUiThread {
+            val applied = applyKeepScreenOn(act, enabled)
+            call.resolve(JSObject().apply { put("active", applied && enabled) })
+        }
+    }
+
+    override fun handleOnResume() {
+        super.handleOnResume()
+        if (keepScreenOnRequested) {
+            val act = activity ?: return
+            act.runOnUiThread {
+                if (keepScreenOnRequested) {
+                    applyKeepScreenOn(act, true)
+                }
+            }
+        }
+    }
+
     override fun handleOnDestroy() {
+        keepScreenOnRequested = false
+        val act = activity
+        if (act != null) {
+            act.runOnUiThread {
+                applyKeepScreenOn(act, false)
+            }
+        }
         val activeIds = sessions.keys.toList()
         for (id in activeIds) {
             cleanupSession(id, deleteIncomplete = true)

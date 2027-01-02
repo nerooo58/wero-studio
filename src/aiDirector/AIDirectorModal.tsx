@@ -31,6 +31,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { ExportTestPanel } from '../components/ExportTestPanel';
 import { YouTubeSettingsSection } from '../components/YouTubeSettingsSection';
 import { YouTubeVisibilityPicker } from '../components/YouTubeVisibilityPicker';
 import { buildDefaultScheduledLocalIso } from '../youtube/packager';
@@ -217,7 +218,7 @@ export function AIDirectorModal({
   const wasOpenRef = useRef<boolean>(false);
 
   const [view, setView] = useState<'studio' | 'plan_json' | 'settings'>('studio');
-  const [settingsTab, setSettingsTab] = useState<'pool' | 'youtube'>('pool');
+  const [settingsTab, setSettingsTab] = useState<'pool' | 'youtube' | 'export_test'>('pool');
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [ytPrepEnabled, setYtPrepEnabled] = useState<boolean>(false);
   const [ytUltraAutomation, setYtUltraAutomation] = useState<boolean>(() =>
@@ -1305,38 +1306,52 @@ export function AIDirectorModal({
           {/* === CENTRALIZED API POOL + YOUTUBE SETTINGS VIEW === */}
           {view === 'settings' && (
             <div className="space-y-5">
-              {/* Settings Sub-tabs: AI Pool vs YouTube */}
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0D0F13] border border-[#1E222B]">
+              {/* Settings Sub-tabs: AI Pool vs YouTube vs Export Test */}
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#0D0F13] border border-[#1E222B]">
                 <button
                   type="button"
                   onClick={() => setSettingsTab('pool')}
-                  className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     settingsTab === 'pool'
                       ? 'bg-[#1D222C] text-[#F2F4F7]'
                       : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                   }`}
                 >
-                  <KeyRound className="w-3.5 h-3.5 text-[#22D3EE]" />
-                  <span>API Havuzu &amp; Ajanlar</span>
+                  <KeyRound className="w-3.5 h-3.5 text-[#22D3EE] shrink-0" />
+                  <span className="truncate">API &amp; Ajanlar</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setSettingsTab('youtube')}
-                  className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     settingsTab === 'youtube'
                       ? 'bg-[#1D222C] text-[#F2F4F7]'
                       : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                   }`}
                 >
-                  <Tv className="w-3.5 h-3.5 text-[#F87171]" />
+                  <Tv className="w-3.5 h-3.5 text-[#F87171] shrink-0" />
                   <span>YouTube</span>
                   {ytAuthStatus?.connected && !ytAuthStatus.reauthRequired && (
                     <span aria-hidden="true" className="w-2 h-2 rounded-full bg-[#22C55E]" />
                   )}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsTab('export_test')}
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    settingsTab === 'export_test'
+                      ? 'bg-[#1D222C] text-[#F2F4F7]'
+                      : 'text-[#8A92A2] hover:text-[#E5E7EB]'
+                  }`}
+                >
+                  <Gauge className="w-3.5 h-3.5 text-[#22D3EE] shrink-0" />
+                  <span>Export Testi</span>
+                </button>
               </div>
 
-              {settingsTab === 'youtube' ? (
+              {settingsTab === 'export_test' ? (
+                <ExportTestPanel />
+              ) : settingsTab === 'youtube' ? (
                 <YouTubeSettingsSection
                   onStatusChange={setYtAuthStatus}
                   onUltraAutomationChange={setYtUltraAutomation}

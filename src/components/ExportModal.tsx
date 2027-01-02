@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, Download, FileText, Info, Share2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Download, FileText, Info, Share2, ShieldCheck, X } from 'lucide-react';
 import {
   ExportFps,
   ExportResolution,
@@ -20,6 +20,7 @@ interface ExportModalProps {
   onClose: () => void;
   onShareNative?: (nativeUri: string, fileName: string) => void;
   onSelectQualityPreset?: (resolution: ExportResolution, fps: ExportFps) => void;
+  keepScreenAwakeActive?: boolean;
 }
 
 export function ExportModal({
@@ -31,6 +32,7 @@ export function ExportModal({
   onClose,
   onShareNative,
   onSelectQualityPreset,
+  keepScreenAwakeActive = false,
 }: ExportModalProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [logSaving, setLogSaving] = useState(false);
@@ -167,9 +169,14 @@ export function ExportModal({
                     style={{ width: `${Math.min(100, Math.max(0, state.progress))}%` }}
                   />
                 </div>
-                <p className="mt-3 text-xs text-[#8A92A2] leading-relaxed">
-                  Video kare kare yüksek hassasiyetle işleniyor. İşlem tamamlanana kadar bu ekranı açık tutun.
-                </p>
+                <div className="mt-3 rounded-xl border border-[#10B981]/25 bg-[#10B981]/8 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-[#A7F3D0]">
+                  <ShieldCheck className="w-4 h-4 shrink-0 text-[#34D399]" />
+                  <span>
+                    {keepScreenAwakeActive
+                      ? 'Ekran export bitene kadar sürekli açık tutuluyor.'
+                      : 'Video kare kare yüksek hassasiyetle işleniyor. İşlem bitene kadar ekranı açık tutun.'}
+                  </span>
+                </div>
                 {state.downgradeNotice && (
                   <div className="mt-3 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 p-3 text-xs text-[#FDE68A] leading-relaxed">
                     {state.downgradeNotice}
