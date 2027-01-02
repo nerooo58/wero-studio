@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.98",
-  "versionCode": 99,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.98+99/wero-studio-1.0.98-99.apk",
-  "sha256": "67ff7ff8915011def21ad0b689daa89572fb78faa4bae25409ffe10de97aeac7",
-  "releaseNotes": "feat(export): bump version to 1.0.98 and improve Media3 export bridge"
+  "version": "1.0.99",
+  "versionCode": 100,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.99+100/wero-studio-1.0.99-100.apk",
+  "sha256": "cda04740971b62170c90e5bdc4a5b5fdf25ce568fe3f9ead5fa10547179766ec",
+  "releaseNotes": "feat(engine): optimize template export and bump version to 1.0.99"
 }
