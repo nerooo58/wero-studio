@@ -1,9 +1,11 @@
 import { ExportFps, ExportResolution } from '../types';
 
-export type ExportRouteId = 'mediabunny';
+export type ExportRouteId = 'mediabunny' | 'clean_native' | 'js_fallback';
 
 export const EXPORT_ROUTE_LABELS: Record<ExportRouteId, string> = {
   mediabunny: 'Export (H.264)',
+  clean_native: 'CleanExport (Native H.264)',
+  js_fallback: 'Web Önizleme (Fallback)',
 };
 
 export const INTEGRITY_TIMEOUT_MS = 5_000;
