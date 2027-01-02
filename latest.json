@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "2.0.6",
-  "versionCode": 108,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.0.6+108/wero-studio-2.0.6-108.apk",
-  "sha256": "18edf113463f0da13d7170fe8c824fb4295689268f2fd1437fce0db1da41b6d4",
-  "releaseNotes": "fix(android): expose companion object methods with @JvmStatic"
+  "version": "2.1.0",
+  "versionCode": 110,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.1.0+110/wero-studio-2.1.0-110.apk",
+  "sha256": "ce1690bb99352c9e909beba76f647554b2cfe2389e5615ef2eb10ef31f5eba2e",
+  "releaseNotes": "fix(android): fix battery optimization check logic"
 }
