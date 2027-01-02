@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "1.0.96",
-  "versionCode": 97,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.96+97/wero-studio-1.0.96-97.apk",
-  "sha256": "b91f23c30222db93109526fb92d3a9a3436754954610d6946078e05e0851e09c",
-  "releaseNotes": "fix(export): bump app version to 1.0.96 and refine Media3 overlay rendering"
+  "version": "1.0.97",
+  "versionCode": 98,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v1.0.97+98/wero-studio-1.0.97-98.apk",
+  "sha256": "4deab08c4ef551a794ff2dbfe644e64a6fab00119c30b58ea6fd9c8612938030",
+  "releaseNotes": "refactor(export): update Ken Burns zoom effect and bump app version"
 }
