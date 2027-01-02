@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "2.0.1",
-  "versionCode": 103,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.0.1+103/wero-studio-2.0.1-103.apk",
-  "sha256": "004af0ef9efb22c8506aed1249925cb2e03d64e389ee724fd86234ab76483976",
-  "releaseNotes": "feat(android): add audio recording permissions and dynamic panel engine"
+  "version": "2.0.6",
+  "versionCode": 108,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.0.6+108/wero-studio-2.0.6-108.apk",
+  "sha256": "18edf113463f0da13d7170fe8c824fb4295689268f2fd1437fce0db1da41b6d4",
+  "releaseNotes": "fix(android): expose companion object methods with @JvmStatic"
 }
