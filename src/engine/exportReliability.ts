@@ -1,11 +1,9 @@
 import { ExportFps, ExportResolution } from '../types';
 
-export type ExportRouteId = 'clean_native' | 'transmux' | 'js_fallback';
+export type ExportRouteId = 'mediabunny';
 
 export const EXPORT_ROUTE_LABELS: Record<ExportRouteId, string> = {
-  clean_native: 'CleanExport Native',
-  transmux: 'Transmux',
-  js_fallback: 'JS Yedek',
+  mediabunny: 'Export (H.264)',
 };
 
 export const INTEGRITY_TIMEOUT_MS = 5_000;
@@ -324,12 +322,12 @@ export async function runWithIntegrityTimeout<T>(
 
 export interface OrchestrateReliableExportParams<TNative, TResult> {
   shouldTryNative: boolean;
-  preferredNativeRoute?: Exclude<ExportRouteId, 'js_fallback'>;
+  preferredNativeRoute?: ExportRouteId;
   signal?: AbortSignal;
   tryNative: () => Promise<TNative>;
   validateNativeResult?: (res: TNative) => ExportIntegrityReport;
-  mapNativeResult: (res: TNative, route: Exclude<ExportRouteId, 'js_fallback'>) => TResult;
-  detectNativeRoute?: (res: TNative) => Exclude<ExportRouteId, 'js_fallback'>;
+  mapNativeResult: (res: TNative, route: ExportRouteId) => TResult;
+  detectNativeRoute?: (res: TNative) => ExportRouteId;
   runJsFallback: (fallbackReason: string | null) => Promise<TResult>;
   onRouteSelected?: (route: ExportRouteId, reason: string | null) => void;
 }
@@ -344,18 +342,14 @@ export interface ReliableExportOutcome<TResult> {
 }
 
 /**
- * Orchestrates Native -> JS fallback safely:
- * - Attempts native route when available and eligible.
- * - Verifies native output integrity before accepting it.
- * - On any non-abort native failure or integrity error, automatically invokes the JS
- *   fallback engine (exporter.ts) and clearly reports the active route and reason.
+ * Orchestrates export execution with integrity verification.
  */
 export async function orchestrateReliableExport<TNative, TResult>(
   params: OrchestrateReliableExportParams<TNative, TResult>
 ): Promise<ReliableExportOutcome<TResult>> {
   const {
     shouldTryNative,
-    preferredNativeRoute = 'clean_native',
+    preferredNativeRoute = 'mediabunny',
     signal,
     tryNative,
     validateNativeResult,
@@ -366,13 +360,13 @@ export async function orchestrateReliableExport<TNative, TResult>(
   } = params;
 
   if (!shouldTryNative) {
-    const reason = 'Web / native dışı ortam — JS yedek motoru kullanıldı.';
-    onRouteSelected?.('js_fallback', reason);
+    const reason = 'Web / native dışı ortam — Export motoru kullanıldı.';
+    onRouteSelected?.('mediabunny', reason);
     const result = await runJsFallback(reason);
     return {
       result,
-      route: 'js_fallback',
-      routeLabel: EXPORT_ROUTE_LABELS.js_fallback,
+      route: 'mediabunny',
+      routeLabel: EXPORT_ROUTE_LABELS.mediabunny,
       fallbackUsed: false,
       fallbackReason: null,
       integrityReport: null,
@@ -386,13 +380,13 @@ export async function orchestrateReliableExport<TNative, TResult>(
     const integrity = validateNativeResult ? validateNativeResult(nativeRes) : null;
 
     if (integrity && !integrity.valid) {
-      fallbackReason = `Native çıktı doğrulaması başarısız (${integrity.message})`;
-      onRouteSelected?.('js_fallback', fallbackReason);
+      fallbackReason = `Çıktı doğrulaması başarısız (${integrity.message})`;
+      onRouteSelected?.('mediabunny', fallbackReason);
       const fallbackResult = await runJsFallback(fallbackReason);
       return {
         result: fallbackResult,
-        route: 'js_fallback',
-        routeLabel: EXPORT_ROUTE_LABELS.js_fallback,
+        route: 'mediabunny',
+        routeLabel: EXPORT_ROUTE_LABELS.mediabunny,
         fallbackUsed: true,
         fallbackReason,
         integrityReport: integrity,
@@ -412,16 +406,16 @@ export async function orchestrateReliableExport<TNative, TResult>(
     if (signal?.aborted) {
       throw err;
     }
-    const detail = err instanceof Error && err.message ? err.message : 'Bilinmeyen native hata';
-    fallbackReason = `Native dışa aktarma başarısız oldu (${detail}). JS yedek motoruna geçildi.`;
+    const detail = err instanceof Error && err.message ? err.message : 'Bilinmeyen hata';
+    fallbackReason = `Dışa aktarma başarısız oldu (${detail}).`;
   }
 
-  onRouteSelected?.('js_fallback', fallbackReason);
+  onRouteSelected?.('mediabunny', fallbackReason);
   const fallbackResult = await runJsFallback(fallbackReason);
   return {
     result: fallbackResult,
-    route: 'js_fallback',
-    routeLabel: EXPORT_ROUTE_LABELS.js_fallback,
+    route: 'mediabunny',
+    routeLabel: EXPORT_ROUTE_LABELS.mediabunny,
     fallbackUsed: true,
     fallbackReason,
     integrityReport: null,

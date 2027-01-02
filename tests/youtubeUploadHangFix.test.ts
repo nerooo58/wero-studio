@@ -53,7 +53,7 @@ describe('Wero Studio v1.0.60 YouTube yükleme öncesi kilit düzeltmesi', () =>
         nativeUri: 'content://media/external/video/media/99',
         integrityValid: true,
         integrityMessage: 'Hazır',
-        exportRoute: 'clean_native',
+        exportRoute: 'mediabunny',
       },
       integrity: { valid: true, message: 'Hazır' },
     });
@@ -72,14 +72,14 @@ describe('Wero Studio v1.0.60 YouTube yükleme öncesi kilit düzeltmesi', () =>
     assert.equal(state.uploadProgress.message, 'Oturum ve kanal yetkisi kontrol ediliyor...');
   });
 
-  it('tamamlanmış clean_native çıktıda ağır bütünlük taramasını atlar (< 50 ms) ve [YouTubeUpload] loglar', async () => {
+  it('tamamlanmış mediabunny çıktıda ağır bütünlük taramasını atlar (< 50 ms) ve [YouTubeUpload] loglar', async () => {
     clearDiagnosticBufferForTest();
     const startedAt = Date.now();
     const res = await verifyExportedVideoForYouTube({
       nativeUri: 'content://media/external/video/media/42',
       fileSizeBytes: 88 * 1024 * 1024,
       expectedDurationSec: 120,
-      exportRoute: 'clean_native',
+      exportRoute: 'mediabunny',
     });
     const elapsedMs = Date.now() - startedAt;
 

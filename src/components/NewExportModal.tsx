@@ -41,7 +41,10 @@ export interface NewExportState {
   savedLocation: string | null;
   blobUrl: string | null;
   codecUsed: string | null;
+  hardwareAccelerationUsed: HardwareAcceleration | null;
   audioEncoded: boolean;
+  warnings: string[];
+  logText: string | null;
   errorMessage: string | null;
   errorLog: string | null;
 }
@@ -66,7 +69,10 @@ export const INITIAL_NEW_EXPORT_STATE: NewExportState = {
   savedLocation: null,
   blobUrl: null,
   codecUsed: null,
+  hardwareAccelerationUsed: null,
   audioEncoded: false,
+  warnings: [],
+  logText: null,
   errorMessage: null,
   errorLog: null,
 };
@@ -99,13 +105,16 @@ export function NewExportModal({
 }: NewExportModalProps) {
   const [copiedError, setCopiedError] = useState(false);
   const [copiedProbe, setCopiedProbe] = useState(false);
+  const [copiedLog, setCopiedLog] = useState(false);
   const errorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const probeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const logTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (state.status === 'idle' || state.status === 'recording') {
       setCopiedError(false);
       setCopiedProbe(false);
+      setCopiedLog(false);
     }
   }, [state.status]);
 
@@ -173,6 +182,14 @@ export function NewExportModal({
     });
   };
 
+  const handleCopyExportLog = async () => {
+    const text = state.logText || '';
+    await copyTextWithFallback(text, logTextareaRef.current, () => {
+      setCopiedLog(true);
+      window.setTimeout(() => setCopiedLog(false), 2000);
+    });
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
@@ -187,10 +204,10 @@ export function NewExportModal({
               id="new-export-modal-title"
               className="font-display text-lg font-bold text-[#F2F4F7]"
             >
-              {state.status === 'configuring' && 'Yeni Export (beta) — Kalite Seçimi'}
-              {state.status === 'recording' && 'Yeni Export (beta)'}
+              {state.status === 'configuring' && 'Export — Kalite Seçimi'}
+              {state.status === 'recording' && 'Export'}
               {state.status === 'done' && (isNativeSaved ? 'Video Galeriye Kaydedildi' : 'Video Hazır')}
-              {state.status === 'error' && 'Yeni Export Durduruldu'}
+              {state.status === 'error' && 'Export Durduruldu'}
             </h2>
             <p className="mt-1 text-xs font-mono tabular-nums text-[#8A92A2]">
               {qualityConfig.width}×{qualityConfig.height} · {qualityConfig.fps} FPS · ~
@@ -421,6 +438,23 @@ export function NewExportModal({
               )}
             </div>
 
+            {state.warnings.length > 0 && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#F59E0B]/40 bg-[#1C160A] px-3.5 py-2.5 space-y-1 text-xs text-[#FDE68A]"
+              >
+                <div className="flex items-center gap-2 font-semibold text-[#FBBF24]">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Ses / Dışa Aktarma Uyarısı</span>
+                </div>
+                {state.warnings.map((w, idx) => (
+                  <p key={idx} className="leading-relaxed">
+                    {w}
+                  </p>
+                ))}
+              </div>
+            )}
+
             <div className="rounded-xl border border-[#10B981]/25 bg-[#10B981]/8 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-[#A7F3D0]">
               <ShieldCheck className="w-4 h-4 shrink-0 text-[#34D399]" />
               <span>
@@ -456,11 +490,65 @@ export function NewExportModal({
                 </div>
                 <div className="mt-1.5 text-[11px] font-mono tabular-nums text-[#8A92A2]">
                   {state.currentFrame} kare · {formatMegabytes(state.bytesWritten)} ·{' '}
-                  {(state.elapsedMs / 1000).toFixed(1)} sn · {state.codecUsed || 'avc'} ·{' '}
+                  {(state.elapsedMs / 1000).toFixed(1)} sn · {state.codecUsed || 'avc'}
+                  {state.hardwareAccelerationUsed ? ` (${state.hardwareAccelerationUsed})` : ''} ·{' '}
                   {state.audioEncoded ? 'Sesli' : 'Sessiz'}
                 </div>
               </div>
             </div>
+
+            {state.warnings.length > 0 && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#F59E0B]/40 bg-[#1C160A] px-3.5 py-2.5 space-y-1 text-xs text-[#FDE68A]"
+              >
+                <div className="flex items-center gap-2 font-semibold text-[#FBBF24]">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Uyarılarla Tamamlandı</span>
+                </div>
+                {state.warnings.map((w, idx) => (
+                  <p key={idx} className="leading-relaxed">
+                    {w}
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {state.logText && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#CBD5E1]">
+                    Hız ve Export Kaydı
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyExportLog}
+                    className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-[#13161C] hover:bg-[#1E222B] border border-[#252A34] text-[11px] font-semibold text-[#E2E8F0] transition-colors cursor-pointer"
+                  >
+                    {copiedLog ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#34D399]" />
+                        <span>Kopyalandı</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Kaydı Kopyala</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <textarea
+                  ref={logTextareaRef}
+                  readOnly
+                  value={state.logText}
+                  rows={7}
+                  aria-label="Hız ve export kaydı metni"
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="w-full rounded-xl bg-[#08090B] border border-[#1E222B] p-2.5 text-[10px] font-mono leading-relaxed text-[#CBD5E1] focus:outline-none focus:border-[#06B6D4]"
+                />
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-end gap-2">
               {isNativeSaved && state.nativeUri && onShareNative && (

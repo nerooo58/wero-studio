@@ -43,6 +43,8 @@ export interface RenderFrameOptions {
   settings: ProjectSettings;
   time: number;
   mediaMap: Map<string, MediaAssetEntry>;
+  /** Optional media map used strictly for the outgoing scene during transitions (e.g. consecutive scenes reusing the same video). */
+  previousMediaMap?: Map<string, MediaAssetEntry>;
   frequencyData: Uint8Array;
   hasAudioSource: boolean;
   isPlaying: boolean;
@@ -403,7 +405,8 @@ export function renderFrame(opts: RenderFrameOptions): void {
       scene: Scene,
       localTime: number,
       duration: number,
-      allowPunchOut: boolean
+      allowPunchOut: boolean,
+      overrideMediaMap?: Map<string, MediaAssetEntry>
     ): SceneRenderContext => ({
       ctx: targetCtx,
       width,
@@ -416,7 +419,7 @@ export function renderFrame(opts: RenderFrameOptions): void {
       duration,
       globalTime: time,
       showWaveform: settings.showWaveform,
-      mediaMap,
+      mediaMap: overrideMediaMap ?? mediaMap,
       phase: getScenePhase(localTime, duration, scene.motionStyle || 'smooth'),
       motionStyle: scene.motionStyle || 'smooth',
       textAnimation: scene.textAnimation || 'normal',
@@ -462,11 +465,18 @@ export function renderFrame(opts: RenderFrameOptions): void {
           // Render previous scene at its final settled moment & current scene live
           drawSceneWithPhase(
             prevScene,
-            makeCtx(pCtx, prevScene, prevScene.duration, prevScene.duration, false)
+            makeCtx(
+              pCtx,
+              prevScene,
+              prevScene.duration,
+              prevScene.duration,
+              false,
+              opts.previousMediaMap ?? mediaMap
+            )
           );
           drawSceneWithPhase(
             currScene,
-            makeCtx(cCtx, currScene, active.localTime, currScene.duration, false)
+            makeCtx(cCtx, currScene, active.localTime, currScene.duration, false, mediaMap)
           );
 
           renderTransitionFrame(

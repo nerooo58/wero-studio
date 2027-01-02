@@ -8,9 +8,7 @@ interface HeaderProps {
   format: VideoFormat;
   onFormatChange: (format: VideoFormat) => void;
   onExport: () => void;
-  onBetaExport?: () => void;
   isExporting: boolean;
-  isBetaExporting?: boolean;
   canExport: boolean;
   onCheckUpdates: () => void;
   hasUpdateBadge?: boolean;
@@ -27,9 +25,7 @@ export function Header({
   format,
   onFormatChange,
   onExport,
-  onBetaExport,
   isExporting,
-  isBetaExporting = false,
   canExport,
   onCheckUpdates,
   hasUpdateBadge = false,
@@ -41,7 +37,6 @@ export function Header({
   onGoHome,
   projectName,
 }: HeaderProps) {
-  const anyExportBusy = isExporting || isBetaExporting;
   return (
     <header className="min-h-14 sm:h-14 py-1.5 sm:py-0 shrink-0 border-b border-[#1E222B] bg-[#0D0F13] px-2.5 sm:px-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-4">
       {/* Left: Back + Brand + Active Project Name */}
@@ -168,26 +163,14 @@ export function Header({
           )}
         </button>
 
-        {onBetaExport && (
-          <button
-            type="button"
-            onClick={onBetaExport}
-            disabled={!canExport || anyExportBusy}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 sm:px-3 rounded-lg border border-[#10B981]/45 bg-[#10B981]/15 hover:bg-[#10B981]/25 disabled:opacity-40 disabled:cursor-not-allowed text-[#6EE7B7] hover:text-white text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-            <span>Yeni Export (beta)</span>
-          </button>
-        )}
-
         <button
           type="button"
           onClick={onExport}
-          disabled={!canExport || anyExportBusy}
+          disabled={!canExport || isExporting}
           className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 sm:px-4 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] disabled:opacity-40 disabled:cursor-not-allowed text-[#051014] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-          <span>Dışa Aktar</span>
+          <span>Export</span>
         </button>
       </div>
     </header>

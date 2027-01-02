@@ -22,9 +22,9 @@ import {
   computeBgMusicEnvelopePoints,
   evaluateBgMusicGainAtTime,
 } from '../src/engine/bgMusicMix';
-import { runCleanExport, CleanExportTestAdapters } from '../src/engine/cleanExportEngine';
+import { resolveProjectSfxEvents } from '../src/engine/newExport';
 import { buildSceneTimings } from '../src/engine/timeline';
-import { Scene, SfxEvent } from '../src/types';
+import { Scene } from '../src/types';
 import { SpeechClip } from '../src/subtitles/types';
 import { normalizeProjectSettings } from '../src/storage/studioStorage';
 
@@ -259,61 +259,7 @@ describe('Wero Studio v1.0.71 — Yerel Telifsiz SFX, -22 dB Müzik Kalibrasyonu
     }
   });
 
-  it('CleanExportEngine native finishSession çağrısına sfxEvents dizisini aktarır (OfflineAudioContext olmadan)', async () => {
-    let capturedSfx: SfxEvent[] | undefined;
-    const adapters: CleanExportTestAdapters = {
-      isNativeSupported: () => true,
-      renderFrameToBase64: () => 'AA==',
-      plugin: {
-        startSession: async () => ({
-          sessionId: 'sess_sfx',
-          actualWidth: 1280,
-          actualHeight: 720,
-          actualFps: 30,
-          inputMode: 'surface',
-          videoEncoderName: 'c2.qti.avc.encoder',
-          downgraded: false,
-          downgradeTag: '',
-          downgradeNotice: null,
-        }),
-        pushFrame: async (opts) => ({
-          accepted: true,
-          frameIndex: opts.frameIndex,
-          repeatCount: opts.repeatCount,
-          framesWritten: opts.frameIndex + opts.repeatCount,
-          inputMode: 'surface',
-        }),
-        openAudioStage: async (o) => ({ audioId: o.audioId }),
-        writeAudioChunk: async () => ({ bytesWritten: 0 }),
-        finishAudioStage: async (o) => ({ audioId: o.audioId, path: '' }),
-        finishSession: async (opts) => {
-          capturedSfx = opts.sfxEvents;
-          return {
-            nativeUri: 'content://media/external/video/media/99',
-            previewUri: null,
-            savedLocation: 'Movies/Wero Studio',
-            savedToGallery: true,
-            fileName: 'test.mp4',
-            fileSizeBytes: 50_000,
-            durationSec: 4,
-            outputWidth: 1280,
-            outputHeight: 720,
-            actualFps: 30,
-            videoEncoderName: 'c2.qti.avc.encoder',
-            inputMode: 'surface',
-            audioIncluded: true,
-            downgraded: false,
-            downgradeTag: '',
-            downgradeNotice: null,
-            integrityValid: true,
-            integritySkipped: false,
-            integrityMessage: 'OK',
-          };
-        },
-        cancelSession: async () => ({ cancelled: true }),
-      },
-    };
-
+  it('newExport resolveProjectSfxEvents açıkken SFX olaylarını üretir ve sürüm dosyaları tutarlıdır', (t) => {
     const scenes = [
       makeScene('s1', 'title', 2, 'Açılış', 'none'),
       makeScene('s2', 'cards', 2, 'İkinci', 'slideLeft'),
@@ -326,31 +272,9 @@ describe('Wero Studio v1.0.71 — Yerel Telifsiz SFX, -22 dB Müzik Kalibrasyonu
       sfxEnabled: true,
     });
 
-    await runCleanExport({
-      caller: 'manual_export',
-      timings,
-      totalDuration: 4,
-      settings,
-      mediaItems: [],
-      mediaMap: new Map(),
-      speechClips: [],
-      subtitles: [],
-      hasAnyAudio: false,
-      adapters,
-    });
-
-    assert.ok(Array.isArray(capturedSfx), 'finishSession sfxEvents dizisi almalı');
-    assert.ok((capturedSfx?.length ?? 0) >= 1, 'SFX açıkken en az 1 efekt native miksere gitmeli');
-  });
-
-  it('CleanExportPlugin.kt native PCM SFX mikserini içerir ve sürüm v1.0.71 / versionCode 72 ile tutarlıdır', (t) => {
-    const kotlinSrc = readFileSync(
-      'android/app/src/main/java/com/nerooo58/werostudio/CleanExportPlugin.kt',
-      'utf-8'
-    );
-    assert.match(kotlinSrc, /parseSfxEventSpecs/);
-    assert.match(kotlinSrc, /synthesizeSfxWaveform/);
-    assert.match(kotlinSrc, /call\.getArray\("sfxEvents"\)/);
+    const events = resolveProjectSfxEvents({ timings, settings, speechClips: [] });
+    assert.ok(Array.isArray(events), 'SFX olayları dizi olarak dönmeli');
+    assert.ok(events.length >= 1, 'SFX açıkken en az 1 efekt üretilmeli');
 
     const pkg = JSON.parse(readFileSync('package.json', 'utf-8'));
     const latest = JSON.parse(readFileSync('latest.json', 'utf-8'));

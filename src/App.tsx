@@ -19,7 +19,6 @@ import {
 import {
   ExportFps,
   ExportResolution,
-  ExportState,
   MediaItem,
   MediaKind,
   ProjectSettings,
@@ -38,22 +37,16 @@ import {
   generateTimelineSfxEvents,
 } from './audio/sfxEngine';
 import { computeMidRollMarkers } from './engine/horizontalYouTubeProfile';
-import { validateExportTimelineSources } from './engine/exporter';
 import {
-  createUnavailableQualityReport,
-  measureExportQuality,
-} from './engine/exportQualityGuard';
-import {
-  isNativeExportSupported,
   reopenNativeVideoShare,
   saveAndShareExportedVideo,
 } from './engine/nativeExport';
 import {
-  cancelActiveCleanExport,
   ensureExportMediaReadinessGate,
-  runCleanExport,
+  resolveYouTubeExportQuality,
   runYouTubePrepareAfterExport,
-} from './engine/cleanExportEngine';
+  validateExportTimelineSources,
+} from './engine/exportHelpers';
 import { AudioBeatMap, analyzeAudioBeats, snapScenesToMusicBeats } from './engine/beatAnalyzer';
 import { detectMediaFocalPoint } from './engine/smartFraming';
 import {
@@ -98,7 +91,6 @@ import { Timeline } from './components/Timeline';
 import { SceneEditor } from './components/SceneEditor';
 import { MediaLibrary } from './components/MediaLibrary';
 import { StylePanel } from './components/StylePanel';
-import { ExportModal } from './components/ExportModal';
 import { INITIAL_NEW_EXPORT_STATE, NewExportModal, NewExportState } from './components/NewExportModal';
 import {
   NEW_EXPORT_DEFAULT_QUALITY,
@@ -111,10 +103,7 @@ import {
   runNewExport,
 } from './engine/newExport';
 import { keepScreenAwake } from './engine/keepScreenAwake';
-import {
-  EXPORT_ROUTE_LABELS,
-  INTEGRITY_TIMEOUT_SKIPPED_MESSAGE,
-} from './engine/exportReliability';
+import { EXPORT_ROUTE_LABELS } from './engine/exportReliability';
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
 import { MyVideosModal } from './components/MyVideosModal';
 import { HomeScreen } from './components/HomeScreen';
@@ -480,24 +469,6 @@ async function ensureBgMusicBeatMap(bgItem: MediaItem): Promise<AudioBeatMap | n
   return task;
 }
 
-const INITIAL_EXPORT_STATE: ExportState = {
-  status: 'idle',
-  progress: 0,
-  currentTime: 0,
-  totalDuration: 0,
-  stageLabel: null,
-  startedAt: null,
-  mimeType: '',
-  fileExtension: '',
-  downloadUrl: null,
-  fileName: '',
-  nativeUri: null,
-  savedLocation: null,
-  qualityStatus: null,
-  qualityReport: null,
-  errorMessage: null,
-};
-
 export default function App() {
   const initialDefaultsRef = useRef(loadRememberedDefaults());
   const [activeProjectId, setActiveProjectId] = useState<string>(() => createId('proj'));
@@ -581,12 +552,9 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [mediaVersion, setMediaVersion] = useState(0);
-  const [exportState, setExportState] = useState<ExportState>(INITIAL_EXPORT_STATE);
   const [newExportState, setNewExportState] = useState<NewExportState>(INITIAL_NEW_EXPORT_STATE);
   const newExportAbortRef = useRef<AbortController | null>(null);
   const newExportProbeRunIdRef = useRef(0);
-  const exportQualityRunIdRef = useRef(0);
-  const exportQualityAbortRef = useRef<AbortController | null>(null);
   const [storageNotice, setStorageNotice] = useState<{
     id: number;
     tone: 'error' | 'warning';
@@ -682,7 +650,6 @@ export default function App() {
   const playTimeRef = useRef<number>(0);
   const isPlayingRef = useRef<boolean>(false);
   const lastFramePerfRef = useRef<number>(0);
-  const exportAbortRef = useRef<AbortController | null>(null);
   const isStorageHydratedRef = useRef<boolean>(false);
   const hasPersistedActiveProjectRef = useRef<boolean>(false);
   const projectCreatedAtRef = useRef<number>(Date.now());
@@ -800,7 +767,6 @@ export default function App() {
 
   const [keepScreenAwakeActive, setKeepScreenAwakeActive] = useState(false);
   const isAnyExportActive =
-    exportState.status === 'recording' ||
     newExportState.status === 'recording' ||
     youtubeSession.status === 'exporting';
 
@@ -1509,7 +1475,6 @@ export default function App() {
         return;
       }
       if (
-        exportState.status === 'recording' ||
         newExportState.status === 'recording' ||
         latestRef.current.totalDuration <= 0
       ) {
@@ -1524,13 +1489,13 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [appView, exportState.status, newExportState.status, lyricsEditorOpen, aiDirectorOpen]);
+  }, [appView, newExportState.status, lyricsEditorOpen, aiDirectorOpen]);
 
   // Clean up object URLs, poster cache, and live video decoders on unmount
   useEffect(() => {
     return () => {
-      if (exportAbortRef.current) {
-        exportAbortRef.current.abort();
+      if (newExportAbortRef.current) {
+        newExportAbortRef.current.abort();
       }
       mediaMapRef.current.forEach((entry) => {
         if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
@@ -2501,364 +2466,6 @@ export default function App() {
     [mediaItems, selectedScene, commitScenesMutation, handleUpdateScene, syncVideosForTime, drawAtTime]
   );
 
-  // Video export (WebCodecs MP4 primary + MediaRecorder fallback)
-  const handleStartExport = useCallback(async () => {
-    if (exportState.status === 'recording' || scenes.length === 0 || totalDuration <= 0) return;
-    await flushCurrentProjectSave();
-    setIsPlaying(false);
-
-    // Invalidate any previous background quality check before revoking old blob URL
-    exportQualityRunIdRef.current += 1;
-    if (exportQualityAbortRef.current) {
-      exportQualityAbortRef.current.abort();
-      exportQualityAbortRef.current = null;
-    }
-
-    // Revoke previous export blob URL if any
-    if (exportState.downloadUrl && exportState.downloadUrl.startsWith('blob:')) {
-      URL.revokeObjectURL(exportState.downloadUrl);
-    }
-
-    const abortController = new AbortController();
-    exportAbortRef.current = abortController;
-
-    setExportState({
-      status: 'recording',
-      progress: 0,
-      currentTime: 0,
-      totalDuration,
-      stageLabel: 'Medya kaynakları ve zaman çizelgesi doğrulanıyor…',
-      startedAt: Date.now(),
-      mimeType: '',
-      fileExtension: '',
-      downloadUrl: null,
-      fileName: '',
-      qualityStatus: null,
-      qualityReport: null,
-      errorMessage: null,
-    });
-    updateDiagnosticStep('export', 'Dışa Aktar başlatılıyor', `${scenes.length} sahne`, true);
-
-    const exportMasterAudioEl = masterAudioItem ? masterAudioRef.current : null;
-    const exportMediaMap = new Map<string, MediaAssetEntry>(mediaMapRef.current);
-    let outcomeStatus = 'ok';
-
-    try {
-      isExportingRef.current = true;
-
-      // Pause and mute live preview decoders cleanly while keeping every source open and intact
-      for (const [, entry] of exportMediaMap.entries()) {
-        if (entry.kind === 'video' && entry.element instanceof HTMLVideoElement) {
-          try {
-            audioEngine.setVideoAudioGain(entry.element, 0);
-            entry.element.pause();
-          } catch {
-            // ignore pause/mute errors on preview elements
-          }
-        }
-      }
-      if (exportMasterAudioEl && !exportMasterAudioEl.paused) {
-        try {
-          exportMasterAudioEl.pause();
-        } catch {
-          // ignore
-        }
-      }
-
-      const gateRes = await ensureExportMediaReadinessGate({
-        timings,
-        mediaMap: exportMediaMap,
-        mediaItems,
-        loadMediaBlobById: loadMediaBlobAdapter,
-        lazyVideos: true,
-        signal: abortController.signal,
-        onProgress: (loaded, total, name) => {
-          setExportState((prev) => ({
-            ...prev,
-            stageLabel: name
-              ? `Medyalar hazırlanıyor (${loaded}/${total}): ${name}`
-              : `Medyalar hazırlanıyor (${loaded}/${total})…`,
-          }));
-        },
-      });
-      for (const [mId, entry] of gateRes.mediaMap.entries()) {
-        if (entry.kind !== 'video' && !mediaMapRef.current.has(mId)) {
-          mediaMapRef.current.set(mId, entry);
-        }
-      }
-      if (gateRes.warningMessage) {
-        showStorageNotice(gateRes.warningMessage, 'warning');
-      }
-
-      const startValidation = validateExportTimelineSources({
-        timings,
-        settings,
-        mediaMap: gateRes.mediaMap,
-        mediaItems,
-        masterAudioEl: exportMasterAudioEl,
-        speechClips,
-      });
-
-      console.info('[WeroExport] Dışa Aktar başlangıç', {
-        projectId: activeProjectId,
-        sourceCount: startValidation.sources.length,
-        valid: startValidation.valid,
-        gateHydrated: gateRes.hydratedIds.length,
-        gateFailed: gateRes.failedIds.length,
-        sources: startValidation.sources.map((s) => ({
-          id: s.id,
-          kind: s.kind,
-          open: s.open,
-        })),
-      });
-
-      if (!startValidation.valid) {
-        throw new Error(
-          startValidation.errorMessage ||
-            gateRes.warningMessage ||
-            'Dışa aktarma başlatılamadı: Eksik veya okunamayan medya kaynağı bulundu.'
-        );
-      }
-
-      const cleanRes = await runCleanExport({
-        caller: 'manual_export',
-        timings,
-        settings,
-        totalDuration,
-        mediaMap: gateRes.mediaMap,
-        masterAudioEl: exportMasterAudioEl,
-        hasAnyAudio,
-        subtitles,
-        subtitleStyle,
-        speechClips,
-        mediaItems,
-        saveToGallery: true,
-        keepPreviewCopy: true,
-        signal: abortController.signal,
-        adapters: {
-          loadMediaBlobById: loadMediaBlobAdapter,
-        },
-        onProgress: (info) => {
-          setExportState((prev) => ({
-            ...prev,
-            progress: info.progress,
-            currentTime: info.currentTime,
-            stageLabel: info.stageLabel,
-            mimeType: info.mimeType,
-            fileExtension: info.extension,
-            exportRoute: isNativeExportSupported() ? 'clean_native' : 'js_fallback',
-            exportRouteLabel:
-              info.routeLabel ??
-              prev.exportRouteLabel ??
-              (isNativeExportSupported()
-                ? EXPORT_ROUTE_LABELS.clean_native
-                : EXPORT_ROUTE_LABELS.js_fallback),
-            downgradeNotice: info.notice ?? prev.downgradeNotice,
-          }));
-        },
-      });
-      if (!isNativeExportSupported() && cleanRes.blob) {
-        const savedWeb = await saveAndShareExportedVideo(cleanRes.blob, cleanRes.fileName);
-        cleanRes.nativeUri = savedWeb.nativeUri;
-        cleanRes.savedLocation = savedWeb.savedLocation;
-      }
-      const reliableOutcome = {
-        route: cleanRes.route,
-        routeLabel: cleanRes.routeLabel || EXPORT_ROUTE_LABELS[cleanRes.route],
-        fallbackReason: null as string | null,
-      };
-      const result = {
-        ...cleanRes,
-        downloadUrl: cleanRes.previewUrl,
-      };
-
-      // Persist exported video permanently to IndexedDB for "Videolarım" (blob omitted on native path to save RAM)
-      const exportId = createId('vid');
-      const createdAt = Date.now();
-      const firstTitle =
-        scenes.find((s) => s.title.trim())?.title.trim() || projectName || 'Wero Studio Video';
-      const exportedRecord = {
-        id: exportId,
-        projectId: activeProjectId,
-        title: firstTitle,
-        fileName: result.fileName,
-        mimeType: result.mimeType,
-        extension: result.extension,
-        format: settings.format,
-        duration: totalDuration,
-        size: result.sizeBytes,
-        nativeUri: result.nativeUri,
-        previewUri: result.previewUri,
-        savedLocation: result.savedLocation,
-        createdAt,
-        blob: result.blob,
-      };
-      await saveExportedVideoRecord(exportedRecord);
-      setExportedVideos((prev) => [
-        {
-          id: exportedRecord.id,
-          projectId: exportedRecord.projectId,
-          title: exportedRecord.title,
-          fileName: exportedRecord.fileName,
-          mimeType: exportedRecord.mimeType,
-          extension: exportedRecord.extension,
-          format: exportedRecord.format,
-          duration: exportedRecord.duration,
-          size: exportedRecord.size,
-          nativeUri: exportedRecord.nativeUri,
-          previewUri: exportedRecord.previewUri,
-          savedLocation: exportedRecord.savedLocation,
-          createdAt: exportedRecord.createdAt,
-        },
-        ...prev,
-      ]);
-
-      const resolvedRoute = reliableOutcome.route;
-      const integrityNotice = result.integritySkipped
-        ? result.integrityMessage || INTEGRITY_TIMEOUT_SKIPPED_MESSAGE
-        : null;
-      updateDiagnosticStep('export', 'Tamamlandı', `${resolvedRoute} — ${result.fileName}`, true);
-      const qualityCheckUrl = result.downloadUrl;
-      const qualityRunId = exportQualityRunIdRef.current + 1;
-      exportQualityRunIdRef.current = qualityRunId;
-      const qualityAbort = new AbortController();
-      exportQualityAbortRef.current = qualityAbort;
-
-      setExportState({
-        status: 'done',
-        progress: 100,
-        currentTime: totalDuration,
-        totalDuration,
-        stageLabel: 'Tamamlandı',
-        mimeType: result.mimeType,
-        fileExtension: result.extension,
-        downloadUrl: qualityCheckUrl,
-        fileName: result.fileName,
-        nativeUri: result.nativeUri,
-        savedLocation: result.savedLocation,
-        exportRoute: resolvedRoute,
-        exportRouteLabel: reliableOutcome.routeLabel,
-        fallbackNotice: reliableOutcome.fallbackReason,
-        downgradeNotice: result.downgradeNotice ?? null,
-        integrityNotice,
-        actualResolution: result.actualResolution,
-        actualFps: result.actualFps,
-        qualityStatus: qualityCheckUrl ? 'checking' : 'unavailable',
-        qualityReport: qualityCheckUrl
-          ? null
-          : createUnavailableQualityReport('Önizleme adresi bulunamadı'),
-        errorMessage: null,
-      });
-
-      // Run technical quality guard strictly in background — never blocks or fails export
-      if (qualityCheckUrl) {
-        const expectedHasAudio = hasAnyAudio;
-        const expectedDuration = totalDuration;
-        void measureExportQuality({
-          blobUrl: qualityCheckUrl,
-          targetDurationSec: expectedDuration,
-          hasExpectedAudio: expectedHasAudio,
-          signal: qualityAbort.signal,
-        })
-          .then((report) => {
-            if (exportQualityRunIdRef.current !== qualityRunId || qualityAbort.signal.aborted) {
-              return;
-            }
-            setExportState((prev) => {
-              if (prev.status !== 'done' || prev.downloadUrl !== qualityCheckUrl) {
-                return prev;
-              }
-              return {
-                ...prev,
-                qualityStatus: report.status === 'unavailable' ? 'unavailable' : 'done',
-                qualityReport: report,
-              };
-            });
-          })
-          .catch((qErr) => {
-            if (exportQualityRunIdRef.current !== qualityRunId || qualityAbort.signal.aborted) {
-              return;
-            }
-            const unavailable = createUnavailableQualityReport(
-              qErr instanceof Error ? qErr.message : 'Kontrol yapılamadı'
-            );
-            setExportState((prev) => {
-              if (prev.status !== 'done' || prev.downloadUrl !== qualityCheckUrl) {
-                return prev;
-              }
-              return {
-                ...prev,
-                qualityStatus: 'unavailable',
-                qualityReport: unavailable,
-              };
-            });
-          });
-      }
-
-      // Trigger automatic browser file download when running on web
-      if (!isNativeExportSupported() && result.downloadUrl) {
-        const a = document.createElement('a');
-        a.href = result.downloadUrl;
-        a.download = result.fileName;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
-    } catch (err) {
-      outcomeStatus = 'error';
-      const msg = err instanceof Error ? err.message : 'Bilinmeyen bir hata oluştu.';
-      if (!abortController.signal.aborted) {
-        void reportCriticalDiagnosticError('EXPORT_ERROR', msg, err);
-        setExportState((prev) => ({
-          ...prev,
-          status: 'error',
-          errorMessage: msg,
-        }));
-      }
-    } finally {
-      exportAbortRef.current = null;
-      isExportingRef.current = false;
-      const endValidation = validateExportTimelineSources({
-        timings,
-        settings,
-        mediaMap: mediaMapRef.current,
-        mediaItems,
-        masterAudioEl: exportMasterAudioEl,
-        speechClips,
-      });
-      console.info('[WeroExport] Dışa Aktar bitiş', {
-        projectId: activeProjectId,
-        status: outcomeStatus,
-        sourceCount: endValidation.sources.length,
-        sources: endValidation.sources.map((s) => ({
-          id: s.id,
-          kind: s.kind,
-          open: s.open,
-        })),
-      });
-      syncVideosForTime(playTimeRef.current, false);
-      drawAtTime(playTimeRef.current, false);
-    }
-  }, [
-    exportState.status,
-    exportState.downloadUrl,
-    timings,
-    settings,
-    totalDuration,
-    masterAudioItem,
-    hasAnyAudio,
-    subtitles,
-    subtitleStyle,
-    speechClips,
-    mediaItems,
-    scenes,
-    projectName,
-    activeProjectId,
-    flushCurrentProjectSave,
-    syncVideosForTime,
-    drawAtTime,
-  ]);
-
   // Project & "Videolarım" handlers
   const applyProjectToWorkspace = useCallback(
     (proj: SavedProjectRecord) => {
@@ -3141,31 +2748,6 @@ export default function App() {
     setExportedVideos((prev) => prev.filter((v) => v.id !== id));
   }, []);
 
-  const handleCancelExport = useCallback(() => {
-    exportQualityRunIdRef.current += 1;
-    if (exportQualityAbortRef.current) {
-      exportQualityAbortRef.current.abort();
-      exportQualityAbortRef.current = null;
-    }
-    if (exportAbortRef.current) {
-      exportAbortRef.current.abort();
-      exportAbortRef.current = null;
-    }
-    isExportingRef.current = false;
-    setExportState((prev) =>
-      prev.status === 'recording'
-        ? {
-            ...prev,
-            status: 'error',
-            stageLabel: 'İptal edildi',
-            errorMessage: 'Dışa aktarma iptal edildi.',
-          }
-        : prev
-    );
-    updateDiagnosticStep('export', 'Kullanıcı tarafından iptal edildi', '', true);
-    void cancelActiveCleanExport().catch(() => {});
-  }, []);
-
   const runNewExportQualityProbe = useCallback(async () => {
     const runId = ++newExportProbeRunIdRef.current;
     setNewExportState((prev) => ({
@@ -3201,7 +2783,6 @@ export default function App() {
 
   const handleStartNewExportBeta = useCallback(async () => {
     if (
-      exportState.status === 'recording' ||
       newExportState.status === 'recording' ||
       scenes.length === 0 ||
       totalDuration <= 0
@@ -3227,7 +2808,6 @@ export default function App() {
 
     await runNewExportQualityProbe();
   }, [
-    exportState.status,
     newExportState.status,
     newExportState.blobUrl,
     scenes.length,
@@ -3237,7 +2817,6 @@ export default function App() {
 
   const handleExecuteNewExportBeta = useCallback(async () => {
     if (
-      exportState.status === 'recording' ||
       newExportState.status === 'recording' ||
       newExportState.probingQualities ||
       scenes.length === 0 ||
@@ -3279,7 +2858,7 @@ export default function App() {
       status: 'recording',
       selectedQuality: chosenQuality,
       qualityProbes: newExportState.qualityProbes,
-      stageLabel: `Yeni Export (${qCfg.label}) hazırlanıyor…`,
+      stageLabel: `Export (${qCfg.label}) hazırlanıyor…`,
       totalFrames,
       totalDuration,
     });
@@ -3312,6 +2891,7 @@ export default function App() {
         settings,
         totalDuration,
         quality: chosenQuality,
+        openShareSheet: true,
         mediaMap: exportMediaMap,
         masterAudioEl: exportMasterAudioEl,
         hasAnyAudio,
@@ -3334,6 +2914,7 @@ export default function App() {
             elapsedMs: info.elapsedMs,
             fpsActual: info.fpsActual,
             keepScreenAwakeActive: info.keepScreenAwakeActive,
+            warnings: info.warnings ?? prev.warnings,
           }));
         },
       });
@@ -3345,7 +2926,7 @@ export default function App() {
       const exportedRecord = {
         id: exportId,
         projectId: activeProjectId,
-        title: `${firstTitle} (Beta ${qCfg.label})`,
+        title: `${firstTitle} (${qCfg.label})`,
         fileName: result.fileName,
         mimeType: result.mimeType,
         extension: 'mp4',
@@ -3353,7 +2934,7 @@ export default function App() {
         duration: totalDuration,
         size: result.bytesWritten,
         nativeUri: result.nativeUri,
-        previewUri: result.blobUrl,
+        previewUri: result.previewUrl,
         savedLocation: result.savedLocation,
         createdAt,
         blob: result.blob,
@@ -3396,9 +2977,12 @@ export default function App() {
         fileName: result.fileName,
         nativeUri: result.nativeUri,
         savedLocation: result.savedLocation,
-        blobUrl: result.blobUrl,
+        blobUrl: result.previewUrl,
         codecUsed: result.codecUsed,
+        hardwareAccelerationUsed: result.hardwareAccelerationUsed,
         audioEncoded: result.audioEncoded,
+        warnings: result.warnings,
+        logText: result.logText,
       });
     } catch (err) {
       if (err instanceof NewExportCancelledError || abortController.signal.aborted) {
@@ -3406,13 +2990,13 @@ export default function App() {
           ...prev,
           status: 'error',
           stageLabel: 'İptal edildi',
-          errorMessage: 'Yeni Export (beta) iptal edildi.',
+          errorMessage: 'Export iptal edildi.',
           errorLog: null,
         }));
       } else {
         const msg = err instanceof Error ? err.message : 'Bilinmeyen bir hata oluştu.';
         const errLog = err instanceof NewExportFailureError ? err.errorLog : String(err);
-        void reportCriticalDiagnosticError('NEW_EXPORT_BETA_ERROR', msg, err);
+        void reportCriticalDiagnosticError('EXPORT_ERROR', msg, err);
         setNewExportState((prev) => ({
           ...prev,
           status: 'error',
@@ -3428,7 +3012,6 @@ export default function App() {
       drawAtTime(playTimeRef.current, false);
     }
   }, [
-    exportState.status,
     newExportState.status,
     newExportState.probingQualities,
     newExportState.selectedQuality,
@@ -3464,7 +3047,7 @@ export default function App() {
             ...prev,
             status: 'error',
             stageLabel: 'İptal edildi',
-            errorMessage: 'Yeni Export (beta) iptal edildi.',
+            errorMessage: 'Export iptal edildi.',
           }
         : prev
     );
@@ -3746,11 +3329,13 @@ export default function App() {
           Boolean(params.exportSettings.bgMusicMediaId) ||
           params.exportScenes.some((s) => s.type === 'media' && Boolean(s.mediaId));
 
-        const result = await runCleanExport({
-          caller: 'youtube_prepare',
+        const targetQuality = resolveYouTubeExportQuality(params.exportSettings);
+        const rawResult = await runNewExport({
           timings: exportTimings,
           settings: params.exportSettings,
           totalDuration: exportTotalDur,
+          quality: targetQuality,
+          openShareSheet: false,
           mediaMap: gateRes.mediaMap,
           masterAudioEl: exportMasterAudioEl,
           hasAnyAudio: exportHasAudio,
@@ -3758,23 +3343,32 @@ export default function App() {
           subtitleStyle: params.exportSubtitleStyle,
           speechClips: params.exportSpeechClips,
           mediaItems: allMedia,
-          saveToGallery: true,
-          keepPreviewCopy: true,
+          loadMediaBlobById: loadMediaBlobAdapter,
           signal: abortController.signal,
-          adapters: {
-            loadMediaBlobById: loadMediaBlobAdapter,
-          },
           onProgress: (info) => {
             dispatchYouTubeSession({
               type: 'EXPORT_PROGRESS',
               percent: info.progress,
-              message: info.stageLabel || info.notice || 'MP4 video hazırlanıyor…',
+              message: info.stageLabel || 'MP4 video hazırlanıyor…',
             });
           },
         });
+        const result = {
+          fileName: rawResult.fileName,
+          mimeType: rawResult.mimeType,
+          extension: 'mp4',
+          sizeBytes: rawResult.bytesWritten,
+          nativeUri: rawResult.nativeUri,
+          previewUri: rawResult.previewUrl,
+          previewUrl: rawResult.previewUrl,
+          savedLocation: rawResult.savedLocation,
+          blob: rawResult.blob,
+          downgradeNotice:
+            rawResult.warnings.length > 0 ? rawResult.warnings.join(' | ') : null,
+        };
         const outcome = {
-          route: result.route,
-          routeLabel: result.routeLabel,
+          route: 'mediabunny' as const,
+          routeLabel: EXPORT_ROUTE_LABELS.mediabunny,
           fallbackReason: null as string | null,
         };
 
@@ -3817,7 +3411,7 @@ export default function App() {
         ]);
 
         const skipHeavyExportVerify =
-          outcome.route === 'clean_native' &&
+          outcome.route === 'mediabunny' &&
           Boolean(result.nativeUri) &&
           result.sizeBytes > 1024;
         if (!skipHeavyExportVerify) {
@@ -4416,7 +4010,7 @@ export default function App() {
           },
           onVerify: async (exported) => {
             const isCompletedNative =
-              exported.info.exportRoute === 'clean_native' &&
+              exported.info.exportRoute === 'mediabunny' &&
               Boolean(exported.info.nativeUri) &&
               exported.info.sizeBytes > 1024;
             if (!isCompletedNative) {
@@ -4523,7 +4117,6 @@ export default function App() {
   const handleCancelYouTubeUpload = useCallback(() => {
     youtubeExportAbortRef.current?.abort();
     youtubeExportAbortRef.current = null;
-    void cancelActiveCleanExport().catch(() => {});
     void cancelYouTubeUpload();
     dispatchYouTubeSession({ type: 'CANCEL', message: 'İşlem iptal edildi.' });
   }, [dispatchYouTubeSession]);
@@ -4551,7 +4144,6 @@ export default function App() {
   const handleDiscardPendingYouTubeSession = useCallback(() => {
     youtubeExportAbortRef.current?.abort();
     youtubeExportAbortRef.current = null;
-    void cancelActiveCleanExport().catch(() => {});
     void cancelYouTubeUpload();
     clearPendingYouTubeSession();
     pendingYouTubeSessionRef.current = null;
@@ -5021,10 +4613,8 @@ export default function App() {
           <Header
             format={settings.format}
             onFormatChange={(format) => setSettings((prev) => ({ ...prev, format }))}
-            onExport={handleStartExport}
-            onBetaExport={handleStartNewExportBeta}
-            isExporting={exportState.status === 'recording'}
-            isBetaExporting={newExportState.status === 'recording'}
+            onExport={handleStartNewExportBeta}
+            isExporting={newExportState.status === 'recording'}
             canExport={hasScenes && totalDuration > 0}
             onCheckUpdates={handleManualCheckUpdates}
             hasUpdateBadge={hasUpdateBadge}
@@ -5425,29 +5015,6 @@ export default function App() {
         onClose={() => setTemplateModal({ open: false })}
         onAddScene={handleAddScene}
         onChangeTemplate={handleChangeSelectedTemplate}
-      />
-
-      <ExportModal
-        state={exportState}
-        format={settings.format}
-        resolution={settings.exportResolution ?? '1080p'}
-        fps={settings.exportFps ?? 30}
-        onCancel={handleCancelExport}
-        onClose={() => {
-          exportQualityRunIdRef.current += 1;
-          if (exportQualityAbortRef.current) {
-            exportQualityAbortRef.current.abort();
-            exportQualityAbortRef.current = null;
-          }
-          setExportState(INITIAL_EXPORT_STATE);
-        }}
-        onShareNative={(uri, name) => {
-          reopenNativeVideoShare(uri, name).catch(() => {});
-        }}
-        onSelectQualityPreset={(res, fps) =>
-          setSettings((prev) => ({ ...prev, exportResolution: res, exportFps: fps }))
-        }
-        keepScreenAwakeActive={keepScreenAwakeActive}
       />
 
       <NewExportModal

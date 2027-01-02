@@ -1,6 +1,10 @@
 package com.nerooo58.werostudio
 
 import android.content.ContentValues
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -14,10 +18,13 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -62,6 +69,7 @@ class MediaGalleryPlugin : Plugin() {
         val outputStream: OutputStream,
         val mediaStoreUri: Uri? = null,
         val targetFile: File? = null,
+        val tempInputFile: File? = null,
         val savedLocation: String,
         var bytesWritten: Long = 0L
     )
@@ -79,6 +87,7 @@ class MediaGalleryPlugin : Plugin() {
             var openedStream: OutputStream? = null
             var pendingUri: Uri? = null
             var targetFile: File? = null
+            var tempInputFile: File? = null
             var success = false
 
             try {
@@ -98,10 +107,6 @@ class MediaGalleryPlugin : Plugin() {
                     pendingUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                         ?: throw IllegalStateException("Galeri kaydı oluşturulamadı (MediaStore null döndü).")
 
-                    val rawOut = resolver.openOutputStream(pendingUri, "w")
-                        ?: throw IllegalStateException("Galeri yazma akışı açılamadı.")
-
-                    openedStream = BufferedOutputStream(rawOut, 64 * 1024)
                     savedLocation = "Galeri/Movies/Wero Studio/$safeName"
                 } else {
                     val publicMovies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
@@ -126,8 +131,17 @@ class MediaGalleryPlugin : Plugin() {
                     }
 
                     targetFile = resolveUniqueFile(chosenDir, safeName)
-                    openedStream = BufferedOutputStream(FileOutputStream(targetFile, false), 64 * 1024)
                 }
+
+                // Buffer incoming chunks in a local cache temp file so finishVideoStream
+                // can remux fragmented MP4 into a standard MP4 (MediaExtractor + MediaMuxer)
+                // without re-encoding or holding the full video in RAM.
+                val tmpDir = File(context.cacheDir, "exports_tmp")
+                if (!ensureWritableDir(tmpDir)) {
+                    throw IllegalStateException("Geçici video önbellek klasörü oluşturulamadı.")
+                }
+                tempInputFile = File(tmpDir, "raw_${sessionId}.mp4")
+                openedStream = BufferedOutputStream(FileOutputStream(tempInputFile, false), 64 * 1024)
 
                 val session = StreamSession(
                     id = sessionId,
@@ -136,6 +150,7 @@ class MediaGalleryPlugin : Plugin() {
                     outputStream = openedStream,
                     mediaStoreUri = pendingUri,
                     targetFile = targetFile,
+                    tempInputFile = tempInputFile,
                     savedLocation = savedLocation
                 )
                 sessions[sessionId] = session
@@ -150,15 +165,11 @@ class MediaGalleryPlugin : Plugin() {
             } finally {
                 if (!success) {
                     closeQuietly(openedStream)
+                    deleteFileQuietly(tempInputFile)
                     if (pendingUri != null) {
                         deleteMediaStoreRowQuietly(pendingUri)
                     }
-                    if (targetFile != null && targetFile.exists()) {
-                        try {
-                            targetFile.delete()
-                        } catch (_: Exception) {
-                        }
-                    }
+                    deleteFileQuietly(targetFile)
                 }
             }
         }
@@ -215,6 +226,8 @@ class MediaGalleryPlugin : Plugin() {
             }
 
             var finalized = false
+            var tempRemuxFile: File? = null
+            val tempInputFile = session.tempInputFile
             try {
                 session.outputStream.flush()
                 closeQuietly(session.outputStream)
@@ -223,15 +236,66 @@ class MediaGalleryPlugin : Plugin() {
                     throw IllegalStateException("Video içeriği boş olduğu için kaydedilmedi.")
                 }
 
+                var fileToPublish: File? = tempInputFile
+                var remuxed = false
+                var remuxError: String? = null
+                var remuxStatus = "skipped"
+
+                if (tempInputFile != null && tempInputFile.exists() && tempInputFile.length() > 0L) {
+                    val isMp4 = session.mimeType == "video/mp4" || session.fileName.lowercase().endsWith(".mp4")
+                    if (isMp4) {
+                        val tmpDir = tempInputFile.parentFile ?: File(context.cacheDir, "exports_tmp")
+                        ensureWritableDir(tmpDir)
+                        tempRemuxFile = File(tmpDir, "muxed_${session.id}.mp4")
+                        try {
+                            remuxFragmentedMp4(tempInputFile, tempRemuxFile)
+                            if (tempRemuxFile.exists() && tempRemuxFile.length() > 0L) {
+                                fileToPublish = tempRemuxFile
+                                remuxed = true
+                                remuxStatus = "ok"
+                                CrashLogManager.addBreadcrumb(
+                                    "EXPORT",
+                                    "MP4 remux tamamlandı: ${tempInputFile.length()} B -> ${tempRemuxFile.length()} B"
+                                )
+                            } else {
+                                remuxStatus = "failed"
+                                remuxError = "Remux çıktı dosyası boş oluştu."
+                                CrashLogManager.addBreadcrumb("EXPORT", "MP4 remux başarısız: $remuxError")
+                            }
+                        } catch (remuxEx: Exception) {
+                            remuxStatus = "failed"
+                            remuxError = remuxEx.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: remuxEx.javaClass.simpleName
+                            CrashLogManager.addBreadcrumb(
+                                "EXPORT",
+                                "MP4 remux başarısız, orijinal dosya korunuyor: $remuxError"
+                            )
+                            deleteFileQuietly(tempRemuxFile)
+                            fileToPublish = tempInputFile
+                        }
+                    }
+                }
+
+                if (fileToPublish == null || !fileToPublish.exists() || fileToPublish.length() <= 0L) {
+                    throw IllegalStateException("Yayınlanacak video dosyası bulunamadı veya boş.")
+                }
+
+                val finalBytesWritten = fileToPublish.length()
                 val resultUriString: String
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && session.mediaStoreUri != null) {
+                    val resolver = context.contentResolver
+                    val rawOut = resolver.openOutputStream(session.mediaStoreUri, "w")
+                        ?: throw IllegalStateException("Galeri yazma akışı açılamadı.")
+                    copyFileToStream(fileToPublish, rawOut)
                     val values = ContentValues().apply {
                         put(MediaStore.Video.Media.IS_PENDING, 0)
+                        put(MediaStore.Video.Media.SIZE, finalBytesWritten)
                     }
-                    context.contentResolver.update(session.mediaStoreUri, values, null, null)
+                    resolver.update(session.mediaStoreUri, values, null, null)
                     resultUriString = session.mediaStoreUri.toString()
                 } else if (session.targetFile != null) {
                     val file = session.targetFile
+                    copyFileToStream(fileToPublish, FileOutputStream(file, false))
                     try {
                         MediaScannerConnection.scanFile(
                             context,
@@ -258,23 +322,25 @@ class MediaGalleryPlugin : Plugin() {
                 val ret = JSObject().apply {
                     put("uri", resultUriString)
                     put("savedLocation", session.savedLocation)
-                    put("bytesWritten", session.bytesWritten)
+                    put("bytesWritten", finalBytesWritten)
+                    put("remuxed", remuxed)
+                    put("remuxStatus", remuxStatus)
+                    if (remuxError != null) {
+                        put("remuxError", remuxError)
+                    }
                 }
                 call.resolve(ret)
             } catch (e: Exception) {
                 call.reject("Video kaydı tamamlanamadı: ${e.localizedMessage ?: "Bilinmeyen hata"}")
             } finally {
                 closeQuietly(session.outputStream)
+                deleteFileQuietly(tempRemuxFile)
+                deleteFileQuietly(tempInputFile)
                 if (!finalized) {
                     if (session.mediaStoreUri != null) {
                         deleteMediaStoreRowQuietly(session.mediaStoreUri)
                     }
-                    if (session.targetFile != null && session.targetFile.exists()) {
-                        try {
-                            session.targetFile.delete()
-                        } catch (_: Exception) {
-                        }
-                    }
+                    deleteFileQuietly(session.targetFile)
                 }
             }
         }
@@ -584,17 +650,152 @@ class MediaGalleryPlugin : Plugin() {
         try {
             closeQuietly(session.outputStream)
         } finally {
+            deleteFileQuietly(session.tempInputFile)
             if (deleteIncomplete) {
                 if (session.mediaStoreUri != null) {
                     deleteMediaStoreRowQuietly(session.mediaStoreUri)
                 }
-                if (session.targetFile != null && session.targetFile.exists()) {
+                deleteFileQuietly(session.targetFile)
+            }
+        }
+    }
+
+    /**
+     * Remuxes a fragmented MP4 into a standard non-fragmented MP4 using MediaExtractor + MediaMuxer
+     * with ZERO re-encoding so Android Gallery reads accurate duration metadata (fixing 00:00).
+     */
+    private fun remuxFragmentedMp4(inputFile: File, outputFile: File) {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        try {
+            extractor.setDataSource(inputFile.absolutePath)
+            val trackCount = extractor.trackCount
+            if (trackCount <= 0) {
+                throw IllegalStateException("Giriş MP4 dosyasında iz (track) bulunamadı.")
+            }
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val trackIndexMap = HashMap<Int, Int>()
+            val lastPtsByTrack = HashMap<Int, Long>()
+            var maxBufferSize = 256 * 1024
+            var orientationHint = 0
+            var hasVideoTrack = false
+
+            for (i in 0 until trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (!mime.startsWith("video/") && !mime.startsWith("audio/")) continue
+
+                if (mime.startsWith("video/")) {
+                    hasVideoTrack = true
+                    if (format.containsKey(MediaFormat.KEY_ROTATION)) {
+                        try {
+                            orientationHint = format.getInteger(MediaFormat.KEY_ROTATION)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                     try {
-                        session.targetFile.delete()
+                        val trackMax = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                        if (trackMax > maxBufferSize) {
+                            maxBufferSize = trackMax
+                        }
                     } catch (_: Exception) {
                     }
                 }
+
+                val dstIndex = muxer.addTrack(format)
+                trackIndexMap[i] = dstIndex
+                extractor.selectTrack(i)
             }
+
+            if (!hasVideoTrack || trackIndexMap.isEmpty()) {
+                throw IllegalStateException("Remux için uygun video izi bulunamadı.")
+            }
+
+            if (orientationHint != 0) {
+                muxer.setOrientationHint(orientationHint)
+            }
+
+            val safeBufSize = maxBufferSize.coerceIn(64 * 1024, 4 * 1024 * 1024)
+            val buffer = ByteBuffer.allocateDirect(safeBufSize)
+            val bufferInfo = MediaCodec.BufferInfo()
+
+            muxer.start()
+            muxerStarted = true
+
+            while (true) {
+                buffer.clear()
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+
+                val srcTrack = extractor.sampleTrackIndex
+                val dstTrack = trackIndexMap[srcTrack]
+                if (dstTrack == null) {
+                    if (!extractor.advance()) break
+                    continue
+                }
+
+                val rawPtsUs = extractor.sampleTime.coerceAtLeast(0L)
+                val prevPtsUs = lastPtsByTrack[dstTrack]
+                val safePtsUs = if (prevPtsUs != null && rawPtsUs < prevPtsUs) prevPtsUs + 1L else rawPtsUs
+                lastPtsByTrack[dstTrack] = safePtsUs
+
+                val extractorFlags = extractor.sampleFlags
+                var muxerFlags = 0
+                if ((extractorFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    muxerFlags = muxerFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                }
+
+                bufferInfo.offset = 0
+                bufferInfo.size = sampleSize
+                bufferInfo.presentationTimeUs = safePtsUs
+                bufferInfo.flags = muxerFlags
+
+                muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                if (!extractor.advance()) break
+            }
+        } finally {
+            try {
+                if (muxerStarted) {
+                    muxer?.stop()
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun copyFileToStream(source: File, destination: OutputStream) {
+        BufferedInputStream(FileInputStream(source), 64 * 1024).use { input ->
+            BufferedOutputStream(destination, 64 * 1024).use { output ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    output.write(buf, 0, read)
+                }
+                output.flush()
+            }
+        }
+    }
+
+    private fun deleteFileQuietly(file: File?) {
+        if (file == null) return
+        try {
+            if (file.exists()) {
+                file.delete()
+            }
+        } catch (_: Exception) {
         }
     }
 

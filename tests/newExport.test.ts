@@ -27,6 +27,10 @@ import {
   resolveProjectSfxEvents,
   runNewExport,
 } from '../src/engine/newExport.ts';
+import {
+  resolvePlayableVideoUrl,
+  resolveYouTubeExportQuality,
+} from '../src/engine/exportHelpers.ts';
 import { computeNormalizedSpeechGain } from '../src/engine/audioLoudness.ts';
 import { dbToLinear } from '../src/audio/sfxEngine.ts';
 import { isDrawableSource } from '../src/scenes/mediaGuard.ts';
@@ -62,11 +66,11 @@ test('buildNewExportFileName formats 720p 30fps MP4 file names cleanly', () => {
   const fixedDate = new Date('2027-01-02T03:04:05.000Z');
   assert.equal(
     buildNewExportFileName('16:9', fixedDate),
-    'wero-beta-16x9-720p-30fps-2027-01-02-03-04-05.mp4'
+    'wero-16x9-720p-30fps-2027-01-02-03-04-05.mp4'
   );
   assert.equal(
     buildNewExportFileName('9:16', fixedDate),
-    'wero-beta-9x16-720p-30fps-2027-01-02-03-04-05.mp4'
+    'wero-9x16-720p-30fps-2027-01-02-03-04-05.mp4'
   );
   assert.equal(NEW_EXPORT_FPS, 30);
   assert.equal(NEW_EXPORT_RESOLUTION, '720p');
@@ -99,7 +103,7 @@ test('buildNewExportErrorLog produces rich copyable diagnostic text', () => {
     traces: ['[+0.01s] Hedef: 1280x720 @ 30 FPS (300 kare)', '[+0.20s] Output.start()'],
   });
 
-  assert.match(text, /YENİ EXPORT \(BETA\) HATA KAYDI/);
+  assert.match(text, /WERO STUDIO EXPORT HATA KAYDI/);
   assert.match(text, /1280x720 @ 30 FPS/);
   assert.match(text, /42\/300/);
   assert.match(text, /524288/);
@@ -221,7 +225,7 @@ test('newExport engine architecture matches every streaming, shadow, and frame r
   assert.match(src, /wakeLock\.request\('screen'\)/);
 });
 
-test('UI wiring exposes Yeni Export (beta) button, progress, cancel, wake status, and copyable error log', () => {
+test('UI wiring exposes single Export button, progress, cancel, wake status, and copyable error log', () => {
   const headerSrc = readProjectFile('src/components/Header.tsx');
   const modalSrc = readProjectFile('src/components/NewExportModal.tsx');
   const appSrc = readProjectFile('src/App.tsx');
@@ -229,10 +233,11 @@ test('UI wiring exposes Yeni Export (beta) button, progress, cancel, wake status
     'android/app/src/main/java/com/nerooo58/werostudio/MediaGalleryPlugin.kt'
   );
 
-  assert.match(headerSrc, /Yeni Export \(beta\)/);
-  assert.match(headerSrc, /onBetaExport/);
+  assert.match(headerSrc, />Export</);
+  assert.doesNotMatch(headerSrc, /onBetaExport/);
+  assert.doesNotMatch(headerSrc, /Yeni Export \(beta\)/);
 
-  assert.match(modalSrc, /Yeni Export \(beta\)/);
+  assert.match(modalSrc, /Export — Kalite Seçimi/);
   assert.match(modalSrc, /İptal Et/);
   assert.match(modalSrc, /Hatayı Kopyala/);
   assert.match(modalSrc, /Ekran açık tutuluyor/);
@@ -240,6 +245,7 @@ test('UI wiring exposes Yeni Export (beta) button, progress, cancel, wake status
   assert.match(appSrc, /runNewExport/);
   assert.match(appSrc, /handleStartNewExportBeta/);
   assert.match(appSrc, /NewExportModal/);
+  assert.doesNotMatch(appSrc, /\bExportModal\b/);
 
   assert.match(galleryPluginSrc, /fun setKeepScreenOn\(/);
   assert.match(galleryPluginSrc, /FLAG_KEEP_SCREEN_ON/);
@@ -988,7 +994,7 @@ test('getNewExportQualityConfig and resolveH264CodecCandidates match resolution,
   const fixedDate = new Date('2027-01-02T03:04:05.000Z');
   assert.equal(
     buildNewExportFileName('9:16', fixedDate, '1080p60'),
-    'wero-beta-9x16-1080p-60fps-2027-01-02-03-04-05.mp4'
+    'wero-9x16-1080p-60fps-2027-01-02-03-04-05.mp4'
   );
 });
 
@@ -1145,5 +1151,465 @@ test('NewExportModal and App.tsx wire quality selector, pre-flight probing, disa
   assert.match(engineSrc, /waitForCapacity/);
 });
 
+test('A1: getMediaMapViews keeps distinct frames when consecutive scenes share the same video mediaId', async () => {
+  class FakeVideoFrame {
+    readonly id: string;
+    codedWidth = 1280;
+    codedHeight = 720;
+    displayWidth = 1280;
+    displayHeight = 720;
+    closed = false;
+    constructor(id: string) {
+      this.id = id;
+    }
+    close() {
+      this.closed = true;
+      this.codedWidth = 0;
+      this.codedHeight = 0;
+    }
+  }
 
+  const prevVideoFrame = (globalThis as Record<string, unknown>).VideoFrame;
+  (globalThis as Record<string, unknown>).VideoFrame = FakeVideoFrame;
+  try {
+    const mediaItems: MediaItem[] = [
+      { id: 'same-vid', name: 'shared.mp4', kind: 'video', url: 'blob:s', mimeType: 'video/mp4', size: 100, width: 1280, height: 720 },
+    ];
+    const pool = createMediabunnyVideoPool({
+      mediaItems,
+      baseMediaMap: new Map(),
+      openSequentialVideoStream: async (_mediaId, startOffsetSec) => {
+        const label = startOffsetSec < 5 ? 'old-scene-frame' : 'new-scene-frame';
+        let yielded = false;
+        return {
+          width: 1280,
+          height: 720,
+          iterator: {
+            async next() {
+              if (yielded) return { value: undefined, done: true };
+              yielded = true;
+              return {
+                value: {
+                  timestamp: startOffsetSec,
+                  duration: 1 / 30,
+                  rotation: 0,
+                  flip: false,
+                  displayWidth: 1280,
+                  displayHeight: 720,
+                  toVideoFrame: () => new FakeVideoFrame(label) as unknown as VideoFrame,
+                  toCanvasImageSource: () => ({} as CanvasImageSource),
+                  draw: () => {},
+                  close: () => {},
+                },
+                done: false,
+              };
+            },
+            async return() {
+              return { value: undefined, done: true };
+            },
+          },
+          dispose: () => {},
+        };
+      },
+    });
 
+    const prevTarget = [{ streamKey: 's1::same-vid::1.0000', mediaId: 'same-vid', startOffset: 1.0, targetVideoTime: 1.0 }];
+    await pool.syncAndDecodeFrame(prevTarget, []);
+
+    const currTarget = [{ streamKey: 's2::same-vid::10.0000', mediaId: 'same-vid', startOffset: 10.0, targetVideoTime: 10.0 }];
+    await pool.syncAndDecodeFrame(currTarget, prevTarget);
+
+    const views = pool.getMediaMapViews(new Map(), currTarget, prevTarget);
+    assert.equal((views.previousMap.get('same-vid')?.element as unknown as FakeVideoFrame).id, 'old-scene-frame');
+    assert.equal((views.currentMap.get('same-vid')?.element as unknown as FakeVideoFrame).id, 'new-scene-frame');
+    await pool.disposeAll();
+  } finally {
+    if (prevVideoFrame === undefined) {
+      delete (globalThis as Record<string, unknown>).VideoFrame;
+    } else {
+      (globalThis as Record<string, unknown>).VideoFrame = prevVideoFrame;
+    }
+  }
+});
+
+test('A4: createMediabunnyVideoPool throws clear error containing filename when video cannot open', async () => {
+  const mediaItems: MediaItem[] = [
+    { id: 'bad-vid', name: 'bozuk-klip.mp4', kind: 'video', url: 'blob:bad', mimeType: 'video/mp4', size: 100 },
+  ];
+  const pool = createMediabunnyVideoPool({
+    mediaItems,
+    baseMediaMap: new Map(),
+    openSequentialVideoStream: async () => {
+      throw new Error('codec unsupported');
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      pool.syncAndDecodeFrame(
+        [{ streamKey: 's1::bad-vid::0.0000', mediaId: 'bad-vid', startOffset: 0, targetVideoTime: 0 }],
+        []
+      ),
+    /Video açılamadı: "bozuk-klip\.mp4"/
+  );
+  await pool.disposeAll();
+});
+
+test('C: MediaGalleryPlugin.kt remuxes fragmented MP4 via MediaExtractor + MediaMuxer with safe fallback', () => {
+  const kt = readProjectFile('android/app/src/main/java/com/nerooo58/werostudio/MediaGalleryPlugin.kt');
+  assert.match(kt, /import android\.media\.MediaExtractor/);
+  assert.match(kt, /import android\.media\.MediaMuxer/);
+  assert.match(kt, /private fun remuxFragmentedMp4\(/);
+  assert.match(kt, /setOrientationHint\(/);
+  assert.match(kt, /put\("remuxed", remuxed\)/);
+  assert.match(kt, /put\("remuxStatus", remuxStatus\)/);
+  assert.match(kt, /put\("remuxError", remuxError\)/);
+  assert.match(kt, /orijinal dosya korunuyor/);
+});
+
+test('D: probeNewExportQualityPreset tries prefer-hardware before no-preference and prefer-software without downgrading', async () => {
+  const seenAccelOrder: Array<HardwareAcceleration | undefined> = [];
+  const res = await probeNewExportQualityPreset('16:9', '1080p30', {
+    isConfigSupported: async (cfg) => {
+      if (seenAccelOrder[seenAccelOrder.length - 1] !== cfg.hardwareAcceleration) {
+        seenAccelOrder.push(cfg.hardwareAcceleration);
+      }
+      return {
+        supported: cfg.hardwareAcceleration === 'prefer-software',
+        config: cfg,
+      };
+    },
+  });
+
+  assert.deepEqual(seenAccelOrder, ['prefer-hardware', 'no-preference', 'prefer-software']);
+  assert.equal(res.supported, true);
+  assert.equal(res.width, 1920);
+  assert.equal(res.height, 1080);
+  assert.equal(res.fps, 30);
+
+  const engineSrc = readProjectFile('src/engine/newExport.ts');
+  assert.match(engineSrc, /Video Decode:/);
+  assert.match(engineSrc, /Ses \(Decode\+Mix\+AAC\):/);
+  assert.match(engineSrc, /renderFrame:/);
+  assert.match(engineSrc, /Video Encode:/);
+  assert.match(engineSrc, /Disk Yazma:/);
+  assert.match(engineSrc, /Donanım Hızlandırma \(hardwareAcceleration\):/);
+});
+
+test('Condition 1: YouTube preparation calls runNewExport with openShareSheet: false while normal Export keeps share sheet enabled', () => {
+  const appSrc = readProjectFile('src/App.tsx');
+  const ytSectionStart = appSrc.indexOf('const exportProjectForYouTube =');
+  assert.ok(ytSectionStart >= 0, 'exportProjectForYouTube should exist');
+  const ytSlice = appSrc.slice(ytSectionStart, ytSectionStart + 8000);
+
+  assert.match(ytSlice, /runNewExport\(/);
+  assert.match(ytSlice, /openShareSheet:\s*false/);
+
+  const manualSectionStart = appSrc.indexOf('const handleExecuteNewExportBeta =');
+  assert.ok(manualSectionStart >= 0, 'handleExecuteNewExportBeta should exist');
+  const manualSlice = appSrc.slice(manualSectionStart, manualSectionStart + 3500);
+  assert.match(manualSlice, /openShareSheet:\s*true/);
+});
+
+test('Condition 2: resolveYouTubeExportQuality defaults to 1080p30 and unsupported 1080p30 fails without silent downgrade', async () => {
+  assert.equal(resolveYouTubeExportQuality({}), '1080p30');
+  assert.equal(resolveYouTubeExportQuality({ exportResolution: '1080p', exportFps: 30 }), '1080p30');
+  assert.equal(resolveYouTubeExportQuality({ exportResolution: '1080p', exportFps: 60 }), '1080p60');
+  assert.equal(resolveYouTubeExportQuality({ exportResolution: '720p', exportFps: 30 }), '720p30');
+
+  const appSrc = readProjectFile('src/App.tsx');
+  assert.match(appSrc, /resolveYouTubeExportQuality\(params\.exportSettings\)/);
+
+  const probe1080 = await probeNewExportQualityPreset('16:9', '1080p30', {
+    isConfigSupported: async (cfg) => ({
+      supported: cfg.width === 1280 && cfg.height === 720,
+      config: cfg,
+    }),
+  });
+  assert.equal(probe1080.supported, false);
+  assert.equal(probe1080.width, 1920);
+  assert.equal(probe1080.height, 1080);
+  assert.ok((probe1080.reason || '').length > 0);
+});
+
+test('Condition 3: Android blob:null works via native URI conversion without RAM reads and MediaGalleryPlugin persists post-remux size', () => {
+  const convertedCalls: string[] = [];
+  const fakeConvert = (uri: string) => {
+    convertedCalls.push(uri);
+    return `https://localhost/_capacitor_content_/${encodeURIComponent(uri)}`;
+  };
+
+  // content:// fallback when previewUrl is null (Android blob: null case)
+  const fromContent = resolvePlayableVideoUrl({
+    previewUrl: null,
+    nativeUri: 'content://media/external/video/media/77',
+    convertFileSrc: fakeConvert,
+  });
+  assert.equal(
+    fromContent,
+    `https://localhost/_capacitor_content_/${encodeURIComponent('content://media/external/video/media/77')}`
+  );
+  assert.deepEqual(convertedCalls, ['content://media/external/video/media/77']);
+
+  // file:// previewUrl gets converted cleanly
+  const fromFile = resolvePlayableVideoUrl({
+    previewUrl: 'file:///storage/emulated/0/Movies/Wero%20Studio/test.mp4',
+    nativeUri: null,
+    convertFileSrc: fakeConvert,
+  });
+  assert.ok(fromFile?.startsWith('https://localhost/_capacitor_content_/'));
+
+  // Web blob: URL stays untouched
+  assert.equal(
+    resolvePlayableVideoUrl({
+      previewUrl: 'blob:https://example.com/abc',
+      nativeUri: 'content://media/external/video/media/77',
+      convertFileSrc: fakeConvert,
+    }),
+    'blob:https://example.com/abc'
+  );
+
+  // Null when neither exists
+  assert.equal(resolvePlayableVideoUrl({ previewUrl: null, nativeUri: null }), null);
+
+  // Ensure MyVideosModal, YouTubeReviewModal, and App.tsx wire URI-based playback and post-remux size
+  const myVideosSrc = readProjectFile('src/components/MyVideosModal.tsx');
+  const ytReviewSrc = readProjectFile('src/components/YouTubeReviewModal.tsx');
+  const appSrc = readProjectFile('src/App.tsx');
+  const ktSrc = readProjectFile(
+    'android/app/src/main/java/com/nerooo58/werostudio/MediaGalleryPlugin.kt'
+  );
+  const newExportSrc = readProjectFile('src/engine/newExport.ts');
+
+  assert.match(myVideosSrc, /resolvePlayableVideoUrl\(/);
+  assert.match(ytReviewSrc, /resolvePlayableVideoUrl\(/);
+  assert.match(appSrc, /previewUri:\s*result\.previewUrl/);
+  assert.match(appSrc, /size:\s*result\.sizeBytes/);
+  assert.match(appSrc, /size:\s*result\.bytesWritten/);
+  assert.match(ktSrc, /put\(MediaStore\.Video\.Media\.SIZE,\s*finalBytesWritten\)/);
+  assert.match(ktSrc, /put\("bytesWritten",\s*finalBytesWritten\)/);
+  assert.match(newExportSrc, /bytesWritten\s*=\s*finishRes\.bytesWritten\s*\|\|\s*bytesWritten/);
+  assert.match(newExportSrc, /shouldOpenShareSheet\s*=\s*options\.openShareSheet\s*!==\s*false/);
+});
+
+test('runNewExport respects openShareSheet: false and returns URI-based previewUrl when Android returns blob: null', async () => {
+  const prevVideoEncoder = (globalThis as Record<string, unknown>).VideoEncoder;
+  const prevVideoFrame = (globalThis as Record<string, unknown>).VideoFrame;
+  const prevDocument = (globalThis as Record<string, unknown>).document;
+  const prevHtmlCanvas = (globalThis as Record<string, unknown>).HTMLCanvasElement;
+  const prevEncodedChunk = (globalThis as Record<string, unknown>).EncodedVideoChunk;
+
+  class FakeEncodedVideoChunk {
+    type: 'key' | 'delta';
+    timestamp: number;
+    duration: number;
+    byteLength = 4;
+    constructor(init: { type: 'key' | 'delta'; timestamp: number; duration: number }) {
+      this.type = init.type;
+      this.timestamp = init.timestamp;
+      this.duration = init.duration;
+    }
+    copyTo(dest: ArrayBufferView | ArrayBuffer) {
+      const view =
+        dest instanceof ArrayBuffer
+          ? new Uint8Array(dest)
+          : new Uint8Array(dest.buffer, dest.byteOffset, dest.byteLength);
+      view.set([0, 0, 0, 1]);
+    }
+  }
+
+  class FakeHTMLCanvasElement {
+    width = 1920;
+    height = 1080;
+    getContext() {
+      return fakeCtx;
+    }
+  }
+
+  class FakeVideoEncoder {
+    encodeQueueSize = 0;
+    private frameIdx = 0;
+    private onChunk: (chunk: unknown, meta?: unknown) => void;
+    constructor(init: { output: (chunk: unknown, meta?: unknown) => void }) {
+      this.onChunk = init.output;
+    }
+    static async isConfigSupported(cfg: VideoEncoderConfig) {
+      return { supported: true, config: cfg };
+    }
+    configure() {}
+    encode() {
+      const ts = this.frameIdx * 33333;
+      const isKey = this.frameIdx === 0;
+      this.frameIdx += 1;
+      this.onChunk(
+        new FakeEncodedVideoChunk({
+          type: isKey ? 'key' : 'delta',
+          timestamp: ts,
+          duration: 33333,
+        }),
+        isKey
+          ? {
+              decoderConfig: {
+                codec: 'avc1.640028',
+                codedWidth: 1920,
+                codedHeight: 1080,
+                colorSpace: {
+                  primaries: 'bt709',
+                  transfer: 'bt709',
+                  matrix: 'bt709',
+                  fullRange: false,
+                },
+                description: new Uint8Array([1, 100, 0, 40, 255, 225, 0, 4, 103, 100, 0, 40, 1, 0, 4, 104, 238, 60, 128]),
+              },
+            }
+          : undefined
+      );
+    }
+    async flush() {}
+    close() {}
+  }
+
+  class FakeVideoFrame {
+    colorSpace = {
+      primaries: 'bt709',
+      transfer: 'bt709',
+      matrix: 'bt709',
+      fullRange: false,
+    };
+    codedWidth = 1920;
+    codedHeight = 1080;
+    displayWidth = 1920;
+    displayHeight = 1080;
+    timestamp = 0;
+    duration = 33333;
+    constructor(_source: unknown, init?: { timestamp?: number; duration?: number }) {
+      if (init?.timestamp !== undefined) this.timestamp = init.timestamp;
+      if (init?.duration !== undefined) this.duration = init.duration;
+    }
+    close() {}
+  }
+
+  const fakeCtxBase: Record<string, unknown> = {
+    measureText: (t: string) => ({ width: t.length * 10 }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    createPattern: () => null,
+    getImageData: () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 }),
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    font: '16px sans-serif',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    filter: 'none',
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: 'high',
+  };
+  const fakeCtx = new Proxy(fakeCtxBase, {
+    get(target, prop) {
+      if (prop in target) return target[prop as string];
+      return () => {};
+    },
+    set(target, prop, value) {
+      target[prop as string] = value;
+      return true;
+    },
+  });
+
+  (globalThis as Record<string, unknown>).HTMLCanvasElement = FakeHTMLCanvasElement;
+  (globalThis as Record<string, unknown>).EncodedVideoChunk = FakeEncodedVideoChunk;
+  (globalThis as Record<string, unknown>).VideoEncoder = FakeVideoEncoder;
+  (globalThis as Record<string, unknown>).VideoFrame = FakeVideoFrame;
+  (globalThis as Record<string, unknown>).document = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+    createElement: (tag: string) => {
+      if (tag === 'canvas') {
+        return new FakeHTMLCanvasElement();
+      }
+      return { style: {}, click() {}, remove() {} };
+    },
+  };
+
+  try {
+    let shareCalled = 0;
+    const controller = new AbortController();
+    const res = await runNewExport({
+      timings: [
+        {
+          scene: {
+            id: 's1',
+            type: 'title',
+            templateId: 1,
+            kicker: '',
+            title: 'Test',
+            subtitle: '',
+            duration: 0.1,
+            transition: 'none',
+            transitionDuration: 0,
+            motionStyle: 'smooth',
+            textAnimation: 'normal',
+          },
+          index: 0,
+          start: 0,
+          end: 0.1,
+          duration: 0.1,
+        } as SceneTiming,
+      ],
+      settings: makeDummySettings('16:9'),
+      totalDuration: 0.1,
+      quality: '1080p30',
+      openShareSheet: false,
+      mediaMap: new Map(),
+      masterAudioEl: null,
+      hasAnyAudio: false,
+      signal: controller.signal,
+      onProgress: () => {},
+      hooks: {
+        isNativeAndroid: () => true,
+        setKeepScreenOn: async () => true,
+        openShareSheet: async () => {
+          shareCalled += 1;
+        },
+        openNativeGallerySink: () => ({
+          writeChunk: async () => {},
+          finish: async () => ({
+            uri: 'content://media/external/video/media/901',
+            savedLocation: 'Movies/Wero Studio',
+            bytesWritten: 456789,
+            blob: null,
+            remuxed: true,
+            remuxStatus: 'ok',
+            remuxError: undefined,
+          }),
+          abort: async () => {},
+        }),
+      },
+    });
+
+    assert.equal(shareCalled, 0, 'openShareSheet: false must NOT open share sheet');
+    assert.equal(res.blob, null);
+    assert.equal(res.nativeUri, 'content://media/external/video/media/901');
+    assert.equal(res.previewUrl, 'content://media/external/video/media/901');
+    assert.equal(res.bytesWritten, 456789);
+    assert.equal(res.remuxed, true);
+  } finally {
+    if (prevVideoEncoder === undefined) delete (globalThis as Record<string, unknown>).VideoEncoder;
+    else (globalThis as Record<string, unknown>).VideoEncoder = prevVideoEncoder;
+    if (prevVideoFrame === undefined) delete (globalThis as Record<string, unknown>).VideoFrame;
+    else (globalThis as Record<string, unknown>).VideoFrame = prevVideoFrame;
+    if (prevEncodedChunk === undefined) delete (globalThis as Record<string, unknown>).EncodedVideoChunk;
+    else (globalThis as Record<string, unknown>).EncodedVideoChunk = prevEncodedChunk;
+    if (prevHtmlCanvas === undefined) delete (globalThis as Record<string, unknown>).HTMLCanvasElement;
+    else (globalThis as Record<string, unknown>).HTMLCanvasElement = prevHtmlCanvas;
+    if (prevDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDocument;
+  }
+});

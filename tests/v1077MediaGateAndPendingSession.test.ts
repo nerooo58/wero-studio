@@ -6,7 +6,7 @@ import test from 'node:test';
 import {
   collectReferencedSceneMediaIds,
   ensureExportMediaReadinessGate,
-} from '../src/engine/cleanExportEngine';
+} from '../src/engine/exportHelpers';
 import { buildSceneTimings } from '../src/engine/timeline';
 import {
   applyPendingYouTubeSessionToPackage,

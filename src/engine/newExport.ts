@@ -4,10 +4,12 @@ import {
   ALL_FORMATS,
   AppendOnlyStreamTarget,
   AudioSample,
+  AudioSampleSink,
   AudioSampleSource,
   BlobSource,
   CanvasSource,
   Input,
+  InputAudioTrack,
   Mp4OutputFormat,
   Output,
   Quality,
@@ -29,7 +31,7 @@ import {
 } from '../types';
 import { MediaAssetEntry } from '../scenes/common';
 import { getActiveMediaPlaybackMap, getResolvedMediaSlots } from '../scenes/mediaSlots';
-import { computeOfflineFrequencyData } from './exportHelpers';
+import { computeOfflineFrequencyData, resolvePlayableVideoUrl } from './exportHelpers';
 import { releaseRendererScratchBuffers, renderFrame } from './renderer';
 import { resolveSceneAtTime } from './timeline';
 import { SpeechClip, SubtitleSegment, SubtitleStyle } from '../subtitles/types';
@@ -120,6 +122,9 @@ interface MediaGalleryBridge {
     uri: string;
     savedLocation: string;
     bytesWritten: number;
+    remuxed?: boolean;
+    remuxStatus?: string;
+    remuxError?: string;
   }>;
   abortVideoStream(options: { sessionId: string }): Promise<{ aborted: boolean }>;
   setKeepScreenOn?(options: { enabled: boolean }): Promise<{ active: boolean }>;
@@ -138,6 +143,21 @@ export interface NewExportProgressInfo {
   elapsedMs: number;
   fpsActual: number;
   keepScreenAwakeActive: boolean;
+  warnings?: string[];
+}
+
+export interface NewExportTimingProfile {
+  videoDecodeMs: number;
+  audioMs: number;
+  renderFrameMs: number;
+  encodeMs: number;
+  diskWriteMs: number;
+  totalMs: number;
+  videoDecodePct: number;
+  audioPct: number;
+  renderFramePct: number;
+  encodePct: number;
+  diskWritePct: number;
 }
 
 export interface NewExportResult {
@@ -155,16 +175,24 @@ export interface NewExportResult {
   elapsedMs: number;
   isNativeAndroid: boolean;
   nativeUri: string | null;
+  previewUrl: string | null;
   savedLocation: string | null;
   blobUrl: string | null;
   blob: Blob | null;
   codecUsed: string | null;
+  hardwareAccelerationUsed: HardwareAcceleration | null;
+  profile: NewExportTimingProfile;
+  remuxed: boolean;
+  remuxStatus: string;
+  remuxError: string | null;
   audioEncoded: boolean;
+  audioWarning: string | null;
+  warnings: string[];
   logText: string;
 }
 
 export class NewExportCancelledError extends Error {
-  constructor(message = 'Yeni Export (beta) kullanıcı tarafından iptal edildi.') {
+  constructor(message = 'Export kullanıcı tarafından iptal edildi.') {
     super(message);
     this.name = 'NewExportCancelledError';
   }
@@ -187,6 +215,9 @@ export interface NewExportDiskSink {
     savedLocation: string | null;
     bytesWritten: number;
     blob: Blob | null;
+    remuxed?: boolean;
+    remuxStatus?: string;
+    remuxError?: string;
   }>;
   abort: () => Promise<void>;
 }
@@ -227,6 +258,7 @@ export interface NewExportHooks {
   isNativeAndroid?: () => boolean;
   openNativeGallerySink?: (fileName: string, mimeType: string) => NewExportDiskSink;
   setKeepScreenOn?: (enabled: boolean) => Promise<boolean>;
+  openShareSheet?: (uri: string, fileName: string) => Promise<void>;
   probeVideoConfig?: (
     width: number,
     height: number,
@@ -255,6 +287,7 @@ export interface NewExportOptions {
   mediaItems?: MediaItem[];
   sfxEvents?: SfxEvent[];
   musicDrops?: MusicDropWindow[];
+  openShareSheet?: boolean;
   loadMediaBlobById?: (
     mediaId: string
   ) => Promise<{ blob: Blob; mimeType?: string; kind?: 'image' | 'video' | 'audio' } | null>;
@@ -271,7 +304,45 @@ export function buildNewExportFileName(
   const stamp = date.toISOString().slice(0, 19).replace(/[:T]/g, '-');
   const formatSlug = format === '16:9' ? '16x9' : '9x16';
   const spec = NEW_EXPORT_QUALITY_SPECS[quality] ?? NEW_EXPORT_QUALITY_SPECS[NEW_EXPORT_DEFAULT_QUALITY];
-  return `wero-beta-${formatSlug}-${spec.resolution}-${spec.fps}fps-${stamp}.mp4`;
+  return `wero-${formatSlug}-${spec.resolution}-${spec.fps}fps-${stamp}.mp4`;
+}
+
+function buildTimingProfile(
+  raw: {
+    videoDecodeMs: number;
+    audioMs: number;
+    renderFrameMs: number;
+    encodeMs: number;
+    diskWriteMs: number;
+  },
+  totalMs: number
+): NewExportTimingProfile {
+  const safeTotal = Math.max(1, totalMs);
+  const toPct = (ms: number) => Number(((Math.max(0, ms) / safeTotal) * 100).toFixed(1));
+  return {
+    videoDecodeMs: Math.round(raw.videoDecodeMs),
+    audioMs: Math.round(raw.audioMs),
+    renderFrameMs: Math.round(raw.renderFrameMs),
+    encodeMs: Math.round(raw.encodeMs),
+    diskWriteMs: Math.round(raw.diskWriteMs),
+    totalMs: Math.round(safeTotal),
+    videoDecodePct: toPct(raw.videoDecodeMs),
+    audioPct: toPct(raw.audioMs),
+    renderFramePct: toPct(raw.renderFrameMs),
+    encodePct: toPct(raw.encodeMs),
+    diskWritePct: toPct(raw.diskWriteMs),
+  };
+}
+
+function formatTimingProfileLines(profile: NewExportTimingProfile): string[] {
+  return [
+    `Video Decode: ${(profile.videoDecodeMs / 1000).toFixed(2)} sn (%${profile.videoDecodePct.toFixed(1)})`,
+    `Ses (Decode+Mix+AAC): ${(profile.audioMs / 1000).toFixed(2)} sn (%${profile.audioPct.toFixed(1)})`,
+    `renderFrame: ${(profile.renderFrameMs / 1000).toFixed(2)} sn (%${profile.renderFramePct.toFixed(1)})`,
+    `Video Encode: ${(profile.encodeMs / 1000).toFixed(2)} sn (%${profile.encodePct.toFixed(1)})`,
+    `Disk Yazma: ${(profile.diskWriteMs / 1000).toFixed(2)} sn (%${profile.diskWritePct.toFixed(1)})`,
+    `Toplam Süre: ${(profile.totalMs / 1000).toFixed(2)} sn`,
+  ];
 }
 
 export function buildNewExportErrorLog(context: {
@@ -292,6 +363,8 @@ export function buildNewExportErrorLog(context: {
   codecCandidate: { codec: string; hardwareAcceleration: HardwareAcceleration } | null;
   activeVideoEncoderConfig: VideoEncoderConfig | null;
   activeAudioEncoderConfig: AudioEncoderConfig | null;
+  profile?: NewExportTimingProfile;
+  warnings?: string[];
   traces: string[];
 }): string {
   const err = context.error;
@@ -313,7 +386,7 @@ export function buildNewExportErrorLog(context: {
       : null;
 
   const lines = [
-    '=== WERO STUDIO YENİ EXPORT (BETA) HATA KAYDI ===',
+    '=== WERO STUDIO EXPORT HATA KAYDI ===',
     `Zaman: ${new Date().toISOString()}`,
     `Sürüm: ${getCurrentAppVersion()}`,
     `Platform: ${Capacitor.getPlatform()} (Native: ${Capacitor.isNativePlatform() ? 'Evet' : 'Hayır'})`,
@@ -337,6 +410,12 @@ export function buildNewExportErrorLog(context: {
       context.activeAudioEncoderConfig ? JSON.stringify(context.activeAudioEncoderConfig) : 'yok'
     }`,
     `Donanım: RAM~${deviceMemory} GB · CPU=${cores} · UA=${nav?.userAgent ?? 'yok'}`,
+    ...(context.profile
+      ? ['', '--- Hız Ölçümü ---', ...formatTimingProfileLines(context.profile)]
+      : []),
+    ...(context.warnings && context.warnings.length > 0
+      ? ['', '--- Uyarılar ---', ...context.warnings.map((w) => `! ${w}`)]
+      : []),
     '',
     '--- Adım Geçmişi ---',
     ...context.traces.slice(-24),
@@ -424,6 +503,9 @@ function createAndroidMediaGallerySink(
         savedLocation: res.savedLocation,
         bytesWritten: totalBytes,
         blob: null,
+        remuxed: res.remuxed,
+        remuxStatus: res.remuxStatus,
+        remuxError: res.remuxError,
       };
     },
     async abort(): Promise<void> {
@@ -684,8 +766,8 @@ export async function probeNewExportQualityPreset(
 
   const { codecStrings } = resolveH264CodecCandidates(cfg.width, cfg.height, cfg.fps, cfg.bitrate);
   const accelModes: HardwareAcceleration[] = [
-    'no-preference',
     'prefer-hardware',
+    'no-preference',
     'prefer-software',
   ];
 
@@ -781,7 +863,7 @@ export function buildNewExportProbeReportText(
   probes: Partial<Record<NewExportQualityId, NewExportQualityProbeResult>>
 ): string {
   const lines = [
-    '=== WERO STUDIO YENİ EXPORT (BETA) KODLAYICI KONTROLÜ ===',
+    '=== WERO STUDIO EXPORT KODLAYICI KONTROLÜ ===',
     `Zaman: ${new Date().toISOString()}`,
     `Sürüm: ${getCurrentAppVersion()}`,
     `Format: ${format}`,
@@ -942,16 +1024,20 @@ async function prepareImageAssets(params: {
         imgEl = await decodeImageUrl(objectUrl);
       }
     }
-    if (imgEl) {
-      nextMap.set(mediaId, {
-        element: imgEl,
-        kind: 'image',
-        width: imgEl.naturalWidth,
-        height: imgEl.naturalHeight,
-        focalX: existing?.focalX,
-        focalY: existing?.focalY,
-      });
+    if (!imgEl) {
+      const displayName = item?.name || mediaId;
+      throw new Error(
+        `Görsel açılamadı: "${displayName}" (mediaId=${mediaId}). Dosya silinmiş veya bozulmuş olabilir.`
+      );
     }
+    nextMap.set(mediaId, {
+      element: imgEl,
+      kind: 'image',
+      width: imgEl.naturalWidth,
+      height: imgEl.naturalHeight,
+      focalX: existing?.focalX,
+      focalY: existing?.focalY,
+    });
   }
 
   return { mediaMap: nextMap, tempUrls };
@@ -1222,8 +1308,13 @@ export function createMediabunnyVideoPool(params: {
   const activeStreams = new Map<string, ActiveSequentialVideoState>();
   const transitionHolds = new Map<string, { mediaId: string; frame: HeldDecodedVideoFrame }>();
 
+  const getVideoDisplayName = (mediaId: string): string => {
+    return itemById.get(mediaId)?.name || mediaId;
+  };
+
   const defaultOpenStream: OpenSequentialVideoStreamFn = async (mediaId, startOffsetSec) => {
     const item = itemById.get(mediaId);
+    const displayName = getVideoDisplayName(mediaId);
     const baseEntry = baseMediaMap.get(mediaId);
     let source: BlobSource | UrlSource | null = null;
 
@@ -1242,9 +1333,15 @@ export function createMediabunnyVideoPool(params: {
           : '');
       if (fallbackUrl) {
         if (fallbackUrl.startsWith('blob:') || fallbackUrl.startsWith('data:')) {
-          const resp = await fetch(fallbackUrl);
+          let resp: Response;
+          try {
+            resp = await fetch(fallbackUrl);
+          } catch (fetchErr) {
+            const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr ?? 'fetch hatası');
+            throw new Error(`Video açılamadı: "${displayName}" (${msg}).`);
+          }
           if (!resp.ok) {
-            throw new Error(`Video blob okunamadı (${mediaId}): HTTP ${resp.status}`);
+            throw new Error(`Video açılamadı: "${displayName}" (HTTP ${resp.status}).`);
           }
           const blob = await resp.blob();
           source = new BlobSource(blob, { maxCacheSize: DEMUXER_MAX_CACHE_BYTES });
@@ -1255,7 +1352,9 @@ export function createMediabunnyVideoPool(params: {
     }
 
     if (!source) {
-      return null;
+      throw new Error(
+        `Video açılamadı: "${displayName}" (mediaId=${mediaId}). Video dosyası bulunamadı.`
+      );
     }
 
     const input = new Input({
@@ -1267,14 +1366,14 @@ export function createMediabunnyVideoPool(params: {
       const videoTrack = await input.getPrimaryVideoTrack();
       if (!videoTrack) {
         input.dispose();
-        return null;
+        throw new Error(`Video açılamadı: "${displayName}" (dosyada video akışı bulunamadı).`);
       }
 
       const decodable = await videoTrack.canDecode();
       const codecLabel = (await videoTrack.getCodec().catch(() => null)) ?? undefined;
       if (!decodable) {
         throw new Error(
-          `Video kodeki bu cihazda çözülemiyor (mediaId=${mediaId}, codec=${codecLabel ?? 'bilinmiyor'}).`
+          `Video açılamadı: "${displayName}" (kodek "${codecLabel ?? 'bilinmiyor'}" bu cihazda çözülemiyor).`
         );
       }
 
@@ -1289,7 +1388,7 @@ export function createMediabunnyVideoPool(params: {
       let disposed = false;
 
       onTrace?.(
-        `Mediabunny video decoder açıldı: ${mediaId} (${width}x${height}, codec=${
+        `Mediabunny video decoder açıldı: "${displayName}" (${width}x${height}, codec=${
           codecLabel ?? '?'
         }, kırpma=${safeStart.toFixed(2)}s)`
       );
@@ -1320,7 +1419,11 @@ export function createMediabunnyVideoPool(params: {
       } catch {
         // ignore dispose error on failed open
       }
-      throw err;
+      if (err instanceof Error && err.message.startsWith('Video açılamadı:')) {
+        throw err;
+      }
+      const detail = err instanceof Error ? err.message : String(err ?? 'bilinmeyen hata');
+      throw new Error(`Video açılamadı: "${displayName}" (${detail}).`);
     }
   };
 
@@ -1329,9 +1432,23 @@ export function createMediabunnyVideoPool(params: {
   const openStateForTarget = async (
     target: DesiredVideoStreamTarget,
     initialDecodeTime: number
-  ): Promise<ActiveSequentialVideoState | null> => {
-    const opened = await openStreamFn(target.mediaId, initialDecodeTime);
-    if (!opened) return null;
+  ): Promise<ActiveSequentialVideoState> => {
+    const displayName = getVideoDisplayName(target.mediaId);
+    let opened: SequentialVideoSampleStream | null;
+    try {
+      opened = await openStreamFn(target.mediaId, initialDecodeTime);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Video açılamadı:')) {
+        throw err;
+      }
+      const detail = err instanceof Error ? err.message : String(err ?? 'bilinmeyen hata');
+      throw new Error(`Video açılamadı: "${displayName}" (${detail}).`);
+    }
+    if (!opened) {
+      throw new Error(
+        `Video açılamadı: "${displayName}" (mediaId=${target.mediaId}). Video akışı başlatılamadı.`
+      );
+    }
     const item = itemById.get(target.mediaId);
     const baseEntry = baseMediaMap.get(target.mediaId);
     return {
@@ -1395,7 +1512,6 @@ export function createMediabunnyVideoPool(params: {
       for (const prevTarget of prevTargets) {
         if (transitionHolds.has(prevTarget.streamKey)) continue;
         const tempState = await openStateForTarget(prevTarget, prevTarget.targetVideoTime);
-        if (!tempState) continue;
         try {
           await advanceStreamToTime(tempState, prevTarget.targetVideoTime);
           const frozen = detachFrameForTransitionHold(tempState);
@@ -1404,6 +1520,10 @@ export function createMediabunnyVideoPool(params: {
               mediaId: prevTarget.mediaId,
               frame: frozen,
             });
+          } else {
+            throw new Error(
+              `Video açılamadı: "${getVideoDisplayName(prevTarget.mediaId)}" (geçiş karesi çözülemedi).`
+            );
           }
         } finally {
           await closeActiveStreamFully(tempState);
@@ -1414,13 +1534,62 @@ export function createMediabunnyVideoPool(params: {
       for (const currTarget of currTargets) {
         let state = activeStreams.get(currTarget.streamKey);
         if (!state) {
-          const opened = await openStateForTarget(currTarget, currTarget.startOffset);
-          if (!opened) continue;
-          state = opened;
+          state = await openStateForTarget(currTarget, currTarget.startOffset);
           activeStreams.set(currTarget.streamKey, state);
         }
         await advanceStreamToTime(state, currTarget.targetVideoTime);
+        if (!state.currentFrame) {
+          throw new Error(
+            `Video açılamadı: "${getVideoDisplayName(currTarget.mediaId)}" (kare çözülemedi).`
+          );
+        }
       }
+    },
+
+    /**
+     * Returns separate media maps for the outgoing (previous) and incoming (current) scenes
+     * so consecutive scenes reusing the exact same video show their own distinct frames during transitions.
+     */
+    getMediaMapViews(
+      nonVideoMap: Map<string, MediaAssetEntry>,
+      currTargets: DesiredVideoStreamTarget[],
+      prevTargets: DesiredVideoStreamTarget[]
+    ): {
+      currentMap: Map<string, MediaAssetEntry>;
+      previousMap: Map<string, MediaAssetEntry>;
+    } {
+      const previousMap = new Map<string, MediaAssetEntry>(nonVideoMap);
+      const currentMap = new Map<string, MediaAssetEntry>(nonVideoMap);
+
+      for (const prevTarget of prevTargets) {
+        const hold = transitionHolds.get(prevTarget.streamKey);
+        if (!hold) continue;
+        const baseEntry = baseMediaMap.get(prevTarget.mediaId);
+        previousMap.set(prevTarget.mediaId, {
+          element: hold.frame.element,
+          kind: 'video',
+          width: hold.frame.width,
+          height: hold.frame.height,
+          focalX: baseEntry?.focalX,
+          focalY: baseEntry?.focalY,
+        });
+      }
+
+      for (const currTarget of currTargets) {
+        const state = activeStreams.get(currTarget.streamKey);
+        if (!state?.currentFrame) continue;
+        const baseEntry = baseMediaMap.get(currTarget.mediaId);
+        currentMap.set(currTarget.mediaId, {
+          element: state.currentFrame.element,
+          kind: 'video',
+          width: state.currentFrame.width || state.width,
+          height: state.currentFrame.height || state.height,
+          focalX: baseEntry?.focalX,
+          focalY: baseEntry?.focalY,
+        });
+      }
+
+      return { currentMap, previousMap };
     },
 
     getMediaMapView(
@@ -1630,12 +1799,193 @@ interface VideoMixEntry {
   sourceStartSec: number;
 }
 
+interface MediabunnyAudioTrackReader {
+  mediaId: string;
+  input: Input;
+  audioTrack: InputAudioTrack;
+  sink: AudioSampleSink;
+  durationSec: number;
+  sampleRate: number;
+  numberOfChannels: number;
+  dispose: () => void;
+}
+
+const STREAM_LOUDNESS_TARGET_RMS = 0.165;
+const STREAM_LOUDNESS_MIN_GAIN = 0.58;
+const STREAM_LOUDNESS_MAX_GAIN = 2.25;
+const STREAM_LOUDNESS_PEAK_CEILING = 0.89;
+
+async function computeStreamingLoudnessGain(reader: MediabunnyAudioTrackReader): Promise<number> {
+  const sr = Math.max(8000, reader.sampleRate || 44100);
+  const blockSamples = Math.max(64, Math.floor(sr * 0.05));
+  const step = Math.max(1, Math.floor(blockSamples / 64));
+  const numCh = Math.max(1, reader.numberOfChannels);
+  const blockRmsList: number[] = [];
+  let globalPeak = 0;
+
+  let blockSumSq = 0;
+  let blockSampleCount = 0;
+  let framesInBlock = 0;
+  const planeBuffers: Float32Array[] = [];
+
+  const flushBlock = () => {
+    if (blockSampleCount > 0) {
+      blockRmsList.push(Math.sqrt(blockSumSq / blockSampleCount));
+    }
+    blockSumSq = 0;
+    blockSampleCount = 0;
+    framesInBlock = 0;
+  };
+
+  for await (const sample of reader.sink.samples(0)) {
+    try {
+      const frames = sample.numberOfFrames;
+      const chCount = Math.max(1, Math.min(numCh, sample.numberOfChannels));
+      while (planeBuffers.length < chCount) {
+        planeBuffers.push(new Float32Array(Math.max(1024, frames)));
+      }
+      for (let c = 0; c < chCount; c++) {
+        if (planeBuffers[c].length < frames) {
+          planeBuffers[c] = new Float32Array(frames);
+        }
+        sample.copyTo(planeBuffers[c].subarray(0, frames), {
+          planeIndex: c,
+          format: 'f32-planar',
+        });
+      }
+
+      for (let i = 0; i < frames; i++) {
+        if (framesInBlock % step === 0) {
+          let mono = 0;
+          for (let c = 0; c < chCount; c++) {
+            const val = planeBuffers[c][i];
+            const absVal = val < 0 ? -val : val;
+            if (absVal > globalPeak) globalPeak = absVal;
+            mono += val;
+          }
+          mono /= chCount;
+          blockSumSq += mono * mono;
+          blockSampleCount++;
+        }
+        framesInBlock++;
+        if (framesInBlock >= blockSamples) {
+          flushBlock();
+        }
+      }
+    } finally {
+      sample.close();
+    }
+  }
+  flushBlock();
+
+  if (blockRmsList.length === 0) return 1;
+  const sorted = [...blockRmsList].sort((a, b) => a - b);
+  const p85 = sorted[Math.floor(sorted.length * 0.85)] ?? 0.05;
+  const gateThreshold = Math.max(0.009, p85 * 0.14);
+
+  let activeSqSum = 0;
+  let activeCount = 0;
+  for (const r of blockRmsList) {
+    if (r >= gateThreshold) {
+      activeSqSum += r * r;
+      activeCount++;
+    }
+  }
+  const gatedRms =
+    activeCount > 0
+      ? Math.sqrt(activeSqSum / activeCount)
+      : sorted[Math.floor(sorted.length * 0.7)] ?? 0.05;
+
+  const rawGain =
+    gatedRms > 0.004
+      ? Math.max(
+          STREAM_LOUDNESS_MIN_GAIN,
+          Math.min(STREAM_LOUDNESS_MAX_GAIN, STREAM_LOUDNESS_TARGET_RMS / gatedRms)
+        )
+      : 1;
+  const peakCeilingGain =
+    globalPeak > 0.05 ? STREAM_LOUDNESS_PEAK_CEILING / globalPeak : STREAM_LOUDNESS_MAX_GAIN;
+  return (
+    Math.round(Math.max(STREAM_LOUDNESS_MIN_GAIN, Math.min(rawGain, peakCeilingGain)) * 1000) /
+    1000
+  );
+}
+
+async function decodeStreamingWindowToAudioBuffer(
+  reader: MediabunnyAudioTrackReader,
+  offlineCtx: OfflineAudioContext,
+  windowStartSec: number,
+  windowEndSec: number
+): Promise<AudioBuffer | null> {
+  const safeStart = Math.max(0, windowStartSec);
+  const safeEnd = Math.max(safeStart, Math.min(reader.durationSec, windowEndSec));
+  const winDur = safeEnd - safeStart;
+  if (winDur <= 0.0005) return null;
+
+  const sr = Math.max(8000, Math.round(reader.sampleRate || 48000));
+  const numCh = Math.max(1, Math.min(2, reader.numberOfChannels || 2));
+  const totalFrames = Math.max(1, Math.ceil(winDur * sr));
+  const windowBuf = offlineCtx.createBuffer(numCh, totalFrames, sr);
+  const chData: Float32Array[] = [];
+  for (let c = 0; c < numCh; c++) {
+    chData.push(windowBuf.getChannelData(c));
+  }
+
+  let wroteAny = false;
+  const scratchPlanes: Float32Array[] = [];
+  const iterStart = Math.max(0, safeStart - 0.05);
+  const iterEnd = safeEnd + 0.05;
+
+  for await (const sample of reader.sink.samples(iterStart, iterEnd)) {
+    try {
+      const sampleStart = sample.timestamp;
+      const frames = sample.numberOfFrames;
+      if (frames <= 0) continue;
+      const sampleEnd = sampleStart + frames / Math.max(8000, sample.sampleRate || sr);
+      if (sampleEnd <= safeStart || sampleStart >= safeEnd) continue;
+
+      const sCh = Math.max(1, sample.numberOfChannels);
+      const copyCh = Math.min(numCh, sCh);
+      while (scratchPlanes.length < copyCh) {
+        scratchPlanes.push(new Float32Array(Math.max(1024, frames)));
+      }
+      for (let c = 0; c < copyCh; c++) {
+        if (scratchPlanes[c].length < frames) {
+          scratchPlanes[c] = new Float32Array(frames);
+        }
+        sample.copyTo(scratchPlanes[c].subarray(0, frames), {
+          planeIndex: c,
+          format: 'f32-planar',
+        });
+      }
+
+      const srcOffsetFrames = Math.max(0, Math.floor((safeStart - sampleStart) * sr));
+      const dstOffsetFrames = Math.max(0, Math.round((sampleStart - safeStart) * sr));
+      if (srcOffsetFrames >= frames || dstOffsetFrames >= totalFrames) continue;
+
+      const count = Math.min(frames - srcOffsetFrames, totalFrames - dstOffsetFrames);
+      if (count <= 0) continue;
+
+      for (let c = 0; c < numCh; c++) {
+        const srcPlane = scratchPlanes[Math.min(c, copyCh - 1)];
+        chData[c].set(srcPlane.subarray(srcOffsetFrames, srcOffsetFrames + count), dstOffsetFrames);
+      }
+      wroteAny = true;
+    } finally {
+      sample.close();
+    }
+  }
+
+  return wroteAny ? windowBuf : null;
+}
+
 export interface ChunkedAudioMixer {
   readonly sampleRate: number;
   readonly totalSamples: number;
   readonly hasPotentialAudio: boolean;
   readonly chunkCount: number;
   readonly sfxCount: number;
+  readonly warnings: string[];
   getChunkForIndex: (chunkIdx: number) => Promise<RenderedAudioChunk>;
   getChunkForSampleOffset: (sampleOffset: number) => Promise<RenderedAudioChunk>;
   getChunkForTime: (timeSec: number) => Promise<RenderedAudioChunk>;
@@ -1655,6 +2005,7 @@ export function createChunkedAudioMixer(params: {
   offlineAudioContextClass?: typeof OfflineAudioContext;
   decodeAudioBuffer?: (mediaId: string, url: string) => Promise<AudioBuffer>;
   onTrace?: (msg: string) => void;
+  onWarning?: (msg: string) => void;
 }): ChunkedAudioMixer | null {
   const OfflineCtx =
     params.offlineAudioContextClass ??
@@ -1673,9 +2024,11 @@ export function createChunkedAudioMixer(params: {
     mediaItems,
     speechClips = [],
     loadMediaBlobById,
-    decodeAudioBuffer = decodeMediaToAudioBuffer,
+    decodeAudioBuffer,
     onTrace,
+    onWarning,
   } = params;
+  const useInjectedDecoder = typeof decodeAudioBuffer === 'function';
 
   const safeRate = Math.max(8000, Math.round(sampleRate));
   const safeDuration = Math.max(0.05, durationSec);
@@ -1787,10 +2140,21 @@ export function createChunkedAudioMixer(params: {
   }
 
   const localDecodedCache = new Map<string, AudioBuffer>();
+  const audioReaders = new Map<string, MediabunnyAudioTrackReader>();
   const tempUrlByMediaId = new Map<string, string>();
   const normGainByMediaId = new Map<string, number>();
   const deadAudioMediaIds = new Set<string>();
   const sfxPcmCache = new Map<SfxType, Float32Array>();
+  const warnings: string[] = [];
+  const warningSet = new Set<string>();
+
+  const recordWarning = (msg: string) => {
+    if (warningSet.has(msg)) return;
+    warningSet.add(msg);
+    warnings.push(msg);
+    onWarning?.(msg);
+    onTrace?.(`UYARI: ${msg}`);
+  };
 
   let currentChunk: RenderedAudioChunk | null = null;
   let pendingChunkIdx = -1;
@@ -1808,6 +2172,11 @@ export function createChunkedAudioMixer(params: {
 
   const releaseMediaAudioResources = (mediaId: string) => {
     localDecodedCache.delete(mediaId);
+    const reader = audioReaders.get(mediaId);
+    if (reader) {
+      audioReaders.delete(mediaId);
+      reader.dispose();
+    }
     if (!preExistingCachedIds.has(mediaId)) {
       clearCachedAudioBuffer(mediaId);
     }
@@ -1822,27 +2191,135 @@ export function createChunkedAudioMixer(params: {
     }
   };
 
+  const openMediabunnyAudioReader = async (
+    item: MediaItem,
+    optionalVideoAudio = false
+  ): Promise<MediabunnyAudioTrackReader | null> => {
+    if (deadAudioMediaIds.has(item.id)) return null;
+    const existing = audioReaders.get(item.id);
+    if (existing) return existing;
+
+    const displayName = item.name || item.id;
+    let input: Input | null = null;
+    try {
+      let source: BlobSource | UrlSource | null = null;
+      if (loadMediaBlobById) {
+        const stored = await loadMediaBlobById(item.id).catch(() => null);
+        if (stored?.blob && stored.blob.size > 0) {
+          source = new BlobSource(stored.blob, { maxCacheSize: DEMUXER_MAX_CACHE_BYTES });
+        }
+      }
+
+      if (!source && item.url) {
+        if (item.url.startsWith('blob:') || item.url.startsWith('data:')) {
+          const resp = await fetch(item.url);
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status}`);
+          }
+          const blob = await resp.blob();
+          source = new BlobSource(blob, { maxCacheSize: DEMUXER_MAX_CACHE_BYTES });
+        } else {
+          source = new UrlSource(item.url, { maxCacheSize: DEMUXER_MAX_CACHE_BYTES });
+        }
+      }
+
+      if (!source) {
+        deadAudioMediaIds.add(item.id);
+        recordWarning(`Ses çözülemedi: "${displayName}" dosyası bulunamadı.`);
+        return null;
+      }
+
+      input = new Input({
+        formats: ALL_FORMATS,
+        source,
+      });
+
+      const audioTrack = await input.getPrimaryAudioTrack();
+      if (!audioTrack) {
+        input.dispose();
+        input = null;
+        deadAudioMediaIds.add(item.id);
+        if (!optionalVideoAudio) {
+          recordWarning(`Ses çözülemedi: "${displayName}" içinde ses kanalı bulunamadı.`);
+        }
+        return null;
+      }
+
+      const canDec = await audioTrack.canDecode();
+      if (!canDec) {
+        const codecLabel = (await audioTrack.getCodec().catch(() => null)) ?? 'bilinmiyor';
+        input.dispose();
+        input = null;
+        deadAudioMediaIds.add(item.id);
+        recordWarning(
+          `Ses çözülemedi: "${displayName}" (kodek "${codecLabel}" bu cihazda desteklenmiyor).`
+        );
+        return null;
+      }
+
+      const duration = Math.max(
+        0.05,
+        (await audioTrack.computeDuration().catch(() => 0)) || item.duration || safeDuration
+      );
+      const reader: MediabunnyAudioTrackReader = {
+        mediaId: item.id,
+        input,
+        audioTrack,
+        sink: new AudioSampleSink(audioTrack),
+        durationSec: duration,
+        sampleRate: audioTrack.sampleRate || safeRate,
+        numberOfChannels: audioTrack.numberOfChannels || 2,
+        dispose: () => {
+          try {
+            reader.input.dispose();
+          } catch {
+            // ignore
+          }
+        },
+      };
+      audioReaders.set(item.id, reader);
+      return reader;
+    } catch (err) {
+      if (input) {
+        try {
+          input.dispose();
+        } catch {
+          // ignore
+        }
+      }
+      deadAudioMediaIds.add(item.id);
+      const reason = err instanceof Error && err.message ? err.message : String(err ?? 'bilinmeyen hata');
+      recordWarning(`Ses çözülemedi: "${displayName}" (${reason}).`);
+      return null;
+    }
+  };
+
   const loadDecodedMediaBuffer = async (item: MediaItem): Promise<AudioBuffer | null> => {
     if (deadAudioMediaIds.has(item.id)) return null;
     const localHit = localDecodedCache.get(item.id);
     if (localHit) return localHit;
     const preHit = getCachedAudioBuffer(item.id);
-    if (preHit && decodeAudioBuffer === decodeMediaToAudioBuffer) {
+    if (preHit && !useInjectedDecoder) {
       localDecodedCache.set(item.id, preHit);
       return preHit;
     }
 
+    const displayName = item.name || item.id;
     try {
       const srcUrl = await resolveAudioBufferUrl(item, loadMediaBlobById, tempUrlByMediaId);
       if (!srcUrl) {
         deadAudioMediaIds.add(item.id);
+        recordWarning(`Ses çözülemedi: "${displayName}" dosyası bulunamadı.`);
         return null;
       }
-      const decoded = await decodeAudioBuffer(item.id, srcUrl);
+      const fn = decodeAudioBuffer ?? decodeMediaToAudioBuffer;
+      const decoded = await fn(item.id, srcUrl);
       localDecodedCache.set(item.id, decoded);
       return decoded;
-    } catch {
+    } catch (err) {
       deadAudioMediaIds.add(item.id);
+      const reason = err instanceof Error && err.message ? err.message : String(err ?? 'bilinmeyen hata');
+      recordWarning(`Ses çözülemedi: "${displayName}" (${reason}).`);
       return null;
     }
   };
@@ -1889,7 +2366,7 @@ export function createChunkedAudioMixer(params: {
     speechLimiter.connect(offlineCtx.destination);
     let scheduledSources = 0;
 
-    const scheduleSlice = (
+    const scheduleBufferSlice = (
       decoded: AudioBuffer,
       timelineStartSec: number,
       timelineEndSec: number,
@@ -1918,78 +2395,250 @@ export function createChunkedAudioMixer(params: {
       scheduledSources++;
     };
 
+    const scheduleStreamingWindow = async (
+      reader: MediabunnyAudioTrackReader,
+      timelineStartSec: number,
+      timelineEndSec: number,
+      sourceStartSec: number,
+      gainValue: number,
+      destNode: AudioNode
+    ) => {
+      const overlapStart = Math.max(timelineStartSec, renderStartSec);
+      const overlapEnd = Math.min(timelineEndSec, endSec);
+      if (overlapEnd - overlapStart <= 0.0005) return;
+
+      const passedSec = Math.max(0, overlapStart - timelineStartSec);
+      const winStart = Math.max(0, sourceStartSec + passedSec);
+      const avail = Math.max(0, reader.durationSec - winStart);
+      const playDur = Math.min(overlapEnd - overlapStart, avail);
+      if (playDur <= 0.0005) return;
+
+      const windowBuf = await decodeStreamingWindowToAudioBuffer(
+        reader,
+        offlineCtx,
+        winStart,
+        winStart + playDur
+      );
+      if (!windowBuf) return;
+
+      const whenInCtx = Math.max(0, overlapStart - renderStartSec);
+      const src = offlineCtx.createBufferSource();
+      src.buffer = windowBuf;
+      const g = offlineCtx.createGain();
+      g.gain.value = gainValue;
+      src.connect(g);
+      g.connect(destNode);
+      src.start(whenInCtx, 0, Math.min(playDur, windowBuf.duration));
+      scheduledSources++;
+    };
+
     // 1) Speech clips (loudness-normalized + masterAudioVolume, through speech limiter)
     for (const s of speechEntries) {
       if (s.timelineEndSec <= renderStartSec || s.timelineStartSec >= endSec) continue;
-      const decoded = await loadDecodedMediaBuffer(s.item);
-      if (!decoded) continue;
-      let normGain = normGainByMediaId.get(s.mediaId);
-      if (normGain === undefined) {
-        normGain = computeNormalizedSpeechGain(decoded);
-        normGainByMediaId.set(s.mediaId, normGain);
+      if (useInjectedDecoder) {
+        const decoded = await loadDecodedMediaBuffer(s.item);
+        if (!decoded) continue;
+        let normGain = normGainByMediaId.get(s.mediaId);
+        if (normGain === undefined) {
+          normGain = computeNormalizedSpeechGain(decoded);
+          normGainByMediaId.set(s.mediaId, normGain);
+        }
+        const clipGain = Math.max(0, Math.min(3.0, s.clipVolume * normGain)) * masterVol;
+        if (clipGain <= 0.0005) continue;
+        scheduleBufferSlice(
+          decoded,
+          s.timelineStartSec,
+          s.timelineEndSec,
+          s.sourceStartSec,
+          clipGain,
+          speechLimiter
+        );
+      } else {
+        const reader = await openMediabunnyAudioReader(s.item, false);
+        if (!reader) continue;
+        let normGain = normGainByMediaId.get(s.mediaId);
+        if (normGain === undefined) {
+          try {
+            normGain = await computeStreamingLoudnessGain(reader);
+          } catch (normErr) {
+            normGain = 1;
+            const reason =
+              normErr instanceof Error && normErr.message ? normErr.message : 'analiz hatası';
+            recordWarning(`Ses seviyesi analizi atlandı: "${s.item.name || s.mediaId}" (${reason}).`);
+          }
+          normGainByMediaId.set(s.mediaId, normGain);
+        }
+        const clipGain = Math.max(0, Math.min(3.0, s.clipVolume * normGain)) * masterVol;
+        if (clipGain <= 0.0005) continue;
+        try {
+          await scheduleStreamingWindow(
+            reader,
+            s.timelineStartSec,
+            s.timelineEndSec,
+            s.sourceStartSec,
+            clipGain,
+            speechLimiter
+          );
+        } catch (decErr) {
+          deadAudioMediaIds.add(s.mediaId);
+          const reason =
+            decErr instanceof Error && decErr.message ? decErr.message : 'decode hatası';
+          recordWarning(`Ses çözülemedi: "${s.item.name || s.mediaId}" (${reason}).`);
+        }
       }
-      const clipGain = Math.max(0, Math.min(3.0, s.clipVolume * normGain)) * masterVol;
-      if (clipGain <= 0.0005) continue;
-      scheduleSlice(
-        decoded,
-        s.timelineStartSec,
-        s.timelineEndSec,
-        s.sourceStartSec,
-        clipGain,
-        speechLimiter
-      );
     }
 
     // 2) Master audio fallback when speechClips is empty (through speech limiter)
     if (masterItem && !useSpeechClips && masterVol > 0.001) {
-      const decodedMaster = await loadDecodedMediaBuffer(masterItem);
-      if (decodedMaster) {
-        const masterEndSec = Math.min(safeDuration, decodedMaster.duration);
-        scheduleSlice(decodedMaster, 0, masterEndSec, 0, masterVol, speechLimiter);
+      if (useInjectedDecoder) {
+        const decodedMaster = await loadDecodedMediaBuffer(masterItem);
+        if (decodedMaster) {
+          const masterEndSec = Math.min(safeDuration, decodedMaster.duration);
+          scheduleBufferSlice(decodedMaster, 0, masterEndSec, 0, masterVol, speechLimiter);
+        }
+      } else {
+        const reader = await openMediabunnyAudioReader(masterItem, false);
+        if (reader) {
+          try {
+            const masterEndSec = Math.min(safeDuration, reader.durationSec);
+            await scheduleStreamingWindow(reader, 0, masterEndSec, 0, masterVol, speechLimiter);
+          } catch (decErr) {
+            deadAudioMediaIds.add(masterItem.id);
+            const reason =
+              decErr instanceof Error && decErr.message ? decErr.message : 'decode hatası';
+            recordWarning(`Ses çözülemedi: "${masterItem.name || masterItem.id}" (${reason}).`);
+          }
+        }
       }
     }
 
     // 3) Unmuted scene video audio (trim startOffset honored, through speech limiter)
     for (const v of videoEntries) {
       if (v.timelineEndSec <= renderStartSec || v.timelineStartSec >= endSec) continue;
-      const decodedVid = await loadDecodedMediaBuffer(v.item);
-      if (!decodedVid) continue;
-      scheduleSlice(decodedVid, v.timelineStartSec, v.timelineEndSec, v.sourceStartSec, 1, speechLimiter);
+      if (useInjectedDecoder) {
+        const decodedVid = await loadDecodedMediaBuffer(v.item);
+        if (!decodedVid) continue;
+        scheduleBufferSlice(
+          decodedVid,
+          v.timelineStartSec,
+          v.timelineEndSec,
+          v.sourceStartSec,
+          1,
+          speechLimiter
+        );
+      } else {
+        const reader = await openMediabunnyAudioReader(v.item, true);
+        if (!reader) continue;
+        try {
+          await scheduleStreamingWindow(
+            reader,
+            v.timelineStartSec,
+            v.timelineEndSec,
+            v.sourceStartSec,
+            1,
+            speechLimiter
+          );
+        } catch (decErr) {
+          deadAudioMediaIds.add(v.mediaId);
+          const reason =
+            decErr instanceof Error && decErr.message ? decErr.message : 'decode hatası';
+          recordWarning(`Ses çözülemedi: "${v.item.name || v.mediaId}" (${reason}).`);
+        }
+      }
     }
 
     // 4) Background music (loop, fade-in/out, -22dB auto-ducking / manualVolume, musicDrops)
     if (bgMusicItem && resolvedBgVol > 0.001) {
-      const decodedMusic = await loadDecodedMediaBuffer(bgMusicItem);
-      if (decodedMusic) {
-        const trackDur = Math.max(0.05, decodedMusic.duration);
-        const musicEndSec = bgMusicLoop ? safeDuration : Math.min(safeDuration, trackDur);
-        const overlapStart = Math.max(0, renderStartSec);
-        const overlapEnd = Math.min(musicEndSec, endSec);
-        const playDur = overlapEnd - overlapStart;
-        if (playDur > 0.0005) {
-          const offsetInTrack = bgMusicLoop ? overlapStart % trackDur : overlapStart;
-          const src = offlineCtx.createBufferSource();
-          src.buffer = decodedMusic;
-          src.loop = bgMusicLoop;
-          if (bgMusicLoop) {
-            src.loopStart = 0;
-            src.loopEnd = decodedMusic.duration;
+      if (useInjectedDecoder) {
+        const decodedMusic = await loadDecodedMediaBuffer(bgMusicItem);
+        if (decodedMusic) {
+          const trackDur = Math.max(0.05, decodedMusic.duration);
+          const musicEndSec = bgMusicLoop ? safeDuration : Math.min(safeDuration, trackDur);
+          const overlapStart = Math.max(0, renderStartSec);
+          const overlapEnd = Math.min(musicEndSec, endSec);
+          const playDur = overlapEnd - overlapStart;
+          if (playDur > 0.0005) {
+            const offsetInTrack = bgMusicLoop ? overlapStart % trackDur : overlapStart;
+            const src = offlineCtx.createBufferSource();
+            src.buffer = decodedMusic;
+            src.loop = bgMusicLoop;
+            if (bgMusicLoop) {
+              src.loopStart = 0;
+              src.loopEnd = decodedMusic.duration;
+            }
+            const g = offlineCtx.createGain();
+            applyBgMusicEnvelopeToGain(g.gain, 0, overlapStart, {
+              durationSec: safeDuration,
+              baseVolume: resolvedBgVol,
+              muted: Boolean(settings.bgMusicMuted),
+              autoDuck: bgMusicAutoDuck,
+              fadeInOut: bgMusicFadeInOut,
+              speechClips,
+              manualVolume: bgMusicManualVolume,
+              musicDrops: resolvedMusicDrops,
+            });
+            src.connect(g);
+            g.connect(offlineCtx.destination);
+            src.start(0, offsetInTrack, playDur);
+            scheduledSources++;
           }
-          const g = offlineCtx.createGain();
-          applyBgMusicEnvelopeToGain(g.gain, 0, overlapStart, {
-            durationSec: safeDuration,
-            baseVolume: resolvedBgVol,
-            muted: Boolean(settings.bgMusicMuted),
-            autoDuck: bgMusicAutoDuck,
-            fadeInOut: bgMusicFadeInOut,
-            speechClips,
-            manualVolume: bgMusicManualVolume,
-            musicDrops: resolvedMusicDrops,
-          });
-          src.connect(g);
-          g.connect(offlineCtx.destination);
-          src.start(0, offsetInTrack, playDur);
-          scheduledSources++;
+        }
+      } else {
+        const reader = await openMediabunnyAudioReader(bgMusicItem, false);
+        if (reader) {
+          try {
+            const trackDur = Math.max(0.05, reader.durationSec);
+            const musicEndSec = bgMusicLoop ? safeDuration : Math.min(safeDuration, trackDur);
+            const overlapStart = Math.max(0, renderStartSec);
+            const overlapEnd = Math.min(musicEndSec, endSec);
+            const totalPlayDur = overlapEnd - overlapStart;
+            if (totalPlayDur > 0.0005) {
+              const g = offlineCtx.createGain();
+              applyBgMusicEnvelopeToGain(g.gain, 0, overlapStart, {
+                durationSec: safeDuration,
+                baseVolume: resolvedBgVol,
+                muted: Boolean(settings.bgMusicMuted),
+                autoDuck: bgMusicAutoDuck,
+                fadeInOut: bgMusicFadeInOut,
+                speechClips,
+                manualVolume: bgMusicManualVolume,
+                musicDrops: resolvedMusicDrops,
+              });
+              g.connect(offlineCtx.destination);
+
+              let remaining = totalPlayDur;
+              let cursorTimeline = overlapStart;
+              while (remaining > 0.0005) {
+                const offsetInTrack = bgMusicLoop ? cursorTimeline % trackDur : cursorTimeline;
+                const sliceDur = Math.min(remaining, Math.max(0.001, trackDur - offsetInTrack));
+                const sliceBuf = await decodeStreamingWindowToAudioBuffer(
+                  reader,
+                  offlineCtx,
+                  offsetInTrack,
+                  offsetInTrack + sliceDur
+                );
+                if (sliceBuf) {
+                  const src = offlineCtx.createBufferSource();
+                  src.buffer = sliceBuf;
+                  src.connect(g);
+                  src.start(
+                    Math.max(0, cursorTimeline - overlapStart),
+                    0,
+                    Math.min(sliceDur, sliceBuf.duration)
+                  );
+                  scheduledSources++;
+                }
+                cursorTimeline += sliceDur;
+                remaining -= sliceDur;
+                if (!bgMusicLoop && cursorTimeline >= trackDur) break;
+              }
+            }
+          } catch (decErr) {
+            deadAudioMediaIds.add(bgMusicItem.id);
+            const reason =
+              decErr instanceof Error && decErr.message ? decErr.message : 'decode hatası';
+            recordWarning(`Ses çözülemedi: "${bgMusicItem.name || bgMusicItem.id}" (${reason}).`);
+          }
         }
       }
     }
@@ -2093,6 +2742,7 @@ export function createChunkedAudioMixer(params: {
     hasPotentialAudio,
     chunkCount: layout.length,
     sfxCount: resolvedSfxEvents.length,
+    warnings,
     getChunkForIndex,
     async getChunkForSampleOffset(sampleOffset: number): Promise<RenderedAudioChunk> {
       const clamped = Math.max(0, Math.min(totalSamples - 1, Math.floor(sampleOffset)));
@@ -2159,16 +2809,30 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
   );
 
   const traces: string[] = [];
+  const warnings: string[] = [];
+  const warningSet = new Set<string>();
   let stage = 'Başlatılıyor';
   let encodedFrames = 0;
   let bytesWritten = 0;
   let codecCandidate: { codec: string; hardwareAcceleration: HardwareAcceleration } | null = null;
   let activeVideoEncoderConfig: VideoEncoderConfig | null = null;
   let activeAudioEncoderConfig: AudioEncoderConfig | null = null;
+  let videoDecodeMs = 0;
+  let audioMs = 0;
+  let renderFrameMs = 0;
+  let encodeMs = 0;
+  let diskWriteMs = 0;
 
   const logTrace = (msg: string) => {
     const dt = ((nowFn() - startedMs) / 1000).toFixed(2);
     traces.push(`[+${dt}s] ${msg}`);
+  };
+
+  const addWarning = (msg: string) => {
+    if (warningSet.has(msg)) return;
+    warningSet.add(msg);
+    warnings.push(msg);
+    logTrace(`UYARI: ${msg}`);
   };
 
   logTrace(
@@ -2196,6 +2860,7 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
       elapsedMs,
       fpsActual: currentFrame > 0 ? currentFrame / (elapsedMs / 1000) : 0,
       keepScreenAwakeActive: wake.active,
+      warnings: warnings.length > 0 ? [...warnings] : undefined,
     });
   };
 
@@ -2317,14 +2982,25 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
           offlineAudioContextClass: hooks?.offlineAudioContextClass,
           decodeAudioBuffer: hooks?.decodeAudioBuffer,
           onTrace: logTrace,
+          onWarning: addWarning,
         });
-        logTrace(
-          audioMixer && audioMixer.hasPotentialAudio
-            ? `Parçalı ses miksajı hazır: ${audioMixer.chunkCount} parça (${audioMixer.sampleRate} Hz, SFX=${audioMixer.sfxCount})`
-            : 'OfflineAudioContext/ses kaynağı yok, video sessiz yazılacak'
-        );
+        if (!audioMixer) {
+          addWarning(
+            'Ses miksaj motoru (OfflineAudioContext) kullanılamıyor; video sessiz dışa aktarılıyor.'
+          );
+          emitProgress(4, 'Uyarı: Ses miksaj motoru yok, video sessiz yazılacak…', 0, 0);
+        } else if (audioMixer.hasPotentialAudio) {
+          logTrace(
+            `Parçalı ses miksajı hazır: ${audioMixer.chunkCount} parça (${audioMixer.sampleRate} Hz, SFX=${audioMixer.sfxCount}, mediabunny=${hooks?.decodeAudioBuffer ? 'test-hook' : 'aktif'})`
+          );
+        } else {
+          logTrace('Etkin ses kaynağı yok, video sessiz yazılacak');
+        }
       } else {
-        logTrace('AAC kodlayıcı desteklenmiyor, video sessiz yazılacak');
+        addWarning(
+          'AAC ses kodlayıcı bu cihazda desteklenmiyor; video sessiz olarak dışa aktarılıyor.'
+        );
+        emitProgress(4, 'Uyarı: AAC desteklenmiyor, video sessiz yazılacak…', 0, 0);
       }
     }
 
@@ -2344,7 +3020,9 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
     const diskWritable = new WritableStream<Uint8Array>({
       async write(chunk) {
         throwIfAborted(signal);
+        const tWriteStart = nowFn();
         await diskSink.writeChunk(chunk);
+        diskWriteMs += Math.max(0, nowFn() - tWriteStart);
         bytesWritten += chunk.byteLength;
       },
       async abort() {
@@ -2461,9 +3139,12 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
         }
       }
 
+      const tDecodeStart = nowFn();
       await videoPool.syncAndDecodeFrame(currVideoTargets, prevVideoTargets);
+      videoDecodeMs += Math.max(0, nowFn() - tDecodeStart);
 
       if (useAudioTrack && audioMixer) {
+        const tWaveStart = nowFn();
         const waveChunk = await audioMixer.getChunkForTime(time);
         computeOfflineFrequencyData(
           [waveChunk.ch0, waveChunk.ch1],
@@ -2471,15 +3152,17 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
           Math.max(0, time - waveChunk.startSec),
           freqBuf
         );
+        audioMs += Math.max(0, nowFn() - tWaveStart);
       } else {
         freqBuf.fill(0);
       }
 
-      const activeMediaMap =
+      const mediaMapViews =
         currVideoTargets.length > 0 || prevVideoTargets.length > 0
-          ? videoPool.getMediaMapView(nonVideoBaseMap, currVideoTargets, prevVideoTargets)
-          : nonVideoBaseMap;
+          ? videoPool.getMediaMapViews(nonVideoBaseMap, currVideoTargets, prevVideoTargets)
+          : { currentMap: nonVideoBaseMap, previousMap: nonVideoBaseMap };
 
+      const tRenderStart = nowFn();
       ctx.save();
       ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
       ctx.imageSmoothingEnabled = true;
@@ -2489,7 +3172,8 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
         timings,
         settings,
         time,
-        mediaMap: activeMediaMap,
+        mediaMap: mediaMapViews.currentMap,
+        previousMediaMap: mediaMapViews.previousMap,
         frequencyData: freqBuf,
         hasAudioSource: useAudioTrack,
         isPlaying: true,
@@ -2499,12 +3183,18 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
         isExport: false,
       });
       ctx.restore();
+      renderFrameMs += Math.max(0, nowFn() - tRenderStart);
 
+      const writeBeforeEncode = diskWriteMs;
+      const tEncodeStart = nowFn();
       await videoSource.add(time, frameDuration);
+      encodeMs += Math.max(0, nowFn() - tEncodeStart - (diskWriteMs - writeBeforeEncode));
       encodedFrames = kareNo + 1;
 
       // Interleave chunked sample-accurate AAC audio synchronized with video timestamps
       if (audioSource && audioMixer) {
+        const writeBeforeAudio = diskWriteMs;
+        const tAudioStart = nowFn();
         while (audioSampleOffset < totalAudioSamples) {
           throwIfAborted(signal);
           const sampleTime = audioSampleOffset / effectiveSampleRate;
@@ -2539,6 +3229,7 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
           }
           audioSampleOffset += len;
         }
+        audioMs += Math.max(0, nowFn() - tAudioStart - (diskWriteMs - writeBeforeAudio));
       }
 
       if (kareNo === 0 || kareNo === totalFrames - 1 || kareNo % 5 === 0) {
@@ -2561,33 +3252,58 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
     throwIfAborted(signal);
     stage = 'Fragmented MP4 sonlandırılıyor';
     emitProgress(97, 'MP4 akışı sonlandırılıyor…', totalFrames, encodedDurationSec);
+    const tFinalizeStart = nowFn();
+    const writeBeforeFinalize = diskWriteMs;
     await output.finalize();
+    encodeMs += Math.max(0, nowFn() - tFinalizeStart - (diskWriteMs - writeBeforeFinalize));
     logTrace(`Output.finalize() tamamlandı (~${bytesWritten} bayt yazıldı)`);
 
     throwIfAborted(signal);
     stage = 'Galeriye kaydediliyor';
     emitProgress(99, 'Galeriye kaydediliyor…', totalFrames, encodedDurationSec);
+    const tFinishStart = nowFn();
     const finishRes = await diskSink.finish();
+    diskWriteMs += Math.max(0, nowFn() - tFinishStart);
     sinkCompleted = true;
     bytesWritten = finishRes.bytesWritten || bytesWritten;
+
+    const remuxed = Boolean(finishRes.remuxed);
+    const remuxStatus = finishRes.remuxStatus ?? (nativeAndroid ? 'unknown' : 'web');
+    const remuxError = finishRes.remuxError ?? null;
+    if (remuxStatus === 'ok' && remuxed) {
+      logTrace('MP4 remux tamamlandı (yeniden encode edilmeden normal MP4 oluşturuldu)');
+    } else if (remuxStatus === 'failed') {
+      addWarning(
+        `MP4 remux başarısız oldu, ham fragmented MP4 korundu: ${remuxError || 'bilinmeyen hata'}`
+      );
+    }
 
     let blobUrl: string | null = null;
     if (finishRes.blob && typeof URL !== 'undefined') {
       blobUrl = URL.createObjectURL(finishRes.blob);
     }
+    const previewUrl = resolvePlayableVideoUrl({
+      previewUrl: blobUrl,
+      nativeUri: finishRes.uri,
+    });
 
-    if (nativeAndroid && finishRes.uri) {
+    const shouldOpenShareSheet = options.openShareSheet !== false;
+    if (nativeAndroid && finishRes.uri && shouldOpenShareSheet) {
       try {
-        await Share.share({
-          title: 'Wero Studio Video (Beta)',
-          text: fileName,
-          url: finishRes.uri,
-          dialogTitle: 'Videoyu Kaydet veya Paylaş',
-        });
+        if (options.hooks?.openShareSheet) {
+          await options.hooks.openShareSheet(finishRes.uri, fileName);
+        } else {
+          await Share.share({
+            title: 'Wero Studio Video',
+            text: fileName,
+            url: finishRes.uri,
+            dialogTitle: 'Videoyu Kaydet veya Paylaş',
+          });
+        }
       } catch {
         // Sharing dialog dismissed by user; file stays in Gallery
       }
-    } else if (!nativeAndroid && blobUrl && typeof document !== 'undefined') {
+    } else if (!nativeAndroid && blobUrl && shouldOpenShareSheet && typeof document !== 'undefined') {
       const a = document.createElement('a');
       a.href = blobUrl;
       a.download = fileName;
@@ -2598,10 +3314,35 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
 
     const bpStats = backpressureGate.getStats();
     const elapsedMs = Math.max(1, nowFn() - startedMs);
+    const codecUsed = activeVideoEncoderConfig?.codec ?? codecCandidate.codec;
+    const hardwareAccelerationUsed: HardwareAcceleration =
+      activeVideoEncoderConfig?.hardwareAcceleration ?? codecCandidate.hardwareAcceleration;
+    const profile = buildTimingProfile(
+      { videoDecodeMs, audioMs, renderFrameMs, encodeMs, diskWriteMs },
+      elapsedMs
+    );
+
     logTrace(
       `Tamamlandı: ${finishRes.savedLocation || fileName} (${(elapsedMs / 1000).toFixed(2)} sn, maksKuyruk=${bpStats.maxObservedQueueDepth}, bekleme=${bpStats.backpressureWaits})`
     );
     emitProgress(100, 'Tamamlandı', totalFrames, encodedDurationSec);
+
+    const logText = [
+      '=== WERO STUDIO EXPORT HIZ RAPORU ===',
+      `Dosya: ${fileName}`,
+      `Kalite: ${qualityConfig.id} · ${outW}x${outH} @ ${fps} FPS · ${(videoBitrate / 1_000_000).toFixed(1)} Mbps`,
+      `Codec: ${codecUsed}`,
+      `Donanım Hızlandırma (hardwareAcceleration): ${hardwareAccelerationUsed}`,
+      `MP4 Remux: ${remuxStatus}${remuxError ? ` (${remuxError})` : ''}`,
+      `Kare Sayısı: ${encodedFrames}/${totalFrames}`,
+      `Ses: ${useAudioTrack ? 'AAC kodlandı' : 'Sessiz'}`,
+      `Maks Encoder Kuyruğu: ${bpStats.maxObservedQueueDepth} (bekleme=${bpStats.backpressureWaits})`,
+      ...formatTimingProfileLines(profile),
+      ...(warnings.length > 0 ? ['', '--- Uyarılar ---', ...warnings.map((w) => `! ${w}`)] : []),
+      '',
+      '--- Adım Geçmişi ---',
+      ...traces,
+    ].join('\n');
 
     return {
       fileName,
@@ -2618,12 +3359,20 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
       elapsedMs,
       isNativeAndroid: nativeAndroid,
       nativeUri: finishRes.uri,
+      previewUrl,
       savedLocation: finishRes.savedLocation,
       blobUrl,
       blob: finishRes.blob,
-      codecUsed: activeVideoEncoderConfig?.codec ?? codecCandidate.codec,
+      codecUsed,
+      hardwareAccelerationUsed,
+      profile,
+      remuxed,
+      remuxStatus,
+      remuxError,
       audioEncoded: useAudioTrack,
-      logText: traces.join('\n'),
+      audioWarning: warnings.length > 0 ? warnings.join(' | ') : null,
+      warnings: [...warnings],
+      logText,
     };
   } catch (err) {
     backpressureGate.releaseAll();
@@ -2658,6 +3407,11 @@ export async function runNewExport(options: NewExportOptions): Promise<NewExport
       codecCandidate,
       activeVideoEncoderConfig,
       activeAudioEncoderConfig,
+      profile: buildTimingProfile(
+        { videoDecodeMs, audioMs, renderFrameMs, encodeMs, diskWriteMs },
+        elapsedMs
+      ),
+      warnings,
       traces,
     });
     const baseMsg = err instanceof Error && err.message ? err.message : 'Bilinmeyen dışa aktarma hatası.';

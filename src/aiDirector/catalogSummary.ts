@@ -26,6 +26,58 @@ export interface FieldSchemaEntry {
   label: string;
 }
 
+export interface TemplateFieldFullDef {
+  key: string;
+  label: string;
+  maxLength: number;
+  multiline?: boolean;
+  mono?: boolean;
+  halfWidth?: boolean;
+}
+
+/**
+ * Deterministic character-limit guidance for template text fields (since *TemplateFields
+ * files do not declare explicit maxLength values).
+ */
+export function inferTemplateFieldMaxLength(
+  key: string,
+  opts: { multiline?: boolean; mono?: boolean; halfWidth?: boolean } = {}
+): number {
+  const k = key.toLowerCase();
+  if (k === 'vsbadge' || k === 'decimals' || k === 'showbar') return 8;
+  if (k === 'prefix' || k === 'suffix' || k === 'pctunit' || k === 'unitlabel' || k.endsWith('unit')) return 12;
+  if (k === 'value' || k === 'barprogress' || k === 'avgfps' || k === 'minfps' || k === 'maxfps' || k.endsWith('val') || k.endsWith('score')) return 18;
+  if (k === 'handle') return 32;
+  if (k === 'buttontext' || k === 'kicker' || k.endsWith('badge') || k.endsWith('tag') || k.endsWith('lbl') || k.endsWith('label') || k.endsWith('code')) return 32;
+  if (k === 'channelname') return 40;
+  if (k.includes('date') || k.includes('period') || k.includes('source')) return 48;
+  if (opts.multiline) return 180;
+  if (k === 'subtitle' || k.includes('desc') || k.includes('note') || k.includes('summary') || k.includes('bridge') || k.includes('ticker') || k.includes('quote')) return 140;
+  if (opts.mono && opts.halfWidth) return 28;
+  if (opts.mono) return 48;
+  if (k === 'title' || k.endsWith('title') || k.endsWith('name')) return 64;
+  return opts.halfWidth ? 42 : 90;
+}
+
+const CLASSIC_FIELD_LABELS: Record<string, string> = {
+  title: 'Ana Başlık',
+  subtitle: 'Alt Başlık',
+  kicker: 'Üst Etiket',
+  cards: 'Kartlar (label, title, description)',
+  items: 'Liste Maddeleri (title, value)',
+  style: 'Liste Stili',
+  value: 'Sayısal Değer',
+  prefix: 'Ön Ek',
+  suffix: 'Son Ek',
+  decimals: 'Ondalık Basamak',
+  unitLabel: 'Birim Etiketi',
+  barProgress: 'Çubuk Yüzdesi (0-100)',
+  showBar: 'İlerleme Çubuğu Göster',
+  channelName: 'Kanal Adı',
+  handle: 'Kullanıcı Adı (@handle)',
+  buttonText: 'Buton Metni',
+};
+
 /**
  * Returns the exact multi-field schema definitions for a template, or null for classic templates.
  */
@@ -47,6 +99,60 @@ export function getTemplateMultiFieldSchema(
     case 'cta':
       return CTA_MULTI_FIELD_SCHEMAS[templateId] ?? null;
   }
+}
+
+/**
+ * Returns full field definitions (key, label, maxLength, multiline/mono/halfWidth)
+ * for ANY of the 240 templates (both classic 1..20 and multi-field 21..40).
+ */
+export function getTemplateFieldDefs(
+  type: SceneType,
+  templateId: number
+): TemplateFieldFullDef[] {
+  const multiMap: Record<
+    SceneType,
+    Record<number, Array<{ key: string; label: string; multiline?: boolean; mono?: boolean; halfWidth?: boolean }>>
+  > = {
+    title: TITLE_MULTI_FIELD_SCHEMAS,
+    media: MEDIA_MULTI_FIELD_SCHEMAS,
+    cards: CARDS_MULTI_FIELD_SCHEMAS,
+    list: LIST_MULTI_FIELD_SCHEMAS,
+    stat: STAT_MULTI_FIELD_SCHEMAS,
+    cta: CTA_MULTI_FIELD_SCHEMAS,
+  };
+  const multiDefs = multiMap[type]?.[templateId];
+  if (multiDefs && multiDefs.length > 0) {
+    return multiDefs.map((def) => ({
+      key: def.key,
+      label: def.label,
+      maxLength: inferTemplateFieldMaxLength(def.key, def),
+      ...(def.multiline ? { multiline: true } : {}),
+      ...(def.mono ? { mono: true } : {}),
+      ...(def.halfWidth ? { halfWidth: true } : {}),
+    }));
+  }
+
+  return getTemplateExpectedFields(type, templateId)
+    .filter((key) => key !== 'media')
+    .map((key) => {
+      const multiline = key === 'subtitle';
+      const mono =
+        key === 'kicker' ||
+        key === 'value' ||
+        key === 'prefix' ||
+        key === 'suffix' ||
+        key === 'decimals' ||
+        key === 'barProgress' ||
+        key === 'unitLabel' ||
+        key === 'handle';
+      return {
+        key,
+        label: CLASSIC_FIELD_LABELS[key] ?? key,
+        maxLength: inferTemplateFieldMaxLength(key, { multiline, mono }),
+        ...(multiline ? { multiline: true } : {}),
+        ...(mono ? { mono: true } : {}),
+      };
+    });
 }
 
 export function getTotalCatalogTemplateCount(): number {

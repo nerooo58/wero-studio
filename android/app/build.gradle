@@ -88,10 +88,6 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
     implementation "com.google.android.gms:play-services-auth:21.2.0"
-    implementation "androidx.media3:media3-transformer:$androidxMedia3Version"
-    implementation "androidx.media3:media3-effect:$androidxMedia3Version"
-    implementation "androidx.media3:media3-common:$androidxMedia3Version"
-    implementation "androidx.media3:media3-exoplayer:$androidxMedia3Version"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

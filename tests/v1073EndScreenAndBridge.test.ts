@@ -91,17 +91,14 @@ describe('Wero Studio v1.0.73 — End Screen Safe-Zone, Görüşürüz Yasağı 
     }
   });
 
-  it('Export hatları (exporter.ts, cleanExportEngine.ts, LyricsSubtitleEditorModal.tsx) kılavuz çizgisi çizmez', () => {
-    const exporterSrc = readFileSync('src/engine/exporter.ts', 'utf-8');
-    const cleanExportSrc = readFileSync('src/engine/cleanExportEngine.ts', 'utf-8');
+  it('Export hattı (newExport.ts, LyricsSubtitleEditorModal.tsx) kılavuz çizgisi çizmez', () => {
+    const newExportSrc = readFileSync('src/engine/newExport.ts', 'utf-8');
     const lyricsModalSrc = readFileSync('src/subtitles/LyricsSubtitleEditorModal.tsx', 'utf-8');
     const ctaSceneSrc = readFileSync('src/scenes/ctaScene.ts', 'utf-8');
     const rendererSrc = readFileSync('src/engine/renderer.ts', 'utf-8');
 
-    assert.ok(!/showEndScreenGuides\s*:\s*true/.test(exporterSrc), 'exporter.ts rehber çizmemeli');
-    assert.ok(!/drawEndScreenPreviewGuides/.test(exporterSrc), 'exporter.ts rehber fonksiyonunu çağırmamalı');
-    assert.ok(!/showEndScreenGuides\s*:\s*true/.test(cleanExportSrc), 'cleanExportEngine.ts rehber çizmemeli');
-    assert.ok(!/drawEndScreenPreviewGuides/.test(cleanExportSrc), 'cleanExportEngine.ts rehber fonksiyonunu çağırmamalı');
+    assert.ok(!/showEndScreenGuides\s*:\s*true/.test(newExportSrc), 'newExport.ts rehber çizmemeli');
+    assert.ok(!/drawEndScreenPreviewGuides/.test(newExportSrc), 'newExport.ts rehber fonksiyonunu çağırmamalı');
     assert.ok(!/showEndScreenGuides\s*:\s*true/.test(lyricsModalSrc), 'LyricsSubtitleEditorModal.tsx rehber çizmemeli');
     assert.ok(!/drawEndScreenPreviewGuides/.test(ctaSceneSrc), 'ctaScene.ts rehber çizmemeli (export güvenli)');
     assert.match(rendererSrc, /opts\.showEndScreenGuides\s*===\s*true/);

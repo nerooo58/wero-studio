@@ -73,7 +73,7 @@ describe('Yerel Çökme/Hata Logu ve Gizlilik Koruması (v1.0.59)', () => {
     assert.equal(stepSummary.includes('ya29.'), false);
   });
 
-  it('Android CrashLogManager/Plugin her tür sırrı maskeler ve 10 sn bütünlük zaman aşımı zorunlu kılınır', () => {
+  it('Android CrashLogManager/Plugin her tür sırrı maskeler ve 5 sn bütünlük zaman aşımı zorunlu kılınır', () => {
     const kotlinPath = path.resolve(
       process.cwd(),
       'android/app/src/main/java/com/nerooo58/werostudio/CrashLogManager.kt'
@@ -81,10 +81,6 @@ describe('Yerel Çökme/Hata Logu ve Gizlilik Koruması (v1.0.59)', () => {
     const crashPluginPath = path.resolve(
       process.cwd(),
       'android/app/src/main/java/com/nerooo58/werostudio/CrashLogPlugin.kt'
-    );
-    const cleanExportKtPath = path.resolve(
-      process.cwd(),
-      'android/app/src/main/java/com/nerooo58/werostudio/CleanExportPlugin.kt'
     );
     const ytAuthKtPath = path.resolve(
       process.cwd(),
@@ -96,7 +92,6 @@ describe('Yerel Çökme/Hata Logu ve Gizlilik Koruması (v1.0.59)', () => {
     );
     const kt = fs.readFileSync(kotlinPath, 'utf-8');
     const pluginKt = fs.readFileSync(crashPluginPath, 'utf-8');
-    const exportKt = fs.readFileSync(cleanExportKtPath, 'utf-8');
     const ytKt = fs.readFileSync(ytAuthKtPath, 'utf-8');
     const java = fs.readFileSync(mainActivityPath, 'utf-8');
 
@@ -109,18 +104,7 @@ describe('Yerel Çökme/Hata Logu ve Gizlilik Koruması (v1.0.59)', () => {
     assert.match(pluginKt, /fun saveDiagnosticLog/);
     assert.match(java, /CrashLogManager\.installUncaughtHandler/);
     assert.match(java, /registerPlugin\(CrashLogPlugin\.class\)/);
-    assert.match(java, /registerPlugin\(CleanExportPlugin\.class\)/);
-
-    // Single companion object & hard 5s integrity timeout without Media3/GLSL
-    assert.equal((exportKt.match(/companion object/g) || []).length, 1);
-    assert.match(exportKt, /TimeUnit\.SECONDS/);
-    assert.match(exportKt, /INTEGRITY_TIMEOUT_SECONDS\s*=\s*5L/);
-    assert.equal(exportKt.includes('import androidx.media3'), false);
-    const verifyFnStart = exportKt.indexOf('private fun runFastIntegrityCheck(');
-    assert.ok(verifyFnStart >= 0, 'runFastIntegrityCheck fonksiyonu bulunmalı');
-    const verifyFnSlice = exportKt.slice(verifyFnStart, verifyFnStart + 2000);
-    assert.equal(verifyFnSlice.includes('while (true)'), false);
-    assert.match(verifyFnSlice, /future\.get\(INTEGRITY_TIMEOUT_SECONDS,\s*TimeUnit\.SECONDS\)/);
+    assert.match(java, /registerPlugin\(MediaGalleryPlugin\.class\)/);
 
     // YouTubeAuthPlugin: 5s integrity timeout on dedicated daemon executor (never uploadExecutor)
     assert.match(ytKt, /private val integrityExecutor = Executors\.newSingleThreadExecutor/);
@@ -134,34 +118,30 @@ describe('Yerel Çökme/Hata Logu ve Gizlilik Koruması (v1.0.59)', () => {
     assert.equal(ytKt.includes('10_000L'), false);
   });
 
-  it('CleanExport motoru ve ayar ekranı şeffaf alt aşama etiketleri ve Son Logu Kaydet butonunu içerir', () => {
-    const cleanEnginePath = path.resolve(process.cwd(), 'src/engine/cleanExportEngine.ts');
-    const cleanExportKtPath = path.resolve(
+  it('newExport motoru, MediaGalleryPlugin ve ayar ekranı aşama raporlaması ve Son Logu Kaydet butonunu içerir', () => {
+    const newExportPath = path.resolve(process.cwd(), 'src/engine/newExport.ts');
+    const galleryKtPath = path.resolve(
       process.cwd(),
-      'android/app/src/main/java/com/nerooo58/werostudio/CleanExportPlugin.kt'
+      'android/app/src/main/java/com/nerooo58/werostudio/MediaGalleryPlugin.kt'
     );
-    const modalPath = path.resolve(process.cwd(), 'src/components/ExportModal.tsx');
+    const modalPath = path.resolve(process.cwd(), 'src/components/NewExportModal.tsx');
     const settingsPath = path.resolve(
       process.cwd(),
       'src/components/YouTubeSettingsSection.tsx'
     );
 
-    const engineSrc = fs.readFileSync(cleanEnginePath, 'utf-8');
-    const cleanKtSrc = fs.readFileSync(cleanExportKtPath, 'utf-8');
+    const engineSrc = fs.readFileSync(newExportPath, 'utf-8');
+    const galleryKtSrc = fs.readFileSync(galleryKtPath, 'utf-8');
     const modalSrc = fs.readFileSync(modalPath, 'utf-8');
     const settingsSrc = fs.readFileSync(settingsPath, 'utf-8');
 
-    assert.match(engineSrc, /Kareler işleniyor:/);
-    assert.match(engineSrc, /Ses karıştırılıyor\.\.\./);
-    assert.match(engineSrc, /MP4 kaydediliyor\.\.\./);
+    assert.match(engineSrc, /Galeriye kaydediliyor/);
     assert.match(engineSrc, /Tamamlandı/);
 
-    assert.match(cleanKtSrc, /Ses karıştırılıyor\.\.\./);
-    assert.match(cleanKtSrc, /MP4 kaydediliyor\.\.\./);
-    assert.match(cleanKtSrc, /Movies\/Wero Studio/);
+    assert.match(galleryKtSrc, /Movies\/Wero Studio/);
 
     assert.match(modalSrc, /state\.stageLabel/);
-    assert.match(modalSrc, /Son Logu Kaydet/);
+    assert.match(modalSrc, /Kaydı Kopyala/);
     assert.match(settingsSrc, /Son Logu Kaydet/);
   });
 });

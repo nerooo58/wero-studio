@@ -104,9 +104,9 @@ test('keepScreenAwake controller ref-counts overlapping exports and releases onl
   assert.equal(activeHistory[activeHistory.length - 1], false);
 });
 
-test('All export modes, ExportModal, and Android lifecycle keep the screen awake until export finishes', () => {
+test('All export modes and Android lifecycle keep the screen awake until export finishes', () => {
   const appSrc = readProjectFile('src/App.tsx');
-  const exportModalSrc = readProjectFile('src/components/ExportModal.tsx');
+  const newExportModalSrc = readProjectFile('src/components/NewExportModal.tsx');
   const galleryPluginSrc = readProjectFile(
     'android/app/src/main/java/com/nerooo58/werostudio/MediaGalleryPlugin.kt'
   );
@@ -114,13 +114,10 @@ test('All export modes, ExportModal, and Android lifecycle keep the screen awake
     'android/app/src/main/java/com/nerooo58/werostudio/MainActivity.java'
   );
 
-  assert.match(appSrc, /exportState\.status === 'recording'/);
   assert.match(appSrc, /newExportState\.status === 'recording'/);
   assert.match(appSrc, /youtubeSession\.status === 'exporting'/);
   assert.match(appSrc, /keepScreenAwake\.acquire\(/);
-  assert.match(appSrc, /keepScreenAwakeActive=\{keepScreenAwakeActive\}/);
-
-  assert.match(exportModalSrc, /Ekran export bitene kadar sürekli açık tutuluyor\./);
+  assert.match(newExportModalSrc, /Ekran açık tutuluyor/);
 
   assert.match(galleryPluginSrc, /decorView\.keepScreenOn = true/);
   assert.match(galleryPluginSrc, /FLAG_KEEP_SCREEN_ON/);

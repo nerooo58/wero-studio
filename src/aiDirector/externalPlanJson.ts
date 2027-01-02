@@ -10,12 +10,22 @@ import {
   SubtitleWord,
 } from '../subtitles/types';
 import {
+  BackgroundMotion,
+  CardItem,
   CardsScene,
   CtaScene,
+  ExportFps,
+  ExportResolution,
+  ListItem,
   ListScene,
+  ListStyle,
   MediaFit,
   MediaItem,
+  MediaLayout,
   MediaScene,
+  MediaSlot,
+  MidRollMarker,
+  MotionStyle,
   MusicDropWindow,
   OutputLanguage,
   ProjectSettings,
@@ -24,14 +34,19 @@ import {
   SfxEvent,
   SfxType,
   StatScene,
+  TextAnimation,
+  ThemePalette,
   TitleScene,
+  TransitionDirection,
   TransitionType,
   VideoFormat,
 } from '../types';
 import {
   buildTemplateSchemasMap,
   getTemplateExpectedFields,
+  getTemplateFieldDefs,
   getTemplateMultiFieldSchema,
+  TemplateFieldFullDef,
 } from './catalogSummary';
 import {
   containsMediaFilenameLeak,
@@ -100,20 +115,51 @@ export interface ExternalPlanMeta {
 }
 
 export interface ExternalPlanSubtitleStyle {
+  enabled?: boolean;
+  preset?: SubtitleStyle['preset'];
+  textColor?: string;
+  activeColor?: string;
+  boxColor?: string;
   fontSize?: number;
+  positionY?: SubtitlePositionY;
+  wordsPerLine?: number;
+  offsetSec?: number;
+  /** Legacy v1 aliases preserved for backward compatibility */
   color?: string;
   backgroundColor?: string;
   position?: SubtitlePositionY;
   hideInEndScreen?: boolean;
 }
 
+export interface ExternalPlanTemplateFieldEntry {
+  key: string;
+  label: string;
+  maxLength: number;
+  value: string;
+  multiline?: boolean;
+  mono?: boolean;
+}
+
 export interface ExternalPlanSceneText {
   title: string;
   subtitle?: string;
   extraFields?: Record<string, ExternalPlanExtraFieldValue>;
+  /** Full template field inventory from *TemplateFields files (empty strings kept as "", with label & maxLength). */
+  fields?: ExternalPlanTemplateFieldEntry[];
+}
+
+export interface ExternalPlanMediaSlot {
+  mediaId?: string;
+  refName?: string;
+  muteVideo: boolean;
+  startOffset: number;
+  focusX?: number;
+  focusY?: number;
+  kenBurns?: boolean;
 }
 
 export interface ExternalPlanSceneMedia {
+  mediaId?: string;
   refName?: string;
   stockQuery?: string;
   mediaType?: 'video' | 'image';
@@ -121,6 +167,14 @@ export interface ExternalPlanSceneMedia {
   trimEnd?: number;
   shortMediaBehavior?: ExternalPlanShortMediaBehavior;
   fit?: ExternalPlanMediaFit;
+  layout?: MediaLayout;
+  showCaption?: boolean;
+  muteVideo?: boolean;
+  mediaStartOffset?: number;
+  focusX?: number;
+  focusY?: number;
+  kenBurns?: boolean;
+  mediaSlots?: ExternalPlanMediaSlot[];
 }
 
 export interface ExternalPlanSceneAudio {
@@ -134,17 +188,77 @@ export interface ExternalPlanScene {
   end: number;
   templateId: string;
   transition: string;
+  transitionDuration?: number;
+  transitionDirection?: TransitionDirection;
+  motionStyle?: MotionStyle;
+  textAnimation?: TextAnimation;
+  speechClipId?: string;
+  source?: 'ai' | 'local' | 'fallback';
+  warnings?: string[];
   text: ExternalPlanSceneText;
   media?: ExternalPlanSceneMedia;
   /** Optional shorthand accepted when external AI places stockQuery directly on the scene instead of `scene.media.stockQuery`. */
   stockQuery?: string;
   audio?: ExternalPlanSceneAudio;
+  /** Exact typed scene fields from src/types.ts for lossless round-trip across all 6 families */
+  kicker?: string;
+  cards?: CardItem[];
+  style?: ListStyle;
+  items?: ListItem[];
+  value?: number;
+  prefix?: string;
+  suffix?: string;
+  decimals?: number;
+  barProgress?: number;
+  showBar?: boolean;
+  unitLabel?: string;
+  channelName?: string;
+  handle?: string;
+  buttonText?: string;
+  endScreenSafeZone?: boolean;
+  endScreenBridgeText?: string;
 }
 
 export interface ExternalPlanSubtitle {
+  id?: string;
   start: number;
   end: number;
   text: string;
+  words?: SubtitleWord[];
+  clipId?: string;
+  relStartSec?: number;
+  relEndSec?: number;
+}
+
+export interface ExternalPlanProjectSettings {
+  format?: VideoFormat;
+  outputLanguage?: OutputLanguage;
+  palette?: ThemePalette;
+  showWaveform?: boolean;
+  backgroundMotion?: BackgroundMotion;
+  masterAudioId?: string;
+  masterAudioRefName?: string;
+  masterAudioVolume?: number;
+  masterAudioMuted?: boolean;
+  bgMusicMediaId?: string;
+  bgMusicRefName?: string;
+  bgMusicVolume?: number;
+  bgMusicManualVolume?: boolean;
+  bgMusicMuted?: boolean;
+  bgMusicLoop?: boolean;
+  bgMusicAutoDuck?: boolean;
+  bgMusicFadeInOut?: boolean;
+  bgMusicBeatSnap?: boolean;
+  bgMusicBpm?: number;
+  sfxEnabled?: boolean;
+  sfxEvents?: SfxEvent[];
+  musicDrops?: MusicDropWindow[];
+  midRollMarkers?: MidRollMarker[];
+  endScreenSafeZoneEnabled?: boolean;
+  customEndScreenBridgeText?: string;
+  voiceoverSource?: 'none' | 'user';
+  exportResolution?: ExportResolution;
+  exportFps?: ExportFps;
 }
 
 export interface ExternalPlanYouTube {
@@ -157,6 +271,7 @@ export interface ExternalPlanYouTube {
 export interface ExternalPlanSchemaV1 {
   schemaVersion: typeof EXTERNAL_PLAN_SCHEMA_VERSION;
   meta: ExternalPlanMeta;
+  projectSettings?: ExternalPlanProjectSettings;
   subtitleStyle?: ExternalPlanSubtitleStyle;
   scenes: ExternalPlanScene[];
   subtitles?: ExternalPlanSubtitle[];
@@ -746,6 +861,23 @@ export function validateExternalPlanJson(
           out.hideInEndScreen = ss.hideInEndScreen;
         }
       }
+      if (typeof ss.enabled === 'boolean') out.enabled = ss.enabled;
+      if (
+        ss.preset === 'shorts_bold' ||
+        ss.preset === 'clean_bar' ||
+        ss.preset === 'box_highlight' ||
+        ss.preset === 'neon_pop'
+      ) {
+        out.preset = ss.preset;
+      }
+      if (typeof ss.textColor === 'string' && ss.textColor.trim()) out.textColor = ss.textColor;
+      if (typeof ss.activeColor === 'string' && ss.activeColor.trim()) out.activeColor = ss.activeColor;
+      if (typeof ss.boxColor === 'string' && ss.boxColor.trim()) out.boxColor = ss.boxColor;
+      if (typeof ss.positionY === 'string' && SUBTITLE_POSITIONS.has(ss.positionY)) {
+        out.positionY = ss.positionY as SubtitlePositionY;
+      }
+      if (isFiniteNumber(ss.wordsPerLine) && ss.wordsPerLine > 0) out.wordsPerLine = ss.wordsPerLine;
+      if (isFiniteNumber(ss.offsetSec)) out.offsetSec = ss.offsetSec;
       normalizedSubtitleStyle = out;
     }
   }
@@ -1044,6 +1176,26 @@ export function validateExternalPlanJson(
           }
         }
 
+        let normalizedFields: ExternalPlanTemplateFieldEntry[] | undefined;
+        if (Array.isArray(t.fields)) {
+          const validEntries: ExternalPlanTemplateFieldEntry[] = [];
+          for (const rawEntry of t.fields) {
+            if (!isPlainObject(rawEntry) || typeof rawEntry.key !== 'string') continue;
+            validEntries.push({
+              key: rawEntry.key,
+              label: typeof rawEntry.label === 'string' ? rawEntry.label : rawEntry.key,
+              maxLength:
+                isFiniteNumber(rawEntry.maxLength) && rawEntry.maxLength > 0
+                  ? Math.round(rawEntry.maxLength)
+                  : 90,
+              value: typeof rawEntry.value === 'string' ? rawEntry.value : rawEntry.value === undefined || rawEntry.value === null ? '' : String(rawEntry.value),
+              ...(rawEntry.multiline === true ? { multiline: true } : {}),
+              ...(rawEntry.mono === true ? { mono: true } : {}),
+            });
+          }
+          if (validEntries.length > 0) normalizedFields = validEntries;
+        }
+
         if (
           typeof t.title === 'string' &&
           (t.subtitle === undefined || typeof t.subtitle === 'string') &&
@@ -1055,6 +1207,7 @@ export function validateExternalPlanJson(
             ...(normalizedExtraFields !== undefined
               ? { extraFields: normalizedExtraFields }
               : {}),
+            ...(normalizedFields !== undefined ? { fields: normalizedFields } : {}),
           };
         }
       }
@@ -1263,6 +1416,29 @@ export function validateExternalPlanJson(
               out.fit = media.fit as ExternalPlanMediaFit;
             }
           }
+          if (typeof media.mediaId === 'string' && media.mediaId.trim()) out.mediaId = media.mediaId;
+          if (media.layout === 'framed' || media.layout === 'fullscreen') out.layout = media.layout;
+          if (typeof media.showCaption === 'boolean') out.showCaption = media.showCaption;
+          if (typeof media.muteVideo === 'boolean') out.muteVideo = media.muteVideo;
+          if (isFiniteNumber(media.mediaStartOffset) && media.mediaStartOffset >= 0) {
+            out.mediaStartOffset = media.mediaStartOffset;
+          }
+          if (isFiniteNumber(media.focusX)) out.focusX = media.focusX;
+          if (isFiniteNumber(media.focusY)) out.focusY = media.focusY;
+          if (typeof media.kenBurns === 'boolean') out.kenBurns = media.kenBurns;
+          if (Array.isArray(media.mediaSlots)) {
+            out.mediaSlots = media.mediaSlots
+              .filter(isPlainObject)
+              .map((slot) => ({
+                ...(typeof slot.mediaId === 'string' ? { mediaId: slot.mediaId } : {}),
+                ...(typeof slot.refName === 'string' ? { refName: slot.refName } : {}),
+                muteVideo: typeof slot.muteVideo === 'boolean' ? slot.muteVideo : true,
+                startOffset: isFiniteNumber(slot.startOffset) && slot.startOffset >= 0 ? slot.startOffset : 0,
+                ...(isFiniteNumber(slot.focusX) ? { focusX: slot.focusX } : {}),
+                ...(isFiniteNumber(slot.focusY) ? { focusY: slot.focusY } : {}),
+                ...(typeof slot.kenBurns === 'boolean' ? { kenBurns: slot.kenBurns } : {}),
+              }));
+          }
           normalizedMedia = out;
         }
       }
@@ -1354,12 +1530,85 @@ export function validateExternalPlanJson(
         isNonEmptyString(rawScene.templateId) &&
         normalizedText
       ) {
+        const extraSceneProps: Partial<ExternalPlanScene> = {};
+        if (isFiniteNumber(rawScene.transitionDuration) && rawScene.transitionDuration >= 0) {
+          extraSceneProps.transitionDuration = rawScene.transitionDuration;
+        }
+        if (
+          rawScene.transitionDirection === 'left' ||
+          rawScene.transitionDirection === 'right' ||
+          rawScene.transitionDirection === 'up' ||
+          rawScene.transitionDirection === 'down'
+        ) {
+          extraSceneProps.transitionDirection = rawScene.transitionDirection;
+        }
+        if (
+          rawScene.motionStyle === 'smooth' ||
+          rawScene.motionStyle === 'bouncy' ||
+          rawScene.motionStyle === 'elastic' ||
+          rawScene.motionStyle === 'sharp'
+        ) {
+          extraSceneProps.motionStyle = rawScene.motionStyle;
+        }
+        if (
+          rawScene.textAnimation === 'normal' ||
+          rawScene.textAnimation === 'wordBounce' ||
+          rawScene.textAnimation === 'typewriter' ||
+          rawScene.textAnimation === 'maskSlide' ||
+          rawScene.textAnimation === 'expandFade'
+        ) {
+          extraSceneProps.textAnimation = rawScene.textAnimation;
+        }
+        if (typeof rawScene.speechClipId === 'string') extraSceneProps.speechClipId = rawScene.speechClipId;
+        if (rawScene.source === 'ai' || rawScene.source === 'local' || rawScene.source === 'fallback') {
+          extraSceneProps.source = rawScene.source;
+        }
+        if (Array.isArray(rawScene.warnings) && rawScene.warnings.every((w) => typeof w === 'string')) {
+          extraSceneProps.warnings = [...rawScene.warnings];
+        }
+        if (typeof rawScene.kicker === 'string') extraSceneProps.kicker = rawScene.kicker;
+        if (Array.isArray(rawScene.cards)) {
+          extraSceneProps.cards = rawScene.cards
+            .filter(isPlainObject)
+            .map((c, ci) => ({
+              id: typeof c.id === 'string' && c.id ? c.id : `card-${sceneId}-${ci + 1}`,
+              label: typeof c.label === 'string' ? c.label : '',
+              title: typeof c.title === 'string' ? c.title : '',
+              description: typeof c.description === 'string' ? c.description : '',
+            }));
+        }
+        if (rawScene.style === 'numbered' || rawScene.style === 'check' || rawScene.style === 'comparison') {
+          extraSceneProps.style = rawScene.style;
+        }
+        if (Array.isArray(rawScene.items)) {
+          extraSceneProps.items = rawScene.items
+            .filter(isPlainObject)
+            .map((it, ii) => ({
+              id: typeof it.id === 'string' && it.id ? it.id : `item-${sceneId}-${ii + 1}`,
+              title: typeof it.title === 'string' ? it.title : '',
+              value: typeof it.value === 'string' ? it.value : '',
+            }));
+        }
+        if (isFiniteNumber(rawScene.value)) extraSceneProps.value = rawScene.value;
+        if (typeof rawScene.prefix === 'string') extraSceneProps.prefix = rawScene.prefix;
+        if (typeof rawScene.suffix === 'string') extraSceneProps.suffix = rawScene.suffix;
+        if (isFiniteNumber(rawScene.decimals)) extraSceneProps.decimals = rawScene.decimals;
+        if (isFiniteNumber(rawScene.barProgress)) extraSceneProps.barProgress = rawScene.barProgress;
+        if (typeof rawScene.showBar === 'boolean') extraSceneProps.showBar = rawScene.showBar;
+        if (typeof rawScene.unitLabel === 'string') extraSceneProps.unitLabel = rawScene.unitLabel;
+        if (typeof rawScene.channelName === 'string') extraSceneProps.channelName = rawScene.channelName;
+        if (typeof rawScene.handle === 'string') extraSceneProps.handle = rawScene.handle;
+        if (typeof rawScene.buttonText === 'string') extraSceneProps.buttonText = rawScene.buttonText;
+        if (typeof rawScene.endScreenSafeZone === 'boolean') extraSceneProps.endScreenSafeZone = rawScene.endScreenSafeZone;
+        if (typeof rawScene.endScreenBridgeText === 'string') extraSceneProps.endScreenBridgeText = rawScene.endScreenBridgeText;
+
         normalizedScenes.push({
           id: sceneId,
           start: rawScene.start as number,
           end: rawScene.end as number,
           templateId: validatedTemplateId || rawScene.templateId.trim(),
           transition: normalizedTransition,
+          ...extraSceneProps,
           text: normalizedText,
           ...(normalizedMedia ? { media: normalizedMedia } : {}),
           ...(normalizedRootStockQuery !== undefined
@@ -1455,10 +1704,27 @@ export function validateExternalPlanJson(
         }
 
         if (okStart && okEnd && (rawSub.end as number) > (rawSub.start as number) && okText) {
+          const words = Array.isArray(rawSub.words)
+            ? rawSub.words
+                .filter(isPlainObject)
+                .filter((w) => typeof w.text === 'string' && isFiniteNumber(w.startSec) && isFiniteNumber(w.endSec))
+                .map((w) => ({
+                  text: w.text as string,
+                  startSec: w.startSec as number,
+                  endSec: w.endSec as number,
+                  ...(isFiniteNumber(w.relStartSec) ? { relStartSec: w.relStartSec } : {}),
+                  ...(isFiniteNumber(w.relEndSec) ? { relEndSec: w.relEndSec } : {}),
+                }))
+            : undefined;
           normalizedSubtitles!.push({
+            ...(typeof rawSub.id === 'string' && rawSub.id ? { id: rawSub.id } : {}),
             start: rawSub.start as number,
             end: rawSub.end as number,
             text: rawSub.text as string,
+            ...(words && words.length > 0 ? { words } : {}),
+            ...(typeof rawSub.clipId === 'string' ? { clipId: rawSub.clipId } : {}),
+            ...(isFiniteNumber(rawSub.relStartSec) ? { relStartSec: rawSub.relStartSec } : {}),
+            ...(isFiniteNumber(rawSub.relEndSec) ? { relEndSec: rawSub.relEndSec } : {}),
           });
         }
       });
@@ -1549,6 +1815,22 @@ export function validateExternalPlanJson(
     }
   }
 
+  // 7. projectSettings (optional full ProjectSettings from src/types.ts)
+  let normalizedProjectSettings: ExternalPlanProjectSettings | undefined;
+  if (root.projectSettings !== undefined) {
+    if (!isPlainObject(root.projectSettings)) {
+      pushIssue(issues, {
+        severity: 'error',
+        code: 'INVALID_PROJECT_SETTINGS',
+        path: 'projectSettings',
+        field: 'projectSettings',
+        message: '"projectSettings" bir nesne olmalıdır.',
+      });
+    } else {
+      normalizedProjectSettings = safeCloneJson(root.projectSettings) as ExternalPlanProjectSettings;
+    }
+  }
+
   const hasErrors = issues.some((i) => i.severity === 'error');
   if (hasErrors || !normalizedMeta) {
     return finalizeValidationResult(null, issues);
@@ -1557,6 +1839,7 @@ export function validateExternalPlanJson(
   const plan: ExternalPlanSchemaV1 = {
     schemaVersion: EXTERNAL_PLAN_SCHEMA_VERSION,
     meta: normalizedMeta,
+    ...(normalizedProjectSettings ? { projectSettings: normalizedProjectSettings } : {}),
     ...(normalizedSubtitleStyle ? { subtitleStyle: normalizedSubtitleStyle } : {}),
     scenes: normalizedScenes,
     ...(normalizedSubtitles ? { subtitles: normalizedSubtitles } : {}),
@@ -1681,6 +1964,25 @@ function buildExactSubtitleSegment(
   mediaFilenames: string[],
   onLeakStripped: () => void
 ): SubtitleSegment {
+  if (sub.words && sub.words.length > 0) {
+    const words: SubtitleWord[] = sub.words.map((w) => ({
+      text: guardFilenameLeakOnly(w.text, mediaFilenames, onLeakStripped),
+      startSec: w.startSec,
+      endSec: w.endSec,
+      ...(w.relStartSec !== undefined ? { relStartSec: w.relStartSec } : {}),
+      ...(w.relEndSec !== undefined ? { relEndSec: w.relEndSec } : {}),
+    }));
+    return {
+      id: sub.id || `ext-sub-${index + 1}`,
+      startSec: sub.start,
+      endSec: sub.end,
+      words,
+      ...(sub.clipId !== undefined ? { clipId: sub.clipId } : {}),
+      ...(sub.relStartSec !== undefined ? { relStartSec: sub.relStartSec } : {}),
+      ...(sub.relEndSec !== undefined ? { relEndSec: sub.relEndSec } : {}),
+    };
+  }
+
   const safeText = guardFilenameLeakOnly(sub.text, mediaFilenames, onLeakStripped);
   const tokens = safeText.split(/\s+/).filter(Boolean);
   const dur = exactDiff(sub.start, sub.end);
@@ -1700,10 +2002,13 @@ function buildExactSubtitleSegment(
   }
 
   return {
-    id: `ext-sub-${index + 1}`,
+    id: sub.id || `ext-sub-${index + 1}`,
     startSec: sub.start,
     endSec: sub.end,
     words,
+    ...(sub.clipId !== undefined ? { clipId: sub.clipId } : {}),
+    ...(sub.relStartSec !== undefined ? { relStartSec: sub.relStartSec } : {}),
+    ...(sub.relEndSec !== undefined ? { relEndSec: sub.relEndSec } : {}),
   };
 }
 
@@ -1717,7 +2022,8 @@ function buildExactSceneObject(
   extraFields: Record<string, string> | undefined,
   resolvedMedia: MediaItem | undefined,
   mediaFilenames: string[] = [],
-  onLeakStripped: () => void = () => {}
+  onLeakStripped: () => void = () => {},
+  allMediaItems: MediaItem[] = []
 ): Scene {
   const base = {
     id: sceneSpec.id,
@@ -1726,14 +2032,26 @@ function buildExactSceneObject(
     subtitle,
     duration,
     transition,
-    transitionDuration: Math.min(0.45, Math.max(0.2, duration * 0.25)),
-    motionStyle: 'smooth' as const,
-    textAnimation: 'normal' as const,
-    source: 'ai' as const,
-    ...(resolvedMedia ? { mediaId: resolvedMedia.id } : {}),
+    transitionDuration:
+      typeof sceneSpec.transitionDuration === 'number' && Number.isFinite(sceneSpec.transitionDuration)
+        ? sceneSpec.transitionDuration
+        : Math.min(0.45, Math.max(0.2, duration * 0.25)),
+    ...(sceneSpec.transitionDirection ? { transitionDirection: sceneSpec.transitionDirection } : {}),
+    motionStyle: sceneSpec.motionStyle ?? ('smooth' as const),
+    textAnimation: sceneSpec.textAnimation ?? ('normal' as const),
+    source: sceneSpec.source ?? ('ai' as const),
+    ...(sceneSpec.speechClipId !== undefined ? { speechClipId: sceneSpec.speechClipId } : {}),
+    ...(sceneSpec.warnings !== undefined ? { warnings: [...sceneSpec.warnings] } : {}),
+    ...(resolvedMedia ? { mediaId: resolvedMedia.id } : sceneSpec.media?.mediaId ? { mediaId: sceneSpec.media.mediaId } : {}),
   };
 
   const rawExtra = sceneSpec.text.extraFields as Record<string, unknown> | undefined;
+  const fieldEntryMap = new Map<string, string>();
+  if (sceneSpec.text.fields) {
+    for (const f of sceneSpec.text.fields) {
+      fieldEntryMap.set(f.key, f.value);
+    }
+  }
   const readExtraString = (key: string): string => {
     if (extraFields && typeof extraFields[key] === 'string') {
       return extraFields[key];
@@ -1744,6 +2062,10 @@ function buildExactSceneObject(
     }
     if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
       return String(rawVal);
+    }
+    const fromFields = fieldEntryMap.get(key);
+    if (fromFields !== undefined) {
+      return guardFilenameLeakOnly(fromFields, mediaFilenames, onLeakStripped);
     }
     return '';
   };
@@ -1771,10 +2093,14 @@ function buildExactSceneObject(
 
   switch (parsedTemplate.type) {
     case 'title': {
+      const kicker =
+        sceneSpec.kicker !== undefined
+          ? guardFilenameLeakOnly(sceneSpec.kicker, mediaFilenames, onLeakStripped)
+          : readExtraString('kicker');
       const scene: TitleScene = {
         ...base,
         type: 'title',
-        kicker: readExtraString('kicker'),
+        kicker,
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
@@ -1782,36 +2108,72 @@ function buildExactSceneObject(
     case 'media': {
       const mappedFit: MediaFit =
         sceneSpec.media?.fit === 'cover' ? 'cover' : 'contain';
-      const trimStart = Math.max(0, sceneSpec.media?.trimStart ?? 0);
+      const trimStart = Math.max(
+        0,
+        sceneSpec.media?.mediaStartOffset ?? sceneSpec.media?.trimStart ?? 0
+      );
+      const muteVideo =
+        typeof sceneSpec.media?.muteVideo === 'boolean' ? sceneSpec.media.muteVideo : true;
+      const resolvedSlots: MediaSlot[] | undefined =
+        sceneSpec.media?.mediaSlots && sceneSpec.media.mediaSlots.length > 0
+          ? sceneSpec.media.mediaSlots.map((slot) => {
+              const matchedSlotMedia = slot.mediaId
+                ? resolveLocalMediaItem(slot.mediaId, allMediaItems)?.item
+                : slot.refName
+                  ? resolveLocalMediaItem(slot.refName, allMediaItems)?.item
+                  : undefined;
+              const finalSlotMediaId = matchedSlotMedia?.id ?? slot.mediaId;
+              return {
+                ...(finalSlotMediaId ? { mediaId: finalSlotMediaId } : {}),
+                muteVideo: slot.muteVideo,
+                startOffset: slot.startOffset,
+                ...(slot.focusX !== undefined ? { focusX: slot.focusX } : {}),
+                ...(slot.focusY !== undefined ? { focusY: slot.focusY } : {}),
+                ...(slot.kenBurns !== undefined ? { kenBurns: slot.kenBurns } : {}),
+              };
+            })
+          : resolvedMedia
+            ? [
+                {
+                  mediaId: resolvedMedia.id,
+                  muteVideo,
+                  startOffset: trimStart,
+                },
+              ]
+            : undefined;
       const scene: MediaScene = {
         ...base,
         type: 'media',
-        layout: 'fullscreen',
+        layout: sceneSpec.media?.layout ?? 'fullscreen',
         fit: mappedFit,
-        showCaption: Boolean(title || subtitle),
-        muteVideo: true,
+        showCaption:
+          typeof sceneSpec.media?.showCaption === 'boolean'
+            ? sceneSpec.media.showCaption
+            : Boolean(title || subtitle),
+        muteVideo,
         mediaStartOffset: trimStart,
-        ...(resolvedMedia
-          ? {
-              mediaSlots: [
-                {
-                  mediaId: resolvedMedia.id,
-                  muteVideo: true,
-                  startOffset: trimStart,
-                },
-              ],
-            }
-          : {}),
+        ...(resolvedSlots ? { mediaSlots: resolvedSlots } : {}),
+        ...(sceneSpec.media?.focusX !== undefined ? { focusX: sceneSpec.media.focusX } : {}),
+        ...(sceneSpec.media?.focusY !== undefined ? { focusY: sceneSpec.media.focusY } : {}),
+        ...(sceneSpec.media?.kenBurns !== undefined ? { kenBurns: sceneSpec.media.kenBurns } : {}),
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
     }
     case 'cards': {
-      const cards = extractExternalCardItems(
-        [rawExtra?.cards],
-        rawExtra,
-        (s) => guardFilenameLeakOnly(s, mediaFilenames, onLeakStripped)
-      );
+      const cards =
+        sceneSpec.cards && sceneSpec.cards.length > 0
+          ? sceneSpec.cards.map((c) => ({
+              id: c.id,
+              label: guardFilenameLeakOnly(c.label, mediaFilenames, onLeakStripped),
+              title: guardFilenameLeakOnly(c.title, mediaFilenames, onLeakStripped),
+              description: guardFilenameLeakOnly(c.description, mediaFilenames, onLeakStripped),
+            }))
+          : extractExternalCardItems(
+              [rawExtra?.cards],
+              rawExtra,
+              (s) => guardFilenameLeakOnly(s, mediaFilenames, onLeakStripped)
+            );
       const scene: CardsScene = {
         ...base,
         type: 'cards',
@@ -1821,13 +2183,21 @@ function buildExactSceneObject(
       return scene;
     }
     case 'list': {
-      const items = extractExternalListItems(
-        [rawExtra?.items],
-        (s) => guardFilenameLeakOnly(s, mediaFilenames, onLeakStripped)
-      );
+      const items =
+        sceneSpec.items && sceneSpec.items.length > 0
+          ? sceneSpec.items.map((it) => ({
+              id: it.id,
+              title: guardFilenameLeakOnly(it.title, mediaFilenames, onLeakStripped),
+              value: guardFilenameLeakOnly(it.value, mediaFilenames, onLeakStripped),
+            }))
+          : extractExternalListItems(
+              [rawExtra?.items],
+              (s) => guardFilenameLeakOnly(s, mediaFilenames, onLeakStripped)
+            );
       const rawStyle = typeof rawExtra?.style === 'string' ? rawExtra.style.trim() : '';
-      const style =
-        rawStyle === 'check' || rawStyle === 'comparison' ? rawStyle : 'numbered';
+      const style: ListStyle =
+        sceneSpec.style ??
+        (rawStyle === 'check' || rawStyle === 'comparison' ? rawStyle : 'numbered');
       const scene: ListScene = {
         ...base,
         type: 'list',
@@ -1841,13 +2211,29 @@ function buildExactSceneObject(
       const scene: StatScene = {
         ...base,
         type: 'stat',
-        value: readExtraNumber('value', 0),
-        prefix: readExtraString('prefix'),
-        suffix: readExtraString('suffix'),
-        decimals: Math.max(0, Math.min(4, Math.round(readExtraNumber('decimals', 0)))),
-        barProgress: Math.max(0, Math.min(100, readExtraNumber('barProgress', 0))),
-        showBar: readExtraBoolean('showBar', false),
-        unitLabel: readExtraString('unitLabel'),
+        value: sceneSpec.value ?? readExtraNumber('value', 0),
+        prefix:
+          sceneSpec.prefix !== undefined
+            ? guardFilenameLeakOnly(sceneSpec.prefix, mediaFilenames, onLeakStripped)
+            : readExtraString('prefix'),
+        suffix:
+          sceneSpec.suffix !== undefined
+            ? guardFilenameLeakOnly(sceneSpec.suffix, mediaFilenames, onLeakStripped)
+            : readExtraString('suffix'),
+        decimals:
+          sceneSpec.decimals !== undefined
+            ? Math.max(0, Math.min(4, Math.round(sceneSpec.decimals)))
+            : Math.max(0, Math.min(4, Math.round(readExtraNumber('decimals', 0)))),
+        barProgress:
+          sceneSpec.barProgress !== undefined
+            ? Math.max(0, Math.min(100, sceneSpec.barProgress))
+            : Math.max(0, Math.min(100, readExtraNumber('barProgress', 0))),
+        showBar:
+          sceneSpec.showBar !== undefined ? sceneSpec.showBar : readExtraBoolean('showBar', false),
+        unitLabel:
+          sceneSpec.unitLabel !== undefined
+            ? guardFilenameLeakOnly(sceneSpec.unitLabel, mediaFilenames, onLeakStripped)
+            : readExtraString('unitLabel'),
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
@@ -1856,9 +2242,30 @@ function buildExactSceneObject(
       const scene: CtaScene = {
         ...base,
         type: 'cta',
-        channelName: readExtraString('channelName'),
-        handle: readExtraString('handle'),
-        buttonText: readExtraString('buttonText'),
+        channelName:
+          sceneSpec.channelName !== undefined
+            ? guardFilenameLeakOnly(sceneSpec.channelName, mediaFilenames, onLeakStripped)
+            : readExtraString('channelName'),
+        handle:
+          sceneSpec.handle !== undefined
+            ? guardFilenameLeakOnly(sceneSpec.handle, mediaFilenames, onLeakStripped)
+            : readExtraString('handle'),
+        buttonText:
+          sceneSpec.buttonText !== undefined
+            ? guardFilenameLeakOnly(sceneSpec.buttonText, mediaFilenames, onLeakStripped)
+            : readExtraString('buttonText'),
+        ...(sceneSpec.endScreenSafeZone !== undefined
+          ? { endScreenSafeZone: sceneSpec.endScreenSafeZone }
+          : {}),
+        ...(sceneSpec.endScreenBridgeText !== undefined
+          ? {
+              endScreenBridgeText: guardFilenameLeakOnly(
+                sceneSpec.endScreenBridgeText,
+                mediaFilenames,
+                onLeakStripped
+              ),
+            }
+          : {}),
         ...(extraFields ? { extraFields } : {}),
       };
       return scene;
@@ -1979,7 +2386,7 @@ export function applyExternalPlanJson(
 
     const localMatch = preResolved?.mediaItem
       ? undefined
-      : resolveLocalMediaItem(sceneSpec.media?.refName, mediaItems);
+      : resolveLocalMediaItem(sceneSpec.media?.refName ?? sceneSpec.media?.mediaId, mediaItems);
     let resolvedMedia = preResolved?.mediaItem ?? localMatch?.item;
     if (sceneSpec.media?.refName && !resolvedMedia && !preResolved) {
       pushIssue(runtimeWarnings, {
@@ -2076,10 +2483,20 @@ export function applyExternalPlanJson(
 
     pushAppliedMediaWindow(resolvedMedia?.id);
 
+    const mergedExtraInput: Record<string, ExternalPlanExtraFieldValue> | undefined =
+      sceneSpec.text.extraFields || sceneSpec.text.fields
+        ? {
+            ...(sceneSpec.text.fields
+              ? Object.fromEntries(sceneSpec.text.fields.map((f) => [f.key, f.value]))
+              : {}),
+            ...(sceneSpec.text.extraFields || {}),
+          }
+        : undefined;
+
     const extraFields = buildExactExtraFields(
       finalTemplate.type,
       finalTemplate.numericId,
-      sceneSpec.text.extraFields,
+      mergedExtraInput,
       mediaFilenames,
       bumpLeak
     );
@@ -2106,7 +2523,8 @@ export function applyExternalPlanJson(
       extraFields,
       resolvedMedia,
       mediaFilenames,
-      bumpLeak
+      bumpLeak,
+      mediaItems
     );
 
     scenes.push(sceneObj);
@@ -2142,38 +2560,105 @@ export function applyExternalPlanJson(
       )
     : [];
 
-  // Subtitle style merged verbatim
+  // Subtitle style merged verbatim (supports both full SubtitleStyle fields and legacy v1 aliases)
   const nextSubtitleStyle: SubtitleStyle = {
     ...baseSubtitleStyle,
+    ...(plan.subtitleStyle?.preset !== undefined ? { preset: plan.subtitleStyle.preset } : {}),
     ...(plan.subtitleStyle?.fontSize !== undefined
       ? { fontSize: plan.subtitleStyle.fontSize }
       : {}),
-    ...(plan.subtitleStyle?.color !== undefined
-      ? { textColor: plan.subtitleStyle.color }
+    ...(plan.subtitleStyle?.textColor !== undefined
+      ? { textColor: plan.subtitleStyle.textColor }
+      : plan.subtitleStyle?.color !== undefined
+        ? { textColor: plan.subtitleStyle.color }
+        : {}),
+    ...(plan.subtitleStyle?.activeColor !== undefined
+      ? { activeColor: plan.subtitleStyle.activeColor }
       : {}),
-    ...(plan.subtitleStyle?.backgroundColor !== undefined
-      ? { boxColor: plan.subtitleStyle.backgroundColor }
+    ...(plan.subtitleStyle?.boxColor !== undefined
+      ? { boxColor: plan.subtitleStyle.boxColor }
+      : plan.subtitleStyle?.backgroundColor !== undefined
+        ? { boxColor: plan.subtitleStyle.backgroundColor }
+        : {}),
+    ...(plan.subtitleStyle?.positionY !== undefined
+      ? { positionY: plan.subtitleStyle.positionY }
+      : plan.subtitleStyle?.position !== undefined
+        ? { positionY: plan.subtitleStyle.position }
+        : {}),
+    ...(plan.subtitleStyle?.wordsPerLine !== undefined
+      ? { wordsPerLine: plan.subtitleStyle.wordsPerLine }
       : {}),
-    ...(plan.subtitleStyle?.position !== undefined
-      ? { positionY: plan.subtitleStyle.position }
+    ...(plan.subtitleStyle?.offsetSec !== undefined
+      ? { offsetSec: plan.subtitleStyle.offsetSec }
       : {}),
-    ...(includeSubtitles ? {} : { enabled: false }),
+    ...(includeSubtitles
+      ? plan.subtitleStyle?.enabled !== undefined
+        ? { enabled: plan.subtitleStyle.enabled }
+        : {}
+      : { enabled: false }),
   };
 
   const hideSubtitlesInEndScreen = plan.subtitleStyle?.hideInEndScreen ?? false;
 
-  // Settings updated verbatim (bgMusicDb -> linear volume, audioSource strictly user|none)
-  const linearBgVolume = Math.max(0, Math.min(1, dbToLinear(plan.meta.bgMusicDb)));
+  // Settings updated verbatim (full projectSettings when present, else legacy meta conversion)
+  const ps = plan.projectSettings;
+  const finalSfxEvents = ps?.sfxEvents !== undefined ? safeCloneJson(ps.sfxEvents) : sfxEvents;
+  const finalMusicDrops = ps?.musicDrops !== undefined ? safeCloneJson(ps.musicDrops) : musicDrops;
+  const linearBgVolume =
+    ps?.bgMusicVolume !== undefined && Number.isFinite(ps.bgMusicVolume)
+      ? Math.max(0, Math.min(1, ps.bgMusicVolume))
+      : Number(Math.max(0, Math.min(1, dbToLinear(plan.meta.bgMusicDb))).toFixed(6));
+
+  const resolveOptionalMediaId = (id?: string, refName?: string): string | undefined => {
+    if (id && mediaItems.some((m) => m.id === id)) return id;
+    if (refName) {
+      const m = resolveLocalMediaItem(refName, mediaItems)?.item;
+      if (m) return m.id;
+    }
+    return id;
+  };
+
   const nextSettings: ProjectSettings = {
     ...baseSettings,
-    format: plan.meta.aspectRatio,
-    outputLanguage: plan.meta.language,
-    voiceoverSource: plan.meta.audioSource,
-    bgMusicVolume: Number(linearBgVolume.toFixed(6)),
-    bgMusicManualVolume: true,
-    sfxEnabled: sfxEvents.length > 0 ? true : baseSettings.sfxEnabled,
-    sfxEvents,
-    musicDrops,
+    format: ps?.format ?? plan.meta.aspectRatio,
+    outputLanguage: ps?.outputLanguage ?? plan.meta.language,
+    voiceoverSource: ps?.voiceoverSource ?? plan.meta.audioSource,
+    ...(ps?.palette ? { palette: safeCloneJson(ps.palette) } : {}),
+    ...(ps?.showWaveform !== undefined ? { showWaveform: ps.showWaveform } : {}),
+    ...(ps?.backgroundMotion !== undefined ? { backgroundMotion: ps.backgroundMotion } : {}),
+    ...(ps?.masterAudioId !== undefined || ps?.masterAudioRefName !== undefined
+      ? { masterAudioId: resolveOptionalMediaId(ps.masterAudioId, ps.masterAudioRefName) }
+      : {}),
+    ...(ps?.masterAudioVolume !== undefined ? { masterAudioVolume: ps.masterAudioVolume } : {}),
+    ...(ps?.masterAudioMuted !== undefined ? { masterAudioMuted: ps.masterAudioMuted } : {}),
+    ...(ps?.bgMusicMediaId !== undefined || ps?.bgMusicRefName !== undefined
+      ? { bgMusicMediaId: resolveOptionalMediaId(ps.bgMusicMediaId, ps.bgMusicRefName) }
+      : {}),
+    bgMusicVolume: linearBgVolume,
+    bgMusicManualVolume: ps?.bgMusicManualVolume ?? true,
+    ...(ps?.bgMusicMuted !== undefined ? { bgMusicMuted: ps.bgMusicMuted } : {}),
+    ...(ps?.bgMusicLoop !== undefined ? { bgMusicLoop: ps.bgMusicLoop } : {}),
+    ...(ps?.bgMusicAutoDuck !== undefined ? { bgMusicAutoDuck: ps.bgMusicAutoDuck } : {}),
+    ...(ps?.bgMusicFadeInOut !== undefined ? { bgMusicFadeInOut: ps.bgMusicFadeInOut } : {}),
+    ...(ps?.bgMusicBeatSnap !== undefined ? { bgMusicBeatSnap: ps.bgMusicBeatSnap } : {}),
+    ...(ps?.bgMusicBpm !== undefined ? { bgMusicBpm: ps.bgMusicBpm } : {}),
+    sfxEnabled:
+      ps?.sfxEnabled !== undefined
+        ? ps.sfxEnabled
+        : finalSfxEvents.length > 0
+          ? true
+          : baseSettings.sfxEnabled,
+    sfxEvents: finalSfxEvents,
+    musicDrops: finalMusicDrops,
+    ...(ps?.midRollMarkers !== undefined ? { midRollMarkers: safeCloneJson(ps.midRollMarkers) } : {}),
+    ...(ps?.endScreenSafeZoneEnabled !== undefined
+      ? { endScreenSafeZoneEnabled: ps.endScreenSafeZoneEnabled }
+      : {}),
+    ...(ps?.customEndScreenBridgeText !== undefined
+      ? { customEndScreenBridgeText: ps.customEndScreenBridgeText }
+      : {}),
+    ...(ps?.exportResolution !== undefined ? { exportResolution: ps.exportResolution } : {}),
+    ...(ps?.exportFps !== undefined ? { exportFps: ps.exportFps } : {}),
   };
 
   // YouTube draft passthrough with filename leak guard only
@@ -3010,6 +3495,7 @@ export interface ExportCurrentProjectPlanResult {
   availableTemplates: Record<SceneType, string[]>;
   availableTemplateCount: number;
   templateSchemas: Record<string, string[]>;
+  templateFieldDefs: Record<string, TemplateFieldFullDef[]>;
   formattedJson: string;
 }
 
@@ -3017,6 +3503,7 @@ function buildAvailableTemplatesSummary(): {
   availableTemplates: Record<SceneType, string[]>;
   availableTemplateCount: number;
   templateSchemas: Record<string, string[]>;
+  templateFieldDefs: Record<string, TemplateFieldFullDef[]>;
 } {
   const availableTemplates: Record<SceneType, string[]> = {
     title: [],
@@ -3026,14 +3513,23 @@ function buildAvailableTemplatesSummary(): {
     stat: [],
     cta: [],
   };
+  const templateFieldDefs: Record<string, TemplateFieldFullDef[]> = {};
   let count = 0;
   for (const type of SCENE_TYPES) {
-    const entries = TEMPLATE_CATALOG[type].map((meta) => `${type}:${meta.id}`);
+    const entries = TEMPLATE_CATALOG[type].map((meta) => {
+      templateFieldDefs[`${type}:${meta.id}`] = getTemplateFieldDefs(type, meta.id);
+      return `${type}:${meta.id}`;
+    });
     availableTemplates[type] = entries;
     count += entries.length;
   }
   const templateSchemas = buildTemplateSchemasMap();
-  return { availableTemplates, availableTemplateCount: count, templateSchemas };
+  return {
+    availableTemplates,
+    availableTemplateCount: count,
+    templateSchemas,
+    templateFieldDefs,
+  };
 }
 
 /**
@@ -3087,13 +3583,16 @@ export function generateExternalPlanPromptForAI(
     '2. meta.strictTiming: true olmalı. Wero Studio verdiğin start/end ve yazıları ASLA değiştirmez veya yeniden yazmaz.',
     '3. meta.audioSource yalnızca "user" veya "none" olabilir. "tts" KESİNLİKLE YASAKTIR (desteklenmiyor).',
     '4. Sahnelerde end > start olmalı ve ardışık sahneler birbiriyle ÇAKIŞMAMALIDIR.',
-    '5. Görünür ekran yazılarında (title, subtitle, extraFields, subtitles) ASLA ham dosya adı (.mp4, .jpg, alt çizgili slug vb.) yazma.',
-    '6. templateId için "kategori:no" formatını kullan (toplam 240 gerçek şablon: title:1..40, media:1..40, cards:1..40, list:1..40, stat:1..40, cta:1..40) ve şablona ait tüm alanları (_weroExportContext.templateSchemas) eksiksiz doldur.',
-    '7. Yerel medyalar için media.refName alanına aşağıdaki listeden tam id veya dosya adı yaz. Yerelde yoksa stockQuery ile filigransız İngilizce stok sorgusu ver.',
-    '8. Kısa video kuralı: media.shortMediaBehavior ("freeze" | "loop" | "slowMo", varsayılan "freeze").',
-    '9. Filtre / renk efekti isteme — tüm kullanıcı medyaları sıfır filtre (orijinal) gösterilir.',
-    `10. Geçerli transition örnekleri: ${compactTransitions}.`,
-    `11. Geçerli audio.sfx değerleri: ${SFX_TYPES.join(', ')}.`,
+    '5. Görünür ekran yazılarında (title, subtitle, extraFields, text.fields, subtitles) ASLA ham dosya adı (.mp4, .jpg, alt çizgili slug vb.) yazma.',
+    '6. templateId için "kategori:no" formatını kullan (toplam 240 gerçek şablon: title:1..40, media:1..40, cards:1..40, list:1..40, stat:1..40, cta:1..40).',
+    '7. ŞABLON YAZI ALANLARINI BOŞ BIRAKMA (ZORUNLU): Seçtiğin şablonun TÜM yazı alanlarını (_weroExportContext.templateFieldDefs içindeki key, label ve maxLength sınırlarına göre) anlamlı ve karakter sınırına uygun metinlerle eksiksiz doldur; hiçbir alanı "" bırakma!',
+    '8. Tüm sahne özelliklerini eksiksiz doldur: transitionDuration, transitionDirection (yönlü geçişlerde), motionStyle (smooth|bouncy|elastic|sharp), textAnimation (normal|wordBounce|typewriter|maskSlide|expandFade).',
+    '9. Medya sahnelerinde layout (framed|fullscreen), fit (cover|contain|template), showCaption, muteVideo, mediaStartOffset, focusX, focusY, kenBurns ve mediaSlots[] alanlarını koru. Yerelde yoksa stockQuery ile filigransız İngilizce stok sorgusu ver.',
+    '10. Kısa video kuralı: media.shortMediaBehavior ("freeze" | "loop" | "slowMo", varsayılan "freeze").',
+    '11. Filtre / renk efekti isteme — tüm kullanıcı medyaları sıfır filtre (orijinal) gösterilir.',
+    '12. projectSettings (palette, showWaveform, backgroundMotion, masterAudio*, bgMusic*, sfxEnabled, sfxEvents, musicDrops, endScreenSafeZoneEnabled, customEndScreenBridgeText, exportResolution, exportFps) ve subtitleStyle (enabled, preset, textColor, activeColor, boxColor, fontSize, positionY, wordsPerLine, offsetSec) alanlarını koru.',
+    `13. Geçerli transition örnekleri: ${compactTransitions}.`,
+    `14. Geçerli audio.sfx değerleri: ${SFX_TYPES.join(', ')}.`,
     '',
     'PROJE BİLGİLERİ:',
     `- Başlık: "${title}"`,
@@ -3120,8 +3619,29 @@ export function generateExternalPlanPromptForAI(
           strictTiming: true,
           audioSource: 'user',
         },
+        projectSettings: {
+          format: aspectRatio,
+          outputLanguage: language,
+          showWaveform: false,
+          backgroundMotion: 'floatingShapes',
+          bgMusicVolume: 0.08,
+          bgMusicAutoDuck: true,
+          bgMusicLoop: true,
+          bgMusicFadeInOut: true,
+          sfxEnabled: true,
+          exportResolution: '1080p',
+          exportFps: 30,
+        },
         subtitleStyle: {
+          enabled: true,
+          preset: 'shorts_bold',
+          textColor: '#FFFFFF',
+          activeColor: '#FACC15',
+          boxColor: '#0F172A',
           fontSize: 48,
+          positionY: 'bottom',
+          wordsPerLine: 4,
+          offsetSec: 0,
           color: '#FFFFFF',
           backgroundColor: '#0F172A',
           position: 'bottom',
@@ -3134,9 +3654,18 @@ export function generateExternalPlanPromptForAI(
             end: 5,
             templateId: 'title:1',
             transition: 'fade',
+            transitionDuration: 0.4,
+            motionStyle: 'smooth',
+            textAnimation: 'normal',
+            kicker: 'ÖNE ÇIKAN',
             text: {
               title: 'Çarpıcı Açılış Başlığı',
               subtitle: 'Kısa ve net alt başlık',
+              fields: [
+                { key: 'title', label: 'Ana Başlık', maxLength: 64, value: 'Çarpıcı Açılış Başlığı' },
+                { key: 'subtitle', label: 'Alt Başlık', maxLength: 140, value: 'Kısa ve net alt başlık' },
+                { key: 'kicker', label: 'Üst Etiket', maxLength: 32, value: 'ÖNE ÇIKAN' },
+              ],
             },
             audio: {
               sfx: 'whoosh',
@@ -3149,6 +3678,10 @@ export function generateExternalPlanPromptForAI(
             end: 12,
             templateId: 'media:1',
             transition: 'slideLeft',
+            transitionDuration: 0.45,
+            transitionDirection: 'left',
+            motionStyle: 'smooth',
+            textAnimation: 'normal',
             text: {
               title: 'Ana Sahne',
               subtitle: 'Doğrudan ekranda görünecek metin',
@@ -3157,10 +3690,15 @@ export function generateExternalPlanPromptForAI(
               refName: mediaItems[0]?.name ?? undefined,
               stockQuery: mediaItems[0] ? undefined : 'modern studio workspace cinematic',
               mediaType: 'video',
+              layout: 'fullscreen',
+              showCaption: true,
+              muteVideo: true,
+              mediaStartOffset: 0,
               trimStart: 0,
               trimEnd: 7,
               shortMediaBehavior: 'freeze',
               fit: 'cover',
+              kenBurns: true,
             },
             audio: {
               sfx: 'impact',
@@ -3169,8 +3707,8 @@ export function generateExternalPlanPromptForAI(
           },
         ],
         subtitles: [
-          { start: 0, end: 2.5, text: 'İlk altyazı satırı' },
-          { start: 2.5, end: 5, text: 'İkinci altyazı satırı' },
+          { id: 'sub-1', start: 0, end: 2.5, text: 'İlk altyazı satırı' },
+          { id: 'sub-2', start: 2.5, end: 5, text: 'İkinci altyazı satırı' },
         ],
         youtube: {
           title: 'Video Başlığı',
@@ -3185,9 +3723,41 @@ export function generateExternalPlanPromptForAI(
   ].join('\n');
 }
 
+function readSceneTemplateFieldValue(scene: Scene, key: string): string {
+  const extra = (scene as { extraFields?: Record<string, string> }).extraFields;
+  if (key === 'title') return scene.title ?? extra?.title ?? '';
+  if (key === 'subtitle') return scene.subtitle ?? extra?.subtitle ?? '';
+  if (scene.type === 'title' && key === 'kicker') return scene.kicker ?? extra?.kicker ?? '';
+  if (scene.type === 'cta') {
+    if (key === 'channelName') return scene.channelName ?? extra?.channelName ?? '';
+    if (key === 'handle') return scene.handle ?? extra?.handle ?? '';
+    if (key === 'buttonText') return scene.buttonText ?? extra?.buttonText ?? '';
+  }
+  if (scene.type === 'stat') {
+    if (key === 'value') return String(scene.value ?? '');
+    if (key === 'prefix') return scene.prefix ?? '';
+    if (key === 'suffix') return scene.suffix ?? '';
+    if (key === 'decimals') return String(scene.decimals ?? 0);
+    if (key === 'barProgress') return String(scene.barProgress ?? 0);
+    if (key === 'showBar') return String(Boolean(scene.showBar));
+    if (key === 'unitLabel') return scene.unitLabel ?? '';
+  }
+  if (scene.type === 'cards' && key === 'cards') {
+    return JSON.stringify(scene.cards || []);
+  }
+  if (scene.type === 'list' && key === 'items') {
+    return JSON.stringify(scene.items || []);
+  }
+  if (scene.type === 'list' && key === 'style') {
+    return scene.style ?? 'numbered';
+  }
+  return typeof extra?.[key] === 'string' ? extra[key] : '';
+}
+
 /**
- * Exports the current project state (scenes, subtitles, local media id/name inventory,
- * and available templateId catalog summary) as a valid `Exact Plan JSON v1` bundle.
+ * Exports the current project state (EVERY field from src/types.ts, src/subtitles/types.ts,
+ * and ALL template text fields from *TemplateFields files with empty "" values, label, and maxLength)
+ * as a valid `Exact Plan JSON v1` bundle.
  */
 export function exportCurrentProjectPlanJson(
   options: ExportCurrentProjectPlanOptions
@@ -3223,11 +3793,108 @@ export function exportCurrentProjectPlanJson(
     );
 
     const mediaObj = scene.mediaId ? mediaById.get(scene.mediaId) : undefined;
-    const extraFieldsRaw = (scene as { extraFields?: Record<string, string> }).extraFields;
+    const fieldDefs = getTemplateFieldDefs(scene.type, scene.templateId);
+    const multiSchema = getTemplateMultiFieldSchema(scene.type, scene.templateId);
+    const rawExtra = (scene as { extraFields?: Record<string, string> }).extraFields;
+
+    // Every template field listed with label, maxLength, and value ("" when empty)
+    const fields: ExternalPlanTemplateFieldEntry[] = fieldDefs.map((def) => ({
+      key: def.key,
+      label: def.label,
+      maxLength: def.maxLength,
+      value: readSceneTemplateFieldValue(scene, def.key),
+      ...(def.multiline ? { multiline: true } : {}),
+      ...(def.mono ? { mono: true } : {}),
+    }));
+
+    // Build extraFields: for multi-field templates (21..40), include ALL schema keys (empty as "")
+    // plus any existing keys; for classic templates (1..20), only include extraFields if already defined on scene.
+    let exportedExtraFields: Record<string, ExternalPlanExtraFieldValue> | undefined;
+    if (multiSchema && multiSchema.length > 0) {
+      exportedExtraFields = {};
+      for (const entry of multiSchema) {
+        exportedExtraFields[entry.key] = rawExtra?.[entry.key] ?? readSceneTemplateFieldValue(scene, entry.key);
+      }
+      if (rawExtra) {
+        for (const [k, v] of Object.entries(rawExtra)) {
+          if (!(k in exportedExtraFields)) {
+            exportedExtraFields[k] = v;
+          }
+        }
+      }
+    } else if (rawExtra && Object.keys(rawExtra).length > 0) {
+      exportedExtraFields = { ...rawExtra };
+    }
+
     const trimStart =
       scene.type === 'media' && typeof scene.mediaStartOffset === 'number' && scene.mediaStartOffset > 0
         ? scene.mediaStartOffset
         : undefined;
+
+    const exportedMedia: ExternalPlanSceneMedia | undefined =
+      scene.type === 'media' || mediaObj || scene.mediaId
+        ? {
+            ...(scene.mediaId ? { mediaId: scene.mediaId } : {}),
+            ...(mediaObj ? { refName: mediaObj.name } : {}),
+            ...(mediaObj && (mediaObj.kind === 'video' || mediaObj.kind === 'image')
+              ? { mediaType: mediaObj.kind }
+              : {}),
+            ...(trimStart !== undefined ? { trimStart } : {}),
+            shortMediaBehavior: 'freeze' as const,
+            fit: scene.type === 'media' ? scene.fit : ('template' as const),
+            ...(scene.type === 'media'
+              ? {
+                  layout: scene.layout,
+                  showCaption: scene.showCaption,
+                  muteVideo: scene.muteVideo,
+                  mediaStartOffset: scene.mediaStartOffset,
+                  ...(scene.focusX !== undefined ? { focusX: scene.focusX } : {}),
+                  ...(scene.focusY !== undefined ? { focusY: scene.focusY } : {}),
+                  ...(scene.kenBurns !== undefined ? { kenBurns: scene.kenBurns } : {}),
+                  ...(scene.mediaSlots && scene.mediaSlots.length > 0
+                    ? {
+                        mediaSlots: scene.mediaSlots.map((slot) => {
+                          const slotMedia = slot.mediaId ? mediaById.get(slot.mediaId) : undefined;
+                          return {
+                            ...(slot.mediaId ? { mediaId: slot.mediaId } : {}),
+                            ...(slotMedia ? { refName: slotMedia.name } : {}),
+                            muteVideo: slot.muteVideo,
+                            startOffset: slot.startOffset,
+                            ...(slot.focusX !== undefined ? { focusX: slot.focusX } : {}),
+                            ...(slot.focusY !== undefined ? { focusY: slot.focusY } : {}),
+                            ...(slot.kenBurns !== undefined ? { kenBurns: slot.kenBurns } : {}),
+                          };
+                        }),
+                      }
+                    : {}),
+                }
+              : {}),
+          }
+        : undefined;
+
+    const typedProps: Partial<ExternalPlanScene> = {};
+    if (scene.type === 'title') {
+      typedProps.kicker = scene.kicker;
+    } else if (scene.type === 'cards') {
+      typedProps.cards = safeCloneJson(scene.cards || []);
+    } else if (scene.type === 'list') {
+      typedProps.style = scene.style;
+      typedProps.items = safeCloneJson(scene.items || []);
+    } else if (scene.type === 'stat') {
+      typedProps.value = scene.value;
+      typedProps.prefix = scene.prefix;
+      typedProps.suffix = scene.suffix;
+      typedProps.decimals = scene.decimals;
+      typedProps.barProgress = scene.barProgress;
+      typedProps.showBar = scene.showBar;
+      typedProps.unitLabel = scene.unitLabel;
+    } else if (scene.type === 'cta') {
+      typedProps.channelName = scene.channelName;
+      typedProps.handle = scene.handle;
+      typedProps.buttonText = scene.buttonText;
+      if (scene.endScreenSafeZone !== undefined) typedProps.endScreenSafeZone = scene.endScreenSafeZone;
+      if (scene.endScreenBridgeText !== undefined) typedProps.endScreenBridgeText = scene.endScreenBridgeText;
+    }
 
     return {
       id: scene.id || `scene-${idx + 1}`,
@@ -3235,26 +3902,23 @@ export function exportCurrentProjectPlanJson(
       end,
       templateId: `${scene.type}:${scene.templateId}`,
       transition: scene.transition || 'fade',
+      transitionDuration: scene.transitionDuration,
+      ...(scene.transitionDirection !== undefined
+        ? { transitionDirection: scene.transitionDirection }
+        : {}),
+      motionStyle: scene.motionStyle,
+      textAnimation: scene.textAnimation,
+      ...(scene.speechClipId !== undefined ? { speechClipId: scene.speechClipId } : {}),
+      ...(scene.source !== undefined ? { source: scene.source } : {}),
+      ...(scene.warnings !== undefined ? { warnings: [...scene.warnings] } : {}),
+      ...typedProps,
       text: {
         title: scene.title || '',
         subtitle: scene.subtitle || '',
-        ...(extraFieldsRaw && Object.keys(extraFieldsRaw).length > 0
-          ? { extraFields: { ...extraFieldsRaw } }
-          : {}),
+        ...(exportedExtraFields !== undefined ? { extraFields: exportedExtraFields } : {}),
+        fields,
       },
-      ...(mediaObj
-        ? {
-            media: {
-              refName: mediaObj.name,
-              ...(mediaObj.kind === 'video' || mediaObj.kind === 'image'
-                ? { mediaType: mediaObj.kind }
-                : {}),
-              ...(trimStart !== undefined ? { trimStart } : {}),
-              shortMediaBehavior: 'freeze' as const,
-              fit: scene.type === 'media' ? scene.fit : ('template' as const),
-            },
-          }
-        : {}),
+      ...(exportedMedia ? { media: exportedMedia } : {}),
       ...(matchedSfx || hasDrop
         ? {
             audio: {
@@ -3268,33 +3932,93 @@ export function exportCurrentProjectPlanJson(
 
   const subtitles: ExternalPlanSubtitle[] = (options.subtitles || [])
     .map((seg) => ({
+      id: seg.id,
       start: Number(seg.startSec.toFixed(4)),
       end: Number(seg.endSec.toFixed(4)),
       text: (seg.words || []).map((w) => w.text).join(' ').trim(),
+      words: (seg.words || []).map((w) => ({
+        text: w.text,
+        startSec: w.startSec,
+        endSec: w.endSec,
+        ...(w.relStartSec !== undefined ? { relStartSec: w.relStartSec } : {}),
+        ...(w.relEndSec !== undefined ? { relEndSec: w.relEndSec } : {}),
+      })),
+      ...(seg.clipId !== undefined ? { clipId: seg.clipId } : {}),
+      ...(seg.relStartSec !== undefined ? { relStartSec: seg.relStartSec } : {}),
+      ...(seg.relEndSec !== undefined ? { relEndSec: seg.relEndSec } : {}),
     }))
     .filter((s) => s.end > s.start && s.text.length > 0);
 
-  const bgVol = options.settings.bgMusicVolume ?? 0.08;
+  const s = options.settings;
+  const bgVol = s.bgMusicVolume ?? 0.08;
   const bgMusicDb =
     Number.isFinite(bgVol) && bgVol > 0.0001
       ? Math.max(-60, Math.min(6, Math.round(20 * Math.log10(bgVol))))
       : -22;
 
+  const masterAudioObj = s.masterAudioId ? mediaById.get(s.masterAudioId) : undefined;
+  const bgMusicObj = s.bgMusicMediaId ? mediaById.get(s.bgMusicMediaId) : undefined;
+
+  const projectSettings: ExternalPlanProjectSettings = {
+    format: s.format,
+    ...(s.outputLanguage !== undefined ? { outputLanguage: s.outputLanguage } : {}),
+    palette: safeCloneJson(s.palette),
+    showWaveform: s.showWaveform,
+    backgroundMotion: s.backgroundMotion,
+    ...(s.masterAudioId !== undefined ? { masterAudioId: s.masterAudioId } : {}),
+    ...(masterAudioObj ? { masterAudioRefName: masterAudioObj.name } : {}),
+    masterAudioVolume: s.masterAudioVolume,
+    masterAudioMuted: s.masterAudioMuted,
+    ...(s.bgMusicMediaId !== undefined ? { bgMusicMediaId: s.bgMusicMediaId } : {}),
+    ...(bgMusicObj ? { bgMusicRefName: bgMusicObj.name } : {}),
+    ...(s.bgMusicVolume !== undefined ? { bgMusicVolume: s.bgMusicVolume } : {}),
+    ...(s.bgMusicManualVolume !== undefined ? { bgMusicManualVolume: s.bgMusicManualVolume } : {}),
+    ...(s.bgMusicMuted !== undefined ? { bgMusicMuted: s.bgMusicMuted } : {}),
+    ...(s.bgMusicLoop !== undefined ? { bgMusicLoop: s.bgMusicLoop } : {}),
+    ...(s.bgMusicAutoDuck !== undefined ? { bgMusicAutoDuck: s.bgMusicAutoDuck } : {}),
+    ...(s.bgMusicFadeInOut !== undefined ? { bgMusicFadeInOut: s.bgMusicFadeInOut } : {}),
+    ...(s.bgMusicBeatSnap !== undefined ? { bgMusicBeatSnap: s.bgMusicBeatSnap } : {}),
+    ...(s.bgMusicBpm !== undefined ? { bgMusicBpm: s.bgMusicBpm } : {}),
+    ...(s.sfxEnabled !== undefined ? { sfxEnabled: s.sfxEnabled } : {}),
+    ...(s.sfxEvents !== undefined ? { sfxEvents: safeCloneJson(s.sfxEvents) } : {}),
+    ...(s.musicDrops !== undefined ? { musicDrops: safeCloneJson(s.musicDrops) } : {}),
+    ...(s.midRollMarkers !== undefined ? { midRollMarkers: safeCloneJson(s.midRollMarkers) } : {}),
+    ...(s.endScreenSafeZoneEnabled !== undefined
+      ? { endScreenSafeZoneEnabled: s.endScreenSafeZoneEnabled }
+      : {}),
+    ...(s.customEndScreenBridgeText !== undefined
+      ? { customEndScreenBridgeText: s.customEndScreenBridgeText }
+      : {}),
+    ...(s.voiceoverSource !== undefined ? { voiceoverSource: s.voiceoverSource } : {}),
+    ...(s.exportResolution !== undefined ? { exportResolution: s.exportResolution } : {}),
+    ...(s.exportFps !== undefined ? { exportFps: s.exportFps } : {}),
+  };
+
   const plan: ExternalPlanSchemaV1 = {
     schemaVersion: EXTERNAL_PLAN_SCHEMA_VERSION,
     meta: {
       title: options.projectTitle?.trim() || 'Wero Studio Projesi',
-      aspectRatio: options.settings.format,
-      language: options.settings.outputLanguage ?? 'tr',
+      aspectRatio: s.format,
+      language: s.outputLanguage ?? 'tr',
       totalDurationSec: Number(Math.max(cursor, 0.1).toFixed(4)),
       bgMusicDb,
       strictTiming: true,
-      audioSource: options.settings.voiceoverSource === 'user' ? 'user' : 'none',
+      audioSource: s.voiceoverSource === 'user' ? 'user' : 'none',
     },
+    projectSettings,
     ...(options.subtitleStyle
       ? {
           subtitleStyle: {
+            enabled: options.subtitleStyle.enabled,
+            preset: options.subtitleStyle.preset,
+            textColor: options.subtitleStyle.textColor,
+            activeColor: options.subtitleStyle.activeColor,
+            boxColor: options.subtitleStyle.boxColor,
             fontSize: options.subtitleStyle.fontSize,
+            positionY: options.subtitleStyle.positionY,
+            wordsPerLine: options.subtitleStyle.wordsPerLine,
+            offsetSec: options.subtitleStyle.offsetSec,
+            // Legacy v1 aliases
             color: options.subtitleStyle.textColor,
             backgroundColor: options.subtitleStyle.boxColor,
             position: options.subtitleStyle.positionY,
@@ -3306,7 +4030,7 @@ export function exportCurrentProjectPlanJson(
     ...(subtitles.length > 0 ? { subtitles } : {}),
   };
 
-  const { availableTemplates, availableTemplateCount, templateSchemas } =
+  const { availableTemplates, availableTemplateCount, templateSchemas, templateFieldDefs } =
     buildAvailableTemplatesSummary();
   const payload = {
     ...plan,
@@ -3315,6 +4039,7 @@ export function exportCurrentProjectPlanJson(
       availableTemplateCount,
       availableTemplates,
       templateSchemas,
+      templateFieldDefs,
     },
   };
 
@@ -3324,6 +4049,7 @@ export function exportCurrentProjectPlanJson(
     availableTemplates,
     availableTemplateCount,
     templateSchemas,
+    templateFieldDefs,
     formattedJson: JSON.stringify(payload, null, 2),
   };
 }

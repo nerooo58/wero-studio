@@ -51,6 +51,7 @@ import {
   YouTubeUploadResult,
 } from '../youtube/types';
 import { formatExportRouteBadge, type ExportRouteId } from '../engine/exportReliability';
+import { resolvePlayableVideoUrl } from '../engine/exportHelpers';
 import { saveDiagnosticsLog } from '../diagnostics/crashLogger';
 import { STALE_VIDEO_NOTICE, YouTubeSessionStatus } from '../youtube/session';
 import { isNativeYouTubeSupported } from '../youtube/youtubeService';
@@ -348,13 +349,7 @@ export function YouTubeReviewModal({
               </h2>
               {(exportRouteLabel || exportRoute) && (
                 <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#1E222B] bg-[#11141A] text-[10px] font-mono text-[#22D3EE] shrink-0">
-                  Yol:{' '}
-                  {exportRouteLabel ||
-                    (exportRoute === 'clean_native'
-                      ? 'CleanExport Native'
-                      : exportRoute === 'transmux'
-                        ? 'Transmux'
-                        : 'JS Yedek')}
+                  Yol: {exportRouteLabel || 'Export (H.264)'}
                 </span>
               )}
             </div>
@@ -894,16 +889,7 @@ export function YouTubeReviewModal({
                 <div className="space-y-1.5">
                   <div className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#1E222B] bg-[#11141A] text-[10px] font-mono text-[#22D3EE]">
                     {formatExportRouteBadge(
-                      exportRouteLabel ||
-                        (exportRoute === 'clean_native'
-                          ? 'CleanExport Native'
-                          : exportRoute === 'transmux'
-                            ? 'Transmux'
-                            : exportRoute === 'js_fallback'
-                              ? 'JS Yedek'
-                              : isNative
-                                ? 'CleanExport Native'
-                                : 'JS Yedek'),
+                      exportRouteLabel || 'Export (H.264)',
                       exportResolution,
                       exportFps
                     )}
@@ -938,14 +924,19 @@ export function YouTubeReviewModal({
                   )}
                 </div>
 
-                {videoPreviewUrl && sessionStatus !== 'export_stale' ? (
-                  <video
-                    src={videoPreviewUrl}
-                    controls
-                    playsInline
-                    className="w-full aspect-video rounded-lg bg-black border border-[#1E222B]"
-                  />
-                ) : (
+                {(() => {
+                  const playableVideoUrl = resolvePlayableVideoUrl({
+                    previewUrl: videoPreviewUrl,
+                    nativeUri: videoNativeUri,
+                  });
+                  return playableVideoUrl && sessionStatus !== 'export_stale' ? (
+                    <video
+                      src={playableVideoUrl}
+                      controls
+                      playsInline
+                      className="w-full aspect-video rounded-lg bg-black border border-[#1E222B]"
+                    />
+                  ) : (
                   <div className="rounded-lg border border-dashed border-[#2A2F3B] bg-[#0D0F13] px-3 py-5 text-center text-[11px] text-[#98A0AF] leading-relaxed space-y-2.5">
                     <p>
                       {sessionStatus === 'exporting' || isExporting
@@ -974,7 +965,8 @@ export function YouTubeReviewModal({
                         </button>
                       )}
                   </div>
-                )}
+                  );
+                })()}
 
                 {(videoFileName || videoSizeBytes > 0 || integrityMessage) && (
                   <div className="space-y-0.5 text-[11px] text-[#8A92A2]">

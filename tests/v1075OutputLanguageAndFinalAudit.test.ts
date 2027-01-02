@@ -476,7 +476,7 @@ describe('Wero Studio v1.0.75 — TR / EN Çıktı Dili Seçici ve 16:9 4-Mod Fi
 
     // Single export pipeline shared across main export and Prepare for YouTube
     assert.match(appSrc, /outputLanguage:\s*resolvedOutputLanguage/);
-    assert.match(appSrc, /runCleanExport/);
+    assert.match(appSrc, /runNewExport/);
 
     // Version consistency (1.0.75 / versionCode 76) & preserved sha256
     const pkg = JSON.parse(readFileSync('package.json', 'utf-8')) as {

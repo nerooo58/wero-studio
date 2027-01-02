@@ -1,5 +1,3 @@
-import type { ExportQualityReport } from './engine/exportQualityGuard';
-
 export type VideoFormat = '16:9' | '9:16';
 
 export type TransitionDirection = 'left' | 'right' | 'up' | 'down';
@@ -319,31 +317,6 @@ export interface ProjectSettings {
   voiceoverSource?: 'none' | 'user';
   exportResolution?: ExportResolution;
   exportFps?: ExportFps;
-}
-
-export interface ExportState {
-  status: 'idle' | 'recording' | 'done' | 'error';
-  progress: number;
-  currentTime: number;
-  totalDuration: number;
-  stageLabel?: string | null;
-  startedAt?: number | null;
-  mimeType: string;
-  fileExtension: string;
-  downloadUrl: string | null;
-  fileName: string;
-  nativeUri?: string | null;
-  savedLocation?: string | null;
-  exportRoute?: 'clean_native' | 'transmux' | 'js_fallback';
-  exportRouteLabel?: string | null;
-  fallbackNotice?: string | null;
-  downgradeNotice?: string | null;
-  integrityNotice?: string | null;
-  actualResolution?: ExportResolution;
-  actualFps?: ExportFps;
-  qualityStatus?: 'checking' | 'done' | 'unavailable' | null;
-  qualityReport?: ExportQualityReport | null;
-  errorMessage: string | null;
 }
 
 export interface SceneTiming {

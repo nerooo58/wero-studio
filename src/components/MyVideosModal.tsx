@@ -16,6 +16,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { formatFileSize, formatTime } from '../engine/easing';
 import { getTotalDuration } from '../engine/timeline';
+import { resolvePlayableVideoUrl } from '../engine/exportHelpers';
 import { ExportedVideoMeta, SavedProjectRecord, loadExportedVideoRecord } from '../storage/studioStorage';
 
 interface MyVideosModalProps {
@@ -115,16 +116,22 @@ export function MyVideosModal({
   const handleWatchVideo = async (meta: ExportedVideoMeta) => {
     setBusyVideoId(meta.id);
     try {
-      const rec = await loadExportedVideoRecord(meta.id);
-      const diskUri = meta.previewUri || rec?.previewUri || null;
-      let playUrl: string | null = null;
-      if (diskUri) {
-        playUrl = Capacitor.convertFileSrc(diskUri);
-      } else if (rec?.blob) {
-        playUrl = URL.createObjectURL(rec.blob);
-      } else if (meta.nativeUri || rec?.nativeUri) {
-        const uri = meta.nativeUri || rec?.nativeUri;
-        if (uri) playUrl = Capacitor.convertFileSrc(uri);
+      const diskUri = meta.nativeUri || meta.previewUri || null;
+      let playUrl: string | null = resolvePlayableVideoUrl({
+        previewUrl: meta.previewUri,
+        nativeUri: meta.nativeUri,
+      });
+
+      // Only query IndexedDB when no native URI / preview URI is already stored (e.g., web blobs)
+      if (!playUrl || !diskUri) {
+        const rec = await loadExportedVideoRecord(meta.id);
+        playUrl = resolvePlayableVideoUrl({
+          previewUrl: rec?.previewUri,
+          nativeUri: rec?.nativeUri || meta.nativeUri,
+        });
+        if (!playUrl && rec?.blob) {
+          playUrl = URL.createObjectURL(rec.blob);
+        }
       }
       if (!playUrl) return;
 
