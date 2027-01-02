@@ -3,6 +3,6 @@
   "version": "2.1.0",
   "versionCode": 110,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.1.0+110/wero-studio-2.1.0-110.apk",
-  "sha256": "ce1690bb99352c9e909beba76f647554b2cfe2389e5615ef2eb10ef31f5eba2e",
-  "releaseNotes": "fix(android): fix battery optimization check logic"
+  "sha256": "c36f66064cf032fed4877460245068a97ce125d4032921abb9edd68c4ec1a265",
+  "releaseNotes": "feat(pedro): enhance API vault error handling and failover mechanics"
 }
