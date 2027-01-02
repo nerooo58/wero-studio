@@ -385,86 +385,15 @@ export function PlanJsonPanel({
 
   return (
     <div className="space-y-4">
-      {/* Top actions bar */}
-      <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-[#F2F4F7] flex items-center gap-2">
-              <FileJson className="w-4 h-4 text-[#22D3EE]" />
-              <span>Exact Plan JSON v1</span>
-            </h3>
-            <p className="text-[11px] text-[#8A92A2] mt-0.5">
-              Dışarıdan hazırlanan kurgu planını zaman ve yazı kayması olmadan birebir uygular.
-            </p>
-          </div>
-          <span className="text-[11px] text-[#98A0AF] bg-[#13161C] border border-[#252A34] px-2.5 py-1 rounded-md">
-            Eksik medya stok: {autoFetchMissingStockMedia ? 'Açık' : 'Kapalı'}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={handleCopyPrompt}
-            className="inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#E5E7EB] transition-colors cursor-pointer"
-          >
-            {copiedPrompt ? (
-              <Check className="w-3.5 h-3.5 text-[#34D399]" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5 text-[#22D3EE]" />
-            )}
-            <span>{copiedPrompt ? 'Prompt Kopyalandı' : 'AI Şema Promptu Kopyala'}</span>
-          </button>
-
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              onClick={handleCopyCurrentExport}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#E5E7EB] transition-colors cursor-pointer"
-            >
-              {copiedExport ? (
-                <Check className="w-3.5 h-3.5 text-[#34D399]" />
-              ) : (
-                <ClipboardCopy className="w-3.5 h-3.5 text-[#98A0AF]" />
-              )}
-              <span>{copiedExport ? 'Kopyalandı' : 'Planı Kopyala'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadCurrentExport}
-              title="Mevcut Plan ve Medya Listesini İndir"
-              className="inline-flex items-center justify-center min-h-[38px] px-3 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#C8CDD6] transition-colors cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {backupAvailable ? (
-            <button
-              type="button"
-              onClick={handleRestoreBackup}
-              className="inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-lg bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border border-[#F59E0B]/40 text-xs font-semibold text-[#FCD34D] transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Önceki Projeye Dön</span>
-            </button>
-          ) : (
-            <div className="inline-flex items-center justify-center min-h-[38px] px-3 rounded-lg bg-[#0A0B0E] border border-[#1E222B] text-[11px] text-[#6B7280]">
-              Yedek: İlk uygulamada oluşturulur
-            </div>
-          )}
-        </div>
-      </div>
-
       {/* Feedback notice */}
       {feedback && (
         <div
-          className={`flex items-start gap-2.5 p-3 rounded-lg border text-xs ${
+          className={`flex items-start gap-2.5 p-3.5 rounded-2xl border text-xs ${
             feedback.kind === 'success'
-              ? 'bg-[#10B981]/10 border-[#10B981]/35 text-[#6EE7B7]'
+              ? 'bg-[#10B981]/10 border-[#10B981]/30 text-[#6EE7B7]'
               : feedback.kind === 'error'
-                ? 'bg-[#EF4444]/10 border-[#EF4444]/35 text-[#FCA5A5]'
-                : 'bg-[#06B6D4]/10 border-[#06B6D4]/30 text-[#A5F3FC]'
+                ? 'bg-[#EF4444]/10 border-[#EF4444]/30 text-[#FCA5A5]'
+                : 'bg-[#22D3EE]/10 border-[#22D3EE]/30 text-[#A5F3FC]'
           }`}
         >
           {feedback.kind === 'success' ? (
@@ -478,86 +407,175 @@ export function PlanJsonPanel({
         </div>
       )}
 
-      {/* Import editor */}
-      <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label
-            htmlFor="external-plan-json-input"
-            className="text-xs font-semibold text-[#C8CDD6]"
-          >
-            Plan JSON İçe Aktar
-          </label>
-          <div className="flex items-center gap-2">
-            <input
-              ref={jsonFileInputRef}
-              type="file"
-              accept=".json,application/json"
-              onChange={handleSelectJsonFile}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => jsonFileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs font-semibold text-[#E5E7EB] transition-colors cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5 text-[#22D3EE]" />
-              <span>.json Dosyası Seç</span>
-            </button>
-            <button
-              type="button"
-              disabled={!rawJson.trim() || validating}
-              onClick={handleValidateAndPreview}
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-3.5 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-bold text-[#051014] transition-colors cursor-pointer"
-            >
-              {validating ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              )}
-              <span>Doğrula ve Önizle</span>
-            </button>
+      {/* Two-Column Plan JSON Workbench */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_272px] gap-4 items-stretch">
+        {/* Left Column (Wide): JSON Editor */}
+        <div className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 sm:p-5 flex flex-col gap-3 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <label
+                htmlFor="external-plan-json-input"
+                className="text-sm font-bold text-[#F2F4F7] flex items-center gap-2"
+              >
+                <FileJson className="w-4 h-4 text-[#22D3EE] shrink-0" />
+                <span>Exact Plan JSON v1</span>
+              </label>
+              <p className="text-[11px] text-[#8A92A2] mt-0.5 truncate">
+                Kurgu planını zaman ve yazı kayması olmadan birebir uygular.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono text-[#8A92A2] whitespace-nowrap shrink-0">
+              Stok: {autoFetchMissingStockMedia ? 'Açık' : 'Kapalı'}
+            </span>
           </div>
+
+          <textarea
+            id="external-plan-json-input"
+            value={rawJson}
+            onChange={(e) => {
+              setRawJson(e.target.value);
+              setValidation(null);
+              setMediaResolution(null);
+              setWarningsAccepted(false);
+            }}
+            rows={14}
+            spellCheck={false}
+            placeholder='{ "schemaVersion": "1.0", "meta": { ... }, "scenes": [ ... ] }'
+            className="selectable-text w-full flex-1 min-h-[280px] lg:min-h-[380px] rounded-xl bg-[#090A0F] border border-white/[0.07] focus:border-[#22D3EE]/70 focus:outline-none p-3.5 font-mono text-[11px] leading-relaxed text-[#E5E7EB] placeholder:text-[#555D6D] resize-y transition-colors"
+          />
         </div>
 
-        <textarea
-          id="external-plan-json-input"
-          value={rawJson}
-          onChange={(e) => {
-            setRawJson(e.target.value);
-            setValidation(null);
-            setMediaResolution(null);
-            setWarningsAccepted(false);
-          }}
-          rows={9}
-          spellCheck={false}
-          placeholder='{ "schemaVersion": "1.0", "meta": { ... }, "scenes": [ ... ] }'
-          className="w-full rounded-lg bg-[#08090B] border border-[#252A34] focus:border-[#22D3EE] focus:outline-none p-3 font-mono text-[11px] leading-relaxed text-[#E5E7EB] placeholder:text-[#555D6D] resize-y"
-        />
+        {/* Right Column (Narrow): Clean Action Panel */}
+        <aside className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 flex flex-col justify-between gap-5">
+          <input
+            ref={jsonFileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleSelectJsonFile}
+            className="hidden"
+          />
+
+          <div className="space-y-4">
+            {/* Primary Actions Group */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold text-[#8A92A2] px-0.5">
+                Ana İşlemler
+              </div>
+              <button
+                type="button"
+                disabled={!rawJson.trim() || validating}
+                onClick={handleValidateAndPreview}
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#22D3EE] hover:bg-[#38BDF8] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-bold text-[#051014] shadow-[0_0_20px_rgba(34,211,238,0.16)] transition-all duration-150 cursor-pointer"
+              >
+                {validating ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4" />
+                )}
+                <span>Doğrula ve Önizle</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => jsonFileInputRef.current?.click()}
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#171A24] hover:bg-[#1E2230] border border-white/[0.08] active:scale-[0.98] text-xs font-semibold text-[#E5E7EB] transition-all duration-150 cursor-pointer"
+              >
+                <Upload className="w-4 h-4 text-[#22D3EE]" />
+                <span>JSON Dosyası Seç</span>
+              </button>
+            </div>
+
+            <div className="border-t border-white/[0.07]" />
+
+            {/* Secondary Actions Group */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold text-[#8A92A2] px-0.5">
+                Yardımcı Araçlar
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyPrompt}
+                className="w-full inline-flex items-center justify-start gap-2.5 min-h-[40px] px-3.5 rounded-xl bg-[#090A0F]/60 hover:bg-[#171A24] border border-white/[0.07] active:scale-[0.98] text-xs font-medium text-[#CBD5E1] hover:text-white transition-all duration-150 cursor-pointer"
+              >
+                {copiedPrompt ? (
+                  <Check className="w-4 h-4 text-[#34D399] shrink-0" />
+                ) : (
+                  <Sparkles className="w-4 h-4 text-[#A78BFA] shrink-0" />
+                )}
+                <span className="truncate">{copiedPrompt ? 'Prompt Kopyalandı' : 'Şema Promptu'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyCurrentExport}
+                className="w-full inline-flex items-center justify-start gap-2.5 min-h-[40px] px-3.5 rounded-xl bg-[#090A0F]/60 hover:bg-[#171A24] border border-white/[0.07] active:scale-[0.98] text-xs font-medium text-[#CBD5E1] hover:text-white transition-all duration-150 cursor-pointer"
+              >
+                {copiedExport ? (
+                  <Check className="w-4 h-4 text-[#34D399] shrink-0" />
+                ) : (
+                  <ClipboardCopy className="w-4 h-4 text-[#98A0AF] shrink-0" />
+                )}
+                <span className="truncate">{copiedExport ? 'Kopyalandı' : 'Kopyala'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadCurrentExport}
+                title="Mevcut Plan ve Medya Listesini İndir"
+                className="w-full inline-flex items-center justify-start gap-2.5 min-h-[40px] px-3.5 rounded-xl bg-[#090A0F]/60 hover:bg-[#171A24] border border-white/[0.07] active:scale-[0.98] text-xs font-medium text-[#CBD5E1] hover:text-white transition-all duration-150 cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-[#98A0AF] shrink-0" />
+                <span className="truncate">İndir</span>
+              </button>
+
+              {backupAvailable ? (
+                <button
+                  type="button"
+                  onClick={handleRestoreBackup}
+                  className="w-full inline-flex items-center justify-start gap-2.5 min-h-[40px] px-3.5 rounded-xl bg-[#F59E0B]/12 hover:bg-[#F59E0B]/20 border border-[#F59E0B]/35 active:scale-[0.98] text-xs font-semibold text-[#FCD34D] transition-all duration-150 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Önceki Projeye Dön</span>
+                </button>
+              ) : (
+                <div className="w-full inline-flex items-center justify-start gap-2.5 min-h-[40px] px-3.5 rounded-xl bg-[#090A0F]/40 border border-white/[0.05] text-xs text-[#555D6D]">
+                  <RotateCcw className="w-4 h-4 shrink-0 opacity-50" />
+                  <span className="truncate">Önceki Projeye Dön</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <p className="text-[11px] text-[#6B7280] leading-snug pt-2 border-t border-white/[0.06]">
+            {backupAvailable
+              ? 'Yedek hazır: İsterseniz önceki projeye tek tıkla dönebilirsiniz.'
+              : 'İlk uygulamada otomatik proje yedeği oluşturulur.'}
+          </p>
+        </aside>
       </div>
 
       {/* Validation & Media Preview */}
       {validation && (
-        <div className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 space-y-4">
+        <div className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 sm:p-5 space-y-4">
           {/* Summary counts */}
           {validation.plan && (
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-lg bg-[#13161C] border border-[#1E222B] p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[#8A92A2]">Sahne</div>
-                <div className="text-base font-bold text-[#F2F4F7]">
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-xl bg-[#090A0F] border border-white/[0.07] p-3">
+                <div className="text-[10px] text-[#8A92A2]">Sahne</div>
+                <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-[#F2F4F7]">
                   {validation.plan.scenes.length}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#13161C] border border-[#1E222B] p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[#8A92A2]">
-                  Toplam Süre
-                </div>
-                <div className="text-base font-bold text-[#F2F4F7]">
+              <div className="rounded-xl bg-[#090A0F] border border-white/[0.07] p-3">
+                <div className="text-[10px] text-[#8A92A2]">Toplam Süre</div>
+                <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-[#F2F4F7]">
                   {formatTime(totalPlanDuration)}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#13161C] border border-[#1E222B] p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[#8A92A2]">Altyazı</div>
-                <div className="text-base font-bold text-[#F2F4F7]">
+              <div className="rounded-xl bg-[#090A0F] border border-white/[0.07] p-3">
+                <div className="text-[10px] text-[#8A92A2]">Altyazı</div>
+                <div className="mt-0.5 text-base font-bold font-mono tabular-nums text-[#F2F4F7]">
                   {validation.plan.subtitles?.length ?? 0}
                 </div>
               </div>
@@ -567,27 +585,27 @@ export function PlanJsonPanel({
           {/* Media status summary */}
           {mediaResolution && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div className="rounded-lg bg-[#10B981]/10 border border-[#10B981]/30 p-2">
+              <div className="rounded-xl bg-[#10B981]/10 border border-[#10B981]/25 p-2.5">
                 <div className="text-[10px] text-[#6EE7B7]">Yerel Eşleşti</div>
-                <div className="text-sm font-bold text-[#ECFDF5]">
+                <div className="text-sm font-bold font-mono tabular-nums text-[#ECFDF5]">
                   {mediaResolution.localMatchedCount}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#06B6D4]/10 border border-[#06B6D4]/30 p-2">
+              <div className="rounded-xl bg-[#22D3EE]/10 border border-[#22D3EE]/25 p-2.5">
                 <div className="text-[10px] text-[#67E8F9]">Stoktan Bulundu</div>
-                <div className="text-sm font-bold text-[#ECFEFF]">
+                <div className="text-sm font-bold font-mono tabular-nums text-[#ECFEFF]">
                   {mediaResolution.stockFetchedCount}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 p-2">
+              <div className="rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/25 p-2.5">
                 <div className="text-[10px] text-[#FCD34D]">Nötr Kart</div>
-                <div className="text-sm font-bold text-[#FFFBEB]">
+                <div className="text-sm font-bold font-mono tabular-nums text-[#FFFBEB]">
                   {mediaResolution.fallbackNeutralCount}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 p-2">
+              <div className="rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/25 p-2.5">
                 <div className="text-[10px] text-[#FCA5A5]">Eksik Medya</div>
-                <div className="text-sm font-bold text-[#FEF2F2]">
+                <div className="text-sm font-bold font-mono tabular-nums text-[#FEF2F2]">
                   {mediaResolution.missingMediaCount}
                 </div>
               </div>
@@ -596,7 +614,7 @@ export function PlanJsonPanel({
 
           {/* Critical errors */}
           {hasCriticalErrors && (
-            <div className="rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/40 p-3 space-y-1.5">
+            <div className="rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/35 p-3.5 space-y-1.5">
               <div className="flex items-center gap-2 text-xs font-bold text-[#FCA5A5]">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>
@@ -615,7 +633,7 @@ export function PlanJsonPanel({
 
           {/* Warnings */}
           {hasWarnings && (
-            <div className="rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/35 p-3 space-y-2">
+            <div className="rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/30 p-3.5 space-y-2">
               <div className="flex items-center gap-2 text-xs font-bold text-[#FCD34D]">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>{combinedWarnings.length} uyarı var</span>
@@ -633,7 +651,7 @@ export function PlanJsonPanel({
                     type="checkbox"
                     checked={warningsAccepted}
                     onChange={(e) => setWarningsAccepted(e.target.checked)}
-                    className="rounded border-[#F59E0B]/60 bg-[#08090B] accent-[#F59E0B]"
+                    className="rounded border-[#F59E0B]/60 bg-[#090A0F] accent-[#F59E0B]"
                   />
                   <span>Uyarıları okudum, planı olduğu gibi uygulamak istiyorum.</span>
                 </label>
@@ -650,7 +668,7 @@ export function PlanJsonPanel({
                 return (
                   <div
                     key={item.sceneId}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#13161C] border border-[#1E222B] px-3 py-2 text-[11px]"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#090A0F] border border-white/[0.06] px-3 py-2 text-[11px]"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold text-[#E5E7EB] truncate">
@@ -659,7 +677,7 @@ export function PlanJsonPanel({
                       <div className="text-[#8A92A2] truncate">{item.message}</div>
                     </div>
                     <span
-                      className={`shrink-0 px-2 py-0.5 rounded border text-[10px] font-semibold ${badge.className}`}
+                      className={`shrink-0 px-2 py-0.5 rounded-md border text-[10px] font-semibold ${badge.className}`}
                     >
                       {badge.label}
                     </span>
@@ -670,7 +688,7 @@ export function PlanJsonPanel({
           )}
 
           {/* Subtitle embed toggle */}
-          <div className="rounded-lg bg-[#13161C] border border-[#1E222B] px-3 py-2.5 flex items-center justify-between gap-3">
+          <div className="rounded-xl bg-[#090A0F] border border-white/[0.07] px-3.5 py-3 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-[#E5E7EB]">
                 Altyazıları sahneye/export&apos;a ekle
@@ -688,7 +706,7 @@ export function PlanJsonPanel({
               aria-label="Altyazıları sahneye/export'a ekle"
               onClick={() => handleToggleIncludeSubtitles(!includeSubtitles)}
               className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
-                includeSubtitles ? 'bg-[#06B6D4]' : 'bg-[#252A34]'
+                includeSubtitles ? 'bg-[#22D3EE]' : 'bg-[#252A34]'
               }`}
             >
               <span
@@ -706,7 +724,7 @@ export function PlanJsonPanel({
               type="button"
               disabled={!canApply}
               onClick={handleApply}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-lg bg-[#10B981] hover:bg-[#34D399] disabled:opacity-40 disabled:cursor-not-allowed text-xs sm:text-sm font-bold text-[#051014] transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-xl bg-[#10B981] hover:bg-[#34D399] active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed text-xs sm:text-sm font-bold text-[#051014] transition-all duration-150 cursor-pointer"
             >
               {applying ? (
                 <Loader2 className="w-4 h-4 animate-spin" />

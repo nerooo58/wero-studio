@@ -107,6 +107,9 @@ import { EXPORT_ROUTE_LABELS } from './engine/exportReliability';
 import { TemplatePickerModal, TemplatePickerModalMode } from './components/TemplatePickerModal';
 import { MyVideosModal } from './components/MyVideosModal';
 import { HomeScreen } from './components/HomeScreen';
+import { NavigationDrawer, PedroShellView } from './pedro/NavigationDrawer';
+import { PedroHomeScreen } from './pedro/PedroHomeScreen';
+import { PedroSettingsScreen, PedroSettingsSection } from './pedro/PedroSettingsScreen';
 import { ThumbnailStudioModal } from './components/ThumbnailStudioModal';
 import { YouTubeReviewModal } from './components/YouTubeReviewModal';
 import { YouTubeSettingsModal } from './components/YouTubeSettingsModal';
@@ -474,6 +477,9 @@ export default function App() {
   const [activeProjectId, setActiveProjectId] = useState<string>(() => createId('proj'));
   const [projectName, setProjectName] = useState<string>('Projem 1');
   const [appView, setAppView] = useState<'home' | 'editor'>('home');
+  const [shellView, setShellView] = useState<PedroShellView>('pedro');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<PedroSettingsSection>('root');
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
   const [exportedVideos, setExportedVideos] = useState<ExportedVideoMeta[]>([]);
   const [myVideosOpen, setMyVideosOpen] = useState(false);
@@ -2647,6 +2653,7 @@ export default function App() {
         playTimeRef.current = 0;
         setCurrentTime(0);
         setMyVideosOpen(false);
+        setShellView('wero');
         setAppView('home');
       } else {
         setSavedProjects(remaining);
@@ -2714,6 +2721,7 @@ export default function App() {
       return;
     }
 
+    setShellView('wero');
     setAppView('home');
   }, [flushCurrentProjectSave, savedProjects, dispatchYouTubeSession]);
 
@@ -4590,21 +4598,54 @@ export default function App() {
   return (
     <>
       {appView === 'home' ? (
-        <HomeScreen
-          projects={savedProjects}
-          hasUpdateBadge={hasUpdateBadge}
-          onCreateNewVideo={handleCreateNewProject}
-          onOpenAIDirector={() => {
-            setAiDirectorInitialMode(undefined);
-            setAiDirectorOpen(true);
-          }}
-          onOpenThumbnail={() => setThumbnailOpen(true)}
-          onOpenYouTubeSettings={() => setYoutubeSettingsOpen(true)}
-          onOpenProject={handleSelectSavedProject}
-          onRenameProject={handleRenameSavedProject}
-          onDeleteProject={handleDeleteSavedProject}
-          onCheckUpdates={handleManualCheckUpdates}
-        />
+        <>
+          <NavigationDrawer
+            open={drawerOpen}
+            activeView={shellView}
+            onClose={() => setDrawerOpen(false)}
+            onSelectView={(view) => {
+              if (view === 'settings') {
+                setSettingsSection('root');
+              }
+              setShellView(view);
+            }}
+          />
+
+          {shellView === 'pedro' ? (
+            <PedroHomeScreen
+              onOpenDrawer={() => setDrawerOpen(true)}
+              onOpenApiSettings={() => {
+                setSettingsSection('apis');
+                setShellView('settings');
+              }}
+            />
+          ) : shellView === 'settings' ? (
+            <PedroSettingsScreen
+              onOpenDrawer={() => setDrawerOpen(true)}
+              initialSection={settingsSection}
+              projectCount={savedProjects.length}
+              hasUpdateBadge={hasUpdateBadge}
+              onCheckUpdates={handleManualCheckUpdates}
+            />
+          ) : (
+            <HomeScreen
+              projects={savedProjects}
+              hasUpdateBadge={hasUpdateBadge}
+              onOpenDrawer={() => setDrawerOpen(true)}
+              onCreateNewVideo={handleCreateNewProject}
+              onOpenAIDirector={() => {
+                setAiDirectorInitialMode(undefined);
+                setAiDirectorOpen(true);
+              }}
+              onOpenThumbnail={() => setThumbnailOpen(true)}
+              onOpenYouTubeSettings={() => setYoutubeSettingsOpen(true)}
+              onOpenProject={handleSelectSavedProject}
+              onRenameProject={handleRenameSavedProject}
+              onDeleteProject={handleDeleteSavedProject}
+              onCheckUpdates={handleManualCheckUpdates}
+            />
+          )}
+        </>
       ) : (
         <div className="h-[100dvh] lg:h-screen overflow-hidden flex flex-col bg-[#08090B] text-[#F2F4F7]">
           {/* Hidden persistent audio element for master voiceover/music */}

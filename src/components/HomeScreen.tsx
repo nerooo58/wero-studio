@@ -1,26 +1,26 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowUpRight,
   Check,
+  Eye,
+  EyeOff,
   Film,
   Image as ImageIcon,
   MoreHorizontal,
   Pencil,
   Plus,
-  RefreshCw,
-  Settings,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import weroLogo from '../assets/images/wero_studio_logo_1798405642834.jpg';
 import { formatTime } from '../engine/easing';
 import { getTotalDuration } from '../engine/timeline';
 import { SavedProjectRecord } from '../storage/studioStorage';
+import { loadPedroApiKeys, saveWeroQuickApiKeys } from '../pedro/pedroStorage';
 
 interface HomeScreenProps {
   projects: SavedProjectRecord[];
-  hasUpdateBadge: boolean;
+  hasUpdateBadge?: boolean;
+  onOpenDrawer?: () => void;
   onCreateNewVideo: () => void;
   onOpenAIDirector: () => void;
   onOpenThumbnail?: () => void;
@@ -28,7 +28,7 @@ interface HomeScreenProps {
   onOpenProject: (projectId: string) => void;
   onRenameProject: (projectId: string, newName: string) => void;
   onDeleteProject: (projectId: string) => void;
-  onCheckUpdates: () => void;
+  onCheckUpdates?: () => void;
 }
 
 function formatSavedDate(ts: number): string {
@@ -47,20 +47,26 @@ function formatSavedDate(ts: number): string {
 
 export function HomeScreen({
   projects,
-  hasUpdateBadge,
+  onOpenDrawer,
   onCreateNewVideo,
   onOpenAIDirector,
   onOpenThumbnail,
-  onOpenYouTubeSettings,
   onOpenProject,
   onRenameProject,
   onDeleteProject,
-  onCheckUpdates,
 }: HomeScreenProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Quick API modal (strictly ONLY Groq API & Pixabay API)
+  const [apiModalOpen, setApiModalOpen] = useState(false);
+  const [groqKey, setGroqKey] = useState('');
+  const [pixabayKey, setPixabayKey] = useState('');
+  const [showGroq, setShowGroq] = useState(false);
+  const [showPixabay, setShowPixabay] = useState(false);
+  const [apiSaved, setApiSaved] = useState(false);
 
   useEffect(() => {
     if (!menuOpenId) return;
@@ -68,6 +74,19 @@ export function HomeScreen({
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, [menuOpenId]);
+
+  useEffect(() => {
+    if (!apiModalOpen) return;
+    const loaded = loadPedroApiKeys();
+    setGroqKey(loaded.groqKey);
+    setPixabayKey(loaded.pixabayKey);
+    setApiSaved(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setApiModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [apiModalOpen]);
 
   const commitRename = (projectId: string) => {
     const trimmed = nameDraft.trim();
@@ -77,130 +96,170 @@ export function HomeScreen({
     setEditingId(null);
   };
 
-  return (
-    <div className="min-h-[100dvh] bg-[#08090B] text-[#F2F4F7] flex flex-col">
-      {/* Thin Crisp Pro Top Chrome */}
-      <header className="sticky top-0 z-30 h-14 shrink-0 border-b border-[#1E222B] bg-[#0D0F13] px-4 sm:px-8 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <img
-            src={weroLogo}
-            alt="Wero Studio"
-            referrerPolicy="no-referrer"
-            className="w-8 h-8 rounded-lg object-cover border border-white/[0.12] shrink-0"
-          />
-          <h1 className="font-display text-base font-bold tracking-tight text-[#F2F4F7] whitespace-nowrap shrink-0">
-            Wero Studio
-          </h1>
-        </div>
+  const handleSaveQuickApis = () => {
+    saveWeroQuickApiKeys({ groqKey: groqKey.trim(), pixabayKey: pixabayKey.trim() });
+    setApiSaved(true);
+    window.setTimeout(() => {
+      setApiSaved(false);
+      setApiModalOpen(false);
+    }, 650);
+  };
 
-        <div className="flex items-center gap-2 shrink-0">
-          {onOpenYouTubeSettings && (
+  const hasAnyQuickKey = (() => {
+    if (typeof window === 'undefined') return false;
+    const loaded = loadPedroApiKeys();
+    return Boolean(loaded.groqKey || loaded.pixabayKey);
+  })();
+
+  return (
+    <div className="relative min-h-[100dvh] bg-[#050507] text-[#F8FAFC] flex flex-col overflow-x-hidden">
+      {/* Subtle ambient amber HUD rings behind cards matching reference */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-hidden"
+      >
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_62%_56%_at_50%_40%,rgba(245,158,11,0.08)_0%,rgba(120,53,15,0.025)_48%,transparent_76%)]" />
+        <svg
+          viewBox="0 0 900 900"
+          className="w-[min(125vw,840px)] h-[min(125vw,840px)] opacity-25"
+          fill="none"
+        >
+          <circle cx="450" cy="450" r="395" stroke="#F59E0B" strokeOpacity="0.22" strokeWidth="1" />
+          <circle
+            cx="450"
+            cy="450"
+            r="320"
+            stroke="#F59E0B"
+            strokeOpacity="0.22"
+            strokeWidth="1"
+            strokeDasharray="4 9"
+          />
+          <circle cx="450" cy="450" r="225" stroke="#F59E0B" strokeOpacity="0.16" strokeWidth="0.9" />
+          <circle cx="450" cy="450" r="140" stroke="#F59E0B" strokeOpacity="0.12" strokeWidth="0.8" />
+        </svg>
+      </div>
+
+      {/* Top Chrome: Hamburger + WERO STUDIO | Amber-dot API pill */}
+      <header className="relative z-30 h-[76px] sm:h-[84px] shrink-0 px-5 sm:px-8 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          {onOpenDrawer && (
             <button
               type="button"
-              onClick={onOpenYouTubeSettings}
-              title="Ayarlar (YouTube & Export Testi)"
-              aria-label="Ayarlar"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-lg border border-[#252A34] bg-[#13161C] hover:border-[#06B6D4]/60 hover:bg-[#1B1F27] text-[#C8CDD6] hover:text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              onClick={onOpenDrawer}
+              aria-label="Menüyü aç"
+              className="w-11 h-11 rounded-full bg-[#0D0E12]/90 border border-white/[0.11] hover:border-[#F59E0B]/45 backdrop-blur-xl shadow-[0_6px_22px_rgba(0,0,0,0.55)] flex flex-col items-center justify-center gap-[5px] active:scale-[0.95] transition-all cursor-pointer shrink-0"
             >
-              <Settings className="w-3.5 h-3.5 shrink-0 text-[#22D3EE]" />
-              <span>Ayarlar</span>
+              <span className="block h-[1.5px] w-4 rounded-full bg-[#F8FAFC]" />
+              <span className="block h-[1.5px] w-4 rounded-full bg-[#F8FAFC]" />
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onCheckUpdates}
-            title="Güncellemeleri Denetle"
-            aria-label="Güncellemeleri Denetle"
-            className={`relative inline-flex items-center justify-center gap-2 min-h-[38px] px-3.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-              hasUpdateBadge
-                ? 'border-[#06B6D4]/70 bg-[#06B6D4]/12 text-[#22D3EE]'
-                : 'border-[#252A34] bg-[#13161C] hover:bg-[#1B1F27] text-[#C8CDD6] hover:text-white'
-            }`}
-          >
-            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-            <span>{hasUpdateBadge ? 'Yeni Sürüm' : 'Güncelleme'}</span>
-          </button>
+          <div className="min-w-0">
+            <div className="text-[10px] font-medium tracking-[0.22em] text-[#94A3B8] uppercase truncate">
+              PEDRO • PROJE MERKEZİ
+            </div>
+            <h1 className="mt-0.5 font-display text-lg sm:text-[22px] font-semibold tracking-[0.14em] text-[#F8FAFC] whitespace-nowrap truncate">
+              WERO STUDIO
+            </h1>
+          </div>
         </div>
+
+        {/* Right Compact Amber-Dot API Button */}
+        <button
+          type="button"
+          onClick={() => setApiModalOpen(true)}
+          title="Groq ve Pixabay API Ayarları"
+          aria-label="API Ayarları"
+          className="inline-flex items-center justify-center gap-2 h-9 px-4 rounded-full border border-white/[0.11] bg-[#0D0E12]/90 hover:bg-[#14161D] hover:border-[#F59E0B]/45 active:scale-[0.96] backdrop-blur-xl text-[#F8FAFC] text-xs font-medium tracking-[0.14em] transition-all duration-150 cursor-pointer shrink-0 shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
+        >
+          <span
+            className={`w-2 h-2 rounded-full ${
+              hasAnyQuickKey
+                ? 'bg-[#F59E0B] shadow-[0_0_8px_rgba(245,158,11,0.95)]'
+                : 'bg-[#F59E0B]/80 shadow-[0_0_6px_rgba(245,158,11,0.6)]'
+            }`}
+            aria-hidden="true"
+          />
+          <span>API</span>
+        </button>
       </header>
 
-      {/* Full-Width Widescreen Studio Project Hub */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-8 py-6 sm:py-10 space-y-10">
-        {/* Hero Title & Two Bold Launch Cards */}
-        <section aria-label="Başlangıç Seçenekleri" className="space-y-5">
-          <div className="flex items-end justify-between gap-4">
-            <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#F2F4F7] text-balance">
-              Proje Merkezi
-            </h2>
-          </div>
-
-          <div className={`grid grid-cols-1 ${onOpenThumbnail ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4 sm:gap-5`}>
-            {/* Primary Card: Yeni Video Oluştur */}
+      {/* Main Content */}
+      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-5 sm:px-8 pt-2 pb-10 space-y-8 sm:space-y-9">
+        {/* Three Balanced Launch Cards */}
+        <section aria-label="Başlangıç Seçenekleri">
+          <div
+            className={`grid grid-cols-1 ${
+              onOpenThumbnail ? 'md:grid-cols-3' : 'md:grid-cols-2'
+            } gap-4 sm:gap-5`}
+          >
+            {/* Card 1: Yeni Video Oluştur (Amber top edge + bright glowing amber + box) */}
             <button
               type="button"
               onClick={onCreateNewVideo}
-              className="group relative w-full min-h-[144px] sm:min-h-[168px] rounded-xl bg-[#06B6D4] hover:bg-[#22D3EE] active:scale-[0.995] text-[#051014] p-6 sm:p-7 flex flex-col justify-between text-left transition-all duration-150 cursor-pointer"
+              className="group relative w-full min-h-[160px] sm:min-h-[176px] rounded-2xl bg-[#0D0E12]/92 hover:bg-[#14161D]/95 border border-white/[0.08] border-t-2 border-t-[#F59E0B] hover:border-[#F59E0B]/45 shadow-[0_14px_38px_rgba(0,0,0,0.45)] hover:shadow-[0_14px_42px_rgba(245,158,11,0.12)] active:scale-[0.985] p-5 sm:p-6 flex flex-col justify-between text-left transition-all duration-150 cursor-pointer overflow-hidden backdrop-blur-xl"
             >
-              <div className="flex items-start justify-between gap-4">
-                <span className="w-12 h-12 rounded-lg bg-[#051014]/15 border border-[#051014]/15 flex items-center justify-center shrink-0">
-                  <Plus className="w-6 h-6 stroke-[2.5]" />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-10 left-0 right-0 h-24 bg-[radial-gradient(ellipse_70%_100%_at_20%_0%,rgba(245,158,11,0.2),transparent_72%)]"
+              />
+              <div className="relative">
+                <span className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#FBBF24] to-[#D97706] shadow-[0_0_24px_rgba(245,158,11,0.4)] flex items-center justify-center shrink-0 text-[#050507]">
+                  <Plus className="w-6 h-6 stroke-[2.2]" />
                 </span>
-                <ArrowUpRight className="w-5 h-5 opacity-70 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
               </div>
 
-              <div className="mt-5">
-                <div className="font-display text-xl sm:text-2xl font-extrabold tracking-tight leading-tight">
+              <div className="relative mt-5 min-w-0">
+                <div className="font-display text-[17px] sm:text-lg font-semibold tracking-wide text-[#F8FAFC]">
                   Yeni Video Oluştur
                 </div>
-                <p className="mt-1.5 text-xs sm:text-sm font-medium text-[#082026]/85 leading-snug">
-                  Boş zaman çizelgesiyle kendi sahnelerini kurgula
+                <p className="mt-1 text-xs text-[#94A3B8] leading-snug truncate">
+                  Sıfırdan yeni bir video projesi başlatın
                 </p>
               </div>
             </button>
 
-            {/* Secondary Card: AI ile Oluştur */}
+            {/* Card 2: AI ile Oluştur */}
             <button
               type="button"
               onClick={onOpenAIDirector}
-              className="group relative w-full min-h-[144px] sm:min-h-[168px] rounded-xl bg-[#13161C] hover:bg-[#191D25] active:scale-[0.995] border border-[#262B36] hover:border-[#06B6D4]/70 text-[#F2F4F7] p-6 sm:p-7 flex flex-col justify-between text-left transition-all duration-150 cursor-pointer"
+              className="group relative w-full min-h-[160px] sm:min-h-[176px] rounded-2xl bg-[#0D0E12]/90 hover:bg-[#14161D]/95 border border-white/[0.08] hover:border-[#F59E0B]/35 shadow-[0_14px_38px_rgba(0,0,0,0.42)] active:scale-[0.985] p-5 sm:p-6 flex flex-col justify-between text-left transition-all duration-150 cursor-pointer backdrop-blur-xl"
             >
-              <div className="flex items-start justify-between gap-4">
-                <span className="w-12 h-12 rounded-lg bg-[#06B6D4]/12 border border-[#06B6D4]/30 flex items-center justify-center shrink-0 text-[#22D3EE]">
-                  <Sparkles className="w-6 h-6" />
+              <div>
+                <span className="w-11 h-11 rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/28 flex items-center justify-center shrink-0 text-[#FBBF24] group-hover:bg-[#F59E0B]/16 transition-colors">
+                  <Sparkles className="w-5 h-5 stroke-[1.8]" />
                 </span>
-                <ArrowUpRight className="w-5 h-5 text-[#8A92A2] group-hover:text-[#22D3EE] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
               </div>
 
-              <div className="mt-5">
-                <div className="font-display text-xl sm:text-2xl font-extrabold tracking-tight leading-tight">
+              <div className="mt-5 min-w-0">
+                <div className="font-display text-[17px] sm:text-lg font-semibold tracking-wide text-[#F8FAFC]">
                   AI ile Oluştur
                 </div>
-                <p className="mt-1.5 text-xs sm:text-sm text-[#98A0AF] leading-snug">
-                  Prompt ve medyayla otomatik kurgu, sahne ve altyazı üret
+                <p className="mt-1 text-xs text-[#94A3B8] leading-snug truncate">
+                  Yapay zeka ile metinden video üretin
                 </p>
               </div>
             </button>
 
-            {/* Third Card: Kapak Fotosu (Thumbnail) */}
+            {/* Card 3: Kapak Fotosu */}
             {onOpenThumbnail && (
               <button
                 type="button"
                 onClick={onOpenThumbnail}
-                className="group relative w-full min-h-[144px] sm:min-h-[168px] rounded-xl bg-[#13161C] hover:bg-[#191D25] active:scale-[0.995] border border-[#262B36] hover:border-[#F59E0B]/70 text-[#F2F4F7] p-6 sm:p-7 flex flex-col justify-between text-left transition-all duration-150 cursor-pointer"
+                className="group relative w-full min-h-[160px] sm:min-h-[176px] rounded-2xl bg-[#0D0E12]/90 hover:bg-[#14161D]/95 border border-white/[0.08] hover:border-[#F59E0B]/35 shadow-[0_14px_38px_rgba(0,0,0,0.42)] active:scale-[0.985] p-5 sm:p-6 flex flex-col justify-between text-left transition-all duration-150 cursor-pointer backdrop-blur-xl"
               >
-                <div className="flex items-start justify-between gap-4">
-                  <span className="w-12 h-12 rounded-lg bg-[#F59E0B]/12 border border-[#F59E0B]/30 flex items-center justify-center shrink-0 text-[#FBBF24]">
-                    <ImageIcon className="w-6 h-6" />
+                <div>
+                  <span className="w-11 h-11 rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/28 flex items-center justify-center shrink-0 text-[#FBBF24] group-hover:bg-[#F59E0B]/16 transition-colors">
+                    <ImageIcon className="w-5 h-5 stroke-[1.8]" />
                   </span>
-                  <ArrowUpRight className="w-5 h-5 text-[#8A92A2] group-hover:text-[#FBBF24] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
                 </div>
 
-                <div className="mt-5">
-                  <div className="font-display text-xl sm:text-2xl font-extrabold tracking-tight leading-tight">
+                <div className="mt-5 min-w-0">
+                  <div className="font-display text-[17px] sm:text-lg font-semibold tracking-wide text-[#F8FAFC]">
                     Kapak Fotosu
                   </div>
-                  <p className="mt-1.5 text-xs sm:text-sm text-[#98A0AF] leading-snug">
-                    1280×720 medyalı 20 şablonla YouTube kapağı tasarla
+                  <p className="mt-1 text-xs text-[#94A3B8] leading-snug truncate">
+                    Video kapak ve görsel tasarımları
                   </p>
                 </div>
               </button>
@@ -208,49 +267,47 @@ export function HomeScreen({
           </div>
         </section>
 
-        {/* Visual Project Card Grid */}
+        {/* ÖNCEKİ VİDEOLARIM */}
         <section aria-label="Önceki Videolarım" className="space-y-4">
-          <div className="flex items-baseline justify-between gap-3 border-b border-[#1E222B] pb-3">
-            <h3 className="font-display text-lg font-bold tracking-tight text-[#F2F4F7]">
-              Önceki Videolarım
-            </h3>
-            {projects.length > 0 && (
-              <span className="text-xs font-mono tabular-nums text-[#8A92A2]">
-                {projects.length} proje
-              </span>
-            )}
+          <div className="flex items-center gap-3.5">
+            <h2 className="font-display text-[13px] font-semibold tracking-[0.2em] text-[#CBD5E1] uppercase whitespace-nowrap">
+              ÖNCEKİ VİDEOLARIM
+            </h2>
+            <span className="h-px w-12 sm:w-16 bg-white/[0.14]" aria-hidden="true" />
+            <span className="text-xs font-mono tabular-nums text-[#94A3B8]">
+              ({projects.length})
+            </span>
           </div>
 
           {projects.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#2A2F3B] bg-[#0D0F13] px-6 py-14 text-center space-y-3">
-              <div className="w-12 h-12 rounded-lg bg-[#13161C] border border-[#252A34] flex items-center justify-center mx-auto text-[#22D3EE]">
+            <div className="rounded-2xl border border-dashed border-white/[0.1] bg-[#0D0E12]/70 backdrop-blur-xl px-6 py-10 flex flex-col sm:flex-row items-center justify-center text-center sm:text-left gap-4">
+              <div className="w-11 h-11 rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/25 flex items-center justify-center shrink-0 text-[#F59E0B]">
                 <Film className="w-5 h-5" />
               </div>
-              <p className="font-display text-base font-bold text-[#F2F4F7]">
-                Henüz kayıtlı proje yok
-              </p>
-              <p className="text-xs sm:text-sm text-[#8A92A2] max-w-md mx-auto leading-relaxed">
-                Yeni bir video başlattığında veya AI ile oluşturduğunda projelerin burada kartlar halinde otomatik saklanır.
-              </p>
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-display text-sm font-semibold text-[#F8FAFC]">
+                  Henüz kayıtlı proje yok
+                </p>
+                <p className="text-xs text-[#94A3B8] leading-relaxed">
+                  Başlattığınız veya AI ile ürettiğiniz videolar burada otomatik saklanır.
+                </p>
+              </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
               {projects.map((p) => {
                 const totalDur = getTotalDuration(p.scenes);
                 const isEditing = editingId === p.id;
                 const isMenuOpen = menuOpenId === p.id;
                 const isConfirmingDelete = confirmDeleteId === p.id;
-                const bg = p.settings.palette.background || '#111827';
-                const accent = p.settings.palette.accent || '#06B6D4';
-                const isPortrait = p.settings.format === '9:16';
-                const blockCount = Math.max(1, Math.min(8, p.scenes.length));
+                const accent = p.settings.palette.accent || '#F59E0B';
 
                 return (
                   <article
                     key={p.id}
-                    className="group relative rounded-xl border border-[#1E222B] hover:border-[#343B4A] bg-[#0D0F13] transition-colors flex flex-col"
+                    className="group relative rounded-2xl border border-white/[0.08] hover:border-[#F59E0B]/35 bg-[#0D0E12]/90 hover:bg-[#14161D]/95 backdrop-blur-xl transition-all duration-150 flex flex-col overflow-visible shadow-[0_10px_30px_rgba(0,0,0,0.4)]"
                   >
-                    {/* Visual Project Poster Thumbnail (1-tap open) */}
+                    {/* Sleek Dark Poster */}
                     <button
                       type="button"
                       onClick={() => {
@@ -258,54 +315,33 @@ export function HomeScreen({
                         setConfirmDeleteId(null);
                         onOpenProject(p.id);
                       }}
-                      className="relative w-full aspect-video rounded-t-xl overflow-hidden text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#06B6D4]"
-                      style={{
-                        background: `linear-gradient(135deg, ${bg} 0%, #090A0D 100%)`,
-                      }}
+                      className="relative w-full aspect-[16/9] rounded-t-2xl overflow-hidden text-left cursor-pointer active:scale-[0.99] transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F59E0B] bg-[#08090C]"
                     >
-                      {/* Subtle geometric storyboard strip reflecting real project scenes & palette */}
-                      <div className="absolute inset-0 flex items-center justify-center p-4">
-                        <div
-                          className={`rounded-md border border-white/15 flex items-center justify-center shadow-lg ${
-                            isPortrait ? 'h-full aspect-[9/16]' : 'w-full max-w-[82%] aspect-video'
-                          }`}
-                          style={{
-                            background: `linear-gradient(160deg, ${accent}28 0%, #08090B 90%)`,
-                          }}
-                        >
-                          <Film className="w-5 h-5 text-white/65 group-hover:text-white transition-colors" />
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 opacity-75"
+                        style={{
+                          background: `radial-gradient(circle at 28% 35%, ${accent}24 0%, rgba(13,14,18,0.4) 48%, #050507 100%)`,
+                        }}
+                      />
+                      <div className="absolute inset-0 bg-[linear-gradient(125deg,rgba(245,158,11,0.08)_0%,transparent_44%,rgba(254,243,199,0.04)_100%)]" />
+                      <div className="absolute inset-0 flex items-center justify-center">
+                        <div className="w-12 h-12 rounded-xl border border-white/[0.08] bg-black/35 flex items-center justify-center text-white/55 group-hover:text-[#FBBF24] group-hover:border-[#F59E0B]/35 transition-colors">
+                          <Film className="w-5 h-5" />
                         </div>
                       </div>
 
-                      {/* Dark bottom scrim for crisp timecode readability */}
-                      <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/85 via-black/40 to-transparent" />
+                      {/* Subtle dark bottom scrim */}
+                      <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/85 to-transparent" />
 
-                      {/* Format label (top-left) */}
-                      <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] font-mono font-semibold text-[#F2F4F7]">
-                        {p.settings.format}
-                      </span>
-
-                      {/* Duration (bottom-right) */}
-                      <span className="absolute bottom-2.5 right-2.5 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono font-semibold tabular-nums text-[#F2F4F7]">
+                      {/* Duration badge */}
+                      <span className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md bg-black/75 border border-white/[0.1] text-[10.5px] font-mono tabular-nums text-[#F8FAFC]">
                         {formatTime(totalDur)}
                       </span>
-
-                      {/* Mini filmstrip blocks (bottom-left) */}
-                      <div className="absolute bottom-3 left-2.5 flex items-center gap-0.5" aria-hidden="true">
-                        {Array.from({ length: blockCount }).map((_, idx) => (
-                          <span
-                            key={idx}
-                            className="h-1 w-3 rounded-sm"
-                            style={{
-                              backgroundColor: idx % 2 === 0 ? accent : 'rgba(255,255,255,0.38)',
-                            }}
-                          />
-                        ))}
-                      </div>
                     </button>
 
-                    {/* Card Footer Info & Clean Menu */}
-                    <div className="p-3.5 flex-1 flex flex-col justify-between gap-2">
+                    {/* Footer info */}
+                    <div className="p-4 flex-1 flex flex-col justify-between gap-2">
                       {isEditing ? (
                         <div className="flex items-center gap-1.5">
                           <input
@@ -318,13 +354,13 @@ export function HomeScreen({
                               if (e.key === 'Escape') setEditingId(null);
                             }}
                             aria-label="Proje adı"
-                            className="flex-1 min-w-0 min-h-[38px] rounded-lg bg-[#08090B] border border-[#06B6D4] px-2.5 text-xs font-semibold text-[#F2F4F7] focus:outline-none"
+                            className="selectable-text flex-1 min-w-0 h-9 rounded-xl bg-[#050507] border border-[#F59E0B] px-2.5 text-xs font-medium text-[#F8FAFC] focus:outline-none"
                           />
                           <button
                             type="button"
                             onClick={() => commitRename(p.id)}
                             aria-label="Kaydet"
-                            className="w-9 h-9 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            className="w-9 h-9 rounded-xl bg-[#F59E0B] hover:bg-[#FBBF24] active:scale-[0.96] text-[#050507] inline-flex items-center justify-center shrink-0 cursor-pointer"
                           >
                             <Check className="w-4 h-4" />
                           </button>
@@ -332,7 +368,7 @@ export function HomeScreen({
                             type="button"
                             onClick={() => setEditingId(null)}
                             aria-label="Vazgeç"
-                            className="w-9 h-9 rounded-lg bg-[#13161C] border border-[#252A34] text-[#98A0AF] hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            className="w-9 h-9 rounded-xl bg-[#14161D] border border-white/[0.08] text-[#94A3B8] hover:text-white inline-flex items-center justify-center shrink-0 cursor-pointer"
                           >
                             <X className="w-4 h-4" />
                           </button>
@@ -349,14 +385,14 @@ export function HomeScreen({
                                 setConfirmDeleteId(null);
                                 onDeleteProject(p.id);
                               }}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#EF4444] hover:bg-[#DC2626] text-white text-xs font-semibold cursor-pointer"
+                              className="h-8 px-3 rounded-xl bg-[#EF4444] hover:bg-[#DC2626] text-white text-xs font-semibold cursor-pointer"
                             >
                               Sil
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#1B1F27] text-[#C8CDD6] hover:text-white text-xs font-semibold cursor-pointer"
+                              className="h-8 px-2.5 rounded-xl bg-[#14161D] border border-white/[0.08] text-[#CBD5E1] hover:text-white text-xs font-medium cursor-pointer"
                             >
                               İptal
                             </button>
@@ -369,14 +405,12 @@ export function HomeScreen({
                             onClick={() => onOpenProject(p.id)}
                             className="min-w-0 flex-1 text-left cursor-pointer"
                           >
-                            <h4 className="text-sm font-bold text-[#F2F4F7] group-hover:text-white truncate leading-snug">
+                            <h3 className="text-sm font-semibold text-[#F8FAFC] group-hover:text-[#FEF3C7] truncate transition-colors">
                               {p.name}
-                            </h4>
-                            <div className="mt-1 text-[11px] font-mono tabular-nums text-[#8A92A2] flex items-center gap-1.5 truncate">
-                              <span className="shrink-0">{p.scenes.length} sahne</span>
-                              <span aria-hidden="true">·</span>
-                              <span className="truncate">{formatSavedDate(p.updatedAt)}</span>
-                            </div>
+                            </h3>
+                            <p className="mt-1 text-[11px] text-[#94A3B8] truncate">
+                              {formatSavedDate(p.updatedAt)} · {p.scenes.length} sahne
+                            </p>
                           </button>
 
                           <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -388,13 +422,13 @@ export function HomeScreen({
                               }}
                               aria-label={`${p.name} menü`}
                               aria-expanded={isMenuOpen}
-                              className="w-9 h-9 rounded-lg text-[#8A92A2] hover:text-white hover:bg-[#1B1F27] inline-flex items-center justify-center transition-colors cursor-pointer"
+                              className="w-8 h-8 rounded-lg text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/[0.06] inline-flex items-center justify-center transition-colors cursor-pointer"
                             >
                               <MoreHorizontal className="w-4 h-4" />
                             </button>
 
                             {isMenuOpen && (
-                              <div className="absolute right-0 bottom-full mb-1.5 w-44 rounded-lg bg-[#161920] border border-[#2B313E] shadow-[0_12px_32px_rgba(0,0,0,0.65)] py-1 z-20">
+                              <div className="absolute right-0 bottom-full mb-1.5 w-44 rounded-xl bg-[#14161D] border border-white/[0.1] shadow-[0_12px_32px_rgba(0,0,0,0.7)] py-1 z-30">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -402,9 +436,9 @@ export function HomeScreen({
                                     setEditingId(p.id);
                                     setNameDraft(p.name);
                                   }}
-                                  className="w-full px-3 py-2.5 text-left text-xs font-medium text-[#E5E7EB] hover:bg-[#222733] flex items-center gap-2.5 cursor-pointer"
+                                  className="w-full px-3 py-2.5 text-left text-xs font-medium text-[#E2E8F0] hover:bg-white/[0.06] flex items-center gap-2.5 cursor-pointer"
                                 >
-                                  <Pencil className="w-3.5 h-3.5 text-[#98A0AF]" />
+                                  <Pencil className="w-3.5 h-3.5 text-[#94A3B8]" />
                                   <span>Yeniden Adlandır</span>
                                 </button>
                                 <button
@@ -413,7 +447,7 @@ export function HomeScreen({
                                     setMenuOpenId(null);
                                     setConfirmDeleteId(p.id);
                                   }}
-                                  className="w-full px-3 py-2.5 text-left text-xs font-medium text-[#FCA5A5] hover:bg-[#2D1A1E] flex items-center gap-2.5 cursor-pointer"
+                                  className="w-full px-3 py-2.5 text-left text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 flex items-center gap-2.5 cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                   <span>Sil</span>
@@ -431,6 +465,129 @@ export function HomeScreen({
           )}
         </section>
       </main>
+
+      {/* Wero Studio Quick API Modal — STRICTLY ONLY Groq API and Pixabay API */}
+      {apiModalOpen && (
+        <div
+          className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
+          onClick={() => setApiModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Wero Studio API Ayarları"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-[#0D0E12] border border-white/[0.1] shadow-[0_24px_70px_rgba(0,0,0,0.8)] p-5 sm:p-6 space-y-5"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className="w-2 h-2 rounded-full bg-[#F59E0B] shadow-[0_0_8px_rgba(245,158,11,0.9)]"
+                  aria-hidden="true"
+                />
+                <h2 className="font-display text-base font-semibold tracking-wider text-[#F8FAFC] uppercase">
+                  Wero API Ayarları
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApiModalOpen(false)}
+                aria-label="Kapat"
+                className="w-8 h-8 rounded-full bg-white/[0.04] hover:bg-white/[0.08] text-[#94A3B8] hover:text-[#F8FAFC] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              {/* Groq API */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="wero-quick-groq"
+                  className="block text-xs font-medium text-[#CBD5E1]"
+                >
+                  Groq API
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    id="wero-quick-groq"
+                    type={showGroq ? 'text' : 'password'}
+                    value={groqKey}
+                    onChange={(e) => setGroqKey(e.target.value)}
+                    placeholder="gsk_..."
+                    autoComplete="off"
+                    className="selectable-text w-full h-11 rounded-xl bg-[#050507] border border-white/[0.1] focus:border-[#F59E0B]/60 pl-3.5 pr-10 text-sm text-[#F8FAFC] placeholder-[#475569] focus:outline-none transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowGroq((v) => !v)}
+                    aria-label={showGroq ? 'Gizle' : 'Göster'}
+                    className="absolute right-2.5 p-1.5 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                  >
+                    {showGroq ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {/* Pixabay API */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="wero-quick-pixabay"
+                  className="block text-xs font-medium text-[#CBD5E1]"
+                >
+                  Pixabay API
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    id="wero-quick-pixabay"
+                    type={showPixabay ? 'text' : 'password'}
+                    value={pixabayKey}
+                    onChange={(e) => setPixabayKey(e.target.value)}
+                    placeholder="Pixabay API anahtarı..."
+                    autoComplete="off"
+                    className="selectable-text w-full h-11 rounded-xl bg-[#050507] border border-white/[0.1] focus:border-[#F59E0B]/60 pl-3.5 pr-10 text-sm text-[#F8FAFC] placeholder-[#475569] focus:outline-none transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPixabay((v) => !v)}
+                    aria-label={showPixabay ? 'Gizle' : 'Göster'}
+                    className="absolute right-2.5 p-1.5 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                  >
+                    {showPixabay ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <div className="text-xs text-[#FBBF24] flex items-center gap-1.5 min-h-[20px]">
+                {apiSaved && (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>Kaydedildi</span>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setApiModalOpen(false)}
+                  className="h-10 px-4 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] text-[#CBD5E1] text-xs font-medium cursor-pointer"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveQuickApis}
+                  className="h-10 px-5 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#FBBF24] hover:to-[#F59E0B] text-[#050507] text-xs font-semibold cursor-pointer shadow-[0_6px_18px_rgba(245,158,11,0.28)]"
+                >
+                  Kaydet
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

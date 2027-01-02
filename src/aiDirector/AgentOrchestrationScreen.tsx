@@ -446,18 +446,18 @@ export function AgentOrchestrationScreen({
         ref={(el) => {
           chipRefs.current[id] = el;
         }}
-        className={`relative rounded-xl border p-3 sm:p-3.5 transition-colors ${
+        className={`relative rounded-2xl border p-3.5 transition-all duration-150 ${
           flashing ? 'wero-chip-receive-flash' : ''
         } ${
           isActive
-            ? 'bg-[#131C2E] border-[#3B82F6]/80 shadow-[0_0_24px_rgba(59,130,246,0.2)] text-[#F8FAFC]'
+            ? 'bg-[#131926] border-[#22D3EE]/60 shadow-[0_0_24px_rgba(34,211,238,0.14)] text-[#F8FAFC]'
             : isDone
-              ? 'bg-[#0F1B17] border-[#10B981]/35 text-[#ECFDF5]'
+              ? 'bg-[#0F1916] border-[#10B981]/30 text-[#ECFDF5]'
               : isSkipped || isDelegated
-                ? 'bg-[#0E1219] border-[#1A1D24] opacity-55 text-[#94A3B8]'
+                ? 'bg-[#11131A]/70 border-white/[0.05] opacity-55 text-[#94A3B8]'
                 : isError
-                  ? 'bg-[#1B1014] border-[#EF4444]/40 text-[#FECACA]'
-                  : 'bg-[#0E121A] border-white/[0.07] opacity-65 text-[#94A3B8]'
+                  ? 'bg-[#1B1014] border-[#EF4444]/35 text-[#FECACA]'
+                  : 'bg-[#11131A] border-white/[0.07] opacity-70 text-[#94A3B8]'
         }`}
       >
         {/* Subtle Processor Chip Pins Motif (top & bottom micro-pins) */}
@@ -470,10 +470,10 @@ export function AgentOrchestrationScreen({
               key={p}
               className={`w-2 h-1 rounded-t-sm ${
                 isActive
-                  ? 'bg-[#60A5FA]/80'
+                  ? 'bg-[#22D3EE]/70'
                   : isDone
                     ? 'bg-[#34D399]/50'
-                    : 'bg-white/10'
+                    : 'bg-white/[0.08]'
               }`}
             />
           ))}
@@ -487,10 +487,10 @@ export function AgentOrchestrationScreen({
               key={p}
               className={`w-2 h-1 rounded-b-sm ${
                 isActive
-                  ? 'bg-[#60A5FA]/80'
+                  ? 'bg-[#22D3EE]/70'
                   : isDone
                     ? 'bg-[#34D399]/50'
-                    : 'bg-white/10'
+                    : 'bg-white/[0.08]'
               }`}
             />
           ))}
@@ -502,12 +502,12 @@ export function AgentOrchestrationScreen({
             <span
               className={`w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 ${
                 isActive
-                  ? 'bg-[#3B82F6]/20 border-[#60A5FA]/50 text-[#60A5FA]'
+                  ? 'bg-[#22D3EE]/15 border-[#22D3EE]/40 text-[#22D3EE]'
                   : isDone
-                    ? 'bg-[#10B981]/18 border-[#10B981]/40 text-[#34D399]'
+                    ? 'bg-[#10B981]/15 border-[#10B981]/35 text-[#34D399]'
                     : isDelegated
                       ? 'bg-[#F59E0B]/15 border-[#F59E0B]/35 text-[#FBBF24]'
-                      : 'bg-white/[0.04] border-[#1E222B] text-[#64748B]'
+                      : 'bg-white/[0.04] border-white/[0.07] text-[#64748B]'
               }`}
             >
               {isActive ? (
@@ -533,7 +533,7 @@ export function AgentOrchestrationScreen({
             <span
               className={
                 isActive
-                  ? 'text-[#93C5FD] font-semibold'
+                  ? 'text-[#67E8F9] font-semibold'
                   : isDone
                     ? 'text-[#6EE7B7] font-semibold'
                     : 'text-[#64748B]'
@@ -557,13 +557,13 @@ export function AgentOrchestrationScreen({
         </div>
 
         {/* Agent's Own Slim Progress Bar */}
-        <div className="mt-2.5 h-1.5 w-full rounded-full bg-[#090B10] overflow-hidden border border-white/[0.05]">
+        <div className="mt-2.5 h-1.5 w-full rounded-full bg-[#090A0F] overflow-hidden border border-white/[0.06]">
           <div
             className={`h-full rounded-full transition-[width] duration-300 ${
               isDone
                 ? 'bg-[#10B981]'
                 : isActive
-                  ? 'bg-[#3B82F6]'
+                  ? 'bg-[#22D3EE]'
                   : isError
                     ? 'bg-[#EF4444]'
                     : 'bg-white/15'
@@ -614,7 +614,7 @@ export function AgentOrchestrationScreen({
   const formattedElapsed = `${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, '0')}`;
 
   return (
-    <div className="w-full h-full flex flex-col justify-between px-3 py-4 sm:px-6 sm:py-5 bg-[radial-gradient(circle_at_50%_35%,rgba(59,130,246,0.08),transparent_62%)] overflow-y-auto">
+    <div className="w-full h-full flex flex-col justify-between px-4 py-4 sm:px-6 sm:py-5 bg-[radial-gradient(circle_at_50%_35%,rgba(34,211,238,0.06),transparent_62%)] overflow-y-auto">
       <div
         ref={boardRef}
         className="relative w-full max-w-6xl mx-auto my-auto grid grid-cols-1 md:grid-cols-12 gap-3.5 sm:gap-4 lg:gap-5 items-center"
@@ -630,8 +630,8 @@ export function AgentOrchestrationScreen({
             <defs>
               <linearGradient id={`wero-cable-grad-${cable.id}`} x1="0%" y1="0%" x2="100%" y2="0%">
                 <stop offset="0%" stopColor="#34D399" />
-                <stop offset="50%" stopColor="#60A5FA" />
-                <stop offset="100%" stopColor="#93C5FD" />
+                <stop offset="50%" stopColor="#22D3EE" />
+                <stop offset="100%" stopColor="#A78BFA" />
               </linearGradient>
             </defs>
 
@@ -659,9 +659,9 @@ export function AgentOrchestrationScreen({
                 keyTimes="0;1"
                 keySplines="0.22 1 0.36 1"
               />
-              <circle r="13" fill="#0B1120" stroke="#60A5FA" strokeWidth="1.5" />
+              <circle r="13" fill="#090A0F" stroke="#22D3EE" strokeWidth="1.5" />
               <g transform="translate(-7,-7)">
-                <Folder width={14} height={14} stroke="#93C5FD" strokeWidth={2} fill="#1E3A8A" />
+                <Folder width={14} height={14} stroke="#67E8F9" strokeWidth={2} fill="#11131A" />
               </g>
             </g>
           </svg>
@@ -673,12 +673,12 @@ export function AgentOrchestrationScreen({
         </div>
 
         {/* CENTER CORE ORCHESTRATOR HUB */}
-        <div className="md:col-span-4 order-1 md:order-2 flex flex-col items-center justify-center text-center px-3 py-5 sm:py-6 rounded-2xl border border-[#1E222B] bg-[#0D1119]/90 space-y-4">
+        <div className="md:col-span-4 order-1 md:order-2 flex flex-col items-center justify-center text-center px-4 py-6 rounded-3xl border border-white/[0.07] bg-[#11131A] space-y-4">
           <div
             className={`w-14 h-14 rounded-2xl border flex items-center justify-center transition-colors ${
               isReady
-                ? 'bg-[#10B981]/18 border-[#10B981]/50 text-[#34D399]'
-                : 'bg-[#3B82F6]/15 border-[#3B82F6]/40 text-[#60A5FA]'
+                ? 'bg-[#10B981]/15 border-[#10B981]/40 text-[#34D399]'
+                : 'bg-[#22D3EE]/12 border-[#22D3EE]/35 text-[#22D3EE] shadow-[0_0_24px_rgba(34,211,238,0.14)]'
             }`}
           >
             {isReady ? (
@@ -698,8 +698,8 @@ export function AgentOrchestrationScreen({
               <span
                 className={
                   activeRunMode === 'full_ai'
-                    ? 'text-[#DDD6FE] font-semibold'
-                    : 'text-[#93C5FD] font-semibold'
+                    ? 'text-[#A78BFA] font-semibold'
+                    : 'text-[#22D3EE] font-semibold'
                 }
               >
                 {runModeLabel}
@@ -717,10 +717,10 @@ export function AgentOrchestrationScreen({
 
           {/* Center Overall Progress Track */}
           <div className="w-full space-y-2">
-            <div className="h-2.5 w-full rounded-full bg-[#171E2E] overflow-hidden border border-[#1A1D24]">
+            <div className="h-2 w-full rounded-full bg-[#090A0F] overflow-hidden border border-white/[0.06]">
               <div
                 className={`h-full rounded-full transition-[width] duration-300 ${
-                  isReady ? 'bg-[#10B981]' : 'bg-[#3B82F6]'
+                  isReady ? 'bg-[#10B981]' : 'bg-[#22D3EE]'
                 }`}
                 style={{ width: `${Math.max(4, Math.min(100, displayPercent))}%` }}
               />

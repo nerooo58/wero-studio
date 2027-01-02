@@ -1008,10 +1008,10 @@ export function AIDirectorModal({
     return (
       <div
         key={item.id}
-        className={`rounded-xl border p-3 transition-colors ${
+        className={`rounded-2xl border p-3 transition-colors ${
           selected
-            ? 'bg-[#13161C] border-[#1E222B]'
-            : 'bg-[#08090B] border-white/[0.04] opacity-60'
+            ? 'bg-[#11131A] border-white/[0.08]'
+            : 'bg-[#090A0F] border-white/[0.04] opacity-60'
         }`}
       >
         <div className="flex items-start gap-3">
@@ -1164,22 +1164,12 @@ export function AIDirectorModal({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center ${
-        isFullscreenProgress
-          ? 'bg-[#08090B] p-0'
-          : 'bg-black/80 p-2 sm:p-4'
-      }`}
+      className="fixed inset-0 z-50 w-screen h-[100dvh] bg-[#090A0F] flex flex-col overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ai-director-title"
     >
-      <div
-        className={`flex flex-col overflow-hidden ${
-          isFullscreenProgress
-            ? 'w-full h-full max-w-none max-h-none rounded-none border-0 bg-[#08090B]'
-            : 'w-full max-w-4xl max-h-[94dvh] rounded-xl bg-[#0D0F13] border border-[#1E222B] shadow-[0_32px_96px_rgba(0,0,0,0.88)]'
-        }`}
-      >
+      <div className="flex flex-col w-full h-full overflow-hidden bg-[#090A0F]">
         {/* Hidden multi-file uploader */}
         <input
           ref={fileInputRef}
@@ -1190,98 +1180,92 @@ export function AIDirectorModal({
           onChange={handleFileChange}
         />
 
-        {/* Header */}
-        <div className="shrink-0 px-4 sm:px-6 py-3.5 border-b border-[#1E222B] bg-[#0D0F13] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-lg bg-[#06B6D4]/12 border border-[#06B6D4]/30 flex items-center justify-center shrink-0 text-[#22D3EE]">
-              <Sparkles className="w-4 h-4" />
-            </span>
-            <div className="min-w-0">
-              <h2 id="ai-director-title" className="font-display text-sm sm:text-base font-bold text-[#F2F4F7] truncate">
-                AI Yönetmen Stüdyosu
-              </h2>
-              <p className="text-[11px] font-mono tabular-nums text-[#8A92A2] truncate">
-                {activeAgentCount}/6 ajan aktif · {totalCatalogCount} şablon hazır
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
+        {/* Single-Row Fullscreen Studio Header */}
+        <header className="h-14 shrink-0 px-3 sm:px-6 border-b border-white/[0.07] bg-[#090A0F] flex items-center justify-between gap-2 sm:gap-4">
+          {/* Left: Back to Home + AI Yönetmen */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
             <button
               type="button"
               onClick={handleCloseSafe}
-              aria-label="Kapat"
-              className="w-10 h-10 inline-flex items-center justify-center rounded-lg bg-[#13161C] border border-[#252A34] text-[#98A0AF] hover:text-white hover:bg-[#1B1F27] transition-colors cursor-pointer"
+              aria-label="Ana Ekran"
+              className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-xl bg-[#11131A] hover:bg-[#171A24] border border-white/[0.07] active:scale-[0.98] text-xs font-medium text-[#CBD5E1] hover:text-white transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0"
             >
-              <X className="w-4 h-4" />
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Ana Ekran</span>
             </button>
+            <h2
+              id="ai-director-title"
+              className="font-display text-sm sm:text-[15px] font-bold tracking-tight text-[#F2F4F7] whitespace-nowrap truncate"
+            >
+              AI Yönetmen
+            </h2>
           </div>
-        </div>
 
-        {/* Clean 3-tab segmented navigation strip */}
-        {!isBusy && (
-          <div className="shrink-0 px-4 sm:px-6 py-2.5 border-b border-[#1E222B] bg-[#0A0B0E]">
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#13161C] border border-[#1E222B]">
+          {/* Center: Soft Segmented Control (3 Clean Tabs) */}
+          {!isBusy && (
+            <nav
+              aria-label="AI Yönetmen Sekmeleri"
+              className="flex items-center gap-1 p-1 rounded-xl bg-[#11131A] border border-white/[0.07] min-w-0"
+            >
               <button
                 type="button"
                 onClick={() => setView('studio')}
-                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-2.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3.5 rounded-lg text-xs font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
                   view === 'studio'
-                    ? 'bg-[#222733] text-[#F2F4F7]'
+                    ? 'bg-[#171A24] text-[#F2F4F7] shadow-sm'
                     : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                 }`}
               >
-                <Wand2 className="w-4 h-4 text-[#22D3EE] shrink-0" />
-                <span className="truncate">Kurgu Sihirbazı</span>
+                <Wand2 className="w-3.5 h-3.5 text-[#22D3EE] shrink-0" />
+                <span>Sihirbaz</span>
               </button>
               <button
                 type="button"
                 onClick={() => setView('plan_json')}
-                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-2.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3.5 rounded-lg text-xs font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
                   view === 'plan_json'
-                    ? 'bg-[#222733] text-[#F2F4F7]'
+                    ? 'bg-[#171A24] text-[#F2F4F7] shadow-sm'
                     : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                 }`}
               >
-                <FileJson className="w-4 h-4 text-[#34D399] shrink-0" />
-                <span className="truncate">Plan JSON</span>
+                <FileJson className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                <span>Plan JSON</span>
               </button>
               <button
                 type="button"
                 onClick={() => setView('settings')}
-                className={`inline-flex items-center justify-center gap-2 min-h-[38px] px-2.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3.5 rounded-lg text-xs font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
                   view === 'settings'
-                    ? 'bg-[#222733] text-[#F2F4F7]'
+                    ? 'bg-[#171A24] text-[#F2F4F7] shadow-sm'
                     : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                 }`}
               >
-                <KeyRound className="w-4 h-4 shrink-0" />
-                <span className="truncate">API Havuzu &amp; Ajanlar</span>
-                <span
-                  aria-hidden="true"
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    enabledGeminiCount > 0 && enabledGroqCount > 0
-                      ? 'bg-[#22C55E]'
-                      : hasAnyDirectorKey
-                        ? 'bg-[#F59E0B]'
-                        : 'bg-[#EF4444]'
-                  }`}
-                />
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">API &amp; Ajanlar</span>
+                <span className="sm:hidden">API</span>
               </button>
-            </div>
+            </nav>
+          )}
+
+          {/* Right: Compact Ready Badge */}
+          <div className="hidden md:flex items-center justify-end shrink-0">
+            <span className="px-2.5 py-1 rounded-lg bg-[#11131A] border border-white/[0.07] text-[11px] font-mono tabular-nums text-[#98A0AF] whitespace-nowrap">
+              {activeAgentCount}/6 hazır
+            </span>
           </div>
-        )}
+        </header>
 
         {/* Body */}
         <div
           className={
-            isFullscreenProgress
-              ? 'flex-1 min-h-0 overflow-hidden'
-              : 'flex-1 min-h-0 overflow-y-auto bg-[#08090B] p-4 sm:p-6 space-y-5'
+            isFullscreenProgress || (view === 'studio' && phase === 'idle')
+              ? 'flex-1 min-h-0 overflow-hidden bg-[#090A0F]'
+              : 'flex-1 min-h-0 overflow-y-auto bg-[#090A0F] p-4 sm:p-6 lg:p-8'
           }
         >
           {/* === EXACT PLAN JSON v1 VIEW === */}
           {view === 'plan_json' && (
+            <div className="max-w-6xl mx-auto">
             <PlanJsonPanel
               mediaItems={mediaItems}
               currentFormat={targetFormat}
@@ -1301,19 +1285,20 @@ export function AIDirectorModal({
               onApplyExternalPlan={onApplyExternalPlan}
               onRestoreExternalPlanBackup={onRestoreExternalPlanBackup}
             />
+            </div>
           )}
 
           {/* === CENTRALIZED API POOL + YOUTUBE SETTINGS VIEW === */}
           {view === 'settings' && (
-            <div className="space-y-5">
+            <div className="max-w-5xl mx-auto space-y-4">
               {/* Settings Sub-tabs: AI Pool vs YouTube vs Export Test */}
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#0D0F13] border border-[#1E222B]">
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[#11131A] border border-white/[0.07]">
                 <button
                   type="button"
                   onClick={() => setSettingsTab('pool')}
-                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl text-xs font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
                     settingsTab === 'pool'
-                      ? 'bg-[#1D222C] text-[#F2F4F7]'
+                      ? 'bg-[#171A24] text-[#F2F4F7]'
                       : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                   }`}
                 >
@@ -1323,9 +1308,9 @@ export function AIDirectorModal({
                 <button
                   type="button"
                   onClick={() => setSettingsTab('youtube')}
-                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl text-xs font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
                     settingsTab === 'youtube'
-                      ? 'bg-[#1D222C] text-[#F2F4F7]'
+                      ? 'bg-[#171A24] text-[#F2F4F7]'
                       : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                   }`}
                 >
@@ -1338,9 +1323,9 @@ export function AIDirectorModal({
                 <button
                   type="button"
                   onClick={() => setSettingsTab('export_test')}
-                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl text-xs font-semibold transition-all duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap ${
                     settingsTab === 'export_test'
-                      ? 'bg-[#1D222C] text-[#F2F4F7]'
+                      ? 'bg-[#171A24] text-[#F2F4F7]'
                       : 'text-[#8A92A2] hover:text-[#E5E7EB]'
                   }`}
                 >
@@ -1359,27 +1344,27 @@ export function AIDirectorModal({
               ) : (
                 <>
               {/* Security & Quota Tip Banner */}
-              <div className="rounded-2xl bg-[#13161C] border border-[#22C55E]/25 p-4 flex items-start gap-3">
+              <div className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 flex items-start gap-3">
                 <ShieldCheck className="w-5 h-5 text-[#4ADE80] shrink-0 mt-0.5" />
-                <div className="text-xs text-[#CBD5E1] leading-relaxed space-y-1">
+                <div className="text-xs text-[#CBD5E1] leading-relaxed space-y-0.5">
                   <p>
-                    Tüm API anahtarları <strong className="text-[#F2F4F7]">yalnızca bu cihazda yerel saklanır</strong>, ekranda maskeli gösterilir ve kaynak koda/APK’ya asla gömülmez. Aktif olan her ajan havuzdaki tüm uyumlu ve sağlıklı anahtarları ortak kullanır.
+                    Tüm API anahtarları <strong className="text-[#F2F4F7]">yalnızca bu cihazda yerel saklanır</strong>, maskeli gösterilir ve APK&apos;ya gömülmez.
                   </p>
-                  <p className="text-[11px] text-[#94A3B8]">
-                    Gerçek ek kota için anahtarların <strong className="text-[#CBD5E1]">farklı proje veya hesaplardan</strong> alınması gerekir.
+                  <p className="text-[11px] text-[#8A92A2]">
+                    Gerçek ek kota için farklı proje veya hesaplardan anahtar ekleyin.
                   </p>
                 </div>
               </div>
 
               {settingsSavedMsg && (
-                <div className="rounded-xl bg-[#06B6D4]/15 border border-[#06B6D4]/35 px-4 py-3 text-xs font-medium text-[#A5F3FC] flex items-center gap-2">
+                <div className="rounded-2xl bg-[#22D3EE]/10 border border-[#22D3EE]/30 px-4 py-3 text-xs font-medium text-[#A5F3FC] flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-[#22D3EE] shrink-0" />
                   <span>{settingsSavedMsg}</span>
                 </div>
               )}
 
               {/* Pool Summary & Add New Key Card */}
-              <div className="rounded-2xl bg-[#13161C] border border-[#1E222B] p-4 sm:p-5 space-y-4">
+              <div className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 sm:p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div>
                     <h3 className="font-display text-sm font-bold text-[#F2F4F7]">
@@ -1667,7 +1652,7 @@ export function AIDirectorModal({
                         ? 'Limite yaklaşıyor'
                         : 'Rahat seviye';
                   return (
-                    <div className="rounded-2xl bg-[#13161C] border border-[#1E222B] p-4 space-y-3">
+                    <div className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <Gauge className="w-4 h-4 text-[#22D3EE] shrink-0" />
@@ -1715,7 +1700,7 @@ export function AIDirectorModal({
                   );
                 })()}
 
-                <div className="rounded-2xl bg-[#13161C] border border-[#1E222B] p-4 flex flex-col justify-between gap-3">
+                <div className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
@@ -1760,7 +1745,7 @@ export function AIDirectorModal({
               </div>
 
               {/* Compact 6-Agent Role Controls (Switches & Preferred Provider) */}
-              <div className="rounded-2xl bg-[#13161C] border border-[#1E222B] p-4 sm:p-5 space-y-3.5">
+              <div className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 sm:p-5 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="font-display text-sm font-bold text-[#F2F4F7]">
                     6 Ajan Görev &amp; Sağlayıcı Ayarları
@@ -2127,7 +2112,7 @@ export function AIDirectorModal({
           {/* === ERROR VIEW === */}
           {view === 'studio' && phase === 'error' && (
             <div className="py-4 space-y-4">
-              <div className="rounded-2xl bg-[#13161C] border border-[#F87171]/30 p-5 flex items-start gap-3.5">
+              <div className="rounded-2xl bg-[#11131A] border border-[#F87171]/30 p-5 flex items-start gap-3.5">
                 <span className="w-10 h-10 rounded-xl bg-[#F87171]/15 flex items-center justify-center shrink-0">
                   <AlertCircle className="w-5 h-5 text-[#FCA5A5]" />
                 </span>
@@ -2167,200 +2152,227 @@ export function AIDirectorModal({
             </div>
           )}
 
-          {/* === 4-STEP WIZARD SETUP (1. Mod → 2. Prompt → 3. Ses & Medya → 4. Başlat) === */}
+          {/* === 4-STEP WIZARD SETUP — TWO-COLUMN TABLET LAYOUT === */}
           {view === 'studio' && phase === 'idle' && (
-            <div className="space-y-5">
-              {/* Clickable Horizontal Stepper */}
-              <nav aria-label="Kurgu Adımları" className="grid grid-cols-4 gap-2">
-                {(
-                  [
-                    { num: 1, title: 'Mod' },
-                    { num: 2, title: 'Prompt' },
-                    { num: 3, title: 'Ses & Medya' },
-                    { num: 4, title: 'Başlat' },
-                  ] as const
-                ).map((step) => {
-                  const active = wizardStep === step.num;
-                  const done = wizardStep > step.num;
-                  return (
-                    <button
-                      key={step.num}
-                      type="button"
-                      onClick={() => setWizardStep(step.num)}
-                      className={`min-h-[46px] px-2.5 sm:px-3.5 rounded-lg border text-left transition-colors cursor-pointer flex items-center gap-2 ${
-                        active
-                          ? 'bg-[#16222B] border-[#06B6D4] text-[#F2F4F7]'
-                          : done
-                            ? 'bg-[#13161C] border-[#10B981]/40 text-[#C8CDD6] hover:border-[#10B981]/70'
-                            : 'bg-[#0D0F13] border-[#1E222B] text-[#8A92A2] hover:border-[#343B4A] hover:text-[#E5E7EB]'
-                      }`}
-                    >
-                      <span
-                        className={`w-6 h-6 rounded-md text-[11px] font-mono font-bold flex items-center justify-center shrink-0 ${
+            <div className="h-full flex flex-col md:flex-row overflow-hidden">
+              {/* Left Narrow Sidebar: 4 Vertical Minimal Steps + Pinned Media Summary */}
+              <aside className="w-full md:w-[224px] lg:w-[248px] shrink-0 border-b md:border-b-0 md:border-r border-white/[0.07] bg-[#0C0E14] p-2.5 sm:p-3 md:p-4 flex md:flex-col justify-between gap-2 overflow-x-auto md:overflow-x-visible">
+                <nav
+                  aria-label="Kurgu Adımları"
+                  className="grid grid-cols-4 md:grid-cols-1 gap-1.5 w-full min-w-0"
+                >
+                  {(
+                    [
+                      { num: 1, title: 'Mod' },
+                      { num: 2, title: 'Prompt' },
+                      { num: 3, title: 'Medya' },
+                      { num: 4, title: 'Başlat' },
+                    ] as const
+                  ).map((step) => {
+                    const active = wizardStep === step.num;
+                    const done = wizardStep > step.num;
+                    return (
+                      <button
+                        key={step.num}
+                        type="button"
+                        onClick={() => setWizardStep(step.num)}
+                        className={`min-h-[42px] md:min-h-[46px] px-2.5 md:px-3.5 rounded-xl border text-left transition-all duration-150 active:scale-[0.98] cursor-pointer flex items-center gap-2.5 ${
                           active
-                            ? 'bg-[#06B6D4] text-[#051014]'
+                            ? 'bg-[#171A24] border-[#22D3EE]/50 text-[#F2F4F7] shadow-[0_0_20px_rgba(34,211,238,0.08)]'
                             : done
-                              ? 'bg-[#10B981]/20 text-[#34D399]'
-                              : 'bg-[#1B1F27] text-[#8A92A2]'
+                              ? 'bg-[#11131A]/70 border-white/[0.06] text-[#CBD5E1] hover:bg-[#171A24]'
+                              : 'bg-transparent border-transparent text-[#8A92A2] hover:bg-[#11131A] hover:text-[#E5E7EB]'
                         }`}
                       >
-                        {done ? <Check className="w-3.5 h-3.5" /> : step.num}
-                      </span>
-                      <span className="text-xs font-semibold truncate">{step.title}</span>
-                    </button>
-                  );
-                })}
-              </nav>
+                        <span
+                          className={`w-6 h-6 rounded-lg text-[11px] font-mono font-bold flex items-center justify-center shrink-0 ${
+                            active
+                              ? 'bg-[#22D3EE] text-[#051014]'
+                              : done
+                                ? 'bg-[#10B981]/18 text-[#34D399]'
+                                : 'bg-white/[0.06] text-[#8A92A2]'
+                          }`}
+                        >
+                          {done ? <Check className="w-3.5 h-3.5" /> : step.num}
+                        </span>
+                        <span className="text-xs font-semibold truncate">{step.title}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
 
-              {/* Quick missing-key banner when autoFetchMissingStockMedia is ON without stock keys */}
-              {autoFetchMissingStockMedia && !hasAnyStockKey && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettingsTab('pool');
-                    setView('settings');
-                  }}
-                  className="w-full text-left rounded-lg bg-[#10B981]/10 border border-[#10B981]/30 px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#10B981]/15 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Globe className="w-4 h-4 text-[#34D399] shrink-0" />
-                    <span className="text-xs text-[#A7F3D0] leading-relaxed">
-                      Eksik medya stok araması açık; kullanmak için Ayarlar&apos;dan ücretsiz Pexels veya Pixabay API anahtarı ekleyin.
-                    </span>
+                {/* Pinned Bottom Media Summary (Tablet / Desktop) */}
+                <div className="hidden md:block pt-4 mt-4 border-t border-white/[0.07] space-y-1.5 text-xs">
+                  <div className="text-[11px] text-[#6B7280]">Eklenen Kaynaklar</div>
+                  <div className="font-mono tabular-nums text-[#E5E7EB] font-medium">
+                    {selectedAudioIds.length} ses · {selectedVisualIds.length} medya
+                    {bgMusicMediaId ? ' · 1 müzik' : ''}
                   </div>
-                  <span className="text-xs font-semibold text-[#34D399] shrink-0 whitespace-nowrap">Anahtar Ekle →</span>
-                </button>
-              )}
-
-              {/* Quick missing-key banner */}
-              {(!hasAnyDirectorKey || needsGroqInfo) && (
-                <button
-                  type="button"
-                  onClick={() => setView('settings')}
-                  className="w-full text-left rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F59E0B]/15 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <KeyRound className="w-4 h-4 text-[#FBBF24] shrink-0" />
-                    <span className="text-xs text-[#FDE68A] leading-relaxed">
-                      {!hasAnyDirectorKey
-                        ? runMode === 'hybrid'
-                          ? 'API anahtarı yok. Hibrit mod yerel ajanlarla başlayabilir; AI desteği için ücretsiz Gemini/Groq anahtarı ekle.'
-                          : 'Tam AI modu için API Havuzundan ücretsiz Gemini ve/veya Groq anahtarı ekle.'
-                        : 'Groq anahtarı girilmediği için ses çözümleme adımı otomatik atlanır.'}
-                    </span>
+                  <div className="text-[10px] font-mono tabular-nums text-[#6B7280]">
+                    {totalCatalogCount} şablon · {enabledGeminiCount + enabledGroqCount} anahtar
                   </div>
-                  <span className="text-xs font-semibold text-[#FBBF24] shrink-0 whitespace-nowrap">Ayarla →</span>
-                </button>
-              )}
-
-              {/* STEP 1: Mod Seçimi + Format + Tarz */}
-              {wizardStep === 1 && (
-                <div className="space-y-5">
-                  <section className="space-y-3">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <h3 className="font-display text-base font-bold text-[#F2F4F7]">
-                        Çalışma Modunu Seç
-                      </h3>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {DIRECTOR_RUN_MODES.map((mode) => {
-                        const selected = runMode === mode.id;
-                        const Icon = mode.id === 'hybrid' ? Cpu : Sparkles;
-                        return (
-                          <button
-                            key={mode.id}
-                            type="button"
-                            onClick={() => setRunMode(mode.id)}
-                            className={`text-left rounded-xl p-4 border transition-colors cursor-pointer space-y-2.5 min-h-[116px] flex flex-col justify-between ${
-                              selected
-                                ? 'bg-[#112026] border-[#06B6D4] text-white'
-                                : 'bg-[#0D0F13] border-[#1E222B] text-[#C8CDD6] hover:border-[#343B4A]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span
-                                className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                                  selected
-                                    ? 'bg-[#06B6D4]/20 text-[#22D3EE]'
-                                    : 'bg-[#161920] text-[#8A92A2]'
-                                }`}
-                              >
-                                <Icon className="w-4 h-4" />
-                              </span>
-                              <span
-                                className={`text-[10px] font-semibold ${
-                                  selected ? 'text-[#22D3EE]' : 'text-[#7C8596]'
-                                }`}
-                              >
-                                {mode.badge}
-                              </span>
-                            </div>
-                            <div>
-                              <div className="text-sm font-bold leading-snug">{mode.label}</div>
-                              <p className="mt-1 text-xs leading-snug text-[#98A0AF]">
-                                {mode.shortDesc}
-                              </p>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-
-                  <section className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 sm:p-5 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <span className="text-xs font-semibold text-[#C8CDD6]">Video Formatı</span>
-                      <div className="flex items-center p-0.5 rounded-lg bg-[#08090B] border border-[#1E222B]">
-                        {(['16:9', '9:16'] as VideoFormat[]).map((fmt) => (
-                          <button
-                            key={fmt}
-                            type="button"
-                            onClick={() => setTargetFormat(fmt)}
-                            className={`min-h-[34px] px-4 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                              targetFormat === fmt
-                                ? 'bg-[#1D222C] text-[#22D3EE]'
-                                : 'text-[#8A92A2] hover:text-[#E5E7EB]'
-                            }`}
-                          >
-                            {fmt === '16:9' ? '16:9 Yatay' : '9:16 Dikey'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <span className="block text-xs font-semibold text-[#C8CDD6]">Kurgu Tarzı</span>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {DIRECTOR_VIDEO_STYLES.map((st) => {
-                          const active = videoStyle === st.id;
-                          return (
-                            <button
-                              key={st.id}
-                              type="button"
-                              onClick={() => setVideoStyle(st.id)}
-                              className={`text-left p-3 rounded-lg border transition-colors cursor-pointer min-h-[60px] ${
-                                active
-                                  ? 'bg-[#112026] border-[#06B6D4] text-white'
-                                  : 'bg-[#08090B] border-[#1E222B] text-[#C8CDD6] hover:border-[#343B4A]'
-                              }`}
-                            >
-                              <div className="text-xs font-bold leading-snug">{st.label}</div>
-                              <div className="mt-0.5 text-[10px] text-[#8A92A2] leading-snug">
-                                {st.shortDesc}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </section>
                 </div>
-              )}
+              </aside>
+
+              {/* Right Wide Spacious Content Column */}
+              <div className="flex-1 min-w-0 min-h-0 overflow-y-auto px-4 py-4 sm:px-7 sm:py-5">
+                <div className="max-w-4xl mx-auto space-y-4">
+                  {/* Quick missing-key banner when autoFetchMissingStockMedia is ON without stock keys */}
+                  {autoFetchMissingStockMedia && !hasAnyStockKey && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsTab('pool');
+                        setView('settings');
+                      }}
+                      className="w-full text-left rounded-2xl bg-[#10B981]/10 border border-[#10B981]/25 px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#10B981]/15 active:scale-[0.98] transition-all duration-150 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Globe className="w-4 h-4 text-[#34D399] shrink-0" />
+                        <span className="text-xs text-[#A7F3D0] truncate">
+                          Stok arama açık — Ayarlar&apos;dan ücretsiz Pexels/Pixabay anahtarı ekleyin.
+                        </span>
+                      </div>
+                      <span className="text-xs font-semibold text-[#34D399] shrink-0 whitespace-nowrap">Anahtar Ekle →</span>
+                    </button>
+                  )}
+
+                  {/* Quick missing-key banner */}
+                  {(!hasAnyDirectorKey || needsGroqInfo) && (
+                    <button
+                      type="button"
+                      onClick={() => setView('settings')}
+                      className="w-full text-left rounded-2xl bg-[#F59E0B]/10 border border-[#F59E0B]/25 px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#F59E0B]/15 active:scale-[0.98] transition-all duration-150 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <KeyRound className="w-4 h-4 text-[#FBBF24] shrink-0" />
+                        <span className="text-xs text-[#FDE68A] truncate">
+                          {!hasAnyDirectorKey
+                            ? runMode === 'hybrid'
+                              ? 'API anahtarı yok — Hibrit mod yerel yedekle çalışabilir.'
+                              : 'Tam AI modu için Gemini veya Groq API anahtarı ekleyin.'
+                            : 'Groq anahtarı yok — ses çözümleme otomatik atlanır.'}
+                        </span>
+                      </div>
+                      <span className="text-xs font-semibold text-[#FBBF24] shrink-0 whitespace-nowrap">Ayarla →</span>
+                    </button>
+                  )}
+
+                  {/* STEP 1: Mod Seçimi + Format + Tarz (Fits cleanly without scrolling) */}
+                  {wizardStep === 1 && (
+                    <div className="space-y-4">
+                      <section className="space-y-2.5">
+                        <h3 className="font-display text-base font-bold text-[#F2F4F7]">
+                          Çalışma Modu
+                        </h3>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {DIRECTOR_RUN_MODES.map((mode) => {
+                            const selected = runMode === mode.id;
+                            const Icon = mode.id === 'hybrid' ? Cpu : Sparkles;
+                            const isFullAi = mode.id === 'full_ai';
+                            return (
+                              <button
+                                key={mode.id}
+                                type="button"
+                                onClick={() => setRunMode(mode.id)}
+                                className={`text-left rounded-2xl p-4 border transition-all duration-150 active:scale-[0.98] cursor-pointer space-y-3 flex flex-col justify-between ${
+                                  selected
+                                    ? isFullAi
+                                      ? 'bg-[#171A24] border-[#A78BFA]/60 shadow-[0_0_24px_rgba(167,139,250,0.1)] text-white'
+                                      : 'bg-[#171A24] border-[#22D3EE]/60 shadow-[0_0_24px_rgba(34,211,238,0.1)] text-white'
+                                    : 'bg-[#11131A] border-white/[0.07] text-[#C8CDD6] hover:bg-[#171A24]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span
+                                    className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                                      selected
+                                        ? isFullAi
+                                          ? 'bg-[#A78BFA]/15 border-[#A78BFA]/35 text-[#A78BFA]'
+                                          : 'bg-[#22D3EE]/15 border-[#22D3EE]/35 text-[#22D3EE]'
+                                        : 'bg-white/[0.04] border-white/[0.07] text-[#8A92A2]'
+                                    }`}
+                                  >
+                                    <Icon className="w-4 h-4" />
+                                  </span>
+                                  <span
+                                    className={`text-[11px] font-medium ${
+                                      selected
+                                        ? isFullAi
+                                          ? 'text-[#A78BFA]'
+                                          : 'text-[#22D3EE]'
+                                        : 'text-[#6B7280]'
+                                    }`}
+                                  >
+                                    {mode.badge}
+                                  </span>
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-sm font-bold leading-snug">{mode.label}</div>
+                                  <p className="mt-0.5 text-xs text-[#98A0AF] truncate">
+                                    {mode.shortDesc}
+                                  </p>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+
+                      <section className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 sm:p-5 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <span className="text-xs font-semibold text-[#CBD5E1]">Video Formatı</span>
+                          <div className="flex items-center p-1 rounded-xl bg-[#090A0F] border border-white/[0.07]">
+                            {(['16:9', '9:16'] as VideoFormat[]).map((fmt) => (
+                              <button
+                                key={fmt}
+                                type="button"
+                                onClick={() => setTargetFormat(fmt)}
+                                className={`min-h-[34px] px-4 text-xs font-semibold rounded-lg transition-all duration-150 active:scale-[0.98] cursor-pointer ${
+                                  targetFormat === fmt
+                                    ? 'bg-[#171A24] text-[#22D3EE]'
+                                    : 'text-[#8A92A2] hover:text-[#E5E7EB]'
+                                }`}
+                              >
+                                {fmt === '16:9' ? '16:9 Yatay' : '9:16 Dikey'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2.5">
+                          <span className="block text-xs font-semibold text-[#CBD5E1]">Kurgu Tarzı</span>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                            {DIRECTOR_VIDEO_STYLES.map((st) => {
+                              const active = videoStyle === st.id;
+                              return (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  onClick={() => setVideoStyle(st.id)}
+                                  className={`text-left p-3 rounded-xl border transition-all duration-150 active:scale-[0.98] cursor-pointer min-h-[58px] min-w-0 ${
+                                    active
+                                      ? 'bg-[#171A24] border-[#22D3EE]/60 text-white'
+                                      : 'bg-[#090A0F]/60 border-white/[0.07] text-[#C8CDD6] hover:bg-[#171A24]'
+                                  }`}
+                                >
+                                  <div className="text-xs font-bold leading-snug truncate">{st.label}</div>
+                                  <div className="mt-0.5 text-[11px] text-[#8A92A2] truncate">
+                                    {st.shortDesc}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </section>
+                    </div>
+                  )}
 
               {/* STEP 2: Prompt */}
               {wizardStep === 2 && (
-                <section className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 sm:p-5 space-y-4">
+                <section className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <h3 className="font-display text-base font-bold text-[#F2F4F7]">
@@ -2473,7 +2485,7 @@ export function AIDirectorModal({
 
               {/* STEP 3: Ses & Medyalar */}
               {wizardStep === 3 && (
-                <section className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 sm:p-5 space-y-4">
+                <section className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="font-display text-base font-bold text-[#F2F4F7]">
@@ -2845,7 +2857,7 @@ export function AIDirectorModal({
 
               {/* STEP 4: Başlat — Clean Summary */}
               {wizardStep === 4 && (
-                <section className="rounded-xl bg-[#0D0F13] border border-[#1E222B] p-4 sm:p-6 space-y-5">
+                <section className="rounded-2xl bg-[#11131A] border border-white/[0.07] p-4 sm:p-6 space-y-5">
                   <div>
                     <h3 className="font-display text-base sm:text-lg font-bold text-[#F2F4F7]">
                       Kurguya Hazır
@@ -3092,18 +3104,20 @@ export function AIDirectorModal({
                   </div>
                 </section>
               )}
+                </div>
+              </div>
             </div>
           )}
         </div>
 
         {/* Footer Action Bar */}
-        <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-[#1E222B] bg-[#0D0F13] flex flex-wrap items-center justify-between gap-2.5">
+        <div className="shrink-0 px-4 sm:px-6 py-3 border-t border-white/[0.07] bg-[#090A0F] flex flex-wrap items-center justify-between gap-2.5">
           {view === 'plan_json' ? (
             <>
               <button
                 type="button"
                 onClick={() => setView('studio')}
-                className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-lg bg-[#13161C] border border-[#252A34] text-xs sm:text-sm font-semibold text-[#C8CDD6] hover:bg-[#1B1F27] cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-xl bg-[#11131A] border border-white/[0.07] text-xs font-semibold text-[#C8CDD6] hover:bg-[#171A24] active:scale-[0.98] cursor-pointer transition-all duration-150"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>Sihirbaza Dön</span>
@@ -3111,9 +3125,9 @@ export function AIDirectorModal({
               <button
                 type="button"
                 onClick={handleCloseSafe}
-                className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-lg bg-[#13161C] border border-[#252A34] hover:bg-[#1B1F27] text-xs sm:text-sm font-semibold text-[#E5E7EB] cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 min-h-[40px] px-5 rounded-xl bg-[#11131A] border border-white/[0.07] hover:bg-[#171A24] active:scale-[0.98] text-xs font-semibold text-[#E5E7EB] cursor-pointer transition-all duration-150"
               >
-                <span>Kapat</span>
+                <span>Ana Ekran</span>
               </button>
             </>
           ) : view === 'settings' ? (
@@ -3121,7 +3135,7 @@ export function AIDirectorModal({
               <button
                 type="button"
                 onClick={() => setView('studio')}
-                className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-lg bg-[#13161C] border border-[#252A34] text-xs sm:text-sm font-semibold text-[#C8CDD6] hover:bg-[#1B1F27] cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-xl bg-[#11131A] border border-white/[0.07] text-xs font-semibold text-[#C8CDD6] hover:bg-[#171A24] active:scale-[0.98] cursor-pointer transition-all duration-150"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>Sihirbaza Dön</span>
@@ -3129,7 +3143,7 @@ export function AIDirectorModal({
               <button
                 type="button"
                 onClick={handleSaveApiSettings}
-                className="inline-flex items-center gap-2 min-h-[42px] px-5 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs sm:text-sm font-bold cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 min-h-[40px] px-5 rounded-xl bg-[#22D3EE] hover:bg-[#38BDF8] active:scale-[0.98] text-[#051014] text-xs font-bold shadow-[0_0_20px_rgba(34,211,238,0.16)] cursor-pointer transition-all duration-150"
               >
                 <Check className="w-4 h-4 stroke-[2.5]" />
                 <span>Ayarları Kaydet</span>
@@ -3151,7 +3165,7 @@ export function AIDirectorModal({
                       type="button"
                       disabled={finishEarlyTriggered}
                       onClick={handleFinishWithBestPlan}
-                      className="min-h-[40px] px-4 rounded-lg bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#10B981]/50 text-xs sm:text-sm font-semibold text-[#6EE7B7] cursor-pointer disabled:opacity-60 transition-colors whitespace-nowrap"
+                      className="min-h-[40px] px-4 rounded-xl bg-[#10B981]/18 hover:bg-[#10B981]/28 border border-[#10B981]/40 active:scale-[0.98] text-xs font-semibold text-[#6EE7B7] cursor-pointer disabled:opacity-60 transition-all duration-150 whitespace-nowrap"
                     >
                       {finishEarlyTriggered ? 'Yönetmene Geçiliyor...' : 'Mevcut En İyi Planla Bitir'}
                     </button>
@@ -3159,7 +3173,7 @@ export function AIDirectorModal({
                   <button
                     type="button"
                     onClick={handleCancel}
-                    className="min-h-[40px] px-4 rounded-lg bg-[#13161C] border border-[#252A34] text-xs sm:text-sm font-semibold text-[#C8CDD6] hover:bg-[#1B1F27] cursor-pointer whitespace-nowrap transition-colors"
+                    className="min-h-[40px] px-4 rounded-xl bg-[#11131A] border border-white/[0.07] text-xs font-semibold text-[#C8CDD6] hover:bg-[#171A24] active:scale-[0.98] cursor-pointer whitespace-nowrap transition-all duration-150"
                   >
                     İptal
                   </button>
@@ -3173,15 +3187,14 @@ export function AIDirectorModal({
                   <button
                     type="button"
                     onClick={() => setWizardStep((s) => (Math.max(1, s - 1) as 1 | 2 | 3 | 4))}
-                    className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-lg bg-[#13161C] hover:bg-[#1B1F27] border border-[#252A34] text-xs sm:text-sm font-semibold text-[#C8CDD6] cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#11131A] hover:bg-[#171A24] border border-white/[0.07] active:scale-[0.98] text-xs font-semibold text-[#C8CDD6] cursor-pointer transition-all duration-150"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Geri</span>
                   </button>
                 ) : (
-                  <span className="text-xs font-mono tabular-nums text-[#8A92A2]">
-                    {selectedAudioIds.length} ses
-                    {bgMusicMediaId ? ' · 1 müzik' : ''} · {selectedVisualIds.length} görsel/video
+                  <span className="md:hidden text-xs font-mono tabular-nums text-[#8A92A2]">
+                    {selectedAudioIds.length} ses · {selectedVisualIds.length} medya
                   </span>
                 )}
               </div>
@@ -3191,7 +3204,7 @@ export function AIDirectorModal({
                   <button
                     type="button"
                     onClick={() => setWizardStep((s) => (Math.min(4, s + 1) as 1 | 2 | 3 | 4))}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-5 rounded-lg bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014] text-xs sm:text-sm font-bold cursor-pointer transition-colors"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-6 rounded-xl bg-[#22D3EE] hover:bg-[#38BDF8] active:scale-[0.98] text-[#051014] text-xs sm:text-sm font-bold shadow-[0_0_20px_rgba(34,211,238,0.16)] cursor-pointer transition-all duration-150"
                   >
                     <span>İleri</span>
                     <ChevronRight className="w-4 h-4 stroke-[2.5]" />
@@ -3200,7 +3213,7 @@ export function AIDirectorModal({
                   <button
                     type="button"
                     onClick={handleStartGenerate}
-                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors bg-[#06B6D4] hover:bg-[#22D3EE] text-[#051014]"
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-all duration-150 active:scale-[0.98] bg-[#22D3EE] hover:bg-[#38BDF8] text-[#051014] shadow-[0_0_20px_rgba(34,211,238,0.16)]"
                   >
                     <Wand2 className="w-4 h-4" />
                     <span>Kurguyu Başlat</span>
@@ -3222,11 +3235,11 @@ export function AIDirectorModal({
           aria-label="Medya Önizleme ve Adlandırma"
         >
           <div
-            className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-2xl bg-[#0D0F13] border border-[#2A2F3B] shadow-[0_32px_96px_rgba(0,0,0,0.9)] overflow-hidden"
+            className="w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-3xl bg-[#11131A] border border-white/[0.1] shadow-[0_32px_96px_rgba(0,0,0,0.9)] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Lightbox Header */}
-            <div className="shrink-0 px-4 py-3 border-b border-[#1E222B] bg-[#0D0F13] flex items-center justify-between gap-2">
+            <div className="shrink-0 px-4 py-3 border-b border-white/[0.07] bg-[#090A0F] flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#F2F4F7] truncate">
                   <span>
