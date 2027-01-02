@@ -1,5 +1,6 @@
 package com.nerooo58.werostudio
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -21,11 +23,18 @@ import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.util.Locale
+import kotlin.math.max
 
 /**
  * Lightweight, low-power Foreground Service that listens locally on-device for
- * "Hey Pedro" / "Pedro" using Android's built-in SpeechRecognizer and brings
- * MainActivity to the foreground to start a Pedro Live session.
+ * "Hey Pedro" / "Pedro" ONLY when:
+ *  - User enabled wake-word in Settings,
+ *  - Pedro app is NOT in the foreground,
+ *  - Gemini Live session is NOT active,
+ *  - Floating Overlay service is NOT active.
+ *
+ * Temporarily silences system/music/notification beep streams around SpeechRecognizer
+ * start/teardown cycles and restores the exact prior volumes safely.
  */
 class WakeWordService : Service() {
     companion object {
@@ -37,12 +46,19 @@ class WakeWordService : Service() {
         const val DEFAULT_WAKE_PHRASES = "hey pedro, pedro"
         const val EXTRA_WAKE_WORD_TRIGGERED = "wake_word_triggered"
 
+        private const val MIN_RESTART_DELAY_MS = 1400L
+        private const val BASE_RESTART_DELAY_MS = 1600L
+        private const val MAX_RESTART_DELAY_MS = 5000L
+
         @Volatile
         var isRunning: Boolean = false
             private set
 
         @Volatile
         var isPausedForLiveSession: Boolean = false
+
+        @Volatile
+        var isAppInForeground: Boolean = false
 
         @JvmStatic
         fun isEnabledInPrefs(context: Context): Boolean {
@@ -81,27 +97,74 @@ class WakeWordService : Service() {
         }
 
         @JvmStatic
-        fun start(context: Context) {
+        fun shouldRun(context: Context): Boolean {
             val appCtx = context.applicationContext
+            if (!isEnabledInPrefs(appCtx)) return false
+            if (isAppInForeground) return false
+            if (isPausedForLiveSession) return false
+            if (OverlayVisionService.isRunning) return false
             if (ContextCompat.checkSelfPermission(
                     appCtx,
-                    android.Manifest.permission.RECORD_AUDIO
+                    Manifest.permission.RECORD_AUDIO
                 ) != PackageManager.PERMISSION_GRANTED
             ) {
+                return false
+            }
+            return true
+        }
+
+        @JvmStatic
+        fun syncLifecycle(context: Context) {
+            val appCtx = context.applicationContext
+            if (shouldRun(appCtx)) {
+                start(appCtx)
+            } else {
+                stop(appCtx)
+            }
+        }
+
+        @JvmStatic
+        fun setAppInForeground(context: Context, inForeground: Boolean) {
+            isAppInForeground = inForeground
+            syncLifecycle(context)
+        }
+
+        @JvmStatic
+        fun setLiveOrOverlayActive(context: Context, active: Boolean) {
+            isPausedForLiveSession = active
+            syncLifecycle(context)
+        }
+
+        @JvmStatic
+        fun start(context: Context) {
+            val appCtx = context.applicationContext
+            if (!shouldRun(appCtx)) {
+                stop(appCtx)
+                return
+            }
+            if (isRunning) {
                 return
             }
             val intent = Intent(appCtx, WakeWordService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(appCtx, intent)
-            } else {
-                appCtx.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ContextCompat.startForegroundService(appCtx, intent)
+                } else {
+                    appCtx.startService(intent)
+                }
+            } catch (_: Exception) {
+                // Safe ignore if system restricts background FGS start
             }
         }
 
         @JvmStatic
         fun stop(context: Context) {
             val appCtx = context.applicationContext
-            appCtx.stopService(Intent(appCtx, WakeWordService::class.java))
+            try {
+                appCtx.stopService(Intent(appCtx, WakeWordService::class.java))
+            } catch (_: Exception) {
+                // Safe ignore
+            }
         }
     }
 
@@ -109,13 +172,27 @@ class WakeWordService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var destroyed = false
-    private var restartDelayMs = 650L
+    private var isListening = false
+    private var consecutiveErrors = 0
+
+    private val beepStreams = intArrayOf(
+        AudioManager.STREAM_MUSIC,
+        AudioManager.STREAM_SYSTEM,
+        AudioManager.STREAM_NOTIFICATION
+    )
+    private val savedStreamVolumes = mutableMapOf<Int, Int>()
+    private val mutedStreamsByUs = mutableSetOf<Int>()
+    private var beepMuted = false
+
+    private val restoreBeepRunnable = Runnable {
+        restoreBeepStreamsNow()
+    }
 
     private val restartRunnable = Runnable {
-        if (!destroyed && !isPausedForLiveSession) {
+        if (!destroyed && shouldRun(this)) {
             startListeningCycle()
         } else if (!destroyed) {
-            scheduleRestart(1800L)
+            stopSelfSafely()
         }
     }
 
@@ -124,21 +201,38 @@ class WakeWordService : Service() {
     override fun onCreate() {
         super.onCreate()
         destroyed = false
-        isRunning = true
         createNotificationChannel()
         startForegroundSafe()
+        if (!shouldRun(this)) {
+            stopSelfSafely()
+            return
+        }
+        isRunning = true
         initWakeLock()
-        mainHandler.post { startListeningCycle() }
+        mainHandler.post {
+            if (!destroyed && shouldRun(this)) {
+                startListeningCycle()
+            } else {
+                stopSelfSafely()
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!isEnabledInPrefs(this)) {
-            stopSelf()
+        startForegroundSafe()
+        if (!shouldRun(this)) {
+            stopSelfSafely()
             return START_NOT_STICKY
         }
-        startForegroundSafe()
-        if (!isPausedForLiveSession) {
-            mainHandler.post { startListeningCycle() }
+        isRunning = true
+        mainHandler.post {
+            if (!destroyed && shouldRun(this)) {
+                if (!isListening) {
+                    startListeningCycle()
+                }
+            } else {
+                stopSelfSafely()
+            }
         }
         return START_STICKY
     }
@@ -146,10 +240,21 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         destroyed = true
         isRunning = false
-        mainHandler.removeCallbacks(restartRunnable)
-        mainHandler.post { destroyRecognizer() }
+        isListening = false
+        mainHandler.removeCallbacksAndMessages(null)
+        destroyRecognizerSync()
+        restoreBeepStreamsNow()
         releaseWakeLock()
         super.onDestroy()
+    }
+
+    private fun stopSelfSafely() {
+        isRunning = false
+        isListening = false
+        mainHandler.removeCallbacks(restartRunnable)
+        destroyRecognizerSync()
+        restoreBeepStreamsNow()
+        stopSelf()
     }
 
     private fun initWakeLock() {
@@ -185,6 +290,93 @@ class WakeWordService : Service() {
         } catch (_: Exception) {
             // Safe ignore
         }
+    }
+
+    private fun isStreamMutedSafe(am: AudioManager, stream: Int): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.isStreamMute(stream)
+            } else {
+                am.getStreamVolume(stream) <= 0
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun muteBeepStreamsTemporarily(autoRestoreDelayMs: Long = 1200L) {
+        mainHandler.removeCallbacks(restoreBeepRunnable)
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+
+        if (!beepMuted) {
+            for (stream in beepStreams) {
+                try {
+                    val curVol = am.getStreamVolume(stream)
+                    val alreadyMuted = isStreamMutedSafe(am, stream)
+                    if (!alreadyMuted && curVol > 0) {
+                        savedStreamVolumes[stream] = curVol
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
+                        } else {
+                            am.setStreamVolume(stream, 0, 0)
+                        }
+                        mutedStreamsByUs.add(stream)
+                    }
+                } catch (_: SecurityException) {
+                    // DND / notification policy may block STREAM_NOTIFICATION on some OEMs
+                } catch (_: Throwable) {
+                    // Ignore OEM audio restriction
+                }
+            }
+            beepMuted = true
+        }
+
+        if (autoRestoreDelayMs > 0L && !destroyed) {
+            mainHandler.postDelayed(restoreBeepRunnable, autoRestoreDelayMs)
+        }
+    }
+
+    private fun scheduleBeepRestore(delayMs: Long) {
+        mainHandler.removeCallbacks(restoreBeepRunnable)
+        if (!destroyed) {
+            mainHandler.postDelayed(restoreBeepRunnable, delayMs)
+        } else {
+            restoreBeepStreamsNow()
+        }
+    }
+
+    private fun restoreBeepStreamsNow() {
+        mainHandler.removeCallbacks(restoreBeepRunnable)
+        if (!beepMuted && mutedStreamsByUs.isEmpty()) return
+
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null) {
+            for (stream in mutedStreamsByUs) {
+                val savedVol = savedStreamVolumes[stream]
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        if (am.isStreamMute(stream)) {
+                            am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
+                        }
+                        if (savedVol != null && savedVol > 0 && am.getStreamVolume(stream) == 0) {
+                            val maxVol = am.getStreamMaxVolume(stream)
+                            am.setStreamVolume(stream, savedVol.coerceIn(0, maxVol), 0)
+                        }
+                    } else if (savedVol != null) {
+                        val maxVol = am.getStreamMaxVolume(stream)
+                        am.setStreamVolume(stream, savedVol.coerceIn(0, maxVol), 0)
+                    }
+                } catch (_: SecurityException) {
+                    // Safe ignore
+                } catch (_: Throwable) {
+                    // Safe ignore
+                }
+            }
+        }
+
+        mutedStreamsByUs.clear()
+        savedStreamVolumes.clear()
+        beepMuted = false
     }
 
     private fun createNotificationChannel() {
@@ -241,29 +433,36 @@ class WakeWordService : Service() {
         }
     }
 
-    private fun destroyRecognizer() {
+    private fun destroyRecognizerSync() {
+        isListening = false
+        val rec = recognizer ?: return
+        recognizer = null
         try {
-            recognizer?.stopListening()
-            recognizer?.cancel()
-            recognizer?.destroy()
+            rec.stopListening()
         } catch (_: Exception) {
             // Safe ignore
         }
-        recognizer = null
+        try {
+            rec.cancel()
+        } catch (_: Exception) {
+            // Safe ignore
+        }
+        try {
+            rec.destroy()
+        } catch (_: Exception) {
+            // Safe ignore
+        }
     }
 
     private fun startListeningCycle() {
-        if (destroyed || isPausedForLiveSession) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            scheduleRestart(8000L)
+        if (destroyed || !shouldRun(this)) {
+            stopSelfSafely()
             return
         }
-        if (ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.RECORD_AUDIO
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            stopSelf()
+        if (isListening) return
+
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            scheduleRestart(8000L)
             return
         }
 
@@ -284,47 +483,74 @@ class WakeWordService : Service() {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             }
+
+            // Mute system/music/notification beep streams right before startListening
+            muteBeepStreamsTemporarily(autoRestoreDelayMs = 1200L)
+            isListening = true
             recognizer?.startListening(intent)
         } catch (_: Exception) {
-            destroyRecognizer()
-            scheduleRestart(3500L)
+            isListening = false
+            destroyRecognizerSync()
+            scheduleBeepRestore(350L)
+            scheduleRestart(3000L)
         }
     }
 
     private fun createListener(): RecognitionListener {
         return object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                restartDelayMs = 600L
+                consecutiveErrors = 0
+                // Start chime finishes within ~300ms; safely restore user's audio streams
+                scheduleBeepRestore(320L)
             }
 
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+
+            override fun onEndOfSpeech() {
+                if (!destroyed) {
+                    muteBeepStreamsTemporarily(autoRestoreDelayMs = 800L)
+                }
+            }
+
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onError(error: Int) {
-                if (destroyed) return
+                isListening = false
+                if (destroyed || !shouldRun(this@WakeWordService)) {
+                    destroyRecognizerSync()
+                    restoreBeepStreamsNow()
+                    if (!destroyed) stopSelfSafely()
+                    return
+                }
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    stopSelfSafely()
+                    return
+                }
+
+                // Silence any end/error chime cleanly, then restore before next cycle starts
+                muteBeepStreamsTemporarily(autoRestoreDelayMs = 450L)
+
                 val delay = when (error) {
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        stopSelf()
-                        return
-                    }
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                        destroyRecognizer()
-                        1000L
-                    }
-                    SpeechRecognizer.ERROR_CLIENT -> {
-                        destroyRecognizer()
-                        700L
-                    }
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        550L
+                        consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(4)
+                        (BASE_RESTART_DELAY_MS + (consecutiveErrors - 1) * 350L)
+                            .coerceIn(1500L, 2650L)
+                    }
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_CLIENT -> {
+                        destroyRecognizerSync()
+                        consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
+                        (1800L + (consecutiveErrors - 1) * 600L)
+                            .coerceIn(1800L, MAX_RESTART_DELAY_MS)
                     }
                     else -> {
-                        restartDelayMs = (restartDelayMs + 100L).coerceIn(550L, 800L)
-                        restartDelayMs
+                        destroyRecognizerSync()
+                        consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
+                        (2000L + (consecutiveErrors - 1) * 750L)
+                            .coerceIn(2000L, MAX_RESTART_DELAY_MS)
                     }
                 }
                 scheduleRestart(delay)
@@ -335,8 +561,11 @@ class WakeWordService : Service() {
             }
 
             override fun onResults(results: Bundle?) {
+                isListening = false
+                consecutiveErrors = 0
                 if (!checkMatches(results)) {
-                    scheduleRestart(600L)
+                    muteBeepStreamsTemporarily(autoRestoreDelayMs = 450L)
+                    scheduleRestart(BASE_RESTART_DELAY_MS)
                 }
             }
         }
@@ -359,7 +588,10 @@ class WakeWordService : Service() {
     private fun triggerPedroWake() {
         acquireShortWakeLock()
         isPausedForLiveSession = true
-        destroyRecognizer()
+        isListening = false
+        mainHandler.removeCallbacks(restartRunnable)
+        destroyRecognizerSync()
+        restoreBeepStreamsNow()
 
         WakeWordPlugin.markWakeTriggered()
 
@@ -375,14 +607,17 @@ class WakeWordService : Service() {
             // Safe ignore
         }
 
-        // Resume background listening automatically after cooldown if session closes
-        scheduleRestart(12_000L)
+        // Stop completely; MainActivity / Live session will manage lifecycle and resume only after exit
+        stopSelfSafely()
     }
 
     private fun scheduleRestart(delayMs: Long) {
         mainHandler.removeCallbacks(restartRunnable)
-        if (!destroyed) {
-            mainHandler.postDelayed(restartRunnable, delayMs)
+        if (!destroyed && shouldRun(this)) {
+            val safeDelay = max(MIN_RESTART_DELAY_MS, delayMs)
+            mainHandler.postDelayed(restartRunnable, safeDelay)
+        } else if (!destroyed) {
+            stopSelfSafely()
         }
     }
 }

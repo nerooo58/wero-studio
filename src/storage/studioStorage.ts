@@ -876,7 +876,7 @@ export interface EncoderSettingsStoreAdapter {
 export function getCurrentAppVersion(): string {
   return typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
     ? __APP_VERSION__
-    : '2.1.0';
+    : '2.1.1';
 }
 
 export function normalizeAppEncoderSettings(

@@ -380,7 +380,9 @@ export function PedroSettingsScreen({
     } else if (next) {
       setWakeWordNotice(
         res.nativeSupported
-          ? 'Hey Pedro arka plan servisi aktif.'
+          ? res.running
+            ? 'Hey Pedro arka plan servisi aktif.'
+            : 'Hey Pedro aktif — uygulama arka plana alındığında dinlemeye başlar (ön planda ve Live oturumunda kapalıdır).'
           : 'Tercih kaydedildi (Android uygulamasında arka planda çalışır).'
       );
     } else {
@@ -462,7 +464,7 @@ export function PedroSettingsScreen({
   const appVersion =
     typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
       ? __APP_VERSION__
-      : '2.1.0';
+      : '2.1.1';
 
   const sectionSubtitle =
     section === 'apis'
@@ -1089,6 +1091,10 @@ export function PedroSettingsScreen({
                       <span className="px-2 py-0.5 rounded bg-[#10B981]/14 border border-[#10B981]/35 text-[10px] font-medium text-[#6EE7B7]">
                         Servis Çalışıyor ✓
                       </span>
+                    ) : wakeWordEnabled ? (
+                      <span className="px-2 py-0.5 rounded bg-[#38BDF8]/14 border border-[#38BDF8]/35 text-[10px] font-medium text-[#BAE6FD]">
+                        Arka Planda Hazır ✓
+                      </span>
                     ) : (
                       <span className="px-2 py-0.5 rounded bg-white/[0.06] border border-white/[0.12] text-[10px] font-medium text-[#94A3B8]">
                         Kapalı
@@ -1096,7 +1102,7 @@ export function PedroSettingsScreen({
                     )}
                   </div>
                   <p className="mt-0.5 text-[11px] text-[#94A3B8]">
-                    {wakeWordNotice || 'Uygulama kapalıyken özel uyandırma cümlenizle açılır; Dijital Asistan olarak da seçilebilir.'}
+                    {wakeWordNotice || 'Uygulama ve Live oturumu kapalıyken arka planda sessizce dinler; Dijital Asistan olarak da seçilebilir.'}
                   </p>
                 </div>
                 <button

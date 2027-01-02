@@ -33,11 +33,7 @@ public class MainActivity extends BridgeActivity {
         ensurePedroPermissions();
         configureWebChromeClient();
 
-        if (WakeWordService.isEnabledInPrefs(this)
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED) {
-            WakeWordService.start(this);
-        }
+        WakeWordService.setAppInForeground(this, true);
 
         if (OverlayVisionService.isEnabledInPrefs(this)
                 && OverlayVisionService.canDrawOverlays(this)) {
@@ -124,10 +120,33 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onStart() {
+        super.onStart();
+        WakeWordService.setAppInForeground(this, true);
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
+        WakeWordService.setAppInForeground(this, true);
         if (MediaGalleryPlugin.isKeepScreenOnRequested()) {
             MediaGalleryPlugin.applyKeepScreenOn(this, true);
         }
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        if (!isChangingConfigurations()) {
+            WakeWordService.setAppInForeground(this, false);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (!isChangingConfigurations()) {
+            WakeWordService.setAppInForeground(this, false);
+        }
+        super.onDestroy();
     }
 }

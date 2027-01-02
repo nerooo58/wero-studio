@@ -12,6 +12,7 @@ interface WakeWordPluginInterface {
   isEnabled(): Promise<{
     enabled: boolean;
     running: boolean;
+    paused?: boolean;
     phrases?: string;
     hasMicPermission?: boolean;
     hasNotificationPermission?: boolean;
@@ -22,6 +23,7 @@ interface WakeWordPluginInterface {
   setEnabled(options: { enabled: boolean }): Promise<{
     enabled: boolean;
     running: boolean;
+    paused?: boolean;
     permissionRequired?: boolean;
     hasMicPermission?: boolean;
     hasNotificationPermission?: boolean;
@@ -32,7 +34,7 @@ interface WakeWordPluginInterface {
     alreadyIgnored: boolean;
   }>;
   consumeLaunchTrigger(): Promise<{ triggered: boolean }>;
-  notifySessionState(options: { active: boolean }): Promise<{ paused: boolean }>;
+  notifySessionState(options: { active: boolean }): Promise<{ paused: boolean; running?: boolean }>;
   addListener(
     eventName: 'wakeWordTriggered',
     listenerFunc: (data: { triggered: boolean }) => void
@@ -52,6 +54,7 @@ function isNativeAndroid(): boolean {
 export async function getWakeWordServiceState(): Promise<{
   enabled: boolean;
   running: boolean;
+  paused?: boolean;
   phrases: string;
   hasMicPermission: boolean;
   hasNotificationPermission: boolean;
@@ -62,6 +65,7 @@ export async function getWakeWordServiceState(): Promise<{
     return {
       enabled: loadWakeWordEnabled(),
       running: false,
+      paused: false,
       phrases: loadWakePhrases(),
       hasMicPermission: true,
       hasNotificationPermission: true,
@@ -77,6 +81,7 @@ export async function getWakeWordServiceState(): Promise<{
     return {
       enabled: Boolean(res.enabled),
       running: Boolean(res.running),
+      paused: Boolean(res.paused),
       phrases,
       hasMicPermission: res.hasMicPermission !== false,
       hasNotificationPermission: res.hasNotificationPermission !== false,
@@ -87,6 +92,7 @@ export async function getWakeWordServiceState(): Promise<{
     return {
       enabled: loadWakeWordEnabled(),
       running: false,
+      paused: false,
       phrases: loadWakePhrases(),
       hasMicPermission: true,
       hasNotificationPermission: true,
@@ -114,6 +120,7 @@ export async function setWakeWordPhrases(raw: string): Promise<string> {
 export async function setWakeWordServiceEnabled(enabled: boolean): Promise<{
   enabled: boolean;
   running: boolean;
+  paused?: boolean;
   permissionRequired?: boolean;
   hasMicPermission?: boolean;
   hasNotificationPermission?: boolean;
@@ -122,13 +129,14 @@ export async function setWakeWordServiceEnabled(enabled: boolean): Promise<{
 }> {
   saveWakeWordEnabled(enabled);
   if (!isNativeAndroid()) {
-    return { enabled, running: false, nativeSupported: false };
+    return { enabled, running: false, paused: false, nativeSupported: false };
   }
   try {
     const res = await WakeWordNative.setEnabled({ enabled });
     return {
       enabled: Boolean(res.enabled),
       running: Boolean(res.running),
+      paused: Boolean(res.paused),
       permissionRequired: res.permissionRequired,
       hasMicPermission: res.hasMicPermission,
       hasNotificationPermission: res.hasNotificationPermission,
@@ -136,7 +144,7 @@ export async function setWakeWordServiceEnabled(enabled: boolean): Promise<{
       nativeSupported: true,
     };
   } catch {
-    return { enabled, running: false, nativeSupported: true };
+    return { enabled, running: false, paused: false, nativeSupported: true };
   }
 }
 

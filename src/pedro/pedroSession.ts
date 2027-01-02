@@ -211,6 +211,7 @@ class PedroSingleSessionController {
 
     this.syncGeminiKeyStatus();
     void this.refreshOverlayState();
+    void notifyWakeWordSessionActive(this.isSessionBlockingWakeWord(this.snapshot));
 
     if (typeof window !== 'undefined') {
       const handleVaultSync = () => this.syncGeminiKeyStatus();
@@ -270,6 +271,17 @@ class PedroSingleSessionController {
     );
   }
 
+  private isSessionBlockingWakeWord(snap: PedroSessionSnapshot): boolean {
+    const liveActive =
+      snap.status === 'connecting' ||
+      snap.status === 'reconnecting' ||
+      snap.status === 'ready' ||
+      snap.status === 'listening' ||
+      snap.status === 'speaking';
+    const overlayActive = Boolean(snap.overlayState.enabled || snap.overlayState.running);
+    return liveActive || overlayActive;
+  }
+
   private updateSnapshot(updater: (prev: PedroSessionSnapshot) => PedroSessionSnapshot): void {
     const prev = this.snapshot;
     const draft = updater(prev);
@@ -286,12 +298,10 @@ class PedroSingleSessionController {
       void syncOverlayOrbState(nextOrb);
     }
 
-    const prevLive =
-      prev.status === 'listening' || prev.status === 'speaking' || prev.status === 'ready';
-    const nextLive =
-      next.status === 'listening' || next.status === 'speaking' || next.status === 'ready';
-    if (prevLive !== nextLive) {
-      void notifyWakeWordSessionActive(nextLive);
+    const prevBlocked = this.isSessionBlockingWakeWord(prev);
+    const nextBlocked = this.isSessionBlockingWakeWord(next);
+    if (prevBlocked !== nextBlocked) {
+      void notifyWakeWordSessionActive(nextBlocked);
     }
 
     for (const listener of this.listeners) {
@@ -550,12 +560,15 @@ class PedroSingleSessionController {
     const client = this.client;
     if (!client) return;
 
+    void notifyWakeWordSessionActive(true);
+
     if (enforceVoicePrint && isVoicePrintEnabled() && loadVoicePrintProfile()) {
       this.appendTaskLog('Ses izi doğrulanıyor...', 'running');
       const check = await verifySpeakerWithLiveSample(1150);
       if (!check.allowed) {
         this.appendTaskLog('Yabancı Ses Yok Sayıldı', 'error');
         this.showVoiceWarning('Yabancı Ses Yok Sayıldı');
+        void notifyWakeWordSessionActive(this.isSessionBlockingWakeWord(this.snapshot));
         return;
       }
       this.appendTaskLog(`Ses izi doğrulandı (%${Math.round(check.score * 100)})`, 'done');

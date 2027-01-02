@@ -81,9 +81,13 @@ class WakeWordPlugin : Plugin() {
     @PluginMethod
     fun isEnabled(call: PluginCall) {
         val enabled = WakeWordService.isEnabledInPrefs(context)
+        val paused = WakeWordService.isAppInForeground ||
+            WakeWordService.isPausedForLiveSession ||
+            OverlayVisionService.isRunning
         val res = JSObject().apply {
             put("enabled", enabled)
             put("running", WakeWordService.isRunning)
+            put("paused", paused)
             put("phrases", WakeWordService.getWakePhrasesRaw(context))
             put("hasMicPermission", hasMicPermission())
             put("hasNotificationPermission", hasNotificationPermission())
@@ -161,20 +165,24 @@ class WakeWordPlugin : Plugin() {
                 val res = JSObject().apply {
                     put("enabled", true)
                     put("running", false)
+                    put("paused", false)
                     put("permissionRequired", true)
                 }
                 call.resolve(res)
                 return
             }
-            WakeWordService.isPausedForLiveSession = false
-            WakeWordService.start(context)
+            WakeWordService.syncLifecycle(context)
         } else {
             WakeWordService.stop(context)
         }
 
+        val paused = WakeWordService.isAppInForeground ||
+            WakeWordService.isPausedForLiveSession ||
+            OverlayVisionService.isRunning
         val res = JSObject().apply {
             put("enabled", enabled)
-            put("running", enabled && hasMicPermission())
+            put("running", WakeWordService.isRunning)
+            put("paused", paused)
             put("hasMicPermission", hasMicPermission())
             put("hasNotificationPermission", hasNotificationPermission())
             put("batteryOptimized", isBatteryOptimized())
@@ -195,9 +203,10 @@ class WakeWordPlugin : Plugin() {
     @PluginMethod
     fun notifySessionState(call: PluginCall) {
         val active = call.getBoolean("active") ?: false
-        WakeWordService.isPausedForLiveSession = active
+        WakeWordService.setLiveOrOverlayActive(context, active)
         val res = JSObject().apply {
             put("paused", active)
+            put("running", WakeWordService.isRunning)
         }
         call.resolve(res)
     }

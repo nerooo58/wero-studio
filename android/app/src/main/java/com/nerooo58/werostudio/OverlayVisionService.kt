@@ -252,6 +252,7 @@ class OverlayVisionService : Service() {
         super.onCreate()
         activeService = this
         isRunning = true
+        WakeWordService.syncLifecycle(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         createNotificationChannel()
         startOverlayForeground(includeMediaProjection = false)
@@ -311,6 +312,7 @@ class OverlayVisionService : Service() {
         edgeSnapAnimator = null
         detachFloatingOrb()
         OverlayPlugin.emitOverlayAction("overlayHidden")
+        WakeWordService.syncLifecycle(this)
         super.onDestroy()
     }
 

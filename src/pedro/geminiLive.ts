@@ -1163,10 +1163,16 @@ export class PedroGeminiLiveClient {
 
   private async ensureAudioInput(): Promise<void> {
     if (this.micStream && this.inputCtx && this.inputAnalyser) {
-      if (this.inputCtx.state === 'suspended') {
-        await this.inputCtx.resume().catch(() => {});
+      const hasLiveTrack = this.micStream
+        .getAudioTracks()
+        .some((track) => track.readyState === 'live');
+      if (hasLiveTrack) {
+        if (this.inputCtx.state === 'suspended') {
+          await this.inputCtx.resume().catch(() => {});
+        }
+        return;
       }
-      return;
+      this.closeAudioInputOnly();
     }
 
     if (
@@ -1392,12 +1398,7 @@ export class PedroGeminiLiveClient {
     }
   }
 
-  private disconnectInternal(emitIdle: boolean): void {
-    this.manualClose = true;
-    this.clearReconnectTimer();
-    this.closeSocketOnly();
-    this.stopOutputPlayback();
-
+  private closeAudioInputOnly(): void {
     if (this.inputProcessor) {
       this.inputProcessor.onaudioprocess = null;
       try {
@@ -1437,6 +1438,15 @@ export class PedroGeminiLiveClient {
       void this.inputCtx.close().catch(() => {});
       this.inputCtx = null;
     }
+  }
+
+  private disconnectInternal(emitIdle: boolean): void {
+    this.manualClose = true;
+    this.clearReconnectTimer();
+    this.closeSocketOnly();
+    this.stopOutputPlayback();
+    this.closeAudioInputOnly();
+
     if (this.outputCtx) {
       void this.outputCtx.close().catch(() => {});
       this.outputCtx = null;

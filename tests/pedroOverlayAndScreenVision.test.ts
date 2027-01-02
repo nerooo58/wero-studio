@@ -15,7 +15,7 @@ function readProjectFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
-test('PEDRO v2.1.0 version (110) is aligned across app config and Android build', () => {
+test('PEDRO v2.1.1 version (111) is aligned across app config and Android build', () => {
   const pkg = JSON.parse(readProjectFile('package.json')) as {
     version: string;
     versionCode: number;
@@ -25,14 +25,14 @@ test('PEDRO v2.1.0 version (110) is aligned across app config and Android build'
   const crashLogger = readProjectFile('src/diagnostics/crashLogger.ts');
   const storage = readProjectFile('src/storage/studioStorage.ts');
 
-  assert.equal(pkg.version, '2.1.0');
-  assert.equal(pkg.versionCode, 110);
-  assert.match(gradle, /version:\s*'2\.1\.0',\s*versionCode:\s*110/);
-  assert.match(gradle, /pkg\.version\s*\?:\s*'2\.1\.0'/);
-  assert.match(settings, /'2\.1\.0'/);
-  assert.match(crashLogger, /'2\.1\.0'/);
-  assert.match(crashLogger, /110/);
-  assert.match(storage, /'2\.1\.0'/);
+  assert.equal(pkg.version, '2.1.1');
+  assert.equal(pkg.versionCode, 111);
+  assert.match(gradle, /version:\s*'2\.1\.1',\s*versionCode:\s*111/);
+  assert.match(gradle, /pkg\.version\s*\?:\s*'2\.1\.1'/);
+  assert.match(settings, /'2\.1\.1'/);
+  assert.match(crashLogger, /'2\.1\.1'/);
+  assert.match(crashLogger, /111/);
+  assert.match(storage, /'2\.1\.1'/);
 });
 
 test('AndroidManifest and MainActivity wire overlay permissions, foreground service, and OverlayPlugin', () => {
