@@ -9,13 +9,27 @@ import {
 } from './pedroStorage';
 
 interface WakeWordPluginInterface {
-  isEnabled(): Promise<{ enabled: boolean; running: boolean; phrases?: string }>;
+  isEnabled(): Promise<{
+    enabled: boolean;
+    running: boolean;
+    phrases?: string;
+    hasMicPermission?: boolean;
+    hasNotificationPermission?: boolean;
+    batteryOptimized?: boolean;
+  }>;
   getWakePhrases(): Promise<{ phrases: string }>;
   setWakePhrases(options: { phrases: string }): Promise<{ phrases: string }>;
   setEnabled(options: { enabled: boolean }): Promise<{
     enabled: boolean;
     running: boolean;
     permissionRequired?: boolean;
+    hasMicPermission?: boolean;
+    hasNotificationPermission?: boolean;
+    batteryOptimized?: boolean;
+  }>;
+  requestIgnoreBatteryOptimizations(): Promise<{
+    opened: boolean;
+    alreadyIgnored: boolean;
   }>;
   consumeLaunchTrigger(): Promise<{ triggered: boolean }>;
   notifySessionState(options: { active: boolean }): Promise<{ paused: boolean }>;
@@ -39,6 +53,9 @@ export async function getWakeWordServiceState(): Promise<{
   enabled: boolean;
   running: boolean;
   phrases: string;
+  hasMicPermission: boolean;
+  hasNotificationPermission: boolean;
+  batteryOptimized: boolean;
   nativeSupported: boolean;
 }> {
   if (!isNativeAndroid()) {
@@ -46,6 +63,9 @@ export async function getWakeWordServiceState(): Promise<{
       enabled: loadWakeWordEnabled(),
       running: false,
       phrases: loadWakePhrases(),
+      hasMicPermission: true,
+      hasNotificationPermission: true,
+      batteryOptimized: false,
       nativeSupported: false,
     };
   }
@@ -58,6 +78,9 @@ export async function getWakeWordServiceState(): Promise<{
       enabled: Boolean(res.enabled),
       running: Boolean(res.running),
       phrases,
+      hasMicPermission: res.hasMicPermission !== false,
+      hasNotificationPermission: res.hasNotificationPermission !== false,
+      batteryOptimized: Boolean(res.batteryOptimized),
       nativeSupported: true,
     };
   } catch {
@@ -65,6 +88,9 @@ export async function getWakeWordServiceState(): Promise<{
       enabled: loadWakeWordEnabled(),
       running: false,
       phrases: loadWakePhrases(),
+      hasMicPermission: true,
+      hasNotificationPermission: true,
+      batteryOptimized: false,
       nativeSupported: false,
     };
   }
@@ -89,6 +115,9 @@ export async function setWakeWordServiceEnabled(enabled: boolean): Promise<{
   enabled: boolean;
   running: boolean;
   permissionRequired?: boolean;
+  hasMicPermission?: boolean;
+  hasNotificationPermission?: boolean;
+  batteryOptimized?: boolean;
   nativeSupported: boolean;
 }> {
   saveWakeWordEnabled(enabled);
@@ -101,10 +130,33 @@ export async function setWakeWordServiceEnabled(enabled: boolean): Promise<{
       enabled: Boolean(res.enabled),
       running: Boolean(res.running),
       permissionRequired: res.permissionRequired,
+      hasMicPermission: res.hasMicPermission,
+      hasNotificationPermission: res.hasNotificationPermission,
+      batteryOptimized: res.batteryOptimized,
       nativeSupported: true,
     };
   } catch {
     return { enabled, running: false, nativeSupported: true };
+  }
+}
+
+export async function requestIgnoreBatteryOptimizations(): Promise<{
+  opened: boolean;
+  alreadyIgnored: boolean;
+  nativeSupported: boolean;
+}> {
+  if (!isNativeAndroid()) {
+    return { opened: false, alreadyIgnored: false, nativeSupported: false };
+  }
+  try {
+    const res = await WakeWordNative.requestIgnoreBatteryOptimizations();
+    return {
+      opened: Boolean(res.opened),
+      alreadyIgnored: Boolean(res.alreadyIgnored),
+      nativeSupported: true,
+    };
+  } catch {
+    return { opened: false, alreadyIgnored: false, nativeSupported: true };
   }
 }
 

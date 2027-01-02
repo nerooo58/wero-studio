@@ -109,13 +109,13 @@ class WakeWordService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var destroyed = false
-    private var restartDelayMs = 1200L
+    private var restartDelayMs = 650L
 
     private val restartRunnable = Runnable {
         if (!destroyed && !isPausedForLiveSession) {
             startListeningCycle()
         } else if (!destroyed) {
-            scheduleRestart(2500L)
+            scheduleRestart(1800L)
         }
     }
 
@@ -294,7 +294,7 @@ class WakeWordService : Service() {
     private fun createListener(): RecognitionListener {
         return object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                restartDelayMs = 1000L
+                restartDelayMs = 600L
             }
 
             override fun onBeginningOfSpeech() {}
@@ -305,15 +305,25 @@ class WakeWordService : Service() {
 
             override fun onError(error: Int) {
                 if (destroyed) return
-                // Soft backoff on busy/network errors to preserve battery
                 val delay = when (error) {
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2500L
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                         stopSelf()
                         return
                     }
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                        destroyRecognizer()
+                        1000L
+                    }
+                    SpeechRecognizer.ERROR_CLIENT -> {
+                        destroyRecognizer()
+                        700L
+                    }
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        550L
+                    }
                     else -> {
-                        restartDelayMs = (restartDelayMs * 1.2).toLong().coerceAtMost(4000L)
+                        restartDelayMs = (restartDelayMs + 100L).coerceIn(550L, 800L)
                         restartDelayMs
                     }
                 }
@@ -326,7 +336,7 @@ class WakeWordService : Service() {
 
             override fun onResults(results: Bundle?) {
                 if (!checkMatches(results)) {
-                    scheduleRestart(900L)
+                    scheduleRestart(600L)
                 }
             }
         }

@@ -1,7 +1,13 @@
 package com.nerooo58.werostudio
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -44,6 +50,33 @@ class WakeWordPlugin : Plugin() {
         notifyListeners("wakeWordTriggered", data, true)
     }
 
+    private fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun isBatteryOptimized(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            !(pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false)
+        } else {
+            false
+        }
+    }
+
     @PluginMethod
     fun isEnabled(call: PluginCall) {
         val enabled = WakeWordService.isEnabledInPrefs(context)
@@ -51,6 +84,46 @@ class WakeWordPlugin : Plugin() {
             put("enabled", enabled)
             put("running", WakeWordService.isRunning)
             put("phrases", WakeWordService.getWakePhrasesRaw(context))
+            put("hasMicPermission", hasMicPermission())
+            put("hasNotificationPermission", hasNotificationPermission())
+            put("batteryOptimized", isBatteryOptimized())
+        }
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun requestIgnoreBatteryOptimizations(call: PluginCall) {
+        val alreadyIgnored = !isBatteryOptimized()
+        if (alreadyIgnored || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            val res = JSObject().apply {
+                put("opened", false)
+                put("alreadyIgnored", true)
+            }
+            call.resolve(res)
+            return
+        }
+        var opened = false
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            opened = true
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+                opened = true
+            } catch (_: Exception) {
+                opened = false
+            }
+        }
+        val res = JSObject().apply {
+            put("opened", opened)
+            put("alreadyIgnored", false)
         }
         call.resolve(res)
     }
@@ -100,7 +173,10 @@ class WakeWordPlugin : Plugin() {
 
         val res = JSObject().apply {
             put("enabled", enabled)
-            put("running", enabled)
+            put("running", enabled && hasMicPermission())
+            put("hasMicPermission", hasMicPermission())
+            put("hasNotificationPermission", hasNotificationPermission())
+            put("batteryOptimized", isBatteryOptimized())
         }
         call.resolve(res)
     }

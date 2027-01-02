@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  BatteryCharging,
   Check,
   ChevronRight,
   Cpu,
@@ -9,6 +10,7 @@ import {
   FolderGit2,
   Globe,
   HardDrive,
+  Loader2,
   Mic,
   Network,
   Plug,
@@ -17,18 +19,33 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
+  Youtube,
 } from 'lucide-react';
 import {
+  API_PROVIDER_OPTIONS,
   ApiVaultEntry,
+  ApiVaultProviderType,
+  ApiVaultTestResult,
   addApiVaultEntry,
   deleteApiVaultEntry,
   detectApiProvider,
+  getDefaultBaseUrlForType,
+  getDefaultLabelForType,
   getProviderBadge,
   getVaultPoolStatus,
   loadApiVault,
   maskApiKey,
+  testApiVaultEntry,
   updateApiVaultEntry,
 } from './apiVault';
+import {
+  CONNECTOR_DEFINITIONS,
+  ConnectorBinding,
+  ConnectorId,
+  loadConnectorBindings,
+  testConnectorConnection,
+  updateConnectorBinding,
+} from './connectors';
 import {
   DEFAULT_WAKE_PHRASES,
   PEDRO_VOICE_OPTIONS,
@@ -52,6 +69,7 @@ import {
 } from './voicePrint';
 import {
   getWakeWordServiceState,
+  requestIgnoreBatteryOptimizations,
   setWakeWordPhrases,
   setWakeWordServiceEnabled,
 } from './wakeWordBridge';
@@ -66,36 +84,13 @@ interface PedroSettingsScreenProps {
   onCheckUpdates: () => void;
 }
 
-const CONNECTORS = [
-  {
-    id: 'github',
-    name: 'GitHub',
-    desc: 'Depolar, release paketleri ve otomatik senkronizasyon',
-    phase: 'Faz 2',
-    icon: FolderGit2,
-  },
-  {
-    id: 'drive',
-    name: 'Google Drive',
-    desc: 'Bulut yedekleme, medya kütüphanesi ve belge erişimi',
-    phase: 'Faz 2',
-    icon: HardDrive,
-  },
-  {
-    id: 'gamma',
-    name: 'Gamma',
-    desc: 'Sunum ve görsel içerik üretimi bağlantısı',
-    phase: 'Faz 4',
-    icon: Presentation,
-  },
-  {
-    id: 'rest',
-    name: 'Özel REST API',
-    desc: 'Kullanıcı tanımlı webhook ve harici servis uç noktaları',
-    phase: 'Faz 4',
-    icon: Globe,
-  },
-];
+const CONNECTOR_ICONS: Record<ConnectorId, typeof FolderGit2> = {
+  github: FolderGit2,
+  youtube: Youtube,
+  webhook: Globe,
+  drive: HardDrive,
+  gamma: Presentation,
+};
 
 export function PedroSettingsScreen({
   onOpenDrawer,
@@ -110,12 +105,22 @@ export function PedroSettingsScreen({
   const [vaultEntries, setVaultEntries] = useState<ApiVaultEntry[]>([]);
   const [addFormOpen, setAddFormOpen] = useState(false);
   const [newApiKey, setNewApiKey] = useState('');
+  const [newApiType, setNewApiType] = useState<ApiVaultProviderType>('gemini');
+  const [newApiTypeManuallySet, setNewApiTypeManuallySet] = useState(false);
   const [newApiLabel, setNewApiLabel] = useState('');
   const [newApiBaseUrl, setNewApiBaseUrl] = useState('');
   const [showNewApiKey, setShowNewApiKey] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [testingApiIds, setTestingApiIds] = useState<Record<string, boolean>>({});
+  const [apiTestResults, setApiTestResults] = useState<Record<string, ApiVaultTestResult>>({});
   const [apiSavedBanner, setApiSavedBanner] = useState(false);
   const [apiBannerText, setApiBannerText] = useState('API kasası güncellendi');
+
+  // Live Connectors state
+  const [connectors, setConnectors] = useState<Record<ConnectorId, ConnectorBinding>>(() =>
+    loadConnectorBindings()
+  );
+  const [testingConnectors, setTestingConnectors] = useState<Record<string, boolean>>({});
 
   // Voice Print ("Sadece Beni Tanı") state
   const [voiceProfile, setVoiceProfile] = useState<VoicePrintProfile | null>(null);
@@ -127,6 +132,10 @@ export function PedroSettingsScreen({
   // Voice & Wake-Word state
   const [selectedVoice, setSelectedVoice] = useState<PedroVoiceName>(() => loadPedroVoice());
   const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
+  const [wakeWordRunning, setWakeWordRunning] = useState(false);
+  const [wakeHasMicPerm, setWakeHasMicPerm] = useState(true);
+  const [wakeHasNotifPerm, setWakeHasNotifPerm] = useState(true);
+  const [wakeBatteryOptimized, setWakeBatteryOptimized] = useState(false);
   const [wakePhrases, setWakePhrases] = useState<string>(DEFAULT_WAKE_PHRASES);
   const [wakeWordNotice, setWakeWordNotice] = useState('');
 
@@ -139,6 +148,16 @@ export function PedroSettingsScreen({
     setApiBannerText(text);
     setApiSavedBanner(true);
     window.setTimeout(() => setApiSavedBanner(false), 2600);
+  };
+
+  const refreshWakeWordStatus = async () => {
+    const st = await getWakeWordServiceState();
+    setWakeWordEnabled(st.enabled);
+    setWakeWordRunning(st.running);
+    setWakeHasMicPerm(st.hasMicPermission);
+    setWakeHasNotifPerm(st.hasNotificationPermission);
+    setWakeBatteryOptimized(st.batteryOptimized);
+    setWakePhrases(st.phrases || DEFAULT_WAKE_PHRASES);
   };
 
   useEffect(() => {
@@ -154,36 +173,75 @@ export function PedroSettingsScreen({
       setApiSavedBanner(false);
       setWakeWordNotice('');
       setVoicePrintNotice('');
-      void getWakeWordServiceState().then((st) => {
-        setWakeWordEnabled(st.enabled);
-        setWakePhrases(st.phrases || DEFAULT_WAKE_PHRASES);
-      });
+      void refreshWakeWordStatus();
+      const onFocus = () => {
+        void refreshWakeWordStatus();
+      };
+      window.addEventListener('focus', onFocus);
+      return () => window.removeEventListener('focus', onFocus);
+    } else if (section === 'connectors') {
+      setVaultEntries(loadApiVault());
+      setConnectors(loadConnectorBindings());
     } else if (section === 'storage') {
       void inspectPedroStorage().then(setStorage);
       setCacheNotice('');
     }
+    return undefined;
   }, [section]);
 
   const detectedDraft = detectApiProvider(newApiKey);
+  const selectedDraftType: ApiVaultProviderType = newApiTypeManuallySet
+    ? newApiType
+    : newApiKey.trim()
+      ? detectedDraft.type
+      : newApiType;
 
   const handleAddApiEntry = () => {
     const cleanKey = newApiKey.trim();
     if (!cleanKey) return;
+    const chosenType = selectedDraftType;
     const added = addApiVaultEntry({
       key: cleanKey,
-      label: newApiLabel.trim() || detectedDraft.defaultLabel,
-      type: detectedDraft.type,
-      baseUrl: newApiBaseUrl.trim() || detectedDraft.defaultBaseUrl,
+      label: newApiLabel.trim() || getDefaultLabelForType(chosenType),
+      type: chosenType,
+      baseUrl: newApiBaseUrl.trim() || getDefaultBaseUrlForType(chosenType),
       enabled: true,
     });
     if (added) {
       setVaultEntries(loadApiVault());
       setNewApiKey('');
+      setNewApiType('gemini');
+      setNewApiTypeManuallySet(false);
       setNewApiLabel('');
       setNewApiBaseUrl('');
       setShowNewApiKey(false);
       setAddFormOpen(false);
-      showApiNotice(`${added.label} kasaya eklendi`);
+      showApiNotice(`${added.label} (${getProviderBadge(added.type)}) kasaya eklendi`);
+    }
+  };
+
+  const handleChangeApiEntryType = (entry: ApiVaultEntry, nextType: ApiVaultProviderType) => {
+    const updated = updateApiVaultEntry(entry.id, { type: nextType });
+    setVaultEntries(updated);
+    setApiTestResults((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    showApiNotice(`${entry.label} türü "${getProviderBadge(nextType)}" olarak güncellendi`);
+  };
+
+  const handleTestApiEntry = async (entry: ApiVaultEntry) => {
+    setTestingApiIds((prev) => ({ ...prev, [entry.id]: true }));
+    try {
+      const result = await testApiVaultEntry(entry);
+      setApiTestResults((prev) => ({ ...prev, [entry.id]: result }));
+      if (result.ok) {
+        updateApiVaultEntry(entry.id, { cooldownUntil: undefined, lastError: undefined });
+        setVaultEntries(loadApiVault());
+      }
+    } finally {
+      setTestingApiIds((prev) => ({ ...prev, [entry.id]: false }));
     }
   };
 
@@ -195,6 +253,11 @@ export function PedroSettingsScreen({
   const handleDeleteApiEntry = (id: string) => {
     const updated = deleteApiVaultEntry(id);
     setVaultEntries(updated);
+    setApiTestResults((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     showApiNotice('API anahtarı silindi');
   };
 
@@ -249,6 +312,14 @@ export function PedroSettingsScreen({
     const next = !wakeWordEnabled;
     setWakeWordEnabled(next);
     const res = await setWakeWordServiceEnabled(next);
+    setWakeWordRunning(Boolean(res.running));
+    if (typeof res.hasMicPermission === 'boolean') setWakeHasMicPerm(res.hasMicPermission);
+    if (typeof res.hasNotificationPermission === 'boolean') {
+      setWakeHasNotifPerm(res.hasNotificationPermission);
+    }
+    if (typeof res.batteryOptimized === 'boolean') {
+      setWakeBatteryOptimized(res.batteryOptimized);
+    }
     if (res.permissionRequired) {
       setWakeWordNotice('Uyandırma servisi için mikrofon izni gerekli.');
     } else if (next) {
@@ -262,10 +333,48 @@ export function PedroSettingsScreen({
     }
   };
 
+  const handleRequestIgnoreBattery = async () => {
+    const res = await requestIgnoreBatteryOptimizations();
+    if (!res.nativeSupported) {
+      setWakeWordNotice('Bu ayar Android uygulamasında sistem pil ekranını açar.');
+      return;
+    }
+    if (res.alreadyIgnored) {
+      setWakeBatteryOptimized(false);
+      setWakeWordNotice('Pil optimizasyonu zaten devre dışı ✓');
+    } else if (res.opened) {
+      setWakeWordNotice('Açılan ekranda Pedro için “Kısıtlama Yok / İzin Ver” seçin.');
+    } else {
+      setWakeWordNotice('Pil ayarları açılamadı; Sistem Ayarları > Pil menüsünden kapatın.');
+    }
+  };
+
   const handleSaveWakePhrases = async () => {
     const saved = await setWakeWordPhrases(wakePhrases);
     setWakePhrases(saved);
     setWakeWordNotice(`Uyandırma ifadeleri güncellendi: ${saved}`);
+  };
+
+  const handleConnectorBindingChange = (
+    id: ConnectorId,
+    patch: Partial<Omit<ConnectorBinding, 'id'>>
+  ) => {
+    const next = updateConnectorBinding(id, {
+      ...patch,
+      status: patch.vaultEntryId !== undefined || patch.customUrl !== undefined ? 'disconnected' : undefined,
+      lastMessage: undefined,
+    });
+    setConnectors(next);
+  };
+
+  const handleTestConnector = async (id: ConnectorId) => {
+    setTestingConnectors((prev) => ({ ...prev, [id]: true }));
+    try {
+      const res = await testConnectorConnection(id);
+      setConnectors((prev) => ({ ...prev, [id]: res.binding }));
+    } finally {
+      setTestingConnectors((prev) => ({ ...prev, [id]: false }));
+    }
   };
 
   const handleEnsureMemoryFolder = async () => {
@@ -298,7 +407,7 @@ export function PedroSettingsScreen({
   const appVersion =
     typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
       ? __APP_VERSION__
-      : '2.0.6';
+      : '2.0.7';
 
   const sectionSubtitle =
     section === 'apis'
@@ -517,6 +626,10 @@ export function PedroSettingsScreen({
                       onChange={(e) => {
                         const val = e.target.value;
                         setNewApiKey(val);
+                        if (!newApiTypeManuallySet && val.trim()) {
+                          const det = detectApiProvider(val);
+                          setNewApiType(det.type);
+                        }
                       }}
                       placeholder="AIza..., gsk_..., sk-..., ghp_..., xoxb-..."
                       autoComplete="off"
@@ -533,12 +646,42 @@ export function PedroSettingsScreen({
                   </div>
                 </div>
 
+                {/* Explicit Manual Service / API Type Selector */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="vault-new-type"
+                    className="block text-xs font-medium text-[#CBD5E1]"
+                  >
+                    Servis / API Türü
+                  </label>
+                  <select
+                    id="vault-new-type"
+                    value={selectedDraftType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as ApiVaultProviderType;
+                      setNewApiType(nextType);
+                      setNewApiTypeManuallySet(true);
+                    }}
+                    className="w-full h-10 rounded-xl bg-[#0D0E12] border border-white/[0.12] focus:border-[#F59E0B]/60 px-3 text-xs text-[#F8FAFC] focus:outline-none cursor-pointer"
+                  >
+                    {API_PROVIDER_OPTIONS.map((opt) => (
+                      <option key={opt.type} value={opt.type} className="bg-[#0D0E12] text-[#F8FAFC]">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     type="text"
                     value={newApiLabel}
                     onChange={(e) => setNewApiLabel(e.target.value)}
-                    placeholder={detectedDraft.defaultLabel}
+                    placeholder={
+                      selectedDraftType === 'custom'
+                        ? 'Etiket (örn. Benim API)'
+                        : getDefaultLabelForType(selectedDraftType)
+                    }
                     aria-label="API etiketi"
                     className="selectable-text h-9 rounded-xl bg-[#0D0E12] border border-white/[0.1] focus:border-[#F59E0B]/60 px-3 text-xs text-[#F8FAFC] placeholder-[#64748B] focus:outline-none"
                   />
@@ -547,7 +690,8 @@ export function PedroSettingsScreen({
                     value={newApiBaseUrl}
                     onChange={(e) => setNewApiBaseUrl(e.target.value)}
                     placeholder={
-                      detectedDraft.defaultBaseUrl || 'Base URL (isteğe bağlı, https://...)'
+                      getDefaultBaseUrlForType(selectedDraftType) ||
+                      'Base URL (https://...)'
                     }
                     aria-label="Base URL"
                     className="selectable-text h-9 rounded-xl bg-[#0D0E12] border border-white/[0.1] focus:border-[#F59E0B]/60 px-3 text-xs text-[#F8FAFC] placeholder-[#64748B] focus:outline-none"
@@ -560,6 +704,8 @@ export function PedroSettingsScreen({
                     onClick={() => {
                       setAddFormOpen(false);
                       setNewApiKey('');
+                      setNewApiType('gemini');
+                      setNewApiTypeManuallySet(false);
                       setNewApiLabel('');
                       setNewApiBaseUrl('');
                     }}
@@ -589,87 +735,141 @@ export function PedroSettingsScreen({
                 vaultEntries.map((entry) => {
                   const revealed = Boolean(revealedIds[entry.id]);
                   const poolStatus = getVaultPoolStatus(entry, vaultEntries);
+                  const testing = Boolean(testingApiIds[entry.id]);
+                  const testResult = apiTestResults[entry.id];
                   return (
                     <div
                       key={entry.id}
-                      className={`rounded-xl border px-3.5 py-3 flex items-center justify-between gap-3 transition-colors ${
+                      className={`rounded-xl border px-3.5 py-3 space-y-2 transition-colors ${
                         entry.enabled
                           ? 'bg-[#050507] border-white/[0.09]'
                           : 'bg-[#050507]/50 border-white/[0.05] opacity-65'
                       }`}
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-[#F8FAFC] truncate">
-                            {entry.label}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/12 border border-[#38BDF8]/25 text-[10px] font-medium text-[#BAE6FD]">
-                            {getProviderBadge(entry.type)}
-                          </span>
-                          {poolStatus === 'active' && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#10B981]/14 border border-[#10B981]/30 text-[10px] font-medium text-[#6EE7B7]">
-                              Aktif
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-semibold text-[#F8FAFC] truncate">
+                              {entry.label}
                             </span>
-                          )}
-                          {poolStatus === 'standby' && (
-                            <span className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.12] text-[10px] font-medium text-[#CBD5E1]">
-                              Yedek
-                            </span>
-                          )}
-                          {poolStatus === 'cooldown' && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/16 border border-[#F59E0B]/35 text-[10px] font-medium text-[#FCD34D]">
-                              Kota Doldu (Oto Geçiş)
-                            </span>
-                          )}
+                            {poolStatus === 'active' && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#10B981]/14 border border-[#10B981]/30 text-[10px] font-medium text-[#6EE7B7]">
+                                Aktif
+                              </span>
+                            )}
+                            {poolStatus === 'standby' && (
+                              <span className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.12] text-[10px] font-medium text-[#CBD5E1]">
+                                Yedek
+                              </span>
+                            )}
+                            {poolStatus === 'cooldown' && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/16 border border-[#F59E0B]/35 text-[10px] font-medium text-[#FCD34D]">
+                                Kota Doldu (Oto Geçiş)
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-center gap-2 flex-wrap">
+                            <code className="font-mono text-[11px] text-[#94A3B8] truncate">
+                              {revealed ? entry.key : maskApiKey(entry.key)}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedIds((prev) => ({
+                                  ...prev,
+                                  [entry.id]: !prev[entry.id],
+                                }))
+                              }
+                              aria-label={revealed ? 'Anahtarı gizle' : 'Anahtarı göster'}
+                              className="text-[#64748B] hover:text-[#CBD5E1] cursor-pointer"
+                            >
+                              {revealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                            </button>
+                          </div>
                         </div>
-                        <div className="mt-1 flex items-center gap-2">
-                          <code className="font-mono text-[11px] text-[#94A3B8] truncate">
-                            {revealed ? entry.key : maskApiKey(entry.key)}
-                          </code>
+
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            onClick={() =>
-                              setRevealedIds((prev) => ({
-                                ...prev,
-                                [entry.id]: !prev[entry.id],
-                              }))
-                            }
-                            aria-label={revealed ? 'Anahtarı gizle' : 'Anahtarı göster'}
-                            className="text-[#64748B] hover:text-[#CBD5E1] cursor-pointer"
+                            role="switch"
+                            aria-checked={entry.enabled}
+                            aria-label={`${entry.label} aktiflik`}
+                            onClick={() => handleToggleApiEntry(entry)}
+                            className={`relative inline-flex h-5 w-9 items-center rounded-full border transition-colors cursor-pointer ${
+                              entry.enabled
+                                ? 'bg-[#F59E0B] border-[#FBBF24]'
+                                : 'bg-[#0D0E12] border-white/[0.15]'
+                            }`}
                           >
-                            {revealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                            <span
+                              className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                                entry.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteApiEntry(entry.id)}
+                            aria-label={`${entry.label} sil`}
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      {/* Inline Editable Type + Live Test Action */}
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.06] flex-wrap">
+                        <select
+                          aria-label={`${entry.label} servis türü`}
+                          value={entry.type}
+                          onChange={(e) =>
+                            handleChangeApiEntryType(entry, e.target.value as ApiVaultProviderType)
+                          }
+                          className="h-7 rounded-lg bg-[#0D0E12] border border-white/[0.1] px-2 text-[11px] text-[#BAE6FD] focus:border-[#F59E0B]/50 focus:outline-none cursor-pointer"
+                        >
+                          {API_PROVIDER_OPTIONS.map((opt) => (
+                            <option
+                              key={opt.type}
+                              value={opt.type}
+                              className="bg-[#0D0E12] text-[#F8FAFC]"
+                            >
+                              {opt.label}
+                            </option>
+                          ))}
+                          {entry.type === 'slack' && (
+                            <option value="slack" className="bg-[#0D0E12] text-[#F8FAFC]">
+                              Slack API
+                            </option>
+                          )}
+                        </select>
+
                         <button
                           type="button"
-                          role="switch"
-                          aria-checked={entry.enabled}
-                          aria-label={`${entry.label} aktiflik`}
-                          onClick={() => handleToggleApiEntry(entry)}
-                          className={`relative inline-flex h-5 w-9 items-center rounded-full border transition-colors cursor-pointer ${
-                            entry.enabled
-                              ? 'bg-[#F59E0B] border-[#FBBF24]'
-                              : 'bg-[#0D0E12] border-white/[0.15]'
-                          }`}
+                          disabled={testing}
+                          onClick={() => {
+                            void handleTestApiEntry(entry);
+                          }}
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-[#38BDF8]/16 border border-white/[0.1] hover:border-[#38BDF8]/40 text-[11px] font-medium text-[#E2E8F0] disabled:opacity-50 cursor-pointer shrink-0"
                         >
-                          <span
-                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                              entry.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
-                            }`}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteApiEntry(entry.id)}
-                          aria-label={`${entry.label} sil`}
-                          className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {testing ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3 h-3" />
+                          )}
+                          <span>Test Et</span>
                         </button>
                       </div>
+
+                      {testResult && (
+                        <div
+                          className={`text-[11px] font-medium ${
+                            testResult.ok ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'
+                          }`}
+                        >
+                          {testResult.message}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -718,8 +918,23 @@ export function PedroSettingsScreen({
             <div className="pt-2 border-t border-white/[0.07] space-y-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-[#F8FAFC]">
-                    Hey Pedro Uyandırma Servisi
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-medium text-[#F8FAFC]">
+                      Hey Pedro Uyandırma Servisi
+                    </span>
+                    {!wakeHasMicPerm || (wakeWordEnabled && !wakeHasNotifPerm) ? (
+                      <span className="px-2 py-0.5 rounded bg-[#EF4444]/15 border border-[#EF4444]/35 text-[10px] font-medium text-[#FCA5A5]">
+                        İzin Eksik
+                      </span>
+                    ) : wakeWordEnabled && wakeWordRunning ? (
+                      <span className="px-2 py-0.5 rounded bg-[#10B981]/14 border border-[#10B981]/35 text-[10px] font-medium text-[#6EE7B7]">
+                        Servis Çalışıyor ✓
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded bg-white/[0.06] border border-white/[0.12] text-[10px] font-medium text-[#94A3B8]">
+                        Kapalı
+                      </span>
+                    )}
                   </div>
                   <p className="mt-0.5 text-[11px] text-[#94A3B8]">
                     {wakeWordNotice || 'Uygulama kapalıyken özel uyandırma cümlenizle açılır; Dijital Asistan olarak da seçilebilir.'}
@@ -744,6 +959,23 @@ export function PedroSettingsScreen({
                   />
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void handleRequestIgnoreBattery();
+                }}
+                className={`w-full h-9 rounded-xl px-3 flex items-center justify-center gap-2 text-[11.5px] font-medium border transition-all active:scale-[0.985] cursor-pointer ${
+                  wakeBatteryOptimized
+                    ? 'bg-[#F59E0B]/14 border-[#F59E0B]/45 text-[#FEF3C7] hover:bg-[#F59E0B]/20'
+                    : 'bg-[#050507] border-white/[0.1] text-[#CBD5E1] hover:border-[#F59E0B]/35'
+                }`}
+              >
+                <BatteryCharging className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                <span className="truncate">
+                  Pil Optimizasyonunu Kapat (Arka Planda Öldürme)
+                </span>
+              </button>
 
               <div className="space-y-1.5">
                 <label
@@ -850,28 +1082,121 @@ export function PedroSettingsScreen({
           </div>
         )}
 
-        {/* Sub-page: Konektörler */}
+        {/* Sub-page: Konektörler (Live API Vault Backed) */}
         {section === 'connectors' && (
           <div className="space-y-3">
-            {CONNECTORS.map((item) => {
-              const Icon = item.icon;
+            {CONNECTOR_DEFINITIONS.map((item) => {
+              const Icon = CONNECTOR_ICONS[item.id];
+              const binding = connectors[item.id];
+              const testing = Boolean(testingConnectors[item.id]);
+              const badgeClass =
+                binding.status === 'connected'
+                  ? 'bg-[#10B981]/14 border-[#10B981]/35 text-[#6EE7B7]'
+                  : binding.status === 'error'
+                    ? 'bg-[#EF4444]/14 border-[#EF4444]/35 text-[#FCA5A5]'
+                    : 'bg-white/[0.05] border-white/[0.1] text-[#94A3B8]';
+              const badgeText =
+                binding.status === 'connected'
+                  ? 'Bağlı'
+                  : binding.status === 'error'
+                    ? 'Hata'
+                    : 'Bağlı Değil';
+              const sortedVault = [...vaultEntries].sort((a, b) => {
+                const aPref = item.preferredTypes.includes(a.type) ? 0 : 1;
+                const bPref = item.preferredTypes.includes(b.type) ? 0 : 1;
+                return aPref - bPref;
+              });
+
               return (
                 <div
                   key={item.id}
-                  className="rounded-2xl bg-[#0D0E12]/90 border border-white/[0.08] px-5 py-4 flex items-center justify-between gap-4"
+                  className="rounded-2xl bg-[#0D0E12]/92 border border-white/[0.08] p-4 sm:p-5 space-y-3"
                 >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/20 flex items-center justify-center text-[#F59E0B] shrink-0">
-                      <Icon className="w-5 h-5" />
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/20 flex items-center justify-center text-[#F59E0B] shrink-0">
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[#F8FAFC]">{item.name}</div>
+                        <p className="text-xs text-[#94A3B8]">{item.desc}</p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#F8FAFC]">{item.name}</div>
-                      <p className="text-xs text-[#94A3B8] truncate">{item.desc}</p>
-                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-full border text-[10.5px] font-medium shrink-0 ${badgeClass}`}
+                    >
+                      {badgeText}
+                    </span>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.1] text-[10.5px] font-medium text-[#94A3B8] shrink-0">
-                    {item.phase}
-                  </span>
+
+                  <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <select
+                        aria-label={`${item.name} için API Kasasından Bağla`}
+                        value={binding.vaultEntryId || ''}
+                        onChange={(e) =>
+                          handleConnectorBindingChange(item.id, {
+                            vaultEntryId: e.target.value || undefined,
+                          })
+                        }
+                        className="flex-1 min-w-0 h-9 rounded-xl bg-[#050507] border border-white/[0.1] focus:border-[#F59E0B]/55 px-3 text-xs text-[#F8FAFC] focus:outline-none cursor-pointer"
+                      >
+                        <option value="" className="bg-[#050507] text-[#94A3B8]">
+                          API Kasasından Bağla...
+                        </option>
+                        {sortedVault.map((v) => (
+                          <option
+                            key={v.id}
+                            value={v.id}
+                            className="bg-[#050507] text-[#F8FAFC]"
+                          >
+                            {v.label} ({getProviderBadge(v.type)})
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={testing}
+                        onClick={() => {
+                          void handleTestConnector(item.id);
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#F59E0B]/14 hover:bg-[#F59E0B]/22 border border-[#F59E0B]/40 text-[#FEF3C7] text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {testing ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        <span>Bağlantıyı Test Et</span>
+                      </button>
+                    </div>
+
+                    {item.supportsCustomUrl && (
+                      <input
+                        type="url"
+                        value={binding.customUrl || ''}
+                        onChange={(e) =>
+                          handleConnectorBindingChange(item.id, {
+                            customUrl: e.target.value,
+                          })
+                        }
+                        placeholder={item.defaultUrlPlaceholder}
+                        aria-label={`${item.name} URL`}
+                        className="selectable-text w-full h-9 rounded-xl bg-[#050507] border border-white/[0.1] focus:border-[#F59E0B]/55 px-3 text-xs text-[#F8FAFC] placeholder-[#475569] focus:outline-none"
+                      />
+                    )}
+
+                    {binding.lastMessage && (
+                      <p
+                        className={`text-[11px] font-medium ${
+                          binding.status === 'connected' ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'
+                        }`}
+                      >
+                        {binding.lastMessage}
+                      </p>
+                    )}
+                  </div>
                 </div>
               );
             })}

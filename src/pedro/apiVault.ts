@@ -2,12 +2,82 @@ import { loadPedroApiKeys, savePedroApiKeys } from './pedroStorage';
 
 export type ApiVaultProviderType =
   | 'gemini'
+  | 'youtube'
   | 'groq'
+  | 'pixabay'
   | 'openai'
   | 'github'
   | 'slack'
-  | 'pixabay'
   | 'custom';
+
+export interface ApiProviderOption {
+  type: ApiVaultProviderType;
+  label: string;
+  badge: string;
+  defaultLabel: string;
+  defaultBaseUrl: string;
+}
+
+export const API_PROVIDER_OPTIONS: ApiProviderOption[] = [
+  {
+    type: 'gemini',
+    label: 'Gemini (Pedro Canlı Ses & Beyin)',
+    badge: 'Gemini',
+    defaultLabel: 'Gemini Live API',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+  },
+  {
+    type: 'youtube',
+    label: 'YouTube Data API',
+    badge: 'YouTube',
+    defaultLabel: 'YouTube Data API',
+    defaultBaseUrl: 'https://www.googleapis.com/youtube/v3',
+  },
+  {
+    type: 'groq',
+    label: 'Groq API',
+    badge: 'Groq',
+    defaultLabel: 'Groq API',
+    defaultBaseUrl: 'https://api.groq.com/openai/v1',
+  },
+  {
+    type: 'pixabay',
+    label: 'Pixabay API',
+    badge: 'Pixabay',
+    defaultLabel: 'Pixabay API',
+    defaultBaseUrl: 'https://pixabay.com/api',
+  },
+  {
+    type: 'openai',
+    label: 'OpenAI API',
+    badge: 'OpenAI',
+    defaultLabel: 'OpenAI API',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+  },
+  {
+    type: 'github',
+    label: 'GitHub API',
+    badge: 'GitHub',
+    defaultLabel: 'GitHub API',
+    defaultBaseUrl: 'https://api.github.com',
+  },
+  {
+    type: 'custom',
+    label: 'Özel REST API',
+    badge: 'Özel API',
+    defaultLabel: 'Özel REST API',
+    defaultBaseUrl: '',
+  },
+];
+
+export const API_VAULT_UPDATED_EVENT = 'pedro-api-vault-updated';
+
+export interface ApiVaultTestResult {
+  ok: boolean;
+  status?: number;
+  message: string;
+  meta?: Record<string, unknown>;
+}
 
 export type ApiVaultPoolStatus = 'active' | 'standby' | 'cooldown' | 'disabled';
 
@@ -90,13 +160,27 @@ function pickBestKeyForType(
   return soonest ? soonest.key.trim() : '';
 }
 
+export function getDefaultLabelForType(type: ApiVaultProviderType): string {
+  const opt = API_PROVIDER_OPTIONS.find((item) => item.type === type);
+  if (opt) return opt.defaultLabel;
+  if (type === 'slack') return 'Slack API';
+  return 'Özel REST API';
+}
+
+export function getDefaultBaseUrlForType(type: ApiVaultProviderType): string {
+  const opt = API_PROVIDER_OPTIONS.find((item) => item.type === type);
+  if (opt) return opt.defaultBaseUrl;
+  if (type === 'slack') return 'https://slack.com/api';
+  return '';
+}
+
 export function detectApiProvider(rawKey: string): DetectedApiInfo {
   const k = rawKey.trim();
   if (k.startsWith('AIza')) {
     return {
       type: 'gemini',
-      defaultLabel: 'Gemini / YouTube Data API',
-      badge: 'Gemini / YouTube',
+      defaultLabel: 'Gemini Live API',
+      badge: 'Gemini',
       defaultBaseUrl: 'https://generativelanguage.googleapis.com',
     };
   }
@@ -134,7 +218,7 @@ export function detectApiProvider(rawKey: string): DetectedApiInfo {
   }
   return {
     type: 'custom',
-    defaultLabel: 'Özel API',
+    defaultLabel: 'Özel REST API',
     badge: 'Özel API',
     defaultBaseUrl: '',
   };
@@ -143,7 +227,9 @@ export function detectApiProvider(rawKey: string): DetectedApiInfo {
 export function getProviderBadge(type: ApiVaultProviderType): string {
   switch (type) {
     case 'gemini':
-      return 'Gemini / YouTube';
+      return 'Gemini';
+    case 'youtube':
+      return 'YouTube';
     case 'groq':
       return 'Groq';
     case 'openai':
@@ -275,7 +361,24 @@ export function loadApiVault(): ApiVaultEntry[] {
 export function saveApiVault(entries: ApiVaultEntry[]): ApiVaultEntry[] {
   writeRawVault(entries);
   syncLegacyKeysFromVault(entries);
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    try {
+      window.dispatchEvent(new CustomEvent(API_VAULT_UPDATED_EVENT));
+    } catch {
+      // Ignore event dispatch errors in restricted contexts
+    }
+  }
   return entries;
+}
+
+export function getActiveKey(type: ApiVaultProviderType, now = Date.now()): string {
+  const key = pickBestKeyForType(loadApiVault(), type, now);
+  if (key) return key;
+  const legacy = loadPedroApiKeys();
+  if (type === 'gemini') return legacy.geminiKey.trim();
+  if (type === 'groq') return legacy.groqKey.trim();
+  if (type === 'pixabay') return legacy.pixabayKey.trim();
+  return '';
 }
 
 export function addApiVaultEntry(input: {
@@ -289,8 +392,10 @@ export function addApiVaultEntry(input: {
   if (!cleanKey) return null;
   const detected = detectApiProvider(cleanKey);
   const finalType = input.type || detected.type;
-  const finalLabel = (input.label || '').trim() || detected.defaultLabel;
-  const finalBaseUrl = (input.baseUrl ?? detected.defaultBaseUrl).trim();
+  const defaultLabel = input.type ? getDefaultLabelForType(finalType) : detected.defaultLabel;
+  const defaultBaseUrl = input.type ? getDefaultBaseUrlForType(finalType) : detected.defaultBaseUrl;
+  const finalLabel = (input.label || '').trim() || defaultLabel;
+  const finalBaseUrl = (input.baseUrl?.trim() || defaultBaseUrl).trim();
   const now = Date.now();
   const entry: ApiVaultEntry = {
     id: `api-${finalType}-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -319,13 +424,22 @@ export function updateApiVaultEntry(
   const now = Date.now();
   const updated = loadApiVault().map((item) => {
     if (item.id !== id) return item;
-    const clearCooldownOnEdit = patch.key !== undefined || patch.enabled === true;
+    const clearCooldownOnEdit =
+      patch.key !== undefined || patch.enabled === true || patch.type !== undefined;
+    const nextType = patch.type ?? item.type;
+    const nextBaseUrl =
+      patch.baseUrl !== undefined
+        ? patch.baseUrl.trim() || undefined
+        : patch.type !== undefined && patch.type !== item.type
+          ? getDefaultBaseUrlForType(nextType) || undefined
+          : item.baseUrl;
     return {
       ...item,
       ...patch,
+      type: nextType,
       key: patch.key !== undefined ? patch.key.trim() : item.key,
       label: patch.label !== undefined ? patch.label.trim() || item.label : item.label,
-      baseUrl: patch.baseUrl !== undefined ? patch.baseUrl.trim() || undefined : item.baseUrl,
+      baseUrl: nextBaseUrl,
       cooldownUntil:
         patch.cooldownUntil !== undefined
           ? patch.cooldownUntil
@@ -415,7 +529,155 @@ export function getPrimaryGeminiEntryFromVault(now = Date.now()): {
 }
 
 export function getPrimaryGeminiKeyFromVault(): string {
-  return getPrimaryGeminiEntryFromVault()?.key ?? '';
+  return getPrimaryGeminiEntryFromVault()?.key || getActiveKey('gemini');
+}
+
+function extractShortErrorMessage(rawText: string, status: number): string {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    const msg =
+      typeof parsed?.error === 'string'
+        ? parsed.error
+        : parsed?.error?.message || parsed?.message;
+    if (msg && typeof msg === 'string') {
+      return `${status}: ${msg.slice(0, 110)}`;
+    }
+  } catch {
+    // Non-JSON response
+  }
+  return `HTTP ${status}`;
+}
+
+/**
+ * Performs a real lightweight validation request against the provider's API endpoint.
+ * Never logs or returns raw API keys.
+ */
+export async function testApiVaultEntry(
+  entry: Pick<ApiVaultEntry, 'id' | 'type' | 'key' | 'baseUrl'>
+): Promise<ApiVaultTestResult> {
+  const key = entry.key.trim();
+  if (!key) {
+    return { ok: false, message: 'Anahtar boş.' };
+  }
+
+  let url = '';
+  let method: 'GET' | 'POST' = 'GET';
+  const headers: Record<string, string> = {};
+
+  switch (entry.type) {
+    case 'gemini':
+      url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`;
+      break;
+    case 'youtube':
+      url = `https://www.googleapis.com/youtube/v3/videos?part=snippet&chart=mostPopular&maxResults=1&key=${encodeURIComponent(key)}`;
+      break;
+    case 'groq':
+      url = 'https://api.groq.com/openai/v1/models';
+      headers.Authorization = `Bearer ${key}`;
+      break;
+    case 'openai':
+      url = 'https://api.openai.com/v1/models';
+      headers.Authorization = `Bearer ${key}`;
+      break;
+    case 'github':
+      url = 'https://api.github.com/user';
+      headers.Authorization = `Bearer ${key}`;
+      headers.Accept = 'application/vnd.github+json';
+      break;
+    case 'pixabay':
+      url = `https://pixabay.com/api/?key=${encodeURIComponent(key)}&q=sky&per_page=3`;
+      break;
+    case 'slack':
+      url = 'https://slack.com/api/auth.test';
+      method = 'POST';
+      headers.Authorization = `Bearer ${key}`;
+      break;
+    case 'custom': {
+      const base = (entry.baseUrl || '').trim();
+      if (!base || !/^https?:\/\//i.test(base)) {
+        return { ok: false, message: 'Geçerli bir Base URL (https://...) gerekli.' };
+      }
+      url = base;
+      headers.Authorization = `Bearer ${key}`;
+      break;
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        message: extractShortErrorMessage(text, res.status),
+      };
+    }
+
+    if (entry.type === 'github') {
+      try {
+        const parsed = JSON.parse(text) as { login?: string; public_repos?: number };
+        const login = parsed.login || 'GitHub';
+        const repos = typeof parsed.public_repos === 'number' ? parsed.public_repos : 0;
+        return {
+          ok: true,
+          status: res.status,
+          message: `Bağlandı ✓ (${login} · ${repos} repo)`,
+          meta: { login, publicRepos: repos },
+        };
+      } catch {
+        return { ok: true, status: res.status, message: 'Bağlandı ✓' };
+      }
+    }
+
+    if (entry.type === 'youtube') {
+      try {
+        const parsed = JSON.parse(text) as { items?: unknown[] };
+        const count = Array.isArray(parsed.items) ? parsed.items.length : 0;
+        return {
+          ok: true,
+          status: res.status,
+          message: count > 0 ? 'Bağlandı ✓ (YouTube aktif)' : 'Bağlandı ✓',
+          meta: { itemCount: count },
+        };
+      } catch {
+        return { ok: true, status: res.status, message: 'Bağlandı ✓' };
+      }
+    }
+
+    if (entry.type === 'slack') {
+      try {
+        const parsed = JSON.parse(text) as { ok?: boolean; error?: string; user?: string };
+        if (!parsed.ok) {
+          return { ok: false, status: res.status, message: parsed.error || 'Slack doğrulama hatası' };
+        }
+        return { ok: true, status: res.status, message: `Bağlandı ✓ (${parsed.user || 'Slack'})` };
+      } catch {
+        return { ok: true, status: res.status, message: 'Bağlandı ✓' };
+      }
+    }
+
+    return { ok: true, status: res.status, message: 'Bağlandı ✓' };
+  } catch (err) {
+    const msg =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'Zaman aşımı (10 sn)'
+        : err instanceof Error
+          ? err.message
+          : 'Ağ hatası';
+    return { ok: false, message: msg };
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 /**
@@ -570,7 +832,7 @@ export async function callExternalApi(
       return lower === 'authorization' || lower === 'x-api-key' || lower === 'api-key';
     });
 
-    if (entry.type === 'gemini' || entry.type === 'pixabay') {
+    if (entry.type === 'gemini' || entry.type === 'youtube' || entry.type === 'pixabay') {
       if (!parsedUrl.searchParams.has('key')) {
         parsedUrl.searchParams.set('key', entry.key);
       }

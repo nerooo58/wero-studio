@@ -10,13 +10,16 @@ import {
 import { PedroGeminiLiveClient, PedroLiveStatus, PedroToolCall } from './geminiLive';
 import { PedroCore } from './PedroCore';
 import {
+  API_VAULT_UPDATED_EVENT,
   callExternalApi,
+  getActiveKey,
   getActiveVaultSummaryForPrompt,
   getPrimaryGeminiEntryFromVault,
   getPrimaryGeminiKeyFromVault,
   listConfiguredApis,
   markVaultKeyCooldown,
 } from './apiVault';
+import { getActiveConnectorsSummaryForPrompt } from './connectors';
 import {
   deleteMemory,
   ensurePedroMemoryAccess,
@@ -87,7 +90,7 @@ export function PedroHomeScreen({
 }: PedroHomeScreenProps) {
   const clientRef = useRef<PedroGeminiLiveClient | null>(null);
   const [status, setStatus] = useState<PedroLiveStatus>(() => {
-    const key = getPrimaryGeminiKeyFromVault();
+    const key = getPrimaryGeminiKeyFromVault() || getActiveKey('gemini');
     return key ? 'idle' : 'no_api_key';
   });
   const [statusDetail, setStatusDetail] = useState<string>('');
@@ -623,14 +626,30 @@ export function PedroHomeScreen({
     clientRef.current = client;
 
     // Refresh key status on mount without auto-failing loudly if key is missing
-    const geminiEntry = getPrimaryGeminiEntryFromVault();
-    if (!geminiEntry) {
-      setStatus('no_api_key');
-    } else {
-      activeGeminiEntryIdRef.current = geminiEntry.id;
-    }
+    const syncGeminiKeyStatus = () => {
+      const geminiEntry = getPrimaryGeminiEntryFromVault();
+      if (!geminiEntry) {
+        setStatus((prev) => (prev === 'idle' || prev === 'no_api_key' ? 'no_api_key' : prev));
+        activeGeminiEntryIdRef.current = null;
+      } else {
+        activeGeminiEntryIdRef.current = geminiEntry.id;
+        setStatus((prev) => (prev === 'no_api_key' ? 'idle' : prev));
+        setStatusDetail((prev) =>
+          prev === 'Gemini Live API anahtarı girilmemiş.' ? '' : prev
+        );
+      }
+    };
+    syncGeminiKeyStatus();
+
+    const handleVaultSync = () => syncGeminiKeyStatus();
+    window.addEventListener(API_VAULT_UPDATED_EVENT, handleVaultSync);
+    window.addEventListener('storage', handleVaultSync);
+    window.addEventListener('focus', handleVaultSync);
 
     return () => {
+      window.removeEventListener(API_VAULT_UPDATED_EVENT, handleVaultSync);
+      window.removeEventListener('storage', handleVaultSync);
+      window.removeEventListener('focus', handleVaultSync);
       if (captionTimerRef.current !== null) {
         window.clearTimeout(captionTimerRef.current);
       }
@@ -665,7 +684,14 @@ export function PedroHomeScreen({
       activeGeminiEntryIdRef.current = entryId ?? null;
       const voiceName = loadPedroVoice();
       const memoryContext = await loadBootstrapMemoryContext();
-      const apiVaultContext = getActiveVaultSummaryForPrompt();
+      const vaultSummary = getActiveVaultSummaryForPrompt();
+      const connectorSummary = getActiveConnectorsSummaryForPrompt();
+      const apiVaultContext = [
+        vaultSummary,
+        connectorSummary ? `[BAĞLI KONEKTÖRLER]\n${connectorSummary}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
       setMuted(false);
       client.setMuted(false);
       await client.connect(geminiKey, { voiceName, memoryContext, apiVaultContext });
