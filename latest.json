@@ -3,6 +3,6 @@
   "version": "2.0.0",
   "versionCode": 102,
   "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.0.0+102/wero-studio-2.0.0-102.apk",
-  "sha256": "80aba61deb54ca071c50e2fce2f4fcdae10fcae4b7f61223911e4d1c32c36cc7",
-  "releaseNotes": "Pedro Faz 1: Yeni karbon-amber arayüz, canlı çekirdek, açılır sol menü, 4 kutulu ayarlar, Wero Studio hızlı API penceresi ve Gemini Live WebSocket altyapısı."
+  "sha256": "291c6292faab8efacc18b359eaeeff12f4b732b7351aab7e95bc04d528bae86a",
+  "releaseNotes": "feat(android): add androidx.media3 dependencies for media processing"
 }
