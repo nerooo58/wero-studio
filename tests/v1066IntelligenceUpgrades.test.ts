@@ -344,10 +344,10 @@ describe('Wero Studio v1.0.66 — Akıllı Prompt Anlama, Uyum Denetimi, Metin v
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8'));
     const latest = JSON.parse(fs.readFileSync(path.join(root, 'latest.json'), 'utf-8'));
 
-    assert.equal(pkg.version, '1.0.96');
-    assert.equal(pkg.versionCode, 97);
-    assert.equal(latest.version, '1.0.96');
-    assert.equal(latest.versionCode, 97);
+    assert.equal(pkg.version, '1.0.97');
+    assert.equal(pkg.versionCode, 98);
+    assert.equal(latest.version, '1.0.97');
+    assert.equal(latest.versionCode, 98);
     verifyLatestApkSha256(t, latest);
   });
 });

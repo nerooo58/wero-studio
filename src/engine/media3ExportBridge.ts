@@ -483,14 +483,10 @@ export function buildSceneAnimationManifest(
   const subtitleText = (sc.subtitle || '').trim();
   const kickerText = 'kicker' in sc && typeof sc.kicker === 'string' ? sc.kicker.trim() : '';
   const palette = settings.palette;
-  // Animate title/subtitle/kicker natively on GPU CanvasOverlay for video clips AND
-  // text-led template scenes (title/media/cta). Cards/list/stat preserve their full multi-item
-  // layout in the JPEG backdrop and receive GPU MatrixTransformation enter/exit motion.
-  const canOverlaySceneText =
-    scenePlan.kind === 'video' ||
-    sc.type === 'title' ||
-    sc.type === 'media' ||
-    sc.type === 'cta';
+  // Draw native GPU text overlay ONLY on raw video clips.
+  // Template scenes (title/media/cta/cards/list/stat) bake their own complete typography,
+  // shapes and layout into JPEGs and receive continuous GPU Ken Burns + global subtitles + transitions.
+  const canOverlaySceneText = scenePlan.kind === 'video';
   const drawTextOverlay =
     canOverlaySceneText && (titleText.length > 0 || subtitleText.length > 0);
 
@@ -859,7 +855,8 @@ export async function tryRunMedia3Export(args: {
       if (transparentBg) {
         ctx.clearRect(0, 0, plan.width, plan.height);
       }
-      const midTime = scenePlan.startSec + Math.min(0.45, Math.max(0.05, (scenePlan.endSec - scenePlan.startSec) * 0.45));
+      const sceneDur = Math.max(0.1, scenePlan.endSec - scenePlan.startSec);
+      const midTime = scenePlan.startSec + sceneDur * 0.5;
       ctx.save();
       ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
       renderFrame({
@@ -965,6 +962,7 @@ export async function tryRunMedia3Export(args: {
       stageLabel: 'Media3 GPU sahneleri hazırlanıyor...',
       mimeType: 'video/mp4',
       extension: 'mp4',
+      routeLabel: 'Media3 Transformer (GPU)',
     });
 
     const videoItems: Media3VideoScenePayload[] = [];
@@ -1010,7 +1008,11 @@ export async function tryRunMedia3Export(args: {
             'Media3Export',
             `Sahne ${i + 1}/${plan.scenes.length} video kaynağı alınamadı (${sc.mediaId}); sade kart ile devam ediliyor.`
           );
-          const fallbackImg = renderSceneDataUrlOnce(sc, false, baseManifest.drawTextOverlay);
+          const fallbackManifest: Media3SceneManifestPayload = {
+            ...baseManifest,
+            drawTextOverlay: false,
+          };
+          const fallbackImg = renderSceneDataUrlOnce(sc, false, false);
           const imgStaged = await stageBase64DataToMedia3({
             plugin,
             sessionId,
@@ -1019,17 +1021,17 @@ export async function tryRunMedia3Export(args: {
             dataUrlOrBase64: fallbackImg.dataUrl,
             signal: args.signal,
           });
-          animationManifest.push(baseManifest);
+          animationManifest.push(fallbackManifest);
           videoItems.push({
             id: sc.scene.id || `scene_${i}`,
             kind: 'image',
             uri: imgStaged.uri,
             durationMs: sc.durationMs,
-            manifest: baseManifest,
+            manifest: fallbackManifest,
           });
         }
       } else {
-        const sceneImg = renderSceneDataUrlOnce(sc, false, baseManifest.drawTextOverlay);
+        const sceneImg = renderSceneDataUrlOnce(sc, false, false);
         const imgStaged = await stageBase64DataToMedia3({
           plugin,
           sessionId,
@@ -1055,6 +1057,7 @@ export async function tryRunMedia3Export(args: {
         stageLabel: `Media3 GPU hazırlanıyor (${i + 1}/${plan.scenes.length})...`,
         mimeType: 'video/mp4',
         extension: 'mp4',
+        routeLabel: 'Media3 Transformer (GPU)',
       });
     }
 
@@ -1131,6 +1134,7 @@ export async function tryRunMedia3Export(args: {
           stageLabel: formatEtaLabel(evt.progress, evt.elapsedMs, evt.etaMs),
           mimeType: 'video/mp4',
           extension: 'mp4',
+          routeLabel: 'Media3 Transformer (GPU)',
         });
       });
     }
@@ -1180,6 +1184,7 @@ export async function tryRunMedia3Export(args: {
       stageLabel: 'Tamamlandı (Media3 GPU)',
       mimeType: 'video/mp4',
       extension: 'mp4',
+      routeLabel: 'Media3 Transformer (GPU)',
     });
 
     pushDiagnosticLog(

@@ -317,30 +317,22 @@ class Media3ExportPlugin : Plugin() {
         private val matrix = Matrix()
         @Volatile
         private var itemStartUs: Long = C.TIME_UNSET
-        private val enterUs = 550_000L
-        private val exitUs = 400_000L
 
         override fun getMatrix(presentationTimeUs: Long): Matrix {
             if (presentationTimeUs >= 0L && itemStartUs == C.TIME_UNSET) {
                 itemStartUs = presentationTimeUs
             }
             val localUs = if (itemStartUs == C.TIME_UNSET) 0L else (presentationTimeUs - itemStartUs).coerceAtLeast(0L)
-            var scale = 1.04f
-            var ty = 0f
-
-            if (localUs < enterUs) {
-                val e = easeOutCubic(localUs.toFloat() / enterUs.toFloat())
-                scale = 1.015f + 0.025f * e
-                ty = -0.014f * (1f - e)
-            } else if (durationUs >= 900_000L && localUs >= durationUs - exitUs) {
-                val ex = easeInQuad((localUs - (durationUs - exitUs)).toFloat() / exitUs.toFloat())
-                scale = 1.04f - 0.02f * ex
-                ty = 0.014f * ex
+            val progress = if (durationUs > 0L) {
+                (localUs.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
             }
+            // Continuous gentle Ken Burns zoom across the entire scene duration (1.00f -> 1.045f)
+            val scale = 1.00f + 0.045f * progress
 
             matrix.reset()
             matrix.postScale(scale, scale)
-            matrix.postTranslate(0f, ty)
             return matrix
         }
     }
@@ -445,7 +437,9 @@ class Media3ExportPlugin : Plugin() {
         private val scenes: List<SceneManifestSpec>,
         private val globalCues: List<SubtitleCueSpec>,
         private val totalDurationUs: Long,
-        private val pool: OverlayCanvasPool
+        private val pool: OverlayCanvasPool,
+        private val targetWidth: Int,
+        private val targetHeight: Int
     ) : BitmapOverlay(), ManagedOverlay {
 
         private val width: Float = pool.width.toFloat()
@@ -467,6 +461,10 @@ class Media3ExportPlugin : Plugin() {
             .setAlphaScale(1f)
             .setBackgroundFrameAnchor(0f, 0f)
             .setOverlayFrameAnchor(0f, 0f)
+            .setScale(
+                targetWidth.toFloat() / pool.width.toFloat(),
+                targetHeight.toFloat() / pool.height.toFloat()
+            )
             .build()
 
         private val veilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -1765,7 +1763,9 @@ class Media3ExportPlugin : Plugin() {
                             scenes = manifestSpecs,
                             globalCues = resolvedGlobalCues,
                             totalDurationUs = max(timelineCursorUs, totalDurationMs * 1000L),
-                            pool = overlayPool
+                            pool = overlayPool,
+                            targetWidth = targetWidth,
+                            targetHeight = targetHeight
                         )
                         overlaysToTrack.add(overlay)
                         compositionBuilder.setEffects(

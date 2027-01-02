@@ -269,6 +269,7 @@ export interface CleanExportProgressInfo {
   frameIndex?: number;
   totalFrames?: number;
   notice?: string;
+  routeLabel?: string;
 }
 
 export interface CleanExportConfig {
@@ -1438,6 +1439,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
           mimeType: 'video/mp4',
           extension: 'mp4',
           notice: 'Media3 GPU motoru yerine güvenli CleanExport kullanılıyor.',
+          routeLabel: EXPORT_ROUTE_LABELS.clean_native,
         });
       }
     } catch (media3Err) {

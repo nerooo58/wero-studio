@@ -309,16 +309,16 @@ describe('Wero Studio v1.0.74 — YouTube Başlık/Kapak Odak, SEO, Kategori, AI
     const storage = fs.readFileSync('src/storage/studioStorage.ts', 'utf-8');
     const logger = fs.readFileSync('src/diagnostics/crashLogger.ts', 'utf-8');
 
-    assert.equal(pkg.version, '1.0.96');
-    assert.equal(pkg.versionCode, 97);
-    assert.equal(latest.version, '1.0.96');
-    assert.equal(latest.versionCode, 97);
+    assert.equal(pkg.version, '1.0.97');
+    assert.equal(pkg.versionCode, 98);
+    assert.equal(latest.version, '1.0.97');
+    assert.equal(latest.versionCode, 98);
     assert.equal(
       latest.apkUrl,
-      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.96+97/wero-studio-1.0.96-97.apk'
+      'https://github.com/nerooo58/wero-studio/releases/download/v1.0.97+98/wero-studio-1.0.97-98.apk'
     );
     verifyLatestApkSha256(t, latest);
-    assert.match(gradle, /version:\s*'1\.0\.96',\s*versionCode:\s*97/);
+    assert.match(gradle, /version:\s*'1\.0\.97',\s*versionCode:\s*98/);
     assert.match(storage, /'1\.0\.94'/);
     assert.match(logger, /'1\.0\.94'/);
     assert.match(logger, /:\s*91;/);

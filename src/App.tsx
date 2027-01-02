@@ -2596,9 +2596,12 @@ export default function App() {
             mimeType: info.mimeType,
             fileExtension: info.extension,
             exportRoute: isNativeExportSupported() ? 'clean_native' : 'js_fallback',
-            exportRouteLabel: isNativeExportSupported()
-              ? EXPORT_ROUTE_LABELS.clean_native
-              : EXPORT_ROUTE_LABELS.js_fallback,
+            exportRouteLabel:
+              info.routeLabel ??
+              prev.exportRouteLabel ??
+              (isNativeExportSupported()
+                ? EXPORT_ROUTE_LABELS.clean_native
+                : EXPORT_ROUTE_LABELS.js_fallback),
             downgradeNotice: info.notice ?? prev.downgradeNotice,
           }));
         },
@@ -2610,6 +2613,7 @@ export default function App() {
       }
       const reliableOutcome = {
         route: cleanRes.route,
+        routeLabel: cleanRes.routeLabel || EXPORT_ROUTE_LABELS[cleanRes.route],
         fallbackReason: null as string | null,
       };
       const result = {
@@ -2682,7 +2686,7 @@ export default function App() {
         nativeUri: result.nativeUri,
         savedLocation: result.savedLocation,
         exportRoute: resolvedRoute,
-        exportRouteLabel: EXPORT_ROUTE_LABELS[resolvedRoute],
+        exportRouteLabel: reliableOutcome.routeLabel,
         fallbackNotice: reliableOutcome.fallbackReason,
         downgradeNotice: result.downgradeNotice ?? null,
         integrityNotice,

@@ -282,6 +282,7 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
 
     assert.equal(result.inputMode, 'media3_transformer');
     assert.equal(result.route, 'clean_native');
+    assert.equal(result.routeLabel, 'Media3 Transformer (GPU)');
     assert.equal(result.sizeBytes, 512000);
     assert.equal(pngRenderCount, 1); // Only 1 image scene JPEG; video overlay animates natively on GPU!
     assert.equal(fallbackCalls.length, 0);
@@ -296,7 +297,7 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.equal(exportPayload!.videoItems[1].manifest?.drawTextOverlay, true);
     assert.equal(exportPayload!.videoItems[1].manifest?.text.title, 'Ana Video');
     assert.equal(exportPayload!.animationManifest?.length, 2);
-    assert.equal(exportPayload!.animationManifest?.[0].drawTextOverlay, true);
+    assert.equal(exportPayload!.animationManifest?.[0].drawTextOverlay, false);
     assert.equal(exportPayload!.animationManifest?.[0].subtitles?.length, 0);
     assert.equal(exportPayload!.animationManifest?.[1].subtitles?.length, 0);
     assert.ok(Array.isArray(exportPayload!.subtitles));
@@ -404,6 +405,9 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.match(media3Kt, /compositionBuilder\.setEffects\(/);
     assert.match(media3Kt, /class ImageSceneMotionTransform/);
     assert.match(media3Kt, /MatrixTransformation/);
+    assert.match(media3Kt, /1\.045f/);
+    assert.match(media3Kt, /targetWidth\.toFloat\(\)\s*\/\s*pool\.width\.toFloat\(\)/);
+    assert.match(media3Kt, /targetHeight\.toFloat\(\)\s*\/\s*pool\.height\.toFloat\(\)/);
     assert.match(media3Kt, /SPACE_REGEX = Regex\("\\\\s\+"\)/);
     assert.match(media3Kt, /computeOverlayDimensions/);
     assert.match(media3Kt, /960/);
