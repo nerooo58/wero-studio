@@ -257,11 +257,72 @@ input[type="color"].studio-color::-moz-color-swatch {
   animation: wero-chip-receive 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .wero-cable-animate,
-  .wero-folder-animate,
-  .wero-chip-receive-flash {
-    animation: none !important;
+/* DynamicPanelEngine v2 GPU-accelerated spring animations */
+@keyframes pedro-panel-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.92);
+    filter: blur(8px);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.008);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
   }
 }
 
+@keyframes pedro-panel-exit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.92);
+    filter: blur(6px);
+  }
+}
+
+@keyframes pedro-dock-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.pedro-panel-enter {
+  will-change: transform, opacity;
+  animation: pedro-panel-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pedro-panel-exit {
+  will-change: transform, opacity;
+  pointer-events: none;
+  animation: pedro-panel-exit 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.pedro-dock-enter {
+  will-change: transform, opacity;
+  animation: pedro-dock-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wero-cable-animate,
+  .wero-folder-animate,
+  .wero-chip-receive-flash,
+  .pedro-panel-enter,
+  .pedro-panel-exit,
+  .pedro-dock-enter {
+    animation: none !important;
+  }
+}

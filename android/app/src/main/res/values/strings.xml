@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Wero Studio</string>
-    <string name="title_activity_main">Wero Studio</string>
+    <string name="app_name">Pedro</string>
+    <string name="title_activity_main">Pedro</string>
     <string name="package_name">com.nerooo58.werostudio</string>
     <string name="custom_url_scheme">com.nerooo58.werostudio</string>
 </resources>

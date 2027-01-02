@@ -110,6 +110,10 @@ import { HomeScreen } from './components/HomeScreen';
 import { NavigationDrawer, PedroShellView } from './pedro/NavigationDrawer';
 import { PedroHomeScreen } from './pedro/PedroHomeScreen';
 import { PedroSettingsScreen, PedroSettingsSection } from './pedro/PedroSettingsScreen';
+import {
+  consumeWakeWordLaunchTrigger,
+  subscribeWakeWordTriggered,
+} from './pedro/wakeWordBridge';
 import { ThumbnailStudioModal } from './components/ThumbnailStudioModal';
 import { YouTubeReviewModal } from './components/YouTubeReviewModal';
 import { YouTubeSettingsModal } from './components/YouTubeSettingsModal';
@@ -480,6 +484,36 @@ export default function App() {
   const [shellView, setShellView] = useState<PedroShellView>('pedro');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<PedroSettingsSection>('root');
+  const [pedroWakeTriggerNonce, setPedroWakeTriggerNonce] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const triggerPedroWake = () => {
+      if (!active) return;
+      setAppView('home');
+      setShellView('pedro');
+      setDrawerOpen(false);
+      setPedroWakeTriggerNonce((n) => n + 1);
+    };
+
+    void consumeWakeWordLaunchTrigger().then((triggered) => {
+      if (triggered) triggerPedroWake();
+    });
+
+    let cleanup: (() => void) | null = null;
+    void subscribeWakeWordTriggered(triggerPedroWake).then((unsub) => {
+      if (active) {
+        cleanup = unsub;
+      } else {
+        unsub();
+      }
+    });
+
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, []);
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>([]);
   const [exportedVideos, setExportedVideos] = useState<ExportedVideoMeta[]>([]);
   const [myVideosOpen, setMyVideosOpen] = useState(false);
@@ -4618,6 +4652,7 @@ export default function App() {
                 setSettingsSection('apis');
                 setShellView('settings');
               }}
+              wakeTriggerNonce={pedroWakeTriggerNonce}
             />
           ) : shellView === 'settings' ? (
             <PedroSettingsScreen

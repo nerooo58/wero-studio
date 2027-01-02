@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle warm amber radial aura -->
+    <path android:pathData="M54,18A36,36 0 1,1 53.99,18Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="36"
+                android:type="radial">
+                <item android:color="#40F59E0B" android:offset="0.0" />
+                <item android:color="#1AF59E0B" android:offset="0.55" />
+                <item android:color="#00050507" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Outer thin precision ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,25A29,29 0 1,1 53.99,25Z"
+        android:strokeColor="#88F59E0B"
+        android:strokeWidth="1.2" />
+
+    <!-- Tilted gyroscopic orbital ring 1 -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-30">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M29,54a25,11 0 1,0 50,0a25,11 0 1,0 -50,0"
+            android:strokeColor="#F59E0B"
+            android:strokeWidth="2.1" />
+    </group>
+
+    <!-- Tilted gyroscopic orbital ring 2 -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="32">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M31,54a23,10 0 1,0 46,0a23,10 0 1,0 -46,0"
+            android:strokeColor="#FBBF24"
+            android:strokeWidth="1.8" />
+    </group>
+
+    <!-- Cardinal micro ticks -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,20L54,24M54,84L54,88M20,54L24,54M84,54L88,54"
+        android:strokeColor="#CCF59E0B"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round" />
+
+    <!-- Inner golden nucleus halo -->
+    <path android:pathData="M54,42A12,12 0 1,1 53.99,42Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="12"
+                android:type="radial">
+                <item android:color="#FFFEF3C7" android:offset="0.0" />
+                <item android:color="#E6F59E0B" android:offset="0.58" />
+                <item android:color="#00D97706" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp luminous core dot -->
+    <path
+        android:fillColor="#FEF3C7"
+        android:pathData="M54,48.5A5.5,5.5 0 1,1 53.99,48.5Z" />
+
+    <!-- Horizontal minimal pulse line -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,54L41,54M67,54L84,54"
+        android:strokeColor="#99FEF3C7"
+        android:strokeWidth="1.1"
+        android:strokeLineCap="round" />
+</vector>

@@ -1,6 +1,7 @@
 package com.nerooo58.werostudio;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -10,9 +11,11 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends BridgeActivity {
-    private static final int REQUEST_CODE_RECORD_AUDIO = 2001;
+    private static final int REQUEST_CODE_PEDRO_PERMISSIONS = 2001;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -21,22 +24,70 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MediaGalleryPlugin.class);
         registerPlugin(YouTubeAuthPlugin.class);
         registerPlugin(CrashLogPlugin.class);
+        registerPlugin(WakeWordPlugin.class);
+        registerPlugin(DeviceControlPlugin.class);
         super.onCreate(savedInstanceState);
 
-        ensureAudioPermission();
+        handleWakeIntent(getIntent());
+        ensurePedroPermissions();
         configureWebChromeClient();
+
+        if (WakeWordService.isEnabledInPrefs(this)
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            WakeWordService.start(this);
+        }
     }
 
-    private void ensureAudioPermission() {
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleWakeIntent(intent);
+    }
+
+    private void handleWakeIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        boolean fromWakeExtra = intent.getBooleanExtra(WakeWordService.EXTRA_WAKE_WORD_TRIGGERED, false);
+        boolean fromAssist = Intent.ACTION_ASSIST.equals(intent.getAction());
+        if (fromWakeExtra || fromAssist) {
+            intent.removeExtra(WakeWordService.EXTRA_WAKE_WORD_TRIGGERED);
+            WakeWordPlugin.markWakeTriggered();
+        }
+    }
+
+    private void ensurePedroPermissions() {
+        List<String> missing = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            int status = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO);
-            if (status != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    new String[]{ Manifest.permission.RECORD_AUDIO },
-                    REQUEST_CODE_RECORD_AUDIO
-                );
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.RECORD_AUDIO);
             }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                    != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.BLUETOOTH_CONNECT);
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+                    != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.BLUETOOTH_SCAN);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                missing.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        }
+        if (!missing.isEmpty()) {
+            ActivityCompat.requestPermissions(
+                this,
+                missing.toArray(new String[0]),
+                REQUEST_CODE_PEDRO_PERMISSIONS
+            );
         }
     }
 

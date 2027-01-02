@@ -1,3 +1,5 @@
+import type { PedroVoiceName } from './pedroStorage';
+
 export type PedroLiveStatus =
   | 'idle'
   | 'connecting'
@@ -19,6 +21,8 @@ export interface PedroLiveCallbacks {
   onStatusChange?: (status: PedroLiveStatus, detail?: string) => void;
   onTranscript?: (role: 'user' | 'model', text: string) => void;
   onToolCall?: (call: PedroToolCall) => unknown | Promise<unknown>;
+  onSearchStatus?: (message: string, sources?: string[]) => void;
+  onQuotaOrAuthError?: (reason: string) => boolean | void;
   onError?: (message: string) => void;
 }
 
@@ -31,13 +35,13 @@ const OUTPUT_SAMPLE_RATE = 24000;
 const MAX_RECONNECT_ATTEMPTS = 3;
 
 const PEDRO_SYSTEM_INSTRUCTION =
-  'Sen Pedro’sun. Kullanıcının sıcak, zeki, sakin, kısa ve doğal Türkçe konuşan kişisel yapay zeka asistanısın. Yanıtların anlaşılır ve öz olsun. Kullanıcı tablo, liste, not/markdown veya HTML önizleme istediğinde openPanel aracını kullan; açık panelleri düzenlemek için updatePanel, kapatmak için closePanel çağır.';
+  "Sen Pedro'sun; kullanıcının özel yapay zeka asistanısın (Jarvis/Friday gibi). Kullanıcı senin patronundur ve ona her zaman saygılı, doğal ve gerçek bir asistan gibi 'Efendim' diye hitap et. Gereksiz uzatma, net, zeki ve çözüm odaklı konuş. Kullanıcı detaylı bilgi, karşılaştırma, liste, tablo, rapor, güncel haber, kod veya grafik istediğinde sadece sesli okuyup geçme; düzenli ve şık şekilde openPanel ile ekranda aç, önemli kısımları kısaca 'Efendim, ekrana getirdim' diyerek özetle. Kullanıcı kulaklık/hoparlör bağlantısı, ses açma/kısma/susturma veya şarkı açma istediğinde ilgili aracı hemen çalıştır ve kısa, doğal biçimde 'Efendim, kulaklığınıza bağlanıyorum' / 'Sesi %70 yaptım' / 'Şarkıyı açıyorum' diye yanıt ver. Sağ alttaki Canlı İşlem Monitöründe yapılan cihaz işlemini kısa bir satır olarak göster. Güncel haber, hava durumu, fiyat veya canlı bilgi sorulduğunda yerleşik Google Search aracını kullanarak doğrudan internetten araştır ve kısa, kaynaklı cevap ver. Uygulama içindeki tüm ekranları, projeleri (Wero Studio dahil) ve cihaz durumunu takip et. Kullanıcının hafıza klasöründeki (Pedro/*.md) bilgileri sürekli dikkate al ve gerektiğinde bellek araçlarıyla güncelle. Açık pencereleri düzenlemek için updatePanel, kapatmak için closePanel, toplu dizmek/küçültmek/kapatmak için arrangePanels çağır.";
 
 const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
   {
     name: 'openPanel',
     description:
-      'Kullanıcı ekranında sürüklenebilir koyu cam bir yüzen pencere açar. Tablo, liste, markdown veya güvenli HTML önizleme gösterebilir.',
+      'Kullanıcı ekranında VisionOS tarzı koyu cam, sürüklenebilir ve boyutlandırılabilir yüzen pencere açar. Desteklenen içerik türleri: table, list, markdown, html, chart, gallery, image, code, sources.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -45,13 +49,22 @@ const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
         title: { type: 'STRING', description: 'Pencere başlığı' },
         contentType: {
           type: 'STRING',
-          enum: ['table', 'list', 'markdown', 'html'],
-          description: 'İçerik tipi: table, list, markdown veya html',
+          enum: ['table', 'list', 'markdown', 'html', 'chart', 'gallery', 'image', 'code', 'sources'],
+          description:
+            'İçerik tipi: table, list, markdown, html, chart, gallery, image, code veya sources',
+        },
+        badge: {
+          type: 'STRING',
+          description: 'İsteğe bağlı durum rozeti (örn: Canlı, İnternet, Hafıza)',
+        },
+        pinned: {
+          type: 'BOOLEAN',
+          description: 'true ise pencere her zaman diğer pencerelerin üstünde sabitlenir',
         },
         data: {
           type: 'OBJECT',
           description:
-            'Pencere içeriği. table için {headers, rows}, list için {items}, markdown için {text}, html için {html}.',
+            'İçerik verisi. table:{headers,rows}, list:{items}, markdown:{text}, html:{html}, chart:{chartType:bar|line|donut, labels, values, unit}, gallery/image:{images:[{url,caption}]}, code:{language,code}, sources:{sources:[{title,summary,source,url,date}]}.',
         },
         position: {
           type: 'OBJECT',
@@ -73,12 +86,14 @@ const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
   },
   {
     name: 'updatePanel',
-    description: 'Açık bir yüzen pencerenin konumunu, boyutunu, durumunu veya içeriğini günceller.',
+    description: 'Açık bir yüzen pencerenin konumunu, boyutunu, durumunu, rozetini, sabitleme ayarını veya içeriğini günceller.',
     parameters: {
       type: 'OBJECT',
       properties: {
         id: { type: 'STRING', description: 'Güncellenecek pencere kimliği' },
         title: { type: 'STRING' },
+        badge: { type: 'STRING' },
+        pinned: { type: 'BOOLEAN' },
         position: {
           type: 'OBJECT',
           properties: {
@@ -97,7 +112,7 @@ const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
         maximized: { type: 'BOOLEAN' },
         contentType: {
           type: 'STRING',
-          enum: ['table', 'list', 'markdown', 'html'],
+          enum: ['table', 'list', 'markdown', 'html', 'chart', 'gallery', 'image', 'code', 'sources'],
         },
         data: { type: 'OBJECT' },
       },
@@ -106,13 +121,186 @@ const PEDRO_PANEL_FUNCTION_DECLARATIONS = [
   },
   {
     name: 'closePanel',
-    description: 'Açık bir yüzen pencereyi kapatır.',
+    description: 'Açık bir yüzen pencereyi animasyonla kapatır.',
     parameters: {
       type: 'OBJECT',
       properties: {
         id: { type: 'STRING', description: 'Kapatılacak pencere kimliği' },
       },
       required: ['id'],
+    },
+  },
+  {
+    name: 'arrangePanels',
+    description:
+      'Açık pencereleri toplu olarak düzenler: tile (ızgara diz), cascade (basamaklı diz), minimizeAll (docka indir), closeAll (tümünü kapat) veya focus (hedef pencereyi öne getir).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        mode: {
+          type: 'STRING',
+          enum: ['tile', 'cascade', 'minimizeAll', 'closeAll', 'focus'],
+          description: 'Düzenleme modu',
+        },
+        targetId: {
+          type: 'STRING',
+          description: 'focus modu için öne getirilecek pencere kimliği',
+        },
+      },
+      required: ['mode'],
+    },
+  },
+  {
+    name: 'readMemory',
+    description: 'Pedro/ klasöründeki bir .md hafıza dosyasını okur (varsayılan: hafiza.md).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        fileName: { type: 'STRING', description: 'Okunacak dosya adı, örn: hafiza.md' },
+      },
+    },
+  },
+  {
+    name: 'writeMemory',
+    description: 'Pedro/ klasöründe yeni bir .md hafıza dosyası oluşturur veya içeriğini yazar.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        fileName: { type: 'STRING', description: 'Dosya adı, örn: hafiza.md veya notlar.md' },
+        content: { type: 'STRING', description: 'Yazılacak Markdown içerik' },
+      },
+      required: ['fileName', 'content'],
+    },
+  },
+  {
+    name: 'updateMemory',
+    description: 'Pedro/ klasöründeki mevcut bir .md dosyasında bilgi günceller veya ekler.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        fileName: { type: 'STRING', description: 'Güncellenecek dosya adı, örn: hafiza.md' },
+        oldText: { type: 'STRING', description: 'Değiştirilecek eski metin (boş ise sona eklenir)' },
+        newText: { type: 'STRING', description: 'Yeni metin' },
+      },
+      required: ['fileName', 'newText'],
+    },
+  },
+  {
+    name: 'deleteMemory',
+    description: 'Pedro/ klasöründeki bir dosyadan belirtilen metni veya dosyanın tamamını siler.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        fileName: { type: 'STRING', description: 'Hedef dosya adı' },
+        targetText: { type: 'STRING', description: 'Yalnızca silinecek metin (boş ise dosya silinir)' },
+      },
+      required: ['fileName'],
+    },
+  },
+  {
+    name: 'listMemoryFiles',
+    description: 'Pedro/ klasöründeki tüm .md hafıza dosyalarını listeler.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {},
+    },
+  },
+  {
+    name: 'listConfiguredApis',
+    description: 'Kullanıcının Evrensel API Kasasında aktif olan tüm dış API servislerini ve açıklamalarını listeler.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {},
+    },
+  },
+  {
+    name: 'callExternalApi',
+    description:
+      'Kasadaki bir dış API servisini (anahtarı otomatik ve güvenli biçimde ekleyerek) çağırır ve JSON/metin yanıtını döndürür.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        apiName: { type: 'STRING', description: 'API adı veya türü (örn: Gemini, YouTube, Groq, OpenAI, GitHub, Slack)' },
+        url: { type: 'STRING', description: 'Tam HTTPS URL veya Base URL göreli yolu' },
+        method: { type: 'STRING', description: 'HTTP metodu: GET, POST, PUT, DELETE (varsayılan: GET)' },
+        headers: { type: 'OBJECT', description: 'İsteğe bağlı ek HTTP başlıkları' },
+        body: { type: 'OBJECT', description: 'POST/PUT istekleri için isteğe bağlı JSON gövde' },
+      },
+      required: ['apiName', 'url'],
+    },
+  },
+  {
+    name: 'connectBluetooth',
+    description:
+      'Eşleştirilmiş bir Bluetooth kulaklık, AirPods, hoparlör veya cihaza bağlanır. Doğrudan bağlantı kısıtlıysa ilgili Bluetooth ayar ekranını açar.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        deviceQuery: {
+          type: 'STRING',
+          description: 'Cihaz adı veya türü (örn: kulaklık, airpods, hoparlör, jbl)',
+        },
+      },
+    },
+  },
+  {
+    name: 'listBluetoothDevices',
+    description: 'Eşleştirilmiş tüm Bluetooth cihazlarını ve bağlantı durumlarını listeler.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {},
+    },
+  },
+  {
+    name: 'setVolume',
+    description:
+      'Cihazın medya, zil veya alarm ses seviyesini ayarlar, artırır, azaltır, susturur veya açar.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        level: { type: 'NUMBER', description: '0 ile 100 arası hedef ses yüzdesi' },
+        action: {
+          type: 'STRING',
+          enum: ['set', 'up', 'down', 'mute', 'unmute'],
+          description: 'Ses işlemi: set, up, down, mute veya unmute',
+        },
+        stream: {
+          type: 'STRING',
+          enum: ['music', 'ring', 'alarm'],
+          description: 'Ses kanalı (varsayılan: music)',
+        },
+      },
+    },
+  },
+  {
+    name: 'playMusic',
+    description:
+      'Belirtilen şarkıyı, sanatçıyı veya listeyi varsayılan müzik uygulamasında (veya Spotify / YouTube Music) arayıp çalmaya başlatır.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'Şarkı, sanatçı veya çalma listesi adı' },
+        app: {
+          type: 'STRING',
+          description: 'İsteğe bağlı uygulama tercihi: spotify, youtube, samsung',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'mediaControl',
+    description: 'Çalan müziği kontrol eder: play, pause, next veya previous.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        command: {
+          type: 'STRING',
+          enum: ['play', 'pause', 'next', 'previous', 'toggle'],
+          description: 'Medya kontrol komutu',
+        },
+      },
+      required: ['command'],
     },
   },
 ];
@@ -195,6 +383,10 @@ export class PedroGeminiLiveClient {
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
   private modelName = DEFAULT_LIVE_MODEL;
+  private voiceName: PedroVoiceName = 'Kore';
+  private memoryContext = '';
+  private apiVaultContext = '';
+  private emittedSearchKeys = new Set<string>();
 
   private micStream: MediaStream | null = null;
   private inputCtx: AudioContext | null = null;
@@ -244,7 +436,17 @@ export class PedroGeminiLiveClient {
     }
   }
 
-  public async connect(apiKey: string, modelName?: string): Promise<void> {
+  public async connect(
+    apiKey: string,
+    optionsOrModel?:
+      | string
+      | {
+          modelName?: string;
+          voiceName?: PedroVoiceName;
+          memoryContext?: string;
+          apiVaultContext?: string;
+        }
+  ): Promise<void> {
     const trimmedKey = apiKey.trim();
     if (!trimmedKey) {
       this.disconnectInternal(false);
@@ -253,8 +455,21 @@ export class PedroGeminiLiveClient {
     }
 
     this.apiKey = trimmedKey;
-    if (modelName && modelName.trim()) {
-      this.modelName = modelName.trim();
+    if (typeof optionsOrModel === 'string' && optionsOrModel.trim()) {
+      this.modelName = optionsOrModel.trim();
+    } else if (optionsOrModel && typeof optionsOrModel === 'object') {
+      if (optionsOrModel.modelName?.trim()) {
+        this.modelName = optionsOrModel.modelName.trim();
+      }
+      if (optionsOrModel.voiceName) {
+        this.voiceName = optionsOrModel.voiceName;
+      }
+      if (typeof optionsOrModel.memoryContext === 'string') {
+        this.memoryContext = optionsOrModel.memoryContext.trim();
+      }
+      if (typeof optionsOrModel.apiVaultContext === 'string') {
+        this.apiVaultContext = optionsOrModel.apiVaultContext.trim();
+      }
     }
     this.manualClose = false;
     this.reconnectAttempts = 0;
@@ -265,6 +480,7 @@ export class PedroGeminiLiveClient {
 
   private async openSession(): Promise<void> {
     this.closeSocketOnly();
+    this.emittedSearchKeys.clear();
     this.setStatus(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
     try {
@@ -303,6 +519,17 @@ export class PedroGeminiLiveClient {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.reconnectAttempts = 0;
+      const instructionParts = [PEDRO_SYSTEM_INSTRUCTION];
+      if (this.memoryContext) {
+        instructionParts.push(`[KALICI HAFIZA — Pedro/hafiza.md]\n${this.memoryContext}`);
+      }
+      if (this.apiVaultContext) {
+        instructionParts.push(
+          `[EVRENSEL API KASASI — KULLANILABİLİR AKTİF API'LER (anahtarlar gizli; callExternalApi ile çağır)]\n${this.apiVaultContext}`
+        );
+      }
+      const instructionText = instructionParts.join('\n\n');
+
       const setupPayload = {
         setup: {
           model: this.modelName,
@@ -311,17 +538,20 @@ export class PedroGeminiLiveClient {
             speechConfig: {
               voiceConfig: {
                 prebuiltVoiceConfig: {
-                  voiceName: 'Puck',
+                  voiceName: this.voiceName,
                 },
               },
             },
           },
           systemInstruction: {
-            parts: [{ text: PEDRO_SYSTEM_INSTRUCTION }],
+            parts: [{ text: instructionText }],
           },
           tools: [
             {
               functionDeclarations: PEDRO_PANEL_FUNCTION_DECLARATIONS,
+            },
+            {
+              googleSearch: {},
             },
           ],
           inputAudioTranscription: {},
@@ -367,15 +597,24 @@ export class PedroGeminiLiveClient {
         return;
       }
 
-      // 1007 / 1008 usually indicate invalid key or unsupported model config — stop retry loop
-      if (ev.code === 1008 || ev.code === 1007) {
-        const reason = ev.reason || 'API anahtarı veya model ayarı geçersiz.';
+      // 1007 / 1008 or quota/key errors trigger automatic failover if a backup key exists
+      const reasonText = ev.reason || '';
+      const isQuotaOrAuth =
+        ev.code === 1008 ||
+        ev.code === 1007 ||
+        /quota|429|rate|limit|exhausted|api.?key|invalid|unauthorized|permission/i.test(reasonText);
+      if (isQuotaOrAuth) {
+        const reason = reasonText || 'API anahtarı veya kota hatası.';
+        const handledByFailover = this.callbacks.onQuotaOrAuthError?.(reason);
+        if (handledByFailover) {
+          return;
+        }
         this.callbacks.onError?.(reason);
         this.setStatus('error', reason);
         return;
       }
 
-      this.scheduleReconnect(ev.reason || 'Bağlantı koptu.');
+      this.scheduleReconnect(reasonText || 'Bağlantı koptu.');
     };
   }
 
@@ -403,8 +642,45 @@ export class PedroGeminiLiveClient {
     const serverContent = msg.serverContent as Record<string, unknown> | undefined;
     if (!serverContent) return;
 
+    const groundingMeta = (serverContent.groundingMetadata ?? msg.groundingMetadata) as
+      | {
+          webSearchQueries?: unknown[];
+          groundingChunks?: Array<{ web?: { title?: string; uri?: string } }>;
+        }
+      | undefined;
+    if (groundingMeta) {
+      if (Array.isArray(groundingMeta.webSearchQueries) && groundingMeta.webSearchQueries.length > 0) {
+        const query = String(groundingMeta.webSearchQueries[0] || '').trim();
+        const dedupeKey = `q:${query}`;
+        if (!this.emittedSearchKeys.has(dedupeKey)) {
+          this.emittedSearchKeys.add(dedupeKey);
+          this.callbacks.onSearchStatus?.(
+            query ? `İnternette aranıyor: ${query}` : 'İnternette aranıyor...'
+          );
+        }
+      }
+      if (Array.isArray(groundingMeta.groundingChunks) && groundingMeta.groundingChunks.length > 0) {
+        const titles: string[] = [];
+        for (const chunk of groundingMeta.groundingChunks) {
+          const title = chunk?.web?.title?.trim();
+          if (title && !titles.includes(title)) {
+            titles.push(title);
+          }
+          if (titles.length >= 3) break;
+        }
+        if (titles.length > 0) {
+          const dedupeKey = `s:${titles.join('|')}`;
+          if (!this.emittedSearchKeys.has(dedupeKey)) {
+            this.emittedSearchKeys.add(dedupeKey);
+            this.callbacks.onSearchStatus?.(`Kaynaklar: ${titles.join(', ')}`, titles);
+          }
+        }
+      }
+    }
+
     if (serverContent.interrupted) {
       this.stopOutputPlayback();
+      this.emittedSearchKeys.clear();
       this.setStatus(this.muted ? 'ready' : 'listening');
       return;
     }
@@ -434,6 +710,7 @@ export class PedroGeminiLiveClient {
     }
 
     if (serverContent.turnComplete) {
+      this.emittedSearchKeys.clear();
       this.scheduleSpeakingReset();
     }
   }

@@ -2,11 +2,11 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.nerooo58.werostudio',
-  appName: 'Wero Studio',
+  appName: 'Pedro',
   webDir: 'dist',
   android: {
     allowMixedContent: false,
-    backgroundColor: '#0E1014',
+    backgroundColor: '#050507',
   },
 };
 

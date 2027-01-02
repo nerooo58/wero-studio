@@ -1,17 +1,46 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
+  Check,
   Code2,
+  Copy,
   FileText,
-  GripHorizontal,
+  Globe,
+  Image as ImageIcon,
+  LayoutGrid,
   ListChecks,
   Maximize2,
   Minimize2,
   Minus,
+  Pin,
+  PinOff,
   Table2,
+  Trash2,
   X,
 } from 'lucide-react';
+import {
+  DynamicPanelContentType,
+  PanelChartView,
+  PanelCodeView,
+  PanelGalleryView,
+  PanelHtmlView,
+  PanelListView,
+  PanelMarkdownView,
+  PanelSourcesView,
+  PanelTableView,
+  serializePanelContentForCopy,
+} from './panelRenderers';
 
-export type DynamicPanelContentType = 'table' | 'list' | 'markdown' | 'html';
+export type { DynamicPanelContentType };
+
+export type DynamicPanelSnapZone = 'none' | 'left' | 'right' | 'full';
+
+export type DynamicPanelArrangeMode =
+  | 'tile'
+  | 'cascade'
+  | 'minimizeAll'
+  | 'closeAll'
+  | 'focus';
 
 export interface DynamicPanelPosition {
   x: number;
@@ -28,11 +57,15 @@ export interface DynamicPanelItem {
   title: string;
   contentType: DynamicPanelContentType;
   data: unknown;
+  badge?: string;
   position: DynamicPanelPosition;
   size: DynamicPanelSize;
   minimized: boolean;
   maximized: boolean;
+  pinned?: boolean;
+  snap?: DynamicPanelSnapZone;
   zIndex: number;
+  closing?: boolean;
 }
 
 export interface OpenPanelArgs {
@@ -40,8 +73,10 @@ export interface OpenPanelArgs {
   title?: string;
   contentType?: DynamicPanelContentType | string;
   data?: unknown;
+  badge?: string;
   position?: Partial<DynamicPanelPosition>;
   size?: Partial<DynamicPanelSize>;
+  pinned?: boolean;
 }
 
 export interface UpdatePanelArgs {
@@ -49,14 +84,21 @@ export interface UpdatePanelArgs {
   title?: string;
   contentType?: DynamicPanelContentType | string;
   data?: unknown;
+  badge?: string;
   position?: Partial<DynamicPanelPosition>;
   size?: Partial<DynamicPanelSize>;
   minimized?: boolean;
   maximized?: boolean;
+  pinned?: boolean;
 }
 
 export interface ClosePanelArgs {
   id?: string;
+}
+
+export interface ArrangePanelsArgs {
+  mode?: DynamicPanelArrangeMode;
+  targetId?: string;
 }
 
 interface DynamicPanelEngineProps {
@@ -64,11 +106,15 @@ interface DynamicPanelEngineProps {
   onFocus: (id: string) => void;
   onUpdate: (id: string, patch: Partial<DynamicPanelItem>) => void;
   onClose: (id: string) => void;
+  onArrange?: (mode: DynamicPanelArrangeMode, targetId?: string) => void;
 }
 
 const MIN_WIDTH = 260;
-const MIN_HEIGHT = 170;
-const VIEWPORT_MARGIN = 8;
+const MIN_HEIGHT = 180;
+const VIEWPORT_MARGIN = 10;
+const TOP_SAFE = 62;
+const BOTTOM_DOCK_RESERVE = 128;
+const SNAP_EDGE_THRESHOLD = 28;
 
 function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
@@ -84,425 +130,102 @@ function getViewportBounds(): { width: number; height: number } {
   };
 }
 
-function normalizeTableData(raw: unknown): { headers: string[]; rows: string[][] } {
-  let source: unknown = raw;
-  if (typeof source === 'string') {
-    const rawStr = source;
-    try {
-      source = JSON.parse(rawStr);
-    } catch {
-      return {
-        headers: ['Veri'],
-        rows: rawStr
-          .split('\n')
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .map((line) => [line]),
-      };
-    }
+function computeSnapRect(
+  zone: DynamicPanelSnapZone,
+  vp: { width: number; height: number }
+): { x: number; y: number; width: number; height: number } | null {
+  const usableW = Math.max(MIN_WIDTH, vp.width - VIEWPORT_MARGIN * 2);
+  const usableH = Math.max(MIN_HEIGHT, vp.height - TOP_SAFE - VIEWPORT_MARGIN - 8);
+  if (zone === 'full') {
+    return { x: VIEWPORT_MARGIN, y: TOP_SAFE, width: usableW, height: usableH };
   }
-
-  if (Array.isArray(source)) {
-    if (source.length === 0) return { headers: ['Boş'], rows: [] };
-    if (Array.isArray(source[0])) {
-      const firstRow = source[0] as unknown[];
-      const headers = firstRow.map((cell, i) => String(cell ?? `Sütun ${i + 1}`));
-      const rows = source.slice(1).map((r) =>
-        Array.isArray(r) ? headers.map((_, idx) => formatCellValue(r[idx])) : [formatCellValue(r)]
-      );
-      return { headers, rows };
-    }
-    if (typeof source[0] === 'object' && source[0] !== null) {
-      const keySet = new Set<string>();
-      for (const item of source) {
-        if (item && typeof item === 'object' && !Array.isArray(item)) {
-          for (const key of Object.keys(item as Record<string, unknown>)) {
-            keySet.add(key);
-          }
-        }
-      }
-      const headers = Array.from(keySet);
-      const rows = source.map((item) => {
-        const record =
-          item && typeof item === 'object' && !Array.isArray(item)
-            ? (item as Record<string, unknown>)
-            : {};
-        return headers.map((h) => formatCellValue(record[h]));
-      });
-      return { headers, rows };
-    }
-    return {
-      headers: ['Değer'],
-      rows: source.map((item) => [formatCellValue(item)]),
-    };
+  if (zone === 'left') {
+    const w = Math.max(MIN_WIDTH, Math.floor((usableW - VIEWPORT_MARGIN) / 2));
+    return { x: VIEWPORT_MARGIN, y: TOP_SAFE, width: w, height: usableH };
   }
-
-  if (source && typeof source === 'object') {
-    const obj = source as Record<string, unknown>;
-    const rawHeaders = Array.isArray(obj.headers)
-      ? obj.headers
-      : Array.isArray(obj.columns)
-        ? obj.columns
-        : null;
-    const rawRows = Array.isArray(obj.rows) ? obj.rows : null;
-
-    if (rawRows) {
-      if (rawHeaders && rawHeaders.length > 0) {
-        const headers = rawHeaders.map((h, i) => String(h ?? `Sütun ${i + 1}`));
-        const rows = rawRows.map((row) => {
-          if (Array.isArray(row)) {
-            return headers.map((_, idx) => formatCellValue(row[idx]));
-          }
-          if (row && typeof row === 'object') {
-            const rec = row as Record<string, unknown>;
-            return headers.map((h) => formatCellValue(rec[h]));
-          }
-          return [formatCellValue(row)];
-        });
-        return { headers, rows };
-      }
-      return normalizeTableData(rawRows);
-    }
-
-    const entries = Object.entries(obj);
-    return {
-      headers: ['Alan', 'Değer'],
-      rows: entries.map(([k, v]) => [k, formatCellValue(v)]),
-    };
+  if (zone === 'right') {
+    const w = Math.max(MIN_WIDTH, Math.floor((usableW - VIEWPORT_MARGIN) / 2));
+    return { x: vp.width - VIEWPORT_MARGIN - w, y: TOP_SAFE, width: w, height: usableH };
   }
-
-  return {
-    headers: ['Bilgi'],
-    rows: [[formatCellValue(source)]],
-  };
+  return null;
 }
 
-function formatCellValue(val: unknown): string {
-  if (val === null || val === undefined) return '—';
-  if (typeof val === 'string') return val;
-  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
-  try {
-    return JSON.stringify(val);
-  } catch {
-    return String(val);
-  }
+function detectSnapZone(
+  clientX: number,
+  clientY: number,
+  vp: { width: number; height: number }
+): DynamicPanelSnapZone {
+  if (clientY <= TOP_SAFE + 8) return 'full';
+  if (clientX <= SNAP_EDGE_THRESHOLD) return 'left';
+  if (clientX >= vp.width - SNAP_EDGE_THRESHOLD) return 'right';
+  return 'none';
 }
 
-interface NormalizedListItem {
-  title: string;
-  detail?: string;
-  badge?: string;
-  done?: boolean;
-}
-
-function normalizeListData(raw: unknown): NormalizedListItem[] {
-  let source: unknown = raw;
-  if (typeof source === 'string') {
-    const rawStr = source;
-    try {
-      source = JSON.parse(rawStr);
-    } catch {
-      return rawStr
-        .split('\n')
-        .map((line) => line.replace(/^[-*•\d.)\s]+/, '').trim())
-        .filter(Boolean)
-        .map((line) => ({ title: line }));
-    }
-  }
-
-  if (source && typeof source === 'object' && !Array.isArray(source)) {
-    const obj = source as Record<string, unknown>;
-    if (Array.isArray(obj.items)) {
-      source = obj.items;
-    } else {
-      return Object.entries(obj).map(([k, v]) => ({
-        title: k,
-        detail: formatCellValue(v),
-      }));
-    }
-  }
-
-  if (!Array.isArray(source)) {
-    return [{ title: formatCellValue(source) }];
-  }
-
-  return source.map((item) => {
-    if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
-      return { title: String(item) };
-    }
-    if (item && typeof item === 'object' && !Array.isArray(item)) {
-      const rec = item as Record<string, unknown>;
-      const title = String(rec.title ?? rec.label ?? rec.name ?? rec.text ?? formatCellValue(rec));
-      const detailRaw = rec.detail ?? rec.subtitle ?? rec.description ?? rec.value;
-      const badgeRaw = rec.badge ?? rec.status ?? rec.tag;
-      return {
-        title,
-        detail: detailRaw !== undefined && detailRaw !== null ? formatCellValue(detailRaw) : undefined,
-        badge: badgeRaw !== undefined && badgeRaw !== null ? formatCellValue(badgeRaw) : undefined,
-        done: Boolean(rec.done ?? rec.checked ?? rec.completed),
-      };
-    }
-    return { title: formatCellValue(item) };
-  });
-}
-
-function normalizeMarkdownText(raw: unknown): string {
-  if (typeof raw === 'string') return raw;
-  if (raw && typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
-    if (typeof obj.markdown === 'string') return obj.markdown;
-    if (typeof obj.text === 'string') return obj.text;
-    if (typeof obj.content === 'string') return obj.content;
-    try {
-      return '```json\n' + JSON.stringify(raw, null, 2) + '\n```';
-    } catch {
-      return String(raw);
-    }
-  }
-  return String(raw ?? '');
-}
-
-function normalizeHtmlPreviewDoc(raw: unknown): string {
-  let html = '';
-  if (typeof raw === 'string') {
-    html = raw;
-  } else if (raw && typeof raw === 'object') {
-    const obj = raw as Record<string, unknown>;
-    html = String(obj.html ?? obj.content ?? obj.markup ?? '');
-  } else {
-    html = String(raw ?? '');
-  }
-
-  const trimmed = html.trim();
-  if (/<!doctype html/i.test(trimmed) || /<html[\s>]/i.test(trimmed)) {
-    return trimmed;
-  }
-
-  return `<!doctype html>
-<html lang="tr">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <style>
-      * { box-sizing: border-box; }
-      body {
-        margin: 0;
-        padding: 14px;
-        background: #090a0e;
-        color: #f8fafc;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 13px;
-        line-height: 1.5;
-      }
-      a { color: #fbbf24; }
-      h1, h2, h3 { color: #fef3c7; margin: 0 0 8px; }
-      p { margin: 0 0 8px; color: #cbd5e1; }
-      table { width: 100%; border-collapse: collapse; margin: 8px 0; }
-      th, td { border: 1px solid rgba(255,255,255,0.12); padding: 6px 8px; text-align: left; }
-      th { background: rgba(245,158,11,0.14); color: #fef3c7; }
-    </style>
-  </head>
-  <body>${trimmed}</body>
-</html>`;
-}
-
-function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null = regex.exec(text);
-  let partIdx = 0;
-
-  while (match !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith('**') && token.endsWith('**')) {
-      nodes.push(
-        <strong key={`${keyPrefix}-b-${partIdx}`} className="font-semibold text-[#FEF3C7]">
-          {token.slice(2, -2)}
-        </strong>
-      );
-    } else if (token.startsWith('`') && token.endsWith('`')) {
-      nodes.push(
-        <code
-          key={`${keyPrefix}-c-${partIdx}`}
-          className="px-1.5 py-0.5 rounded bg-white/[0.08] border border-white/[0.08] font-mono text-[11.5px] text-[#FBBF24]"
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
-    } else if (token.startsWith('*') && token.endsWith('*')) {
-      nodes.push(
-        <em key={`${keyPrefix}-i-${partIdx}`} className="italic text-[#E2E8F0]">
-          {token.slice(1, -1)}
-        </em>
-      );
-    }
-    lastIndex = match.index + token.length;
-    partIdx += 1;
-    match = regex.exec(text);
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-  return nodes;
-}
-
-function SafeMarkdownView({ content }: { content: string }) {
-  const blocks = useMemo(() => {
-    const lines = content.replace(/\r\n/g, '\n').split('\n');
-    const out: React.ReactNode[] = [];
-    let i = 0;
-
-    while (i < lines.length) {
-      const line = lines[i];
-      const trimmed = line.trim();
-
-      if (!trimmed) {
-        i += 1;
-        continue;
-      }
-
-      if (trimmed.startsWith('```')) {
-        const codeLines: string[] = [];
-        i += 1;
-        while (i < lines.length && !lines[i].trim().startsWith('```')) {
-          codeLines.push(lines[i]);
-          i += 1;
-        }
-        i += 1;
-        out.push(
-          <pre
-            key={`code-${i}`}
-            className="selectable-text my-2 overflow-x-auto rounded-xl bg-[#050507] border border-white/[0.08] p-3 font-mono text-[11.5px] leading-relaxed text-[#E2E8F0]"
-          >
-            <code>{codeLines.join('\n')}</code>
-          </pre>
-        );
-        continue;
-      }
-
-      if (/^---+$/.test(trimmed) || /^\*\*\*+$/.test(trimmed)) {
-        out.push(<hr key={`hr-${i}`} className="my-3 border-white/[0.08]" />);
-        i += 1;
-        continue;
-      }
-
-      if (trimmed.startsWith('### ')) {
-        out.push(
-          <h4 key={`h3-${i}`} className="mt-3 mb-1 text-[13px] font-semibold text-[#FEF3C7]">
-            {renderInlineMarkdown(trimmed.slice(4), `h3-${i}`)}
-          </h4>
-        );
-        i += 1;
-        continue;
-      }
-      if (trimmed.startsWith('## ')) {
-        out.push(
-          <h3 key={`h2-${i}`} className="mt-3 mb-1.5 text-sm font-semibold text-[#FEF3C7]">
-            {renderInlineMarkdown(trimmed.slice(3), `h2-${i}`)}
-          </h3>
-        );
-        i += 1;
-        continue;
-      }
-      if (trimmed.startsWith('# ')) {
-        out.push(
-          <h2 key={`h1-${i}`} className="mt-2 mb-2 text-[15px] font-semibold tracking-wide text-[#F8FAFC]">
-            {renderInlineMarkdown(trimmed.slice(2), `h1-${i}`)}
-          </h2>
-        );
-        i += 1;
-        continue;
-      }
-
-      if (trimmed.startsWith('> ')) {
-        out.push(
-          <blockquote
-            key={`bq-${i}`}
-            className="my-2 border-l-2 border-[#F59E0B]/60 pl-3 text-xs italic text-[#CBD5E1]"
-          >
-            {renderInlineMarkdown(trimmed.slice(2), `bq-${i}`)}
-          </blockquote>
-        );
-        i += 1;
-        continue;
-      }
-
-      if (/^[-*•]\s+/.test(trimmed)) {
-        const items: string[] = [];
-        while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
-          items.push(lines[i].trim().replace(/^[-*•]\s+/, ''));
-          i += 1;
-        }
-        out.push(
-          <ul key={`ul-${i}`} className="my-1.5 space-y-1 pl-4 list-disc marker:text-[#F59E0B]">
-            {items.map((it, idx) => (
-              <li key={`li-${i}-${idx}`} className="text-[12.5px] leading-relaxed text-[#CBD5E1]">
-                {renderInlineMarkdown(it, `li-${i}-${idx}`)}
-              </li>
-            ))}
-          </ul>
-        );
-        continue;
-      }
-
-      if (/^\d+\.\s+/.test(trimmed)) {
-        const items: string[] = [];
-        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
-          items.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
-          i += 1;
-        }
-        out.push(
-          <ol key={`ol-${i}`} className="my-1.5 space-y-1 pl-4 list-decimal marker:text-[#F59E0B]">
-            {items.map((it, idx) => (
-              <li key={`oli-${i}-${idx}`} className="text-[12.5px] leading-relaxed text-[#CBD5E1]">
-                {renderInlineMarkdown(it, `oli-${i}-${idx}`)}
-              </li>
-            ))}
-          </ol>
-        );
-        continue;
-      }
-
-      out.push(
-        <p key={`p-${i}`} className="my-1.5 text-[12.5px] leading-relaxed text-[#CBD5E1]">
-          {renderInlineMarkdown(trimmed, `p-${i}`)}
-        </p>
-      );
-      i += 1;
-    }
-
-    return out;
-  }, [content]);
-
-  return <div className="selectable-text space-y-0.5">{blocks}</div>;
-}
-
-function PanelIcon({ type }: { type: DynamicPanelContentType }) {
+function PanelIcon({ type, className = 'w-3.5 h-3.5' }: { type: DynamicPanelContentType; className?: string }) {
   switch (type) {
     case 'table':
-      return <Table2 className="w-3.5 h-3.5 text-[#F59E0B]" />;
+      return <Table2 className={className} />;
     case 'list':
-      return <ListChecks className="w-3.5 h-3.5 text-[#F59E0B]" />;
+      return <ListChecks className={className} />;
     case 'html':
-      return <Code2 className="w-3.5 h-3.5 text-[#F59E0B]" />;
+      return <Code2 className={className} />;
+    case 'code':
+      return <Code2 className={className} />;
+    case 'chart':
+      return <BarChart3 className={className} />;
+    case 'gallery':
+    case 'image':
+      return <ImageIcon className={className} />;
+    case 'sources':
+      return <Globe className={className} />;
     default:
-      return <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />;
+      return <FileText className={className} />;
   }
+}
+
+function getBadgeStyle(badge: string): { dot: string; pill: string } {
+  const lower = badge.toLocaleLowerCase('tr-TR');
+  if (lower.includes('canlı') || lower.includes('live')) {
+    return {
+      dot: 'bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.9)] animate-pulse',
+      pill: 'bg-[#10B981]/14 border-[#10B981]/30 text-[#6EE7B7]',
+    };
+  }
+  if (lower.includes('internet') || lower.includes('arama') || lower.includes('kaynak')) {
+    return {
+      dot: 'bg-[#38BDF8] shadow-[0_0_8px_rgba(56,189,248,0.85)]',
+      pill: 'bg-[#38BDF8]/14 border-[#38BDF8]/30 text-[#BAE6FD]',
+    };
+  }
+  if (lower.includes('hafıza') || lower.includes('bellek')) {
+    return {
+      dot: 'bg-[#F59E0B] shadow-[0_0_8px_rgba(245,158,11,0.85)]',
+      pill: 'bg-[#F59E0B]/14 border-[#F59E0B]/30 text-[#FEF3C7]',
+    };
+  }
+  return {
+    dot: 'bg-[#F59E0B]',
+    pill: 'bg-white/[0.06] border-white/[0.12] text-[#CBD5E1]',
+  };
 }
 
 interface FloatingPanelCardProps {
   panel: DynamicPanelItem;
+  isActive: boolean;
   onFocus: (id: string) => void;
   onUpdate: (id: string, patch: Partial<DynamicPanelItem>) => void;
   onClose: (id: string) => void;
+  onSnapPreview: (zone: DynamicPanelSnapZone) => void;
 }
 
-function FloatingPanelCard({ panel, onFocus, onUpdate, onClose }: FloatingPanelCardProps) {
+function FloatingPanelCard({
+  panel,
+  isActive,
+  onFocus,
+  onUpdate,
+  onClose,
+  onSnapPreview,
+}: FloatingPanelCardProps) {
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -510,30 +233,60 @@ function FloatingPanelCard({ panel, onFocus, onUpdate, onClose }: FloatingPanelC
     originX: number;
     originY: number;
   } | null>(null);
+
+  const resizeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originW: number;
+    originH: number;
+  } | null>(null);
+
   const [dragging, setDragging] = useState(false);
+  const [resizing, setResizing] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const vp = getViewportBounds();
   const maxWidth = Math.max(MIN_WIDTH, vp.width - VIEWPORT_MARGIN * 2);
-  const maxHeight = Math.max(MIN_HEIGHT, vp.height - 96);
+  const maxHeight = Math.max(MIN_HEIGHT, vp.height - TOP_SAFE - VIEWPORT_MARGIN);
 
-  const effectiveWidth = panel.maximized ? maxWidth : clamp(panel.size.width, MIN_WIDTH, maxWidth);
+  const snapRect =
+    !panel.maximized && panel.snap && panel.snap !== 'none'
+      ? computeSnapRect(panel.snap, vp)
+      : null;
+
+  const effectiveWidth = panel.maximized
+    ? maxWidth
+    : snapRect
+      ? snapRect.width
+      : clamp(panel.size.width, MIN_WIDTH, maxWidth);
   const effectiveHeight = panel.maximized
     ? maxHeight
-    : clamp(panel.size.height, MIN_HEIGHT, maxHeight);
+    : snapRect
+      ? snapRect.height
+      : clamp(panel.size.height, MIN_HEIGHT, maxHeight);
 
   const effectiveX = panel.maximized
     ? VIEWPORT_MARGIN
-    : clamp(panel.position.x, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vp.width - effectiveWidth - VIEWPORT_MARGIN));
+    : snapRect
+      ? snapRect.x
+      : clamp(
+          panel.position.x,
+          VIEWPORT_MARGIN,
+          Math.max(VIEWPORT_MARGIN, vp.width - effectiveWidth - VIEWPORT_MARGIN)
+        );
   const effectiveY = panel.maximized
-    ? 68
-    : clamp(
-        panel.position.y,
-        56,
-        Math.max(56, vp.height - (panel.minimized ? 56 : effectiveHeight) - VIEWPORT_MARGIN)
-      );
+    ? TOP_SAFE
+    : snapRect
+      ? snapRect.y
+      : clamp(
+          panel.position.y,
+          TOP_SAFE,
+          Math.max(TOP_SAFE, vp.height - effectiveHeight - VIEWPORT_MARGIN)
+        );
 
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (panel.maximized) return;
+    if (panel.maximized || panel.closing) return;
     if ((e.target as HTMLElement).closest('button')) return;
     onFocus(panel.id);
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -560,10 +313,15 @@ function FloatingPanelCard({ panel, onFocus, onUpdate, onClose }: FloatingPanelC
     );
     const nextY = clamp(
       drag.originY + dy,
-      56,
-      Math.max(56, bounds.height - (panel.minimized ? 56 : effectiveHeight) - VIEWPORT_MARGIN)
+      TOP_SAFE,
+      Math.max(TOP_SAFE, bounds.height - effectiveHeight - VIEWPORT_MARGIN)
     );
-    onUpdate(panel.id, { position: { x: nextX, y: nextY } });
+    onUpdate(panel.id, {
+      snap: 'none',
+      position: { x: nextX, y: nextY },
+    });
+    const zone = detectSnapZone(e.clientX, e.clientY, bounds);
+    onSnapPreview(zone);
   };
 
   const handleHeaderPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -571,30 +329,99 @@ function FloatingPanelCard({ panel, onFocus, onUpdate, onClose }: FloatingPanelC
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      const bounds = getViewportBounds();
+      const zone = detectSnapZone(e.clientX, e.clientY, bounds);
       dragRef.current = null;
       setDragging(false);
+      onSnapPreview('none');
+      if (zone === 'full') {
+        onUpdate(panel.id, { maximized: true, snap: 'full' });
+      } else if (zone === 'left' || zone === 'right') {
+        const rect = computeSnapRect(zone, bounds);
+        if (rect) {
+          onUpdate(panel.id, {
+            maximized: false,
+            snap: zone,
+            position: { x: rect.x, y: rect.y },
+            size: { width: rect.width, height: rect.height },
+          });
+        }
+      }
     }
   };
 
-  const tableData = useMemo(
-    () => (panel.contentType === 'table' ? normalizeTableData(panel.data) : null),
-    [panel.contentType, panel.data]
-  );
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (panel.maximized || panel.closing) return;
+    e.stopPropagation();
+    onFocus(panel.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    resizeRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originW: effectiveWidth,
+      originH: effectiveHeight,
+    };
+    setResizing(true);
+  };
 
-  const listData = useMemo(
-    () => (panel.contentType === 'list' ? normalizeListData(panel.data) : null),
-    [panel.contentType, panel.data]
-  );
+  const handleResizePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const r = resizeRef.current;
+    if (!r || r.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const bounds = getViewportBounds();
+    const nextW = clamp(
+      r.originW + (e.clientX - r.startX),
+      MIN_WIDTH,
+      Math.max(MIN_WIDTH, bounds.width - effectiveX - VIEWPORT_MARGIN)
+    );
+    const nextH = clamp(
+      r.originH + (e.clientY - r.startY),
+      MIN_HEIGHT,
+      Math.max(MIN_HEIGHT, bounds.height - effectiveY - VIEWPORT_MARGIN)
+    );
+    onUpdate(panel.id, {
+      snap: 'none',
+      size: { width: nextW, height: nextH },
+    });
+  };
 
-  const markdownText = useMemo(
-    () => (panel.contentType === 'markdown' ? normalizeMarkdownText(panel.data) : ''),
-    [panel.contentType, panel.data]
-  );
+  const handleResizePointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (resizeRef.current?.pointerId === e.pointerId) {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      resizeRef.current = null;
+      setResizing(false);
+    }
+  };
 
-  const htmlDoc = useMemo(
-    () => (panel.contentType === 'html' ? normalizeHtmlPreviewDoc(panel.data) : ''),
-    [panel.contentType, panel.data]
-  );
+  const handleCopyContent = () => {
+    const serialized = serializePanelContentForCopy(panel.contentType, panel.data);
+    void (async () => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(serialized);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = serialized;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1600);
+      } catch {
+        // Ignore clipboard errors silently
+      }
+    })();
+  };
+
+  const badgeStyle = panel.badge ? getBadgeStyle(panel.badge) : null;
+  const computedZ = panel.zIndex + (panel.pinned ? 100 : 0);
 
   return (
     <section
@@ -604,40 +431,81 @@ function FloatingPanelCard({ panel, onFocus, onUpdate, onClose }: FloatingPanelC
         left: `${effectiveX}px`,
         top: `${effectiveY}px`,
         width: `${effectiveWidth}px`,
-        height: panel.minimized ? 'auto' : `${effectiveHeight}px`,
-        zIndex: panel.zIndex,
+        height: `${effectiveHeight}px`,
+        zIndex: computedZ,
       }}
-      className={`fixed flex flex-col overflow-hidden rounded-2xl bg-[#0D0E12]/92 border backdrop-blur-xl shadow-[0_22px_54px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.06)] transition-shadow ${
-        dragging ? 'border-[#F59E0B]/45 shadow-[0_24px_60px_rgba(245,158,11,0.16)]' : 'border-white/[0.08]'
+      className={`fixed flex flex-col overflow-hidden rounded-2xl bg-[#0B0D12]/[0.82] backdrop-blur-xl border transition-[opacity,border-color,box-shadow] duration-200 ${
+        panel.closing ? 'pedro-panel-exit' : 'pedro-panel-enter'
+      } ${
+        dragging || resizing
+          ? 'border-[#F59E0B]/55 shadow-[0_28px_72px_rgba(0,0,0,0.82),0_0_32px_rgba(245,158,11,0.16),inset_0_1px_0_rgba(254,243,199,0.14)] opacity-100'
+          : isActive
+            ? 'border-[#F59E0B]/40 shadow-[0_24px_64px_rgba(0,0,0,0.78),0_0_24px_rgba(245,158,11,0.11),inset_0_1px_0_rgba(254,243,199,0.12)] opacity-100'
+            : 'border-white/[0.10] shadow-[0_14px_36px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.06)] opacity-[0.86]'
       }`}
     >
-      {/* Draggable Header Bar */}
+      {/* Top Window Bar */}
       <div
         onPointerDown={handleHeaderPointerDown}
         onPointerMove={handleHeaderPointerMove}
         onPointerUp={handleHeaderPointerUp}
         onPointerCancel={handleHeaderPointerUp}
-        className={`shrink-0 h-11 px-3 flex items-center justify-between gap-2 border-b border-white/[0.07] bg-white/[0.02] touch-none ${
+        onDoubleClick={() =>
+          onUpdate(panel.id, {
+            maximized: !panel.maximized,
+            snap: panel.maximized ? 'none' : 'full',
+          })
+        }
+        className={`shrink-0 h-11 px-3 flex items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.025] touch-none ${
           panel.maximized ? 'cursor-default' : dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
+        {/* Left: Content icon + title + optional status badge */}
         <div className="flex items-center gap-2 min-w-0">
-          <GripHorizontal className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-          <div className="w-6 h-6 rounded-lg bg-[#F59E0B]/12 border border-[#F59E0B]/25 flex items-center justify-center shrink-0">
+          <div
+            className={`w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 ${
+              isActive
+                ? 'bg-[#F59E0B]/16 border-[#F59E0B]/35 text-[#FBBF24]'
+                : 'bg-white/[0.06] border-white/[0.12] text-[#CBD5E1]'
+            }`}
+          >
             <PanelIcon type={panel.contentType} />
           </div>
-          <span className="truncate font-display text-[12px] font-medium tracking-[0.06em] text-[#F8FAFC]">
+          <span className="truncate font-display text-[12px] font-medium tracking-[0.04em] text-[#F8FAFC]">
             {panel.title}
           </span>
+          {panel.badge && badgeStyle && (
+            <span
+              className={`hidden xs:inline-flex sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-medium shrink-0 ${badgeStyle.pill}`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${badgeStyle.dot}`} />
+              <span>{panel.badge}</span>
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Right: Pin, Minimize, Maximize, Copy, Close */}
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
-            onClick={() => onUpdate(panel.id, { minimized: !panel.minimized })}
-            aria-label={panel.minimized ? 'Genişlet' : 'Küçült'}
-            title={panel.minimized ? 'Genişlet' : 'Küçült'}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FEF3C7] hover:bg-white/[0.08] active:scale-[0.94] transition-all cursor-pointer"
+            onClick={() => onUpdate(panel.id, { pinned: !panel.pinned })}
+            aria-label={panel.pinned ? 'Sabitlemeyi kaldır' : 'Üstte sabitle'}
+            title={panel.pinned ? 'Sabitlemeyi kaldır' : 'Üstte sabitle'}
+            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all active:scale-[0.92] cursor-pointer ${
+              panel.pinned
+                ? 'bg-[#F59E0B]/18 text-[#FBBF24]'
+                : 'text-[#94A3B8] hover:text-[#FEF3C7] hover:bg-white/[0.08]'
+            }`}
+          >
+            {panel.pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onUpdate(panel.id, { minimized: true })}
+            aria-label="Dock'a küçült"
+            title="Dock'a küçült"
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FEF3C7] hover:bg-white/[0.08] active:scale-[0.92] transition-all cursor-pointer"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
@@ -647,12 +515,12 @@ function FloatingPanelCard({ panel, onFocus, onUpdate, onClose }: FloatingPanelC
             onClick={() =>
               onUpdate(panel.id, {
                 maximized: !panel.maximized,
-                minimized: false,
+                snap: panel.maximized ? 'none' : 'full',
               })
             }
-            aria-label={panel.maximized ? 'Normal boyut' : 'Büyüt'}
-            title={panel.maximized ? 'Normal boyut' : 'Büyüt'}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FEF3C7] hover:bg-white/[0.08] active:scale-[0.94] transition-all cursor-pointer"
+            aria-label={panel.maximized ? 'Eski boyut' : 'Tam ekran'}
+            title={panel.maximized ? 'Eski boyut' : 'Tam ekran'}
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FEF3C7] hover:bg-white/[0.08] active:scale-[0.92] transition-all cursor-pointer"
           >
             {panel.maximized ? (
               <Minimize2 className="w-3.5 h-3.5" />
@@ -663,10 +531,24 @@ function FloatingPanelCard({ panel, onFocus, onUpdate, onClose }: FloatingPanelC
 
           <button
             type="button"
+            onClick={handleCopyContent}
+            aria-label="İçeriği kopyala"
+            title="İçeriği kopyala"
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FEF3C7] hover:bg-white/[0.08] active:scale-[0.92] transition-all cursor-pointer"
+          >
+            {copied ? (
+              <Check className="w-3.5 h-3.5 text-[#10B981]" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => onClose(panel.id)}
             aria-label="Kapat"
             title="Kapat"
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/14 active:scale-[0.94] transition-all cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/16 active:scale-[0.92] transition-all cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -674,106 +556,68 @@ function FloatingPanelCard({ panel, onFocus, onUpdate, onClose }: FloatingPanelC
       </div>
 
       {/* Body Content */}
-      {!panel.minimized && (
-        <div className="flex-1 min-h-0 overflow-auto p-3.5">
-          {panel.contentType === 'table' && tableData && (
-            <div className="selectable-text overflow-x-auto rounded-xl border border-white/[0.07] bg-[#050507]/70">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-white/[0.08] bg-[#F59E0B]/[0.08]">
-                    {tableData.headers.map((header, idx) => (
-                      <th
-                        key={`${header}-${idx}`}
-                        className="px-3 py-2 font-medium text-[#FEF3C7] whitespace-nowrap"
-                      >
-                        {header}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {tableData.rows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={Math.max(1, tableData.headers.length)}
-                        className="px-3 py-4 text-center text-[#64748B]"
-                      >
-                        Kayıt bulunamadı.
-                      </td>
-                    </tr>
-                  ) : (
-                    tableData.rows.map((row, rowIdx) => (
-                      <tr
-                        key={rowIdx}
-                        className="border-b border-white/[0.05] last:border-b-0 hover:bg-white/[0.03]"
-                      >
-                        {row.map((cell, cellIdx) => (
-                          <td key={cellIdx} className="px-3 py-2 text-[#CBD5E1] align-top">
-                            {cell}
-                          </td>
-                        ))}
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
+      <div className="flex-1 min-h-0 overflow-auto p-3.5">
+        {panel.contentType === 'table' && <PanelTableView data={panel.data} />}
+        {panel.contentType === 'list' && <PanelListView data={panel.data} />}
+        {panel.contentType === 'markdown' && <PanelMarkdownView data={panel.data} />}
+        {panel.contentType === 'html' && <PanelHtmlView data={panel.data} title={panel.title} />}
+        {panel.contentType === 'chart' && <PanelChartView data={panel.data} />}
+        {(panel.contentType === 'gallery' || panel.contentType === 'image') && (
+          <PanelGalleryView data={panel.data} />
+        )}
+        {panel.contentType === 'code' && <PanelCodeView data={panel.data} />}
+        {panel.contentType === 'sources' && <PanelSourcesView data={panel.data} />}
+      </div>
 
-          {panel.contentType === 'list' && listData && (
-            <ul className="selectable-text space-y-2">
-              {listData.map((item, idx) => (
-                <li
-                  key={`${item.title}-${idx}`}
-                  className="rounded-xl bg-[#050507]/70 border border-white/[0.07] px-3 py-2.5 flex items-start justify-between gap-2.5"
-                >
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <span
-                      className={`mt-1.5 h-1.5 w-1.5 rounded-full shrink-0 ${
-                        item.done ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
-                      }`}
-                    />
-                    <div className="min-w-0">
-                      <div
-                        className={`text-xs font-medium ${
-                          item.done ? 'text-[#94A3B8] line-through' : 'text-[#F8FAFC]'
-                        }`}
-                      >
-                        {item.title}
-                      </div>
-                      {item.detail && (
-                        <div className="mt-0.5 text-[11px] text-[#94A3B8] leading-snug">
-                          {item.detail}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  {item.badge && (
-                    <span className="px-2 py-0.5 rounded-md bg-[#F59E0B]/12 border border-[#F59E0B]/28 text-[10px] font-medium text-[#FEF3C7] shrink-0">
-                      {item.badge}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {panel.contentType === 'markdown' && <SafeMarkdownView content={markdownText} />}
-
-          {panel.contentType === 'html' && (
-            <div className="h-full min-h-[160px] w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#090A0E]">
-              <iframe
-                sandbox=""
-                title={panel.title}
-                srcDoc={htmlDoc}
-                className="w-full h-full min-h-[160px] border-0 bg-[#090A0E]"
-              />
-            </div>
-          )}
-        </div>
+      {/* Touch Resize Handle (bottom-right) */}
+      {!panel.maximized && (
+        <button
+          type="button"
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={handleResizePointerUp}
+          onPointerCancel={handleResizePointerUp}
+          aria-label="Boyutlandır"
+          title="Boyutlandır"
+          className="absolute right-0.5 bottom-0.5 w-6 h-6 flex items-end justify-end p-1 text-[#94A3B8]/60 hover:text-[#FBBF24] touch-none cursor-nwse-resize"
+        >
+          <svg viewBox="0 0 12 12" className="w-3 h-3" fill="none" aria-hidden="true">
+            <path d="M11 3L3 11M11 7L7 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
       )}
     </section>
   );
+}
+
+export function computeTiledLayouts(
+  panels: DynamicPanelItem[],
+  vp = getViewportBounds()
+): Map<string, { x: number; y: number; width: number; height: number }> {
+  const result = new Map<string, { x: number; y: number; width: number; height: number }>();
+  const visible = panels.filter((p) => !p.closing);
+  if (visible.length === 0) return result;
+
+  const usableW = Math.max(MIN_WIDTH, vp.width - VIEWPORT_MARGIN * 2);
+  const usableH = Math.max(MIN_HEIGHT, vp.height - TOP_SAFE - BOTTOM_DOCK_RESERVE);
+  const cols = visible.length === 1 ? 1 : visible.length <= 4 ? 2 : 3;
+  const rows = Math.ceil(visible.length / cols);
+  const gap = 10;
+  const cellW = Math.max(MIN_WIDTH, Math.floor((usableW - gap * (cols - 1)) / cols));
+  const cellH = Math.max(MIN_HEIGHT, Math.floor((usableH - gap * (rows - 1)) / rows));
+
+  visible.forEach((p, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    result.set(p.id, {
+      x: VIEWPORT_MARGIN + col * (cellW + gap),
+      y: TOP_SAFE + row * (cellH + gap),
+      width: cellW,
+      height: cellH,
+    });
+  });
+
+  return result;
 }
 
 export function DynamicPanelEngine({
@@ -781,21 +625,120 @@ export function DynamicPanelEngine({
   onFocus,
   onUpdate,
   onClose,
+  onArrange,
 }: DynamicPanelEngineProps) {
+  const [snapPreview, setSnapPreview] = useState<DynamicPanelSnapZone>('none');
+
+  const visiblePanels = useMemo(
+    () => panels.filter((p) => !p.minimized),
+    [panels]
+  );
+
+  const minimizedPanels = useMemo(
+    () => panels.filter((p) => p.minimized && !p.closing),
+    [panels]
+  );
+
+  const activePanelId = useMemo(() => {
+    let best: DynamicPanelItem | null = null;
+    let bestScore = -Infinity;
+    for (const p of visiblePanels) {
+      if (p.closing) continue;
+      const score = p.zIndex + (p.pinned ? 100 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+    return best?.id ?? null;
+  }, [visiblePanels]);
+
   if (panels.length === 0) return null;
+
+  const vp = getViewportBounds();
+  const snapRect = snapPreview !== 'none' ? computeSnapRect(snapPreview, vp) : null;
+  const showDock = minimizedPanels.length > 0 || panels.filter((p) => !p.closing).length >= 2;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-30">
-      {panels.map((panel) => (
+      {/* Translucent amber snap preview silhouette while dragging near edges */}
+      {snapRect && (
+        <div
+          aria-hidden="true"
+          style={{
+            left: `${snapRect.x}px`,
+            top: `${snapRect.y}px`,
+            width: `${snapRect.width}px`,
+            height: `${snapRect.height}px`,
+          }}
+          className="fixed z-20 rounded-2xl border-2 border-[#F59E0B]/60 bg-[#F59E0B]/10 backdrop-blur-[2px] transition-all duration-150"
+        />
+      )}
+
+      {/* Open floating windows */}
+      {visiblePanels.map((panel) => (
         <div key={panel.id} className="pointer-events-auto">
           <FloatingPanelCard
             panel={panel}
+            isActive={panel.id === activePanelId}
             onFocus={onFocus}
             onUpdate={onUpdate}
             onClose={onClose}
+            onSnapPreview={setSnapPreview}
           />
         </div>
       ))}
+
+      {/* Bottom Mini Dock for minimized windows & quick multi-window actions */}
+      {showDock && (
+        <div className="pointer-events-auto fixed bottom-[82px] sm:bottom-[92px] left-1/2 -translate-x-1/2 z-[115] max-w-[92vw] pedro-dock-enter">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar rounded-full bg-[#0B0D12]/[0.86] border border-white/[0.11] backdrop-blur-2xl px-2.5 py-1.5 shadow-[0_14px_38px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.08)]">
+            {minimizedPanels.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  onUpdate(p.id, { minimized: false });
+                  onFocus(p.id);
+                }}
+                title={`${p.title} penceresini aç`}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white/[0.06] hover:bg-[#F59E0B]/16 border border-white/[0.08] hover:border-[#F59E0B]/35 text-[11px] font-medium text-[#F8FAFC] transition-all active:scale-[0.96] cursor-pointer shrink-0 max-w-[160px]"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B] shrink-0" />
+                <PanelIcon type={p.contentType} className="w-3 h-3 text-[#FBBF24] shrink-0" />
+                <span className="truncate">{p.title}</span>
+              </button>
+            ))}
+
+            {minimizedPanels.length > 0 && panels.filter((p) => !p.closing).length >= 2 && (
+              <span className="h-4 w-px bg-white/[0.12] shrink-0" aria-hidden="true" />
+            )}
+
+            {panels.filter((p) => !p.closing).length >= 2 && onArrange && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onArrange('tile')}
+                  title="Tümünü Diz"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white/[0.05] hover:bg-[#38BDF8]/16 border border-white/[0.08] hover:border-[#38BDF8]/35 text-[11px] font-medium text-[#BAE6FD] transition-all active:scale-[0.96] cursor-pointer shrink-0"
+                >
+                  <LayoutGrid className="w-3 h-3" />
+                  <span className="whitespace-nowrap">Tümünü Diz</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onArrange('closeAll')}
+                  title="Tümünü Kapat"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full bg-white/[0.05] hover:bg-[#EF4444]/16 border border-white/[0.08] hover:border-[#EF4444]/35 text-[11px] font-medium text-[#FCA5A5] transition-all active:scale-[0.96] cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span className="whitespace-nowrap">Tümünü Kapat</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

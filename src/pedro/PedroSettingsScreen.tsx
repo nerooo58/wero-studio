@@ -9,20 +9,52 @@ import {
   FolderGit2,
   Globe,
   HardDrive,
+  Mic,
   Network,
   Plug,
+  Plus,
   Presentation,
   RefreshCw,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import {
+  ApiVaultEntry,
+  addApiVaultEntry,
+  deleteApiVaultEntry,
+  detectApiProvider,
+  getProviderBadge,
+  getVaultPoolStatus,
+  loadApiVault,
+  maskApiKey,
+  updateApiVaultEntry,
+} from './apiVault';
+import {
+  DEFAULT_WAKE_PHRASES,
+  PEDRO_VOICE_OPTIONS,
   PedroStorageSummary,
+  PedroVoiceName,
   clearTemporaryCaches,
   formatStorageBytes,
   inspectPedroStorage,
-  loadPedroApiKeys,
-  savePedroApiKeys,
+  loadPedroVoice,
+  savePedroVoice,
 } from './pedroStorage';
+import { ensurePedroMemoryAccess } from './pedroMemory';
+import {
+  VoicePrintProfile,
+  isVoicePrintEnabled,
+  loadVoicePrintProfile,
+  recordVoiceSample,
+  resetVoicePrintProfile,
+  saveVoicePrintProfileFromSamples,
+  setVoicePrintEnabled,
+} from './voicePrint';
+import {
+  getWakeWordServiceState,
+  setWakeWordPhrases,
+  setWakeWordServiceEnabled,
+} from './wakeWordBridge';
 
 export type PedroSettingsSection = 'root' | 'apis' | 'connectors' | 'storage' | 'version';
 
@@ -74,19 +106,40 @@ export function PedroSettingsScreen({
 }: PedroSettingsScreenProps) {
   const [section, setSection] = useState<PedroSettingsSection>(initialSection);
 
-  // API keys state
-  const [geminiKey, setGeminiKey] = useState('');
-  const [groqKey, setGroqKey] = useState('');
-  const [pixabayKey, setPixabayKey] = useState('');
-  const [showGemini, setShowGemini] = useState(false);
-  const [showGroq, setShowGroq] = useState(false);
-  const [showPixabay, setShowPixabay] = useState(false);
+  // Universal API Vault state
+  const [vaultEntries, setVaultEntries] = useState<ApiVaultEntry[]>([]);
+  const [addFormOpen, setAddFormOpen] = useState(false);
+  const [newApiKey, setNewApiKey] = useState('');
+  const [newApiLabel, setNewApiLabel] = useState('');
+  const [newApiBaseUrl, setNewApiBaseUrl] = useState('');
+  const [showNewApiKey, setShowNewApiKey] = useState(false);
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [apiSavedBanner, setApiSavedBanner] = useState(false);
+  const [apiBannerText, setApiBannerText] = useState('API kasası güncellendi');
+
+  // Voice Print ("Sadece Beni Tanı") state
+  const [voiceProfile, setVoiceProfile] = useState<VoicePrintProfile | null>(null);
+  const [voicePrintOn, setVoicePrintOn] = useState(false);
+  const [enrolledSamples, setEnrolledSamples] = useState<number[][]>([]);
+  const [recordingSample, setRecordingSample] = useState(false);
+  const [voicePrintNotice, setVoicePrintNotice] = useState('');
+
+  // Voice & Wake-Word state
+  const [selectedVoice, setSelectedVoice] = useState<PedroVoiceName>(() => loadPedroVoice());
+  const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
+  const [wakePhrases, setWakePhrases] = useState<string>(DEFAULT_WAKE_PHRASES);
+  const [wakeWordNotice, setWakeWordNotice] = useState('');
 
   // Storage state
   const [storage, setStorage] = useState<PedroStorageSummary | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState('');
+
+  const showApiNotice = (text: string) => {
+    setApiBannerText(text);
+    setApiSavedBanner(true);
+    window.setTimeout(() => setApiSavedBanner(false), 2600);
+  };
 
   useEffect(() => {
     setSection(initialSection);
@@ -94,25 +147,136 @@ export function PedroSettingsScreen({
 
   useEffect(() => {
     if (section === 'apis') {
-      const loaded = loadPedroApiKeys();
-      setGeminiKey(loaded.geminiKey);
-      setGroqKey(loaded.groqKey);
-      setPixabayKey(loaded.pixabayKey);
+      setVaultEntries(loadApiVault());
+      setSelectedVoice(loadPedroVoice());
+      setVoiceProfile(loadVoicePrintProfile());
+      setVoicePrintOn(isVoicePrintEnabled());
       setApiSavedBanner(false);
+      setWakeWordNotice('');
+      setVoicePrintNotice('');
+      void getWakeWordServiceState().then((st) => {
+        setWakeWordEnabled(st.enabled);
+        setWakePhrases(st.phrases || DEFAULT_WAKE_PHRASES);
+      });
     } else if (section === 'storage') {
       void inspectPedroStorage().then(setStorage);
       setCacheNotice('');
     }
   }, [section]);
 
-  const handleSaveApis = () => {
-    savePedroApiKeys({
-      geminiKey: geminiKey.trim(),
-      groqKey: groqKey.trim(),
-      pixabayKey: pixabayKey.trim(),
+  const detectedDraft = detectApiProvider(newApiKey);
+
+  const handleAddApiEntry = () => {
+    const cleanKey = newApiKey.trim();
+    if (!cleanKey) return;
+    const added = addApiVaultEntry({
+      key: cleanKey,
+      label: newApiLabel.trim() || detectedDraft.defaultLabel,
+      type: detectedDraft.type,
+      baseUrl: newApiBaseUrl.trim() || detectedDraft.defaultBaseUrl,
+      enabled: true,
     });
-    setApiSavedBanner(true);
-    window.setTimeout(() => setApiSavedBanner(false), 2600);
+    if (added) {
+      setVaultEntries(loadApiVault());
+      setNewApiKey('');
+      setNewApiLabel('');
+      setNewApiBaseUrl('');
+      setShowNewApiKey(false);
+      setAddFormOpen(false);
+      showApiNotice(`${added.label} kasaya eklendi`);
+    }
+  };
+
+  const handleToggleApiEntry = (entry: ApiVaultEntry) => {
+    const updated = updateApiVaultEntry(entry.id, { enabled: !entry.enabled });
+    setVaultEntries(updated);
+  };
+
+  const handleDeleteApiEntry = (id: string) => {
+    const updated = deleteApiVaultEntry(id);
+    setVaultEntries(updated);
+    showApiNotice('API anahtarı silindi');
+  };
+
+  const handleRecordVoiceSample = async () => {
+    if (recordingSample) return;
+    setRecordingSample(true);
+    setVoicePrintNotice('Konuşun: “Hey Pedro”...');
+    try {
+      const res = await recordVoiceSample(1500);
+      if (!res.ok || !res.vector) {
+        setVoicePrintNotice(res.error || 'Ses örneği alınamadı.');
+        return;
+      }
+      const nextSamples = [...enrolledSamples, res.vector];
+      if (nextSamples.length >= 3) {
+        const saved = saveVoicePrintProfileFromSamples(nextSamples);
+        setVoiceProfile(saved);
+        setVoicePrintOn(true);
+        setEnrolledSamples([]);
+        setVoicePrintNotice('Ses iziniz kaydedildi! Artık yalnızca sizin sesiniz tanınır.');
+      } else {
+        setEnrolledSamples(nextSamples);
+        setVoicePrintNotice(`Örnek ${nextSamples.length}/3 alındı. Lütfen tekrar “Hey Pedro” deyin.`);
+      }
+    } finally {
+      setRecordingSample(false);
+    }
+  };
+
+  const handleToggleVoicePrint = () => {
+    if (!voiceProfile && !voicePrintOn) {
+      setVoicePrintNotice('Önce 3 kısa ses örneği kaydedin.');
+      return;
+    }
+    const next = !voicePrintOn;
+    setVoicePrintOn(next);
+    setVoicePrintEnabled(next);
+    setVoicePrintNotice(
+      next ? 'Sadece patronun sesi dinlenecek.' : 'Ses izi doğrulaması kapatıldı.'
+    );
+  };
+
+  const handleResetVoicePrint = () => {
+    resetVoicePrintProfile();
+    setVoiceProfile(null);
+    setVoicePrintOn(false);
+    setEnrolledSamples([]);
+    setVoicePrintNotice('Ses izi sıfırlandı.');
+  };
+
+  const handleToggleWakeWord = async () => {
+    const next = !wakeWordEnabled;
+    setWakeWordEnabled(next);
+    const res = await setWakeWordServiceEnabled(next);
+    if (res.permissionRequired) {
+      setWakeWordNotice('Uyandırma servisi için mikrofon izni gerekli.');
+    } else if (next) {
+      setWakeWordNotice(
+        res.nativeSupported
+          ? 'Hey Pedro arka plan servisi aktif.'
+          : 'Tercih kaydedildi (Android uygulamasında arka planda çalışır).'
+      );
+    } else {
+      setWakeWordNotice('Hey Pedro uyandırma servisi kapatıldı.');
+    }
+  };
+
+  const handleSaveWakePhrases = async () => {
+    const saved = await setWakeWordPhrases(wakePhrases);
+    setWakePhrases(saved);
+    setWakeWordNotice(`Uyandırma ifadeleri güncellendi: ${saved}`);
+  };
+
+  const handleEnsureMemoryFolder = async () => {
+    const res = await ensurePedroMemoryAccess();
+    setCacheNotice(
+      res.granted
+        ? res.source === 'android_documents'
+          ? 'Belgeler/Pedro/hafiza.md klasörü hazır.'
+          : 'Web yerel belleği (Pedro/hafiza.md) hazır.'
+        : 'Klasör izni alınamadı; yerel yedek bellek kullanılıyor.'
+    );
   };
 
   const handleClearCache = async () => {
@@ -134,7 +298,7 @@ export function PedroSettingsScreen({
   const appVersion =
     typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__
       ? __APP_VERSION__
-      : '2.0.1';
+      : '2.0.6';
 
   const sectionSubtitle =
     section === 'apis'
@@ -311,125 +475,377 @@ export function PedroSettingsScreen({
           </div>
         )}
 
-        {/* Sub-page: API'ler */}
+        {/* Sub-page: API'ler — Evrensel API Kasası */}
         {section === 'apis' && (
           <div className="rounded-2xl bg-[#0D0E12]/92 border border-white/[0.08] backdrop-blur-xl p-5 sm:p-6 space-y-5 shadow-[0_16px_44px_rgba(0,0,0,0.5)]">
-            <div className="space-y-1">
-              <h2 className="font-display text-base font-semibold text-[#F8FAFC]">
-                API Anahtarları
-              </h2>
-              <p className="text-xs text-[#94A3B8]">
-                Tüm anahtarlar yalnızca bu cihazda yerel olarak saklanır.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="font-display text-base font-semibold text-[#F8FAFC]">
+                  Evrensel API Kasası
+                </h2>
+                <p className="text-xs text-[#94A3B8]">
+                  Anahtarı yapıştırın; Pedro servisi otomatik tanısın ve güvenle kullansın.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddFormOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#FBBF24] hover:to-[#F59E0B] text-[#050507] text-xs font-semibold transition-all active:scale-[0.97] cursor-pointer shrink-0 shadow-[0_4px_14px_rgba(245,158,11,0.28)]"
+              >
+                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>API Ekle</span>
+              </button>
             </div>
 
-            {/* Gemini Live API Key */}
-            <div className="space-y-1.5">
-              <label
-                htmlFor="pedro-gemini-key"
-                className="flex items-center justify-between text-xs font-medium text-[#CBD5E1]"
-              >
-                <span>Gemini Live API Key</span>
-                <span className="text-[11px] text-[#F59E0B]">Pedro Sesli Asistan</span>
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  id="pedro-gemini-key"
-                  type={showGemini ? 'text' : 'password'}
-                  value={geminiKey}
-                  onChange={(e) => setGeminiKey(e.target.value)}
-                  placeholder="AIza..."
-                  autoComplete="off"
-                  className="selectable-text w-full h-11 rounded-xl bg-[#050507] border border-white/[0.1] focus:border-[#F59E0B]/60 pl-3.5 pr-10 text-sm text-[#F8FAFC] placeholder-[#475569] focus:outline-none transition-colors"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowGemini((v) => !v)}
-                  aria-label={showGemini ? 'Gizle' : 'Göster'}
-                  className="absolute right-2.5 p-1.5 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                >
-                  {showGemini ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+            {/* Smart Add API Form */}
+            {addFormOpen && (
+              <div className="rounded-xl bg-[#050507] border border-[#F59E0B]/35 p-4 space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-medium text-[#CBD5E1]">
+                    <label htmlFor="vault-new-key">API Anahtarı</label>
+                    {newApiKey.trim() && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#38BDF8]/14 border border-[#38BDF8]/35 text-[10.5px] font-medium text-[#BAE6FD]">
+                        Algılandı: {detectedDraft.badge}
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative flex items-center">
+                    <input
+                      id="vault-new-key"
+                      type={showNewApiKey ? 'text' : 'password'}
+                      value={newApiKey}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewApiKey(val);
+                      }}
+                      placeholder="AIza..., gsk_..., sk-..., ghp_..., xoxb-..."
+                      autoComplete="off"
+                      className="selectable-text w-full h-10 rounded-xl bg-[#0D0E12] border border-white/[0.1] focus:border-[#F59E0B]/60 pl-3 pr-10 text-xs text-[#F8FAFC] placeholder-[#475569] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewApiKey((v) => !v)}
+                      aria-label={showNewApiKey ? 'Gizle' : 'Göster'}
+                      className="absolute right-2 p-1.5 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                    >
+                      {showNewApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={newApiLabel}
+                    onChange={(e) => setNewApiLabel(e.target.value)}
+                    placeholder={detectedDraft.defaultLabel}
+                    aria-label="API etiketi"
+                    className="selectable-text h-9 rounded-xl bg-[#0D0E12] border border-white/[0.1] focus:border-[#F59E0B]/60 px-3 text-xs text-[#F8FAFC] placeholder-[#64748B] focus:outline-none"
+                  />
+                  <input
+                    type="url"
+                    value={newApiBaseUrl}
+                    onChange={(e) => setNewApiBaseUrl(e.target.value)}
+                    placeholder={
+                      detectedDraft.defaultBaseUrl || 'Base URL (isteğe bağlı, https://...)'
+                    }
+                    aria-label="Base URL"
+                    className="selectable-text h-9 rounded-xl bg-[#0D0E12] border border-white/[0.1] focus:border-[#F59E0B]/60 px-3 text-xs text-[#F8FAFC] placeholder-[#64748B] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddFormOpen(false);
+                      setNewApiKey('');
+                      setNewApiLabel('');
+                      setNewApiBaseUrl('');
+                    }}
+                    className="h-8 px-3 rounded-lg bg-white/[0.06] text-[#CBD5E1] text-xs font-medium cursor-pointer"
+                  >
+                    Vazgeç
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!newApiKey.trim()}
+                    onClick={handleAddApiEntry}
+                    className="h-8 px-4 rounded-lg bg-[#F59E0B] hover:bg-[#FBBF24] disabled:opacity-40 text-[#050507] text-xs font-semibold cursor-pointer"
+                  >
+                    Kasaya Ekle
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Saved Vault Entries */}
+            <div className="space-y-2.5">
+              {vaultEntries.length === 0 ? (
+                <div className="rounded-xl bg-[#050507] border border-dashed border-white/[0.1] p-4 text-center text-xs text-[#64748B]">
+                  Henüz kayıtlı API anahtarı yok. Başlamak için “+ API Ekle”ye dokunun.
+                </div>
+              ) : (
+                vaultEntries.map((entry) => {
+                  const revealed = Boolean(revealedIds[entry.id]);
+                  const poolStatus = getVaultPoolStatus(entry, vaultEntries);
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`rounded-xl border px-3.5 py-3 flex items-center justify-between gap-3 transition-colors ${
+                        entry.enabled
+                          ? 'bg-[#050507] border-white/[0.09]'
+                          : 'bg-[#050507]/50 border-white/[0.05] opacity-65'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-semibold text-[#F8FAFC] truncate">
+                            {entry.label}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-[#38BDF8]/12 border border-[#38BDF8]/25 text-[10px] font-medium text-[#BAE6FD]">
+                            {getProviderBadge(entry.type)}
+                          </span>
+                          {poolStatus === 'active' && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#10B981]/14 border border-[#10B981]/30 text-[10px] font-medium text-[#6EE7B7]">
+                              Aktif
+                            </span>
+                          )}
+                          {poolStatus === 'standby' && (
+                            <span className="px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.12] text-[10px] font-medium text-[#CBD5E1]">
+                              Yedek
+                            </span>
+                          )}
+                          {poolStatus === 'cooldown' && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/16 border border-[#F59E0B]/35 text-[10px] font-medium text-[#FCD34D]">
+                              Kota Doldu (Oto Geçiş)
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 flex items-center gap-2">
+                          <code className="font-mono text-[11px] text-[#94A3B8] truncate">
+                            {revealed ? entry.key : maskApiKey(entry.key)}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedIds((prev) => ({
+                                ...prev,
+                                [entry.id]: !prev[entry.id],
+                              }))
+                            }
+                            aria-label={revealed ? 'Anahtarı gizle' : 'Anahtarı göster'}
+                            className="text-[#64748B] hover:text-[#CBD5E1] cursor-pointer"
+                          >
+                            {revealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={entry.enabled}
+                          aria-label={`${entry.label} aktiflik`}
+                          onClick={() => handleToggleApiEntry(entry)}
+                          className={`relative inline-flex h-5 w-9 items-center rounded-full border transition-colors cursor-pointer ${
+                            entry.enabled
+                              ? 'bg-[#F59E0B] border-[#FBBF24]'
+                              : 'bg-[#0D0E12] border-white/[0.15]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                              entry.enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteApiEntry(entry.id)}
+                          aria-label={`${entry.label} sil`}
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-[#94A3B8] hover:text-[#FCA5A5] hover:bg-[#EF4444]/12 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {apiSavedBanner && (
+              <div className="text-xs text-[#FBBF24] flex items-center gap-1.5">
+                <Check className="w-4 h-4" />
+                <span>{apiBannerText}</span>
+              </div>
+            )}
+
+            {/* Pedro Voice Selector */}
+            <div className="pt-2 border-t border-white/[0.07] space-y-2">
+              <div className="flex items-center justify-between text-xs font-medium text-[#CBD5E1]">
+                <span>Pedro Ses Tonu</span>
+                <span className="text-[11px] text-[#38BDF8]">Gemini Live</span>
+              </div>
+              <div className="grid grid-cols-1 gap-2">
+                {PEDRO_VOICE_OPTIONS.map((opt) => {
+                  const active = selectedVoice === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedVoice(opt.id);
+                        savePedroVoice(opt.id);
+                      }}
+                      className={`w-full h-10 rounded-xl px-3.5 flex items-center justify-between text-xs font-medium border transition-all active:scale-[0.99] cursor-pointer ${
+                        active
+                          ? 'bg-[#F59E0B]/14 border-[#F59E0B]/55 text-[#FEF3C7]'
+                          : 'bg-[#050507] border-white/[0.08] text-[#94A3B8] hover:border-white/[0.18] hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {active && <Check className="w-4 h-4 text-[#F59E0B]" />}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Groq API Key */}
-            <div className="space-y-1.5">
-              <label
-                htmlFor="pedro-groq-key"
-                className="flex items-center justify-between text-xs font-medium text-[#CBD5E1]"
-              >
-                <span>Groq API Key</span>
-                <span className="text-[11px] text-[#94A3B8]">Wero Studio</span>
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  id="pedro-groq-key"
-                  type={showGroq ? 'text' : 'password'}
-                  value={groqKey}
-                  onChange={(e) => setGroqKey(e.target.value)}
-                  placeholder="gsk_..."
-                  autoComplete="off"
-                  className="selectable-text w-full h-11 rounded-xl bg-[#050507] border border-white/[0.1] focus:border-[#F59E0B]/60 pl-3.5 pr-10 text-sm text-[#F8FAFC] placeholder-[#475569] focus:outline-none transition-colors"
-                />
+            {/* "Hey Pedro" Background Wake-Word Toggle & Custom Phrases */}
+            <div className="pt-2 border-t border-white/[0.07] space-y-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[#F8FAFC]">
+                    Hey Pedro Uyandırma Servisi
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                    {wakeWordNotice || 'Uygulama kapalıyken özel uyandırma cümlenizle açılır; Dijital Asistan olarak da seçilebilir.'}
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setShowGroq((v) => !v)}
-                  aria-label={showGroq ? 'Gizle' : 'Göster'}
-                  className="absolute right-2.5 p-1.5 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                  role="switch"
+                  aria-checked={wakeWordEnabled}
+                  aria-label="Hey Pedro uyandırma servisi"
+                  onClick={handleToggleWakeWord}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    wakeWordEnabled
+                      ? 'bg-[#F59E0B] border-[#FBBF24]'
+                      : 'bg-[#050507] border-white/[0.15]'
+                  }`}
                 >
-                  {showGroq ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                      wakeWordEnabled ? 'translate-x-5.5' : 'translate-x-1'
+                    }`}
+                  />
                 </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="pedro-wake-phrases"
+                  className="block text-[11px] font-medium text-[#CBD5E1]"
+                >
+                  Uyandırma Cümleleri (virgülle ayırın)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="pedro-wake-phrases"
+                    type="text"
+                    value={wakePhrases}
+                    onChange={(e) => setWakePhrases(e.target.value)}
+                    onBlur={() => {
+                      void handleSaveWakePhrases();
+                    }}
+                    placeholder="hey pedro, kalk bakalım pedro, uyan pedro"
+                    className="selectable-text flex-1 min-w-0 h-9 rounded-xl bg-[#050507] border border-white/[0.1] focus:border-[#F59E0B]/60 px-3 text-xs text-[#F8FAFC] placeholder-[#475569] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleSaveWakePhrases();
+                    }}
+                    className="h-9 px-3.5 rounded-xl bg-white/[0.06] hover:bg-[#F59E0B]/18 border border-white/[0.1] hover:border-[#F59E0B]/40 text-xs font-medium text-[#F8FAFC] hover:text-[#FEF3C7] transition-all active:scale-[0.97] cursor-pointer shrink-0"
+                  >
+                    Kaydet
+                  </button>
+                </div>
               </div>
             </div>
 
-            {/* Pixabay API Key */}
-            <div className="space-y-1.5">
-              <label
-                htmlFor="pedro-pixabay-key"
-                className="flex items-center justify-between text-xs font-medium text-[#CBD5E1]"
-              >
-                <span>Pixabay API Key</span>
-                <span className="text-[11px] text-[#94A3B8]">Stok Medya</span>
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  id="pedro-pixabay-key"
-                  type={showPixabay ? 'text' : 'password'}
-                  value={pixabayKey}
-                  onChange={(e) => setPixabayKey(e.target.value)}
-                  placeholder="Pixabay API anahtarı..."
-                  autoComplete="off"
-                  className="selectable-text w-full h-11 rounded-xl bg-[#050507] border border-white/[0.1] focus:border-[#F59E0B]/60 pl-3.5 pr-10 text-sm text-[#F8FAFC] placeholder-[#475569] focus:outline-none transition-colors"
-                />
+            {/* Voice Print ("Ses İzi — Sadece Beni Tanı") Card */}
+            <div className="pt-2 border-t border-white/[0.07] space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[#38BDF8]/12 border border-[#38BDF8]/25 flex items-center justify-center text-[#38BDF8] shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#F8FAFC]">
+                      Ses İzi (Sadece Beni Tanı)
+                    </div>
+                    <p className="text-[11px] text-[#94A3B8] truncate">
+                      {voiceProfile
+                        ? `Kayıtlı (${voiceProfile.sampleCount} örnek) — cihaz içi doğrulama`
+                        : '3 kısa “Hey Pedro” örneğiyle yerel profil oluşturun'}
+                    </p>
+                  </div>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => setShowPixabay((v) => !v)}
-                  aria-label={showPixabay ? 'Gizle' : 'Göster'}
-                  className="absolute right-2.5 p-1.5 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                  role="switch"
+                  aria-checked={voicePrintOn}
+                  aria-label="Sadece benim sesimi dinle"
+                  onClick={handleToggleVoicePrint}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                    voicePrintOn
+                      ? 'bg-[#38BDF8] border-[#7DD3FC]'
+                      : 'bg-[#050507] border-white/[0.15]'
+                  }`}
                 >
-                  {showPixabay ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                      voicePrintOn ? 'translate-x-5.5' : 'translate-x-1'
+                    }`}
+                  />
                 </button>
               </div>
-            </div>
 
-            <div className="pt-2 flex items-center justify-between gap-3">
-              <div className="text-xs text-[#FBBF24] flex items-center gap-1.5 min-h-[20px]">
-                {apiSavedBanner && (
-                  <>
-                    <Check className="w-4 h-4" />
-                    <span>Anahtarlar kaydedildi</span>
-                  </>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={recordingSample}
+                  onClick={handleRecordVoiceSample}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#38BDF8]/14 hover:bg-[#38BDF8]/22 border border-[#38BDF8]/35 text-[#E0F2FE] text-xs font-medium disabled:opacity-60 cursor-pointer"
+                >
+                  <Mic className={`w-3.5 h-3.5 ${recordingSample ? 'animate-pulse text-[#F59E0B]' : ''}`} />
+                  <span>
+                    {recordingSample
+                      ? 'Kaydediliyor...'
+                      : `Örnek ${Math.min(3, enrolledSamples.length + 1)}/3 Kaydet`}
+                  </span>
+                </button>
+
+                {(voiceProfile || enrolledSamples.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={handleResetVoicePrint}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-[#EF4444]/14 border border-white/[0.09] hover:border-[#EF4444]/35 text-[#CBD5E1] hover:text-[#FCA5A5] text-xs font-medium cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Ses İzini Sıfırla</span>
+                  </button>
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={handleSaveApis}
-                className="h-10 px-6 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#FBBF24] hover:to-[#F59E0B] text-[#050507] text-sm font-semibold tracking-wide transition-all active:scale-[0.97] cursor-pointer shadow-[0_6px_20px_rgba(245,158,11,0.28)]"
-              >
-                Kaydet
-              </button>
+              {voicePrintNotice && (
+                <p className="text-[11px] text-[#BAE6FD]">{voicePrintNotice}</p>
+              )}
             </div>
           </div>
         )}
@@ -498,15 +914,25 @@ export function PedroSettingsScreen({
               <p className="text-xs text-[#94A3B8]">
                 Yalnızca geçici önbellek ve önizleme kareleri temizlenir; projeleriniz silinmez.
               </p>
-              <button
-                type="button"
-                disabled={clearingCache}
-                onClick={handleClearCache}
-                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/12 hover:bg-[#F59E0B]/20 text-[#FEF3C7] text-xs font-semibold transition-all active:scale-[0.97] disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                <Trash2 className="w-4 h-4 text-[#F59E0B]" />
-                <span>{clearingCache ? 'Temizleniyor...' : 'Önbelleği Temizle'}</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleEnsureMemoryFolder}
+                  className="inline-flex items-center gap-2 h-10 px-4 rounded-xl border border-[#38BDF8]/35 bg-[#38BDF8]/10 hover:bg-[#38BDF8]/18 text-[#E0F2FE] text-xs font-semibold transition-all active:scale-[0.97] cursor-pointer shrink-0"
+                >
+                  <HardDrive className="w-4 h-4 text-[#38BDF8]" />
+                  <span>Pedro/ İzni Kontrol Et</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingCache}
+                  onClick={handleClearCache}
+                  className="inline-flex items-center gap-2 h-10 px-4 rounded-xl border border-[#F59E0B]/40 bg-[#F59E0B]/12 hover:bg-[#F59E0B]/20 text-[#FEF3C7] text-xs font-semibold transition-all active:scale-[0.97] disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-4 h-4 text-[#F59E0B]" />
+                  <span>{clearingCache ? 'Temizleniyor...' : 'Önbelleği Temizle'}</span>
+                </button>
+              </div>
             </div>
           </div>
         )}

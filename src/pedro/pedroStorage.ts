@@ -14,6 +14,85 @@ import {
 } from '../aiDirector/settings';
 import { clearAllVideoPosters } from '../engine/videoPosterCache';
 
+export type PedroVoiceName = 'Kore' | 'Aoede' | 'Fenrir';
+
+export interface PedroVoiceOption {
+  id: PedroVoiceName;
+  label: string;
+}
+
+export const PEDRO_VOICE_OPTIONS: PedroVoiceOption[] = [
+  { id: 'Kore', label: 'Kore (Önerilen — Net Kadın)' },
+  { id: 'Aoede', label: 'Aoede (Yumuşak Kadın)' },
+  { id: 'Fenrir', label: 'Fenrir (Tok Erkek)' },
+];
+
+const PEDRO_VOICE_STORAGE_KEY = 'pedro_voice_name_v1';
+const PEDRO_WAKE_WORD_STORAGE_KEY = 'pedro_wake_word_enabled_v1';
+
+export function loadPedroVoice(): PedroVoiceName {
+  if (typeof window === 'undefined' || !window.localStorage) return 'Kore';
+  try {
+    const raw = window.localStorage.getItem(PEDRO_VOICE_STORAGE_KEY);
+    if (raw === 'Kore' || raw === 'Aoede' || raw === 'Fenrir') return raw;
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'Kore';
+}
+
+export function savePedroVoice(voice: PedroVoiceName): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(PEDRO_VOICE_STORAGE_KEY, voice);
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function loadWakeWordEnabled(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return window.localStorage.getItem(PEDRO_WAKE_WORD_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveWakeWordEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(PEDRO_WAKE_WORD_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export const DEFAULT_WAKE_PHRASES = 'hey pedro, pedro';
+const PEDRO_WAKE_PHRASES_STORAGE_KEY = 'pedro_wake_word_phrases_v1';
+
+export function loadWakePhrases(): string {
+  if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_WAKE_PHRASES;
+  try {
+    const raw = window.localStorage.getItem(PEDRO_WAKE_PHRASES_STORAGE_KEY);
+    return raw && raw.trim() ? raw.trim() : DEFAULT_WAKE_PHRASES;
+  } catch {
+    return DEFAULT_WAKE_PHRASES;
+  }
+}
+
+export function saveWakePhrases(raw: string): string {
+  const cleaned = raw.trim() || DEFAULT_WAKE_PHRASES;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(PEDRO_WAKE_PHRASES_STORAGE_KEY, cleaned);
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+  return cleaned;
+}
+
 export interface PedroApiKeys {
   geminiKey: string;
   groqKey: string;
