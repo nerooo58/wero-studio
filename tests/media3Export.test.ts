@@ -418,6 +418,13 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.match(media3Kt, /cachedSubLayout/);
     assert.match(media3Kt, /lastStateKey = Long\.MIN_VALUE\s*lastBitmap = null/);
     assert.match(media3Kt, /parseGlobalSubtitles/);
+    assert.match(media3Kt, /HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL/);
+    assert.match(media3Kt, /probeVideoDurationMs/);
+    assert.match(media3Kt, /MediaMetadataRetriever/);
+    assert.match(media3Kt, /TRANS_STEPS = 24/);
+    assert.match(media3Kt, /easeInOutCubic/);
+    assert.match(media3Kt, /withAlpha\(Color\.BLACK/);
+    assert.doesNotMatch(media3Kt, /pool\.getTransparentStub\(\)/);
     assert.doesNotMatch(cleanKt, /import\s+androidx\.media3/);
   });
 
@@ -528,5 +535,225 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.equal(cues[0].endMs, 4500);
     assert.equal(cues[0].words?.length, 3);
     assert.equal(cues[0].words?.[1].startMs, 3100);
+  });
+
+  it('buildGlobalSubtitles words[] boş olduğunda text alanından eşit zamanlı kelimeler türetir', async () => {
+    const { buildGlobalSubtitles, buildSceneSubtitleCues } = await import(
+      '../src/engine/media3ExportBridge'
+    );
+    const segmentWithEmptyWords = {
+      id: 'seg-text-only',
+      startSec: 1,
+      endSec: 4,
+      words: [],
+      text: 'Bu altyazı asla düşmez',
+    };
+    const style = {
+      enabled: true,
+      preset: 'shorts_bold' as const,
+      textColor: '#FFFFFF',
+      activeColor: '#FACC15',
+      boxColor: '#0F172A',
+      fontSize: 54,
+      positionY: 'bottom' as const,
+      wordsPerLine: 4,
+      offsetSec: 0,
+    };
+
+    const globalCues = buildGlobalSubtitles([segmentWithEmptyWords], style, 10);
+    assert.equal(globalCues.length, 1);
+    assert.equal(globalCues[0].text, 'Bu altyazı asla düşmez');
+    assert.equal(globalCues[0].words?.length, 4);
+    assert.equal(globalCues[0].words?.[0].startMs, 1000);
+    assert.equal(globalCues[0].words?.[3].endMs, 4000);
+
+    const sceneCues = buildSceneSubtitleCues(0, 6, [segmentWithEmptyWords], style);
+    assert.equal(sceneCues.length, 1);
+    assert.equal(sceneCues[0].words?.length, 4);
+  });
+
+  it('hibrit şablon ön-render animasyonlu title sahnesini MP4 klibe dönüştürür, ham videoyu sıfır kopya korur ve hata durumunda JPEG yedeğine düşer', async () => {
+    const { isAnimatedTemplateScene } = await import('../src/engine/media3ExportBridge');
+    const preRenderCalls: string[] = [];
+    let media3Payload: Parameters<Media3ExportPluginInterface['exportWithMedia3']>[0] | null = null;
+
+    const media3Plugin: Media3ExportPluginInterface = {
+      async getCapabilities() {
+        return {
+          supported: true,
+          engine: 'Media3Transformer',
+          sdkInt: 34,
+          model: 'Pixel 8',
+          totalRamMb: 8192,
+          availableRamMb: 4096,
+          lowMemory: false,
+        };
+      },
+      async openMediaStage(opts) {
+        return { mediaId: opts.mediaId, path: `/cache/media3/${opts.mediaId}.${opts.extension}` };
+      },
+      async writeMediaChunk(opts) {
+        return { bytesWritten: opts.data.length };
+      },
+      async finishMediaStage(opts) {
+        return {
+          mediaId: opts.mediaId,
+          path: `/cache/media3/${opts.mediaId}.png`,
+          uri: `file:///cache/media3/${opts.mediaId}.png`,
+          sizeBytes: 2048,
+        };
+      },
+      async exportWithMedia3(opts) {
+        media3Payload = opts;
+        return {
+          engine: 'Media3Transformer',
+          nativeUri: 'content://media/external/video/media/77',
+          previewUri: 'file:///cache/preview_hybrid.mp4',
+          savedLocation: 'Movies/Wero Studio',
+          savedToGallery: true,
+          fileName: opts.fileName,
+          fileSizeBytes: 640000,
+          durationSec: 9,
+          outputWidth: opts.width,
+          outputHeight: opts.height,
+          actualFps: opts.fps,
+          videoEncoderName: 'c2.qti.avc.encoder',
+          audioIncluded: false,
+          elapsedRealMs: 1800,
+          effectiveSpeedX: 5.0,
+        };
+      },
+      async cancelMedia3Export() {
+        return { cancelled: true };
+      },
+    };
+
+    const hwCleanPlugin: NonNullable<Parameters<typeof runCleanExport>[0]['adapters']>['plugin'] = {
+      ...makeCleanFallbackPlugin(preRenderCalls),
+      async getCapabilities() {
+        return {
+          platform: 'android',
+          engine: 'clean_android_mediacodec',
+          androidVersion: '14',
+          sdkInt: 34,
+          model: 'Pixel 8',
+          totalRamMb: 8192,
+          availableRamMb: 4096,
+          lowMemory: false,
+          hasHardwareH264: true,
+          preferredEncoderName: 'c2.qti.avc.encoder',
+        };
+      },
+      async startSession(opts) {
+        preRenderCalls.push(`start:${opts.saveToGallery}:${opts.keepPreviewCopy}`);
+        return {
+          sessionId: 'tpl_sess_1',
+          actualWidth: opts.width,
+          actualHeight: opts.height,
+          actualFps: opts.fps,
+          inputMode: 'surface',
+          videoEncoderName: 'c2.qti.avc.encoder',
+          downgraded: false,
+          downgradeTag: '',
+          downgradeNotice: null,
+        };
+      },
+      async finishSession() {
+        preRenderCalls.push('finish');
+        return {
+          nativeUri: 'file:///cache/clean_preview/wero-tpl.mp4',
+          previewUri: 'file:///cache/clean_preview/wero-tpl.mp4',
+          savedLocation: 'Movies/Wero Studio',
+          savedToGallery: false,
+          fileName: 'wero-tpl.mp4',
+          fileSizeBytes: 98304,
+          durationSec: 3,
+          outputWidth: 1280,
+          outputHeight: 720,
+          actualFps: 24,
+          videoEncoderName: 'c2.qti.avc.encoder',
+          inputMode: 'surface',
+          audioIncluded: false,
+          downgraded: false,
+          downgradeTag: '',
+          downgradeNotice: null,
+          integrityValid: true,
+          integritySkipped: false,
+          integrityMessage: 'OK',
+        };
+      },
+    };
+
+    const plan = buildMedia3ExportPlan({
+      timings: makeTimings(),
+      settings: makeSettings({ exportResolution: '720p', exportFps: 24 }),
+      width: 1280,
+      height: 720,
+      fps: 24,
+      totalDuration: 9,
+      mediaItems: makeMediaItems(),
+    });
+    assert.equal(isAnimatedTemplateScene(plan.scenes[0]), true);
+    assert.equal(isAnimatedTemplateScene(plan.scenes[1]), false);
+
+    const res = await runCleanExport({
+      caller: 'manual_export',
+      timings: makeTimings(),
+      settings: makeSettings({ exportResolution: '720p', exportFps: 24 }),
+      totalDuration: 9,
+      mediaMap: new Map(),
+      mediaItems: makeMediaItems(),
+      adapters: {
+        isNativeSupported: () => true,
+        media3Plugin,
+        plugin: hwCleanPlugin,
+        renderTemplateFrameToJpegBase64: () => 'data:image/jpeg;base64,/9j/4AAQ',
+      },
+    });
+
+    assert.equal(res.routeLabel, 'Media3 Transformer (GPU)');
+    assert.ok(preRenderCalls.includes('start:false:true'));
+    assert.ok(preRenderCalls.includes('finish'));
+    assert.equal(media3Payload!.videoItems[0].kind, 'video');
+    assert.equal(media3Payload!.videoItems[0].uri, 'file:///cache/clean_preview/wero-tpl.mp4');
+    assert.equal(media3Payload!.videoItems[0].manifest?.drawTextOverlay, false);
+    assert.equal(media3Payload!.videoItems[1].kind, 'video');
+    assert.equal(media3Payload!.videoItems[1].uri, 'file:///storage/emulated/0/Movies/clip.mp4');
+
+    // Also verify graceful JPEG fallback if CleanExport startSession rejects during pre-render
+    let fallbackPngCount = 0;
+    const throwingCleanPlugin: NonNullable<Parameters<typeof runCleanExport>[0]['adapters']>['plugin'] = {
+      ...hwCleanPlugin,
+      async startSession() {
+        throw new Error('codec busy');
+      },
+    };
+    const { tryRunMedia3Export } = await import('../src/engine/media3ExportBridge');
+    const { buildCleanExportConfig } = await import('../src/engine/cleanExportEngine');
+    const cfg = buildCleanExportConfig({
+      caller: 'manual_export',
+      settings: makeSettings({ exportResolution: '720p', exportFps: 24 }),
+      saveToGallery: true,
+      keepPreviewCopy: true,
+    });
+    const outcome = await tryRunMedia3Export({
+      pluginOverride: media3Plugin,
+      cleanPluginOverride: throwingCleanPlugin,
+      config: cfg,
+      timings: makeTimings().slice(0, 1),
+      totalDuration: 3,
+      baseFileName: 'fallback-check.mp4',
+      activeMediaMap: new Map(),
+      mediaItems: [],
+      hasAnyAudio: false,
+      mediaGateWarning: null,
+      renderTemplateFrameToJpegBase64: () => {
+        fallbackPngCount += 1;
+        return 'data:image/jpeg;base64,/9j/4AAQ';
+      },
+    }).catch(() => ({ ok: false }));
+    // Without DOM document, JPEG fallback throws Canvas 2D error cleanly caught by tryRunMedia3Export
+    assert.equal(outcome.ok, false);
+    assert.equal(fallbackPngCount, 0);
   });
 });

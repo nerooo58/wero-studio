@@ -12,6 +12,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -235,6 +236,16 @@ class Media3ExportPlugin : Plugin() {
             return c * c
         }
 
+        private fun easeInOutCubic(t: Float): Float {
+            val c = t.coerceIn(0f, 1f)
+            return if (c < 0.5f) {
+                4f * c * c * c
+            } else {
+                val f = -2f * c + 2f
+                1f - (f * f * f) * 0.5f
+            }
+        }
+
         private fun contrastTextFor(bgColor: Int): Int {
             val r = Color.red(bgColor) / 255.0
             val g = Color.green(bgColor) / 255.0
@@ -353,19 +364,23 @@ class Media3ExportPlugin : Plugin() {
         private var canvasA: Canvas? = null
         private var bufB: Bitmap? = null
         private var canvasB: Canvas? = null
-        private var stub: Bitmap? = null
         private var lastIdx: Int = -1
         @Volatile
         private var released = false
 
         @Synchronized
-        fun getTransparentStub(): Bitmap {
-            val existing = stub
-            if (existing != null && !existing.isRecycled) return existing
-            val bmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-            bmp.eraseColor(Color.TRANSPARENT)
-            stub = bmp
-            return bmp
+        fun getEmergencyBitmap(): Bitmap {
+            bufA?.let { if (!it.isRecycled) return it }
+            bufB?.let { if (!it.isRecycled) return it }
+            return try {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(Color.TRANSPARENT)
+                }
+            } catch (_: OutOfMemoryError) {
+                Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(Color.TRANSPARENT)
+                }
+            }
         }
 
         @Synchronized
@@ -417,12 +432,10 @@ class Media3ExportPlugin : Plugin() {
             released = true
             safeRecycle(bufA)
             safeRecycle(bufB)
-            safeRecycle(stub)
             bufA = null
             canvasA = null
             bufB = null
             canvasB = null
-            stub = null
             lastIdx = -1
         }
     }
@@ -450,8 +463,10 @@ class Media3ExportPlugin : Plugin() {
         private val uiScale: Float = min(width / logicalW, height / logicalH).coerceAtLeast(0.25f)
 
         private val ENTER_US = 600_000L
-        private val EXIT_US = 400_000L
+        private val EXIT_US = 380_000L
         private val SUB_POP_US = 140_000L
+        private val TRANS_STEPS = 24
+        private val EXIT_STEPS = 16
 
         private val hiddenSettings: OverlaySettings = StaticOverlaySettings.Builder()
             .setAlphaScale(0f)
@@ -527,6 +542,8 @@ class Media3ExportPlugin : Plugin() {
         @Volatile
         private var lastBitmap: Bitmap? = null
         @Volatile
+        private var lastWasBlank: Boolean = false
+        @Volatile
         private var released = false
 
         private fun findActiveSceneIndex(globalUs: Long): Int {
@@ -579,7 +596,7 @@ class Media3ExportPlugin : Plugin() {
             val localUs = if (scene != null) (globalUs - scene.startUs).coerceAtLeast(0L) else 0L
 
             var inTransition = false
-            var transQ = 8
+            var transQ = TRANS_STEPS
             var transProgress = 1f
             var hasText = false
             var enterQ = 8
@@ -587,16 +604,17 @@ class Media3ExportPlugin : Plugin() {
             var inExit = false
             var exitQ = 0
             var exitProgress = 0f
+            var fullBlackExit = false
 
             if (scene != null) {
                 val transDur = scene.transitionDurationUs
                 inTransition = scene.transition != "none" && transDur > 0L && localUs < transDur
                 transQ = if (inTransition) {
-                    ((localUs.toFloat() / transDur.toFloat()) * 8f).roundToInt().coerceIn(0, 7)
+                    ((localUs.toFloat() / transDur.toFloat()) * TRANS_STEPS.toFloat()).roundToInt().coerceIn(0, TRANS_STEPS - 1)
                 } else {
-                    8
+                    TRANS_STEPS
                 }
-                transProgress = if (inTransition) (transQ.toFloat() / 8f).coerceIn(0f, 1f) else 1f
+                transProgress = if (inTransition) (transQ.toFloat() / TRANS_STEPS.toFloat()).coerceIn(0f, 1f) else 1f
 
                 hasText = scene.drawTextOverlay && (scene.title.isNotBlank() || scene.subtitle.isNotBlank())
                 enterQ = if (hasText && localUs < ENTER_US) {
@@ -606,15 +624,20 @@ class Media3ExportPlugin : Plugin() {
                 }
                 enterProgress = if (hasText) (enterQ.toFloat() / 8f).coerceIn(0f, 1f) else 1f
 
-                val allowExit = scene.durationUs >= 900_000L
-                val exitStartUs = (scene.durationUs - EXIT_US).coerceAtLeast(0L)
-                inExit = allowExit && localUs >= exitStartUs
+                val nextScene = if (sceneIdx in 0 until scenes.lastIndex) scenes[sceneIdx + 1] else null
+                val isLastScene = sceneIdx == scenes.lastIndex
+                val nextHasTransition = nextScene != null && nextScene.transition != "none" && nextScene.transitionDurationUs > 0L
+                fullBlackExit = nextHasTransition || isLastScene
+                val allowExit = (nextHasTransition && scene.durationUs >= 500_000L) || scene.durationUs >= 900_000L
+                val effectiveExitUs = min(EXIT_US, (scene.durationUs / 3L).coerceAtLeast(100_000L))
+                val exitStartUs = (scene.durationUs - effectiveExitUs).coerceAtLeast(0L)
+                inExit = allowExit && (nextHasTransition || isLastScene) && localUs >= exitStartUs
                 exitQ = if (inExit) {
-                    (((localUs - exitStartUs).toFloat() / EXIT_US.toFloat()) * 8f).roundToInt().coerceIn(1, 8)
+                    (((localUs - exitStartUs).toFloat() / effectiveExitUs.toFloat()) * EXIT_STEPS.toFloat()).roundToInt().coerceIn(1, EXIT_STEPS)
                 } else {
                     0
                 }
-                exitProgress = if (inExit) (exitQ.toFloat() / 8f).coerceIn(0f, 1f) else 0f
+                exitProgress = if (inExit) (exitQ.toFloat() / EXIT_STEPS.toFloat()).coerceIn(0f, 1f) else 0f
             }
 
             val cueIdx = findActiveCueIndex(globalUs)
@@ -632,14 +655,14 @@ class Media3ExportPlugin : Plugin() {
             }
 
             val needsDraw = inTransition || hasText || inExit || cueIdx >= 0
-            // Quantized 46-bit key: skips redraw & texture upload completely on static frames
+            // Quantized 49-bit key: skips redraw & texture upload completely on static frames
             val stateKey = (((sceneIdx + 1).toLong() and 0xFFF) shl 0) or
-                ((transQ.toLong() and 0x0F) shl 12) or
-                ((enterQ.toLong() and 0x0F) shl 16) or
-                ((exitQ.toLong() and 0x0F) shl 20) or
-                (((cueIdx + 1).toLong() and 0xFFF) shl 24) or
-                ((cuePopQ.toLong() and 0x07) shl 36) or
-                (((activeWordIdx + 1).toLong() and 0x7F) shl 39)
+                ((transQ.toLong() and 0x3F) shl 12) or
+                ((enterQ.toLong() and 0x0F) shl 18) or
+                ((exitQ.toLong() and 0x1F) shl 22) or
+                (((cueIdx + 1).toLong() and 0xFFF) shl 27) or
+                ((cuePopQ.toLong() and 0x07) shl 39) or
+                (((activeWordIdx + 1).toLong() and 0x7F) shl 42)
 
             return FrameEval(
                 needsDraw = needsDraw,
@@ -650,6 +673,7 @@ class Media3ExportPlugin : Plugin() {
                 enterProgress = enterProgress,
                 inExit = inExit,
                 exitProgress = exitProgress,
+                fullBlackExit = fullBlackExit,
                 cueIdx = cueIdx,
                 cuePopProgress = if (cueIdx >= 0) (cuePopQ.toFloat() / 3f).coerceIn(0f, 1f) else 0f,
                 activeWordIdx = activeWordIdx,
@@ -666,6 +690,7 @@ class Media3ExportPlugin : Plugin() {
             val enterProgress: Float,
             val inExit: Boolean,
             val exitProgress: Float,
+            val fullBlackExit: Boolean,
             val cueIdx: Int,
             val cuePopProgress: Float,
             val activeWordIdx: Int,
@@ -679,21 +704,29 @@ class Media3ExportPlugin : Plugin() {
         }
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
-            if (released) return pool.getTransparentStub()
+            if (released) return pool.getEmergencyBitmap()
             val eval = computeFrameNeeds(presentationTimeUs)
+            val cached = lastBitmap
             if (!eval.needsDraw) {
-                lastStateKey = Long.MIN_VALUE
-                lastBitmap = null
-                return pool.getTransparentStub()
+                // Never swap to a 1x1 stub; keep constant pool.width x pool.height buffer size
+                if (lastWasBlank && cached != null && !cached.isRecycled) {
+                    return cached
+                }
+                val slot = pool.acquireNextWriteSlot() ?: return cached ?: pool.getEmergencyBitmap()
+                val blankBmp = slot.first
+                blankBmp.eraseColor(Color.TRANSPARENT)
+                lastWasBlank = true
+                lastStateKey = Long.MIN_VALUE + 1L
+                lastBitmap = blankBmp
+                return blankBmp
             }
 
             // Static intermediate frame: skip Canvas redraw & reuse exact cached Bitmap reference!
-            val cached = lastBitmap
-            if (eval.stateKey == lastStateKey && cached != null && !cached.isRecycled) {
+            if (!lastWasBlank && eval.stateKey == lastStateKey && cached != null && !cached.isRecycled) {
                 return cached
             }
 
-            val slot = pool.acquireNextWriteSlot() ?: return cached ?: pool.getTransparentStub()
+            val slot = pool.acquireNextWriteSlot() ?: return cached ?: pool.getEmergencyBitmap()
             val bmp = slot.first
             val canvas = slot.second
 
@@ -714,7 +747,7 @@ class Media3ExportPlugin : Plugin() {
 
             // 3. Scene Entry Transition (fade / irisCircle)
             if (activeScene != null && eval.inTransition) {
-                val eased = easeOutCubic(eval.transProgress)
+                val eased = easeInOutCubic(eval.transProgress)
                 if (activeScene.transition == "irisCircle") {
                     val cx = width * 0.5f
                     val cy = height * 0.5f
@@ -723,29 +756,33 @@ class Media3ExportPlugin : Plugin() {
                     irisPath.reset()
                     irisPath.fillType = Path.FillType.INVERSE_EVEN_ODD
                     irisPath.addCircle(cx, cy, radius, Path.Direction.CW)
-                    veilPaint.color = withAlpha(activeScene.bgColor, 1f)
+                    veilPaint.color = withAlpha(Color.BLACK, 1f)
                     canvas.save()
                     canvas.clipRect(0f, 0f, width, height)
                     canvas.drawPath(irisPath, veilPaint)
+                    strokePaint.color = withAlpha(activeScene.accentColor, (1f - eased * 0.65f) * 0.72f)
+                    strokePaint.strokeWidth = max(2f, 4f * uiScale)
+                    canvas.drawCircle(cx, cy, radius, strokePaint)
                     canvas.restore()
                 } else {
                     val veilAlpha = (1f - eased).coerceIn(0f, 1f)
                     if (veilAlpha > 0.01f) {
-                        veilPaint.color = withAlpha(activeScene.bgColor, veilAlpha)
+                        veilPaint.color = withAlpha(Color.BLACK, veilAlpha)
                         canvas.drawRect(0f, 0f, width, height, veilPaint)
                     }
                 }
             }
 
-            // 4. Subtle Exit Fade (last 0.4s)
+            // 4. Exit Fade-to-Black (smooth full #000000 dip before next scene or ending)
             if (activeScene != null && eval.inExit) {
-                val exitVeil = easeInQuad(eval.exitProgress) * (if (eval.hasText) 0.25f else 0.36f)
+                val exitVeil = easeInOutCubic(eval.exitProgress) * (if (eval.fullBlackExit) 1.0f else 0.36f)
                 if (exitVeil > 0.01f) {
-                    veilPaint.color = withAlpha(activeScene.bgColor, exitVeil)
+                    veilPaint.color = withAlpha(Color.BLACK, exitVeil.coerceIn(0f, 1f))
                     canvas.drawRect(0f, 0f, width, height, veilPaint)
                 }
             }
 
+            lastWasBlank = false
             lastStateKey = eval.stateKey
             lastBitmap = bmp
             return bmp
@@ -1075,8 +1112,9 @@ class Media3ExportPlugin : Plugin() {
 
         override fun forceReleaseAll() {
             released = true
-            lastBitmap = null
+            lastWasBlank = false
             lastStateKey = Long.MIN_VALUE
+            lastBitmap = null
             cachedTitleLayout = null
             cachedSubLayout = null
         }
@@ -1133,12 +1171,21 @@ class Media3ExportPlugin : Plugin() {
         return list.sortedBy { it.startUs }
     }
 
-    private fun parseSceneManifest(obj: JSONObject, fallbackDurationMs: Long, sceneStartUs: Long): SceneManifestSpec? {
+    private fun parseSceneManifest(
+        obj: JSONObject,
+        fallbackDurationMs: Long,
+        sceneStartUs: Long,
+        overrideDurationMs: Long? = null
+    ): SceneManifestSpec? {
         val mObj = obj.optJSONObject("manifest") ?: return null
         val startMs = mObj.optDouble("startMs", 0.0).toLong().coerceAtLeast(0L)
         val endMs = mObj.optDouble("endMs", (startMs + fallbackDurationMs).toDouble()).toLong()
             .coerceAtLeast(startMs + 100L)
-        val durationUs = max(100_000L, (endMs - startMs) * 1000L)
+        val durationUs = if (overrideDurationMs != null && overrideDurationMs > 0L) {
+            max(100_000L, overrideDurationMs * 1000L)
+        } else {
+            max(100_000L, (endMs - startMs) * 1000L)
+        }
         val transition = mObj.optString("transition", "none").trim()
         val transitionDurationUs = if (transition == "none") {
             0L
@@ -1599,18 +1646,36 @@ class Media3ExportPlugin : Plugin() {
                             throw IllegalArgumentException("Sahne #$i için geçerli URI bulunamadı.")
                         }
                         val itemUri = parseLocalUri(rawUri)
-                        val durationMs = obj.optDouble("durationMs", 1000.0).toLong().coerceAtLeast(100L)
-                        val trimStartMs = obj.optDouble("trimStartMs", 0.0).toLong().coerceAtLeast(0L)
-                        val trimEndMs = obj.optDouble("trimEndMs", -1.0).toLong()
+                        val requestedDurationMs = obj.optDouble("durationMs", 1000.0).toLong().coerceAtLeast(100L)
+                        val rawTrimStartMs = obj.optDouble("trimStartMs", 0.0).toLong().coerceAtLeast(0L)
+                        val rawTrimEndMs = obj.optDouble("trimEndMs", -1.0).toLong()
+
+                        var effectiveDurationMs = requestedDurationMs
+                        var effectiveTrimStartMs = rawTrimStartMs
+                        var effectiveTrimEndMs = rawTrimEndMs
 
                         val mediaItemBuilder = MediaItem.Builder().setUri(itemUri)
                         if (kind == "image") {
-                            mediaItemBuilder.setImageDurationMs(durationMs)
+                            mediaItemBuilder.setImageDurationMs(effectiveDurationMs)
                         } else {
+                            val sourceDurationMs = probeVideoDurationMs(itemUri)
+                            if (sourceDurationMs > 0L) {
+                                effectiveTrimStartMs = rawTrimStartMs.coerceAtMost((sourceDurationMs - 100L).coerceAtLeast(0L))
+                                val requestedSpanMs = if (rawTrimEndMs > rawTrimStartMs) {
+                                    (rawTrimEndMs - rawTrimStartMs).coerceAtLeast(100L)
+                                } else {
+                                    requestedDurationMs
+                                }
+                                val availableSpanMs = (sourceDurationMs - effectiveTrimStartMs).coerceAtLeast(100L)
+                                effectiveDurationMs = minOf(requestedSpanMs, availableSpanMs)
+                                effectiveTrimEndMs = effectiveTrimStartMs + effectiveDurationMs
+                            } else if (rawTrimEndMs > rawTrimStartMs) {
+                                effectiveDurationMs = (rawTrimEndMs - rawTrimStartMs).coerceAtLeast(100L)
+                            }
                             val clipBuilder = MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(trimStartMs)
-                            if (trimEndMs > trimStartMs) {
-                                clipBuilder.setEndPositionMs(trimEndMs)
+                                .setStartPositionMs(effectiveTrimStartMs)
+                            if (effectiveTrimEndMs > effectiveTrimStartMs) {
+                                clipBuilder.setEndPositionMs(effectiveTrimEndMs)
                             }
                             mediaItemBuilder.setClippingConfiguration(clipBuilder.build())
                         }
@@ -1618,10 +1683,15 @@ class Media3ExportPlugin : Plugin() {
 
                         val videoEffects = mutableListOf<Effect>(presentationEffect)
                         if (kind == "image") {
-                            videoEffects.add(ImageSceneMotionTransform(durationMs * 1000L))
+                            videoEffects.add(ImageSceneMotionTransform(effectiveDurationMs * 1000L))
                         }
 
-                        val manifestSpec = parseSceneManifest(obj, durationMs, timelineCursorUs)
+                        val manifestSpec = parseSceneManifest(
+                            obj = obj,
+                            fallbackDurationMs = effectiveDurationMs,
+                            sceneStartUs = timelineCursorUs,
+                            overrideDurationMs = if (kind == "video") effectiveDurationMs else null
+                        )
                         if (manifestSpec != null) {
                             manifestSpecs.add(manifestSpec)
                         } else {
@@ -1629,7 +1699,7 @@ class Media3ExportPlugin : Plugin() {
                             val overlayFile = fileFromUriOrPath(overlayPngRaw)
                             if (overlayFile != null && overlayFile.exists() && overlayFile.length() > 0L) {
                                 val ovStartMs = obj.optDouble("overlayStartMs", 0.0).toLong().coerceAtLeast(0L)
-                                val ovEndMs = obj.optDouble("overlayEndMs", durationMs.toDouble()).toLong()
+                                val ovEndMs = obj.optDouble("overlayEndMs", effectiveDurationMs.toDouble()).toLong()
                                     .coerceAtLeast(ovStartMs + 100L)
                                 val legacyOverlay = TimedSceneBitmapOverlay(
                                     overlayFile = overlayFile,
@@ -1641,7 +1711,7 @@ class Media3ExportPlugin : Plugin() {
                             }
                         }
 
-                        timelineCursorUs += durationMs * 1000L
+                        timelineCursorUs += effectiveDurationMs * 1000L
 
                         val editedBuilder = EditedMediaItem.Builder(mediaItem)
                             .setEffects(Effects(emptyList(), videoEffects))
@@ -1758,6 +1828,7 @@ class Media3ExportPlugin : Plugin() {
 
                     val needsGlobalOverlay = manifestSpecs.any { it.hasAnyDynamicEffect() } || resolvedGlobalCues.isNotEmpty()
                     val compositionBuilder = Composition.Builder(sequences)
+                        .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
                     if (needsGlobalOverlay) {
                         val overlay = DynamicSceneCanvasOverlay(
                             scenes = manifestSpecs,
@@ -2052,6 +2123,27 @@ class Media3ExportPlugin : Plugin() {
         dir.listFiles()?.forEach { child ->
             if (child.isFile && child.lastModified() < cutoff) {
                 try { child.delete() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun probeVideoDurationMs(uri: Uri): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val file = fileFromUriOrPath(uri.toString())
+            if (file != null && file.exists()) {
+                retriever.setDataSource(file.absolutePath)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
+            val raw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            raw?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+        } catch (_: Exception) {
+            -1L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
             }
         }
     }

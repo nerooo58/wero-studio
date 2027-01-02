@@ -327,6 +327,7 @@ export interface CleanExportTestAdapters {
     Partial<
       Pick<
         CleanExportPluginInterface,
+        | 'getCapabilities'
         | 'startChunk'
         | 'finishChunk'
         | 'openVideoStage'
@@ -348,6 +349,12 @@ export interface CleanExportTestAdapters {
   preferMedia3?: boolean;
   renderStaticScenePng?: (
     scenePlan: import('./media3ExportBridge').PlannedMedia3Scene,
+    width: number,
+    height: number
+  ) => string;
+  renderTemplateFrameToJpegBase64?: (
+    scenePlan: import('./media3ExportBridge').PlannedMedia3Scene,
+    localTimeSec: number,
     width: number,
     height: number
   ) => string;
@@ -1397,6 +1404,8 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
       const { tryRunMedia3Export } = await import('./media3ExportBridge');
       const media3Outcome = await tryRunMedia3Export({
         pluginOverride: request.adapters?.media3Plugin,
+        cleanPluginOverride:
+          request.adapters?.plugin ?? (!request.adapters?.media3Plugin ? CleanExportNative : undefined),
         config,
         timings: request.timings,
         totalDuration: safeDuration,
@@ -1412,6 +1421,7 @@ export async function runCleanExport(request: CleanExportRequest): Promise<Clean
         loadMediaBlobById: request.adapters?.loadMediaBlobById,
         onProgress: request.onProgress,
         renderStaticScenePng: request.adapters?.renderStaticScenePng,
+        renderTemplateFrameToJpegBase64: request.adapters?.renderTemplateFrameToJpegBase64,
       });
       if (media3Outcome.ok && media3Outcome.result) {
         if (gateResult.tempObjectUrls.length > 0 && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {

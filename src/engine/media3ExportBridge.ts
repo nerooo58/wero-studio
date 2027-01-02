@@ -18,6 +18,7 @@ import {
   buildCleanAudioTrackSpecs,
   type CleanAudioTrackSpec,
   type CleanExportConfig,
+  type CleanExportPluginInterface,
   type CleanExportProgressInfo,
   type CleanExportResult,
 } from './cleanExportEngine';
@@ -334,6 +335,27 @@ function buildSubtitleStylePayload(style?: SubtitleStyle): Media3SubtitleStylePa
   };
 }
 
+function resolveSegmentWords(seg: SubtitleSegment): Array<{ text: string; startSec: number; endSec: number }> {
+  const validWords = (seg.words ?? []).filter(
+    (w) => typeof w?.text === 'string' && w.text.trim().length > 0
+  );
+  if (validWords.length > 0) {
+    return validWords;
+  }
+  const rawText = ((seg as SubtitleSegment & { text?: string }).text ?? '').trim();
+  if (!rawText) return [];
+  const tokens = rawText.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  const segStart = Number.isFinite(seg.startSec) ? seg.startSec : 0;
+  const segEnd = Math.max(segStart + 0.1, Number.isFinite(seg.endSec) ? seg.endSec : segStart + 1);
+  const wordDur = (segEnd - segStart) / tokens.length;
+  return tokens.map((token, idx) => ({
+    text: token,
+    startSec: segStart + idx * wordDur,
+    endSec: segStart + (idx + 1) * wordDur,
+  }));
+}
+
 /**
  * Slices subtitle segments intersecting a scene into paginated, scene-local cues
  * so native Media3 CanvasOverlay renders smooth moving word-by-word captions on GPU
@@ -352,7 +374,7 @@ export function buildSceneSubtitleCues(
   const cues: Media3SubtitleCuePayload[] = [];
 
   for (const seg of subtitles) {
-    const segWords = seg.words ?? [];
+    const segWords = resolveSegmentWords(seg);
     if (segWords.length === 0) continue;
     const segStart = seg.startSec + offsetSec;
     const segEnd = seg.endSec + offsetSec;
@@ -416,7 +438,7 @@ export function buildGlobalSubtitles(
   const cues: Media3SubtitleCuePayload[] = [];
 
   for (const seg of subtitles) {
-    const segWords = seg.words ?? [];
+    const segWords = resolveSegmentWords(seg);
     if (segWords.length === 0) continue;
 
     for (let i = 0; i < segWords.length; i += wordsPerLine) {
@@ -461,6 +483,18 @@ export function buildGlobalSubtitles(
   return cues;
 }
 
+export function isAnimatedTemplateScene(scenePlan: PlannedMedia3Scene): boolean {
+  if (scenePlan.kind !== 'image') return false;
+  const sc = scenePlan.scene;
+  if (sc.type !== 'media') return true;
+  const assignedSlots = getResolvedMediaSlots(sc).filter((s) => Boolean(s.mediaId));
+  return (
+    assignedSlots.length !== 1 ||
+    sc.layout !== 'fullscreen' ||
+    Boolean(sc.showCaption && ((sc.title || '').trim() || (sc.subtitle || '').trim()))
+  );
+}
+
 export function buildSceneAnimationManifest(
   scenePlan: PlannedMedia3Scene,
   settings: ProjectSettings,
@@ -474,11 +508,13 @@ export function buildSceneAnimationManifest(
   const endMs = startMs + scenePlan.durationMs;
   const transition: Media3TransitionKind =
     sceneIndex === 0 ? 'none' : normalizeMedia3Transition(sc.transition);
-  const rawTransMs = Math.round((sc.transitionDuration || 0.5) * 1000);
+  const rawTransMs = Math.round((sc.transitionDuration || 0.65) * 1000);
+  const maxAllowedTransMs = Math.min(900, Math.round(scenePlan.durationMs * 0.48));
+  const minFloorTransMs = Math.min(550, Math.round(scenePlan.durationMs * 0.5));
   const transitionDurationMs =
     transition === 'none'
       ? 0
-      : Math.max(250, Math.min(Math.min(850, Math.round(scenePlan.durationMs * 0.45)), rawTransMs || 500));
+      : Math.max(minFloorTransMs, Math.min(maxAllowedTransMs, Math.max(650, rawTransMs)));
   const titleText = (sc.title || '').trim();
   const subtitleText = (sc.subtitle || '').trim();
   const kickerText = 'kicker' in sc && typeof sc.kicker === 'string' ? sc.kicker.trim() : '';
@@ -736,6 +772,12 @@ export interface Media3ExportAttemptOutcome {
   reason?: string;
 }
 
+export type HybridCleanPreRenderPlugin = Pick<
+  CleanExportPluginInterface,
+  'startSession' | 'pushFrame' | 'finishSession' | 'cancelSession'
+> &
+  Partial<Pick<CleanExportPluginInterface, 'getCapabilities'>>;
+
 /**
  * Attempts zero-copy GPU export via AndroidX Media3 Transformer.
  * Never throws for recoverable engine/device failures; returns { ok: false, reason }
@@ -743,6 +785,7 @@ export interface Media3ExportAttemptOutcome {
  */
 export async function tryRunMedia3Export(args: {
   pluginOverride?: Media3ExportPluginInterface;
+  cleanPluginOverride?: HybridCleanPreRenderPlugin;
   config: CleanExportConfig;
   timings: SceneTiming[];
   totalDuration: number;
@@ -760,6 +803,12 @@ export async function tryRunMedia3Export(args: {
   ) => Promise<{ blob: Blob; mimeType?: string; kind?: 'image' | 'video' | 'audio' } | null>;
   onProgress?: (info: CleanExportProgressInfo) => void;
   renderStaticScenePng?: (scenePlan: PlannedMedia3Scene, width: number, height: number) => string;
+  renderTemplateFrameToJpegBase64?: (
+    scenePlan: PlannedMedia3Scene,
+    localTimeSec: number,
+    width: number,
+    height: number
+  ) => string;
 }): Promise<Media3ExportAttemptOutcome> {
   const plugin = args.pluginOverride ?? Media3ExportNative;
   const sessionId = `m3_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -956,6 +1005,160 @@ export async function tryRunMedia3Export(args: {
       }
     };
 
+    let hasHardwareCleanPreRender = false;
+    const cleanPlugin = args.cleanPluginOverride;
+    const hasAnimatedTemplates = plan.scenes.some((sc) => isAnimatedTemplateScene(sc));
+    const canRenderFramesLocally =
+      !args.renderStaticScenePng &&
+      (typeof document !== 'undefined' || typeof args.renderTemplateFrameToJpegBase64 === 'function');
+
+    if (cleanPlugin && typeof cleanPlugin.getCapabilities === 'function' && hasAnimatedTemplates && canRenderFramesLocally) {
+      try {
+        const cleanCaps = await withTimeout(
+          cleanPlugin.getCapabilities(),
+          4000,
+          'CleanExport.getCapabilities'
+        );
+        hasHardwareCleanPreRender = Boolean(cleanCaps?.hasHardwareH264);
+      } catch {
+        hasHardwareCleanPreRender = false;
+      }
+    }
+
+    const prepStageMaxPct = hasHardwareCleanPreRender ? 36 : 18;
+
+    const preRenderAnimatedTemplateScene = async (
+      scenePlan: PlannedMedia3Scene,
+      sceneIndex: number
+    ): Promise<{ uri: string; durationMs: number } | null> => {
+      if (!cleanPlugin) return null;
+      const sceneDurSec = Math.max(0.2, scenePlan.durationMs / 1000);
+      const estFrames = Math.max(2, Math.round(sceneDurSec * plan.fps));
+      let preSessionId = '';
+      let finishedSession = false;
+
+      const isolatedScene: Scene = {
+        ...scenePlan.scene,
+        transition: 'none',
+        transitionDuration: 0,
+      };
+      const isolatedTimings: SceneTiming[] = [
+        {
+          index: 0,
+          start: 0,
+          end: sceneDurSec,
+          scene: isolatedScene,
+        },
+      ];
+
+      try {
+        const started = await cleanPlugin.startSession({
+          width: plan.width,
+          height: plan.height,
+          fps: plan.fps,
+          totalFrames: estFrames,
+          totalDurationMs: scenePlan.durationMs,
+          saveToGallery: false,
+          keepPreviewCopy: true,
+          segmentedMode: false,
+          fileName: `wero-tpl-${sessionId}-${sceneIndex}.mp4`,
+        });
+        preSessionId = started.sessionId;
+        const encW = started.actualWidth || plan.width;
+        const encH = started.actualHeight || plan.height;
+        const encFps = Math.max(15, Math.min(60, started.actualFps || plan.fps));
+        const totalFrames = Math.max(2, Math.round(sceneDurSec * encFps));
+        const encScaleX = encW / Math.max(1, logicalDims.width);
+        const encScaleY = encH / Math.max(1, logicalDims.height);
+
+        for (let f = 0; f < totalFrames; f++) {
+          if (args.signal?.aborted) {
+            throw new Error('Dışa aktarma iptal edildi.');
+          }
+          const localTime = Math.min(sceneDurSec, (f + 0.5) / encFps);
+          let base64 = '';
+          if (args.renderTemplateFrameToJpegBase64) {
+            base64 = stripDataUrlPrefix(
+              args.renderTemplateFrameToJpegBase64(scenePlan, localTime, encW, encH)
+            );
+          } else {
+            const target = ensureCanvasCtx(false);
+            if (!target) {
+              throw new Error('Canvas 2D bağlamı oluşturulamadı.');
+            }
+            const { canvas: activeCanvas, ctx } = target;
+            if (activeCanvas.width !== encW) activeCanvas.width = encW;
+            if (activeCanvas.height !== encH) activeCanvas.height = encH;
+            ctx.save();
+            ctx.setTransform(encScaleX, 0, 0, encScaleY, 0, 0);
+            renderFrame({
+              ctx,
+              timings: isolatedTimings,
+              settings: args.config.effectiveSettings,
+              time: localTime,
+              mediaMap: args.activeMediaMap,
+              frequencyData: emptyFreq,
+              hasAudioSource: args.hasAnyAudio,
+              isPlaying: true,
+              subtitles: undefined,
+              subtitleStyle: undefined,
+              isExport: true,
+              suppressSceneText: false,
+            });
+            ctx.restore();
+            base64 = stripDataUrlPrefix(
+              activeCanvas.toDataURL('image/jpeg', MEDIA3_OPAQUE_JPEG_QUALITY)
+            );
+          }
+
+          await cleanPlugin.pushFrame({
+            sessionId: preSessionId,
+            frameIndex: f,
+            repeatCount: 1,
+            presentationTimeUs: Math.round((f * 1_000_000) / encFps),
+            dataBase64: base64,
+          });
+
+          if (f % 6 === 0) {
+            const frac = (sceneIndex + (f + 1) / totalFrames) / Math.max(1, plan.scenes.length);
+            const pct = Math.min(prepStageMaxPct, 4 + Math.round(frac * (prepStageMaxPct - 4)));
+            args.onProgress?.({
+              progress: pct,
+              currentTime: scenePlan.startSec + localTime,
+              stageLabel: `Şablon animasyonu hazırlanıyor (${sceneIndex + 1}/${plan.scenes.length})...`,
+              mimeType: 'video/mp4',
+              extension: 'mp4',
+              routeLabel: 'Media3 Transformer (GPU)',
+            });
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          }
+        }
+
+        const finished = await cleanPlugin.finishSession({
+          sessionId: preSessionId,
+          audioTracks: [],
+          sfxEvents: [],
+        });
+        finishedSession = true;
+        const clipUri = finished.previewUri || finished.nativeUri || '';
+        if (!clipUri || finished.fileSizeBytes < MEDIA3_MIN_VALID_BYTES) {
+          return null;
+        }
+        const actualClipDurationMs =
+          typeof finished.durationSec === 'number' && finished.durationSec > 0.1
+            ? Math.round(finished.durationSec * 1000)
+            : scenePlan.durationMs;
+        return {
+          uri: clipUri,
+          durationMs: Math.min(scenePlan.durationMs, actualClipDurationMs),
+        };
+      } finally {
+        if (preSessionId && !finishedSession) {
+          await cleanPlugin.cancelSession({ sessionId: preSessionId }).catch(() => {});
+        }
+      }
+    };
+
     args.onProgress?.({
       progress: 4,
       currentTime: 0,
@@ -1031,26 +1234,65 @@ export async function tryRunMedia3Export(args: {
           });
         }
       } else {
-        const sceneImg = renderSceneDataUrlOnce(sc, false, false);
-        const imgStaged = await stageBase64DataToMedia3({
-          plugin,
-          sessionId,
-          mediaId: `img_${i}`,
-          extension: sceneImg.ext,
-          dataUrlOrBase64: sceneImg.dataUrl,
-          signal: args.signal,
-        });
-        animationManifest.push(baseManifest);
-        videoItems.push({
-          id: sc.scene.id || `scene_${i}`,
-          kind: 'image',
-          uri: imgStaged.uri,
-          durationMs: sc.durationMs,
-          manifest: baseManifest,
-        });
+        let preRendered: { uri: string; durationMs: number } | null = null;
+        if (hasHardwareCleanPreRender && isAnimatedTemplateScene(sc)) {
+          try {
+            preRendered = await preRenderAnimatedTemplateScene(sc, i);
+          } catch (preErr) {
+            if (args.signal?.aborted) {
+              return { ok: false, cancelled: true, reason: 'Dışa aktarma iptal edildi.' };
+            }
+            pushDiagnosticLog(
+              'WARN',
+              'Media3Export',
+              `Şablon ön-render atlandı (sahne ${i + 1}, JPEG + Ken Burns kullanılacak): ${preErr instanceof Error ? preErr.message : String(preErr)}`
+            );
+            preRendered = null;
+          }
+        }
+
+        if (preRendered) {
+          const tplManifest: Media3SceneManifestPayload = {
+            ...baseManifest,
+            drawTextOverlay: false,
+          };
+          animationManifest.push(tplManifest);
+          videoItems.push({
+            id: sc.scene.id || `scene_${i}`,
+            kind: 'video',
+            uri: preRendered.uri,
+            durationMs: sc.durationMs,
+            trimStartMs: 0,
+            trimEndMs: preRendered.durationMs,
+            hasAudio: false,
+            muteVideoAudio: true,
+            manifest: tplManifest,
+          });
+        } else {
+          const sceneImg = renderSceneDataUrlOnce(sc, false, false);
+          const imgStaged = await stageBase64DataToMedia3({
+            plugin,
+            sessionId,
+            mediaId: `img_${i}`,
+            extension: sceneImg.ext,
+            dataUrlOrBase64: sceneImg.dataUrl,
+            signal: args.signal,
+          });
+          animationManifest.push(baseManifest);
+          videoItems.push({
+            id: sc.scene.id || `scene_${i}`,
+            kind: 'image',
+            uri: imgStaged.uri,
+            durationMs: sc.durationMs,
+            manifest: baseManifest,
+          });
+        }
       }
 
-      const prepPct = Math.min(18, 4 + Math.round(((i + 1) / plan.scenes.length) * 14));
+      const prepPct = Math.min(
+        prepStageMaxPct,
+        4 + Math.round(((i + 1) / plan.scenes.length) * (prepStageMaxPct - 4))
+      );
       args.onProgress?.({
         progress: prepPct,
         currentTime: sc.endSec,
@@ -1127,7 +1369,10 @@ export async function tryRunMedia3Export(args: {
     if (typeof plugin.addListener === 'function') {
       listenerHandle = await plugin.addListener('media3Progress', (evt) => {
         if (evt.sessionId && evt.sessionId !== sessionId) return;
-        const pct = Math.max(18, Math.min(98, 18 + Math.round((evt.progress / 100) * 80)));
+        const pct = Math.max(
+          prepStageMaxPct,
+          Math.min(98, prepStageMaxPct + Math.round((evt.progress / 100) * (98 - prepStageMaxPct)))
+        );
         args.onProgress?.({
           progress: pct,
           currentTime: (evt.progress / 100) * safeDuration,
