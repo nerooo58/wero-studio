@@ -1,8 +1,8 @@
 {
   "packageName": "com.nerooo58.werostudio",
-  "version": "2.0.0",
-  "versionCode": 102,
-  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.0.0+102/wero-studio-2.0.0-102.apk",
-  "sha256": "291c6292faab8efacc18b359eaeeff12f4b732b7351aab7e95bc04d528bae86a",
-  "releaseNotes": "feat(android): add androidx.media3 dependencies for media processing"
+  "version": "2.0.1",
+  "versionCode": 103,
+  "apkUrl": "https://github.com/nerooo58/wero-studio/releases/download/v2.0.1+103/wero-studio-2.0.1-103.apk",
+  "sha256": "004af0ef9efb22c8506aed1249925cb2e03d64e389ee724fd86234ab76483976",
+  "releaseNotes": "feat(android): add audio recording permissions and dynamic panel engine"
 }
