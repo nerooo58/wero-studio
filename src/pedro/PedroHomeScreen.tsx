@@ -255,17 +255,31 @@ export function PedroHomeScreen({
             </div>
           )}
 
-          {/* Graceful API key missing / error action pill */}
-          {(status === 'no_api_key' || status === 'error') && (
+          {/* Graceful API key missing / error action */}
+          {status === 'no_api_key' && (
             <button
               type="button"
               onClick={onOpenApiSettings}
               className="mt-3 px-3.5 py-1.5 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/10 hover:bg-[#F59E0B]/18 text-[#FEF3C7] text-[11px] font-medium tracking-wide transition-all active:scale-[0.97] cursor-pointer"
             >
-              {status === 'no_api_key'
-                ? 'Ayarlar > API’ler üzerinden anahtar ekle'
-                : `${statusDetail || 'Yeniden dene'} · API Ayarları`}
+              Ayarlar &gt; API’ler üzerinden anahtar ekle
             </button>
+          )}
+          {status === 'error' && (
+            <div className="mt-3 max-w-md flex flex-col items-center gap-2">
+              {statusDetail && (
+                <p className="px-3 py-1.5 rounded-xl border border-[#EF4444]/35 bg-[#EF4444]/10 text-[#FECACA] text-[11px] leading-snug break-words">
+                  {statusDetail}
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={onOpenApiSettings}
+                className="px-3.5 py-1.5 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/10 hover:bg-[#F59E0B]/18 text-[#FEF3C7] text-[11px] font-medium tracking-wide transition-all active:scale-[0.97] cursor-pointer"
+              >
+                API Ayarları · Tekrar Dene
+              </button>
+            </div>
           )}
 
           {/* Subtle ephemeral transcript caption */}

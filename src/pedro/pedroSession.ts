@@ -12,13 +12,14 @@ import {
 } from './geminiLive';
 import {
   API_VAULT_UPDATED_EVENT,
+  advanceActiveKeyAfterFailure,
   callExternalApi,
   getActiveKey,
   getActiveVaultSummaryForPrompt,
   getPrimaryGeminiEntryFromVault,
   getPrimaryGeminiKeyFromVault,
   listConfiguredApis,
-  markVaultKeyCooldown,
+  recordVaultKeyError,
 } from './apiVault';
 import { getActiveConnectorsSummaryForPrompt } from './connectors';
 import {
@@ -151,26 +152,53 @@ class PedroSingleSessionController {
       onSearchStatus: (message, sources) => {
         this.appendTaskLog(message, sources && sources.length > 0 ? 'done' : 'running');
       },
-      onQuotaOrAuthError: (reason) => {
+      onKeyError: (info) => {
         const failedId = this.activeGeminiEntryId;
+        console.error('[PedroSession] Live key/session error:', {
+          failedId,
+          kind: info.kind,
+          code: info.code,
+          reason: info.reason,
+        });
+
         if (failedId && failedId !== 'legacy-gemini') {
           this.failoverAttempts.add(failedId);
-          markVaultKeyCooldown(failedId, reason);
+          recordVaultKeyError(failedId, info.reason, info.kind, info.code);
         }
-        const nextEntry = getPrimaryGeminiEntryFromVault();
+
+        const nextEntry = advanceActiveKeyAfterFailure(
+          'gemini',
+          failedId || '',
+          this.failoverAttempts
+        );
+
         if (
           nextEntry &&
           nextEntry.id !== failedId &&
           !this.failoverAttempts.has(nextEntry.id)
         ) {
           this.failoverAttempts.add(nextEntry.id);
+          const logPrefix =
+            info.kind === 'quota'
+              ? `Kota doldu (${info.reason})`
+              : info.kind === 'auth'
+                ? `Yetki/Anahtar hatası (${info.reason})`
+                : info.kind === 'model'
+                  ? `Model desteklenmedi (${info.reason})`
+                  : `Bağlantı hatası (${info.reason})`;
           this.appendTaskLog(
-            `Kota doldu → Yedek API'ye geçildi (${nextEntry.label})`,
+            `${logPrefix} → Yedek API (${nextEntry.label} · ${nextEntry.index + 1}/${nextEntry.total})`,
             'running'
           );
           void this.connectWithContext(nextEntry.key, nextEntry.id, false);
           return true;
         }
+
+        const triedCount = Math.max(1, this.failoverAttempts.size);
+        this.appendTaskLog(
+          `Bağlantı başarısız (${triedCount} anahtar denendi): ${info.reason}`,
+          'error'
+        );
         return false;
       },
       onError: (msg) => {
@@ -922,9 +950,9 @@ class PedroSingleSessionController {
           body: args.body,
         },
         {
-          onFailover: (fromLabel, toLabel) => {
+          onFailover: (fromLabel, toLabel, reason) => {
             this.appendTaskLog(
-              `Kota doldu → Yedek API'ye geçildi (${fromLabel} → ${toLabel})`,
+              `${reason || 'API Hatası'} → Yedek API'ye geçildi (${fromLabel} → ${toLabel})`,
               'running'
             );
           },
@@ -933,7 +961,7 @@ class PedroSingleSessionController {
       this.appendTaskLog(
         res.ok
           ? `API Yanıtı: ${res.apiName || apiName} (${res.status ?? 200})`
-          : `API Hatası: ${res.apiName || apiName}`,
+          : `API Hatası (${res.apiName || apiName}): ${res.error || `HTTP ${res.status ?? '—'}`}`,
         res.ok ? 'done' : 'error'
       );
       return res;

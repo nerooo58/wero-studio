@@ -72,14 +72,23 @@ export const API_PROVIDER_OPTIONS: ApiProviderOption[] = [
 
 export const API_VAULT_UPDATED_EVENT = 'pedro-api-vault-updated';
 
+export type ApiVaultErrorKind =
+  | 'quota'
+  | 'auth'
+  | 'model'
+  | 'bad_request'
+  | 'network'
+  | 'other';
+
 export interface ApiVaultTestResult {
   ok: boolean;
   status?: number;
   message: string;
+  errorKind?: ApiVaultErrorKind;
   meta?: Record<string, unknown>;
 }
 
-export type ApiVaultPoolStatus = 'active' | 'standby' | 'cooldown' | 'disabled';
+export type ApiVaultPoolStatus = 'active' | 'standby' | 'cooldown' | 'error' | 'disabled';
 
 export interface ApiVaultEntry {
   id: string;
@@ -90,6 +99,8 @@ export interface ApiVaultEntry {
   enabled: boolean;
   cooldownUntil?: number;
   lastError?: string;
+  lastErrorKind?: ApiVaultErrorKind;
+  lastErrorCode?: number | string;
   createdAt: number;
   updatedAt: number;
 }
@@ -125,11 +136,64 @@ export interface CallExternalApiResult {
 const VAULT_STORAGE_KEY = 'pedro_api_vault_v1';
 const VAULT_MIGRATED_KEY = 'pedro_api_vault_migrated_v1';
 const MAX_RESPONSE_CHARS = 12_000;
-const DEFAULT_COOLDOWN_MS = 10 * 60 * 1000;
-const FAILOVER_BODY_REGEX = /quota|rate.?limit|exceeded|insufficient_quota|too many requests|invalid.{0,14}(?:api.?key|token)|resource.?exhausted/i;
+export const QUOTA_COOLDOWN_MS = 45 * 1000;
+const QUOTA_BODY_REGEX =
+  /\bresource_exhausted\b|quota.?exceeded|rate.?limit|too.?many.?requests|insufficient_quota/i;
+const AUTH_BODY_REGEX =
+  /\bapi.?key.?(?:invalid|not.?valid|expired)\b|\bpermission_denied\b|\bunauthenticated\b|invalid.?api.?key|unauthorized/i;
+const MODEL_BODY_REGEX =
+  /not.?found|not.?supported|bidigeneratecontent|unknown model/i;
+
+const activeCursorByType: Partial<Record<ApiVaultProviderType, string>> = {};
+
+export function resetApiVaultRotationForTests(): void {
+  for (const key of Object.keys(activeCursorByType) as ApiVaultProviderType[]) {
+    delete activeCursorByType[key];
+  }
+}
+
+export function classifyHttpApiError(
+  status: number | undefined,
+  rawMessage = ''
+): ApiVaultErrorKind {
+  const msg = rawMessage || '';
+  if (status === 429 || (status === undefined && QUOTA_BODY_REGEX.test(msg))) {
+    return 'quota';
+  }
+  if (QUOTA_BODY_REGEX.test(msg) && status !== 400 && status !== 401 && status !== 403 && status !== 404) {
+    return 'quota';
+  }
+  if (status === 401 || status === 403 || AUTH_BODY_REGEX.test(msg)) {
+    return 'auth';
+  }
+  if (status === 404 || MODEL_BODY_REGEX.test(msg)) {
+    return 'model';
+  }
+  if (status === 400) {
+    return 'bad_request';
+  }
+  if (!status || status === 0) {
+    return 'network';
+  }
+  return 'other';
+}
 
 export function isEntryInCooldown(entry: ApiVaultEntry, now = Date.now()): boolean {
+  if (entry.lastErrorKind && entry.lastErrorKind !== 'quota') {
+    return false;
+  }
   return typeof entry.cooldownUntil === 'number' && entry.cooldownUntil > now;
+}
+
+export function isEntryInError(entry: ApiVaultEntry): boolean {
+  return Boolean(
+    entry.lastError && entry.lastErrorKind && entry.lastErrorKind !== 'quota'
+  );
+}
+
+export function getRemainingCooldownSeconds(entry: ApiVaultEntry, now = Date.now()): number {
+  if (!isEntryInCooldown(entry, now) || typeof entry.cooldownUntil !== 'number') return 0;
+  return Math.max(1, Math.ceil((entry.cooldownUntil - now) / 1000));
 }
 
 export function getVaultPoolStatus(
@@ -139,25 +203,91 @@ export function getVaultPoolStatus(
 ): ApiVaultPoolStatus {
   if (!entry.enabled || !entry.key.trim()) return 'disabled';
   if (isEntryInCooldown(entry, now)) return 'cooldown';
-  const firstHealthy = allEntries.find(
-    (e) => e.enabled && e.key.trim() && e.type === entry.type && !isEntryInCooldown(e, now)
+  if (isEntryInError(entry)) return 'error';
+  const healthyOfType = allEntries.filter(
+    (e) =>
+      e.enabled &&
+      e.key.trim() &&
+      e.type === entry.type &&
+      !isEntryInCooldown(e, now) &&
+      !isEntryInError(e)
   );
-  return firstHealthy && firstHealthy.id === entry.id ? 'active' : 'standby';
+  const cursorId = activeCursorByType[entry.type];
+  const cursorMatch = cursorId ? healthyOfType.find((e) => e.id === cursorId) : undefined;
+  const activeEntry = cursorMatch || healthyOfType[0];
+  return activeEntry && activeEntry.id === entry.id ? 'active' : 'standby';
+}
+
+function getCyclicPoolEntries(
+  entries: ApiVaultEntry[],
+  type: ApiVaultProviderType,
+  startAfterId?: string | null
+): ApiVaultEntry[] {
+  const enabledOfType = entries.filter((e) => e.enabled && e.type === type && e.key.trim());
+  const n = enabledOfType.length;
+  if (n === 0) return [];
+
+  let startIndex = 0;
+  if (startAfterId) {
+    const failedIdx = enabledOfType.findIndex(
+      (e) => e.id === startAfterId || e.key.trim() === startAfterId
+    );
+    if (failedIdx >= 0) {
+      startIndex = (failedIdx + 1) % n;
+    }
+  } else if (activeCursorByType[type]) {
+    const cursorIdx = enabledOfType.findIndex((e) => e.id === activeCursorByType[type]);
+    if (cursorIdx >= 0) {
+      startIndex = cursorIdx;
+    }
+  }
+
+  const ordered: ApiVaultEntry[] = [];
+  for (let offset = 0; offset < n; offset += 1) {
+    ordered.push(enabledOfType[(startIndex + offset) % n]);
+  }
+  return ordered;
+}
+
+function pickBestEntryForType(
+  entries: ApiVaultEntry[],
+  type: ApiVaultProviderType,
+  now = Date.now(),
+  excludeIds?: ReadonlySet<string>,
+  startAfterId?: string | null,
+  updateCursor = true
+): { entry: ApiVaultEntry; index: number; total: number } | null {
+  const enabledOfType = entries.filter((e) => e.enabled && e.type === type && e.key.trim());
+  if (enabledOfType.length === 0) return null;
+
+  const cyclic = getCyclicPoolEntries(entries, type, startAfterId);
+  const nonExcluded = excludeIds
+    ? cyclic.filter((e) => !excludeIds.has(e.id))
+    : cyclic;
+  const searchPool = nonExcluded.length > 0 ? nonExcluded : cyclic;
+
+  const healthy = searchPool.find((e) => !isEntryInCooldown(e, now) && !isEntryInError(e));
+  const chosen =
+    healthy ||
+    searchPool.find((e) => !isEntryInError(e) && !isEntryInCooldown(e, now)) ||
+    [...searchPool].sort((a, b) => (a.cooldownUntil ?? 0) - (b.cooldownUntil ?? 0))[0] ||
+    searchPool[0];
+
+  if (!chosen) return null;
+  if (updateCursor) {
+    activeCursorByType[type] = chosen.id;
+  }
+  const index = enabledOfType.findIndex((e) => e.id === chosen.id);
+  return { entry: chosen, index: Math.max(0, index), total: enabledOfType.length };
 }
 
 function pickBestKeyForType(
   entries: ApiVaultEntry[],
   type: ApiVaultProviderType,
-  now = Date.now()
+  now = Date.now(),
+  updateCursor = true
 ): string {
-  const enabledOfType = entries.filter((e) => e.enabled && e.type === type && e.key.trim());
-  if (enabledOfType.length === 0) return '';
-  const healthy = enabledOfType.find((e) => !isEntryInCooldown(e, now));
-  if (healthy) return healthy.key.trim();
-  const soonest = [...enabledOfType].sort(
-    (a, b) => (a.cooldownUntil ?? 0) - (b.cooldownUntil ?? 0)
-  )[0];
-  return soonest ? soonest.key.trim() : '';
+  return pickBestEntryForType(entries, type, now, undefined, undefined, updateCursor)?.entry.key.trim() || '';
 }
 
 export function getDefaultLabelForType(type: ApiVaultProviderType): string {
@@ -288,9 +418,9 @@ function writeRawVault(entries: ApiVaultEntry[]): void {
  */
 function syncLegacyKeysFromVault(entries: ApiVaultEntry[]): void {
   const now = Date.now();
-  const activeGemini = pickBestKeyForType(entries, 'gemini', now);
-  const activeGroq = pickBestKeyForType(entries, 'groq', now);
-  const activePixabay = pickBestKeyForType(entries, 'pixabay', now);
+  const activeGemini = pickBestKeyForType(entries, 'gemini', now, false);
+  const activeGroq = pickBestKeyForType(entries, 'groq', now, false);
+  const activePixabay = pickBestKeyForType(entries, 'pixabay', now, false);
   savePedroApiKeys({
     geminiKey: activeGemini,
     groqKey: activeGroq,
@@ -417,7 +547,15 @@ export function updateApiVaultEntry(
   patch: Partial<
     Pick<
       ApiVaultEntry,
-      'label' | 'type' | 'key' | 'baseUrl' | 'enabled' | 'cooldownUntil' | 'lastError'
+      | 'label'
+      | 'type'
+      | 'key'
+      | 'baseUrl'
+      | 'enabled'
+      | 'cooldownUntil'
+      | 'lastError'
+      | 'lastErrorKind'
+      | 'lastErrorCode'
     >
   >
 ): ApiVaultEntry[] {
@@ -441,54 +579,138 @@ export function updateApiVaultEntry(
       label: patch.label !== undefined ? patch.label.trim() || item.label : item.label,
       baseUrl: nextBaseUrl,
       cooldownUntil:
-        patch.cooldownUntil !== undefined
+        'cooldownUntil' in patch
           ? patch.cooldownUntil
           : clearCooldownOnEdit
             ? undefined
             : item.cooldownUntil,
       lastError:
-        patch.lastError !== undefined
+        'lastError' in patch
           ? patch.lastError
           : clearCooldownOnEdit
             ? undefined
             : item.lastError,
+      lastErrorKind:
+        'lastErrorKind' in patch
+          ? patch.lastErrorKind
+          : clearCooldownOnEdit
+            ? undefined
+            : item.lastErrorKind,
+      lastErrorCode:
+        'lastErrorCode' in patch
+          ? patch.lastErrorCode
+          : clearCooldownOnEdit
+            ? undefined
+            : item.lastErrorCode,
       updatedAt: now,
     };
   });
   return saveApiVault(updated);
 }
 
+export function recordVaultKeyError(
+  id: string,
+  reason: string,
+  kind: ApiVaultErrorKind,
+  code?: number | string,
+  durationMs = QUOTA_COOLDOWN_MS
+): ApiVaultEntry[] {
+  const cleanReason = reason.trim().slice(0, 220) || 'Bilinmeyen hata';
+  if (kind === 'quota') {
+    const until = Date.now() + Math.max(5_000, durationMs);
+    return updateApiVaultEntry(id, {
+      cooldownUntil: until,
+      lastError: cleanReason,
+      lastErrorKind: 'quota',
+      lastErrorCode: code ?? 429,
+    });
+  }
+  return updateApiVaultEntry(id, {
+    cooldownUntil: undefined,
+    lastError: cleanReason,
+    lastErrorKind: kind,
+    lastErrorCode: code,
+  });
+}
+
 export function markVaultKeyCooldown(
   id: string,
   reason: string,
-  durationMs = DEFAULT_COOLDOWN_MS
+  durationMs = QUOTA_COOLDOWN_MS
 ): ApiVaultEntry[] {
-  const until = Date.now() + Math.max(5_000, durationMs);
-  return updateApiVaultEntry(id, {
-    cooldownUntil: until,
-    lastError: reason.slice(0, 140),
-  });
+  return recordVaultKeyError(id, reason, 'quota', 429, durationMs);
 }
 
 export function clearVaultKeyCooldown(id: string): ApiVaultEntry[] {
   return updateApiVaultEntry(id, {
     cooldownUntil: undefined,
     lastError: undefined,
+    lastErrorKind: undefined,
+    lastErrorCode: undefined,
   });
+}
+
+export function resetAllVaultErrors(type?: ApiVaultProviderType): ApiVaultEntry[] {
+  const now = Date.now();
+  const updated = loadApiVault().map((item) => {
+    if (type && item.type !== type) return item;
+    return {
+      ...item,
+      cooldownUntil: undefined,
+      lastError: undefined,
+      lastErrorKind: undefined,
+      lastErrorCode: undefined,
+      updatedAt: now,
+    };
+  });
+  return saveApiVault(updated);
 }
 
 export function getActivePoolForType(
   type: ApiVaultProviderType,
   now = Date.now()
 ): ApiVaultEntry[] {
-  const matching = loadApiVault().filter(
-    (e) => e.enabled && e.type === type && e.key.trim()
-  );
-  const healthy = matching.filter((e) => !isEntryInCooldown(e, now));
+  const matching = getCyclicPoolEntries(loadApiVault(), type);
+  const healthy = matching.filter((e) => !isEntryInCooldown(e, now) && !isEntryInError(e));
+  const errored = matching.filter((e) => !isEntryInCooldown(e, now) && isEntryInError(e));
   const cooled = matching
     .filter((e) => isEntryInCooldown(e, now))
     .sort((a, b) => (a.cooldownUntil ?? 0) - (b.cooldownUntil ?? 0));
-  return [...healthy, ...cooled];
+  return [...healthy, ...errored, ...cooled];
+}
+
+export function advanceActiveKeyAfterFailure(
+  type: ApiVaultProviderType,
+  failedEntryIdOrKey: string,
+  excludeIds?: ReadonlySet<string>,
+  now = Date.now()
+): {
+  id: string;
+  label: string;
+  key: string;
+  isBackup: boolean;
+  index: number;
+  total: number;
+} | null {
+  const entries = loadApiVault();
+  const nextExclude = new Set(excludeIds ?? []);
+  const failedMatch = entries.find(
+    (e) => e.type === type && (e.id === failedEntryIdOrKey || e.key.trim() === failedEntryIdOrKey)
+  );
+  if (failedMatch) {
+    nextExclude.add(failedMatch.id);
+  }
+  const picked = pickBestEntryForType(entries, type, now, nextExclude, failedEntryIdOrKey);
+  if (!picked) return null;
+  const firstEnabled = entries.find((e) => e.enabled && e.type === type && e.key.trim());
+  return {
+    id: picked.entry.id,
+    label: picked.entry.label,
+    key: picked.entry.key.trim(),
+    isBackup: Boolean(firstEnabled && firstEnabled.id !== picked.entry.id),
+    index: picked.index,
+    total: picked.total,
+  };
 }
 
 export function deleteApiVaultEntry(id: string): ApiVaultEntry[] {
@@ -496,24 +718,29 @@ export function deleteApiVaultEntry(id: string): ApiVaultEntry[] {
   return saveApiVault(updated);
 }
 
-export function getPrimaryGeminiEntryFromVault(now = Date.now()): {
+export function getPrimaryGeminiEntryFromVault(
+  now = Date.now(),
+  excludeIds?: ReadonlySet<string>
+): {
   id: string;
   label: string;
   key: string;
   isBackup: boolean;
+  index?: number;
+  total?: number;
 } | null {
-  const pool = getActivePoolForType('gemini', now);
-  if (pool.length > 0) {
-    const first = pool[0];
-    const allEnabled = loadApiVault().filter(
-      (e) => e.enabled && e.type === 'gemini' && e.key.trim()
-    );
-    const isBackup = allEnabled.length > 1 && allEnabled[0]?.id !== first.id;
+  const entries = loadApiVault();
+  const picked = pickBestEntryForType(entries, 'gemini', now, excludeIds);
+  if (picked) {
+    const firstEnabled = entries.find((e) => e.enabled && e.type === 'gemini' && e.key.trim());
+    const isBackup = picked.total > 1 && firstEnabled?.id !== picked.entry.id;
     return {
-      id: first.id,
-      label: first.label,
-      key: first.key.trim(),
+      id: picked.entry.id,
+      label: picked.entry.label,
+      key: picked.entry.key.trim(),
       isBackup,
+      index: picked.index,
+      total: picked.total,
     };
   }
   const legacyKey = loadPedroApiKeys().geminiKey.trim();
@@ -523,6 +750,8 @@ export function getPrimaryGeminiEntryFromVault(now = Date.now()): {
       label: 'Gemini Live API',
       key: legacyKey,
       isBackup: false,
+      index: 0,
+      total: 1,
     };
   }
   return null;
@@ -535,25 +764,30 @@ export function getPrimaryGeminiKeyFromVault(): string {
 function extractShortErrorMessage(rawText: string, status: number): string {
   try {
     const parsed = JSON.parse(rawText) as {
-      error?: { message?: string } | string;
+      error?: { message?: string; status?: string } | string;
       message?: string;
     };
+    const apiStatus =
+      parsed?.error && typeof parsed.error === 'object' && parsed.error.status
+        ? ` (${parsed.error.status})`
+        : '';
     const msg =
       typeof parsed?.error === 'string'
         ? parsed.error
         : parsed?.error?.message || parsed?.message;
     if (msg && typeof msg === 'string') {
-      return `${status}: ${msg.slice(0, 110)}`;
+      return `HTTP ${status}${apiStatus}: ${msg.slice(0, 160)}`;
     }
   } catch {
     // Non-JSON response
   }
-  return `HTTP ${status}`;
+  const trimmed = rawText.trim();
+  return trimmed ? `HTTP ${status}: ${trimmed.slice(0, 120)}` : `HTTP ${status}`;
 }
 
 /**
  * Performs a real lightweight validation request against the provider's API endpoint.
- * Never logs or returns raw API keys.
+ * Never logs or returns raw API keys. Always preserves exact HTTP status and API message.
  */
 export async function testApiVaultEntry(
   entry: Pick<ApiVaultEntry, 'id' | 'type' | 'key' | 'baseUrl'>
@@ -616,11 +850,43 @@ export async function testApiVaultEntry(
     });
     const text = await res.text();
     if (!res.ok) {
+      const errMsg = extractShortErrorMessage(text, res.status);
+      const errKind = classifyHttpApiError(res.status, text);
+      console.error('[ApiVault] Test failed:', entry.type, res.status, errMsg);
       return {
         ok: false,
         status: res.status,
-        message: extractShortErrorMessage(text, res.status),
+        errorKind: errKind,
+        message: errMsg,
       };
+    }
+
+    if (entry.type === 'gemini') {
+      try {
+        const parsed = JSON.parse(text) as {
+          models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+        };
+        const models = Array.isArray(parsed.models) ? parsed.models : [];
+        const liveModels = models.filter(
+          (m) =>
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes('bidiGenerateContent')
+        );
+        return {
+          ok: true,
+          status: res.status,
+          message:
+            liveModels.length > 0
+              ? `HTTP ${res.status} OK · Bağlandı ✓ (${liveModels.length} Live / ${models.length} model)`
+              : `HTTP ${res.status} OK · Bağlandı ✓ (${models.length} model)`,
+          meta: {
+            totalModels: models.length,
+            liveModels: liveModels.map((m) => m.name || '').filter(Boolean),
+          },
+        };
+      } catch {
+        return { ok: true, status: res.status, message: `HTTP ${res.status} OK · Bağlandı ✓` };
+      }
     }
 
     if (entry.type === 'github') {
@@ -631,11 +897,11 @@ export async function testApiVaultEntry(
         return {
           ok: true,
           status: res.status,
-          message: `Bağlandı ✓ (${login} · ${repos} repo)`,
+          message: `HTTP ${res.status} OK · Bağlandı ✓ (${login} · ${repos} repo)`,
           meta: { login, publicRepos: repos },
         };
       } catch {
-        return { ok: true, status: res.status, message: 'Bağlandı ✓' };
+        return { ok: true, status: res.status, message: `HTTP ${res.status} OK · Bağlandı ✓` };
       }
     }
 
@@ -646,11 +912,14 @@ export async function testApiVaultEntry(
         return {
           ok: true,
           status: res.status,
-          message: count > 0 ? 'Bağlandı ✓ (YouTube aktif)' : 'Bağlandı ✓',
+          message:
+            count > 0
+              ? `HTTP ${res.status} OK · Bağlandı ✓ (YouTube aktif)`
+              : `HTTP ${res.status} OK · Bağlandı ✓`,
           meta: { itemCount: count },
         };
       } catch {
-        return { ok: true, status: res.status, message: 'Bağlandı ✓' };
+        return { ok: true, status: res.status, message: `HTTP ${res.status} OK · Bağlandı ✓` };
       }
     }
 
@@ -658,15 +927,24 @@ export async function testApiVaultEntry(
       try {
         const parsed = JSON.parse(text) as { ok?: boolean; error?: string; user?: string };
         if (!parsed.ok) {
-          return { ok: false, status: res.status, message: parsed.error || 'Slack doğrulama hatası' };
+          return {
+            ok: false,
+            status: res.status,
+            errorKind: 'auth',
+            message: parsed.error || `HTTP ${res.status}: Slack doğrulama hatası`,
+          };
         }
-        return { ok: true, status: res.status, message: `Bağlandı ✓ (${parsed.user || 'Slack'})` };
+        return {
+          ok: true,
+          status: res.status,
+          message: `HTTP ${res.status} OK · Bağlandı ✓ (${parsed.user || 'Slack'})`,
+        };
       } catch {
-        return { ok: true, status: res.status, message: 'Bağlandı ✓' };
+        return { ok: true, status: res.status, message: `HTTP ${res.status} OK · Bağlandı ✓` };
       }
     }
 
-    return { ok: true, status: res.status, message: 'Bağlandı ✓' };
+    return { ok: true, status: res.status, message: `HTTP ${res.status} OK · Bağlandı ✓` };
   } catch (err) {
     const msg =
       err instanceof Error && err.name === 'AbortError'
@@ -674,7 +952,8 @@ export async function testApiVaultEntry(
         : err instanceof Error
           ? err.message
           : 'Ağ hatası';
-    return { ok: false, message: msg };
+    console.error('[ApiVault] Test network error:', entry.type, msg);
+    return { ok: false, errorKind: 'network', message: msg };
   } finally {
     window.clearTimeout(timer);
   }
@@ -733,13 +1012,14 @@ function findVaultCandidatePool(apiName: string, now = Date.now()): ApiVaultEntr
   if (!primary) return [];
 
   const sameType = active.filter((e) => e.type === primary.type);
-  const healthy = sameType.filter((e) => !isEntryInCooldown(e, now));
+  const healthy = sameType.filter((e) => !isEntryInCooldown(e, now) && !isEntryInError(e));
+  const errored = sameType.filter((e) => !isEntryInCooldown(e, now) && isEntryInError(e));
   const cooled = sameType
     .filter((e) => isEntryInCooldown(e, now))
     .sort((a, b) => (a.cooldownUntil ?? 0) - (b.cooldownUntil ?? 0));
 
-  const ordered = [...healthy, ...cooled];
-  if (!isEntryInCooldown(primary, now)) {
+  const ordered = [...healthy, ...errored, ...cooled];
+  if (!isEntryInCooldown(primary, now) && !isEntryInError(primary)) {
     return [primary, ...ordered.filter((e) => e.id !== primary.id)];
   }
   return ordered;
@@ -759,9 +1039,8 @@ function resolveRequestUrl(rawUrl: string, entry: ApiVaultEntry): string {
 }
 
 function shouldTriggerFailover(status: number, rawBodyText: string): boolean {
-  if (status === 429 || status === 401 || status === 403) return true;
-  if (status >= 500 && FAILOVER_BODY_REGEX.test(rawBodyText)) return true;
-  return status >= 400 && FAILOVER_BODY_REGEX.test(rawBodyText);
+  const kind = classifyHttpApiError(status, rawBodyText);
+  return kind === 'quota' || kind === 'auth';
 }
 
 /**
@@ -883,17 +1162,21 @@ export async function callExternalApi(
         }
       }
 
+      const errMsg = !response.ok ? extractShortErrorMessage(text, response.status) : undefined;
       lastResult = {
         ok: response.ok,
         apiName: entry.label,
         status: response.status,
         statusText: response.statusText,
         data,
+        ...(errMsg ? { error: errMsg } : {}),
       };
 
       if (!response.ok && shouldTriggerFailover(response.status, text)) {
-        const reason = `HTTP ${response.status}`;
-        markVaultKeyCooldown(entry.id, reason);
+        const kind = classifyHttpApiError(response.status, text);
+        const reason = errMsg || `HTTP ${response.status}`;
+        console.error('[ApiVault] callExternalApi failover:', entry.label, reason);
+        recordVaultKeyError(entry.id, reason, kind, response.status);
         if (nextEntry) {
           options?.onFailover?.(entry.label, nextEntry.label, reason);
           continue;
@@ -908,7 +1191,8 @@ export async function callExternalApi(
         apiName: entry.label,
         error: errMsg,
       };
-      markVaultKeyCooldown(entry.id, errMsg);
+      console.error('[ApiVault] callExternalApi network error:', entry.label, errMsg);
+      recordVaultKeyError(entry.id, errMsg, 'network');
       if (nextEntry) {
         options?.onFailover?.(entry.label, nextEntry.label, errMsg);
         continue;

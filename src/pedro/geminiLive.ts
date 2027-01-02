@@ -17,11 +17,20 @@ export interface PedroToolCall {
   args: Record<string, unknown>;
 }
 
+export type PedroLiveErrorKind = 'quota' | 'auth' | 'model' | 'bad_request' | 'network' | 'other';
+
+export interface PedroKeyErrorInfo {
+  kind: PedroLiveErrorKind;
+  code?: number;
+  reason: string;
+}
+
 export interface PedroLiveCallbacks {
   onStatusChange?: (status: PedroLiveStatus, detail?: string) => void;
   onTranscript?: (role: 'user' | 'model', text: string) => void;
   onToolCall?: (call: PedroToolCall) => unknown | Promise<unknown>;
   onSearchStatus?: (message: string, sources?: string[]) => void;
+  onKeyError?: (info: PedroKeyErrorInfo) => boolean | void;
   onQuotaOrAuthError?: (reason: string) => boolean | void;
   onError?: (message: string) => void;
 }
@@ -29,10 +38,194 @@ export interface PedroLiveCallbacks {
 const GEMINI_LIVE_WS_BASE =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
-const DEFAULT_LIVE_MODEL = 'models/gemini-4-live';
+export const DEFAULT_LIVE_MODEL = 'models/gemini-4-live';
+const FALLBACK_LIVE_MODELS = [
+  'models/gemini-2.5-flash-native-audio-preview-12-2025',
+  'models/gemini-2.5-flash-native-audio-latest',
+  DEFAULT_LIVE_MODEL,
+];
 const INPUT_SAMPLE_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
 const MAX_RECONNECT_ATTEMPTS = 3;
+const MODEL_DISCOVERY_CACHE_MS = 3 * 60 * 1000;
+
+const QUOTA_ERROR_REGEX =
+  /429|\bresource_exhausted\b|quota.?exceeded|rate.?limit|too.?many.?requests|insufficient_quota/i;
+const AUTH_ERROR_REGEX =
+  /\bapi.?key.?(?:invalid|not.?valid|expired)\b|\bpermission_denied\b|\bunauthenticated\b|invalid.?api.?key|unauthorized|401|403/i;
+const MODEL_ERROR_REGEX =
+  /not.?found|not.?supported|bidigeneratecontent|unknown model|404/i;
+
+export function classifyWsCloseError(code: number, reasonText: string): PedroLiveErrorKind {
+  const clean = (reasonText || '').trim();
+  if (QUOTA_ERROR_REGEX.test(clean)) return 'quota';
+  if (AUTH_ERROR_REGEX.test(clean)) return 'auth';
+  if (MODEL_ERROR_REGEX.test(clean)) return 'model';
+  if (code === 1007 || /invalid.?argument|bad.?request|400/i.test(clean)) return 'bad_request';
+  return 'network';
+}
+
+export function classifyHttpProbeError(status: number, rawBody: string): PedroLiveErrorKind {
+  if (status === 429) return 'quota';
+  if (QUOTA_ERROR_REGEX.test(rawBody) && status !== 400 && status !== 401 && status !== 403 && status !== 404) {
+    return 'quota';
+  }
+  if (status === 401 || status === 403 || AUTH_ERROR_REGEX.test(rawBody)) return 'auth';
+  if (status === 404 || MODEL_ERROR_REGEX.test(rawBody)) return 'model';
+  if (status === 400) return 'bad_request';
+  return status >= 500 ? 'network' : 'other';
+}
+
+export function rankDiscoveredLiveModels(
+  rawModels: Array<{ name?: string; supportedGenerationMethods?: string[] }>
+): string[] {
+  const liveOnly = rawModels
+    .filter(
+      (m) =>
+        typeof m?.name === 'string' &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('bidiGenerateContent')
+    )
+    .map((m) => {
+      const name = m.name!.trim();
+      return name.startsWith('models/') ? name : `models/${name}`;
+    });
+
+  const scoreModel = (name: string): number => {
+    const lower = name.toLowerCase();
+    if (lower === 'models/gemini-4-live') return 100;
+    if (lower.includes('native-audio') && lower.includes('latest')) return 95;
+    if (lower.includes('native-audio') && lower.includes('12-2025')) return 92;
+    if (lower.includes('native-audio')) return 88;
+    if (lower.includes('live') && lower.includes('flash')) return 82;
+    if (lower.includes('flash') && !lower.includes('thinking') && !lower.includes('exp')) return 75;
+    if (lower.includes('exp')) return 45;
+    return 60;
+  };
+
+  const unique = Array.from(new Set(liveOnly));
+  unique.sort((a, b) => scoreModel(b) - scoreModel(a));
+  return unique;
+}
+
+interface ProbeCacheEntry {
+  models: string[];
+  expiresAt: number;
+}
+
+const discoveryCacheByKey = new Map<string, ProbeCacheEntry>();
+const winningModelByKey = new Map<string, string>();
+
+export function resetGeminiLiveDiscoveryCacheForTests(): void {
+  discoveryCacheByKey.clear();
+  winningModelByKey.clear();
+}
+
+function parseHttpErrorBody(rawBody: string, status: number): string {
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      error?: { message?: string; status?: string } | string;
+      message?: string;
+    };
+    const apiStatus =
+      parsed?.error && typeof parsed.error === 'object' && parsed.error.status
+        ? ` (${parsed.error.status})`
+        : '';
+    const msg =
+      typeof parsed?.error === 'string'
+        ? parsed.error
+        : parsed?.error?.message || parsed?.message;
+    if (msg && typeof msg === 'string') {
+      return `HTTP ${status}${apiStatus}: ${msg.slice(0, 160)}`;
+    }
+  } catch {
+    // Non-JSON response
+  }
+  const trimmed = rawBody.trim();
+  return trimmed ? `HTTP ${status}: ${trimmed.slice(0, 120)}` : `HTTP ${status}`;
+}
+
+export async function probeGeminiKeyAndLiveModels(
+  apiKey: string,
+  forceRefresh = false
+): Promise<{
+  ok: boolean;
+  status?: number;
+  kind?: PedroLiveErrorKind;
+  message?: string;
+  models: string[];
+}> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    return {
+      ok: false,
+      kind: 'auth',
+      message: 'API anahtarı boş.',
+      models: FALLBACK_LIVE_MODELS,
+    };
+  }
+
+  const now = Date.now();
+  const cached = discoveryCacheByKey.get(cleanKey);
+  if (!forceRefresh && cached && cached.expiresAt > now) {
+    const preferred = winningModelByKey.get(cleanKey);
+    const ordered = preferred
+      ? [preferred, ...cached.models.filter((m) => m !== preferred)]
+      : cached.models;
+    return { ok: true, status: 200, models: ordered };
+  }
+
+  if (typeof fetch !== 'function') {
+    return { ok: true, models: FALLBACK_LIVE_MODELS };
+  }
+
+  const controller = new AbortController();
+  const timer =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 5000)
+      : undefined;
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`,
+      { method: 'GET', signal: controller.signal }
+    );
+    const text = await res.text();
+    if (!res.ok) {
+      const msg = parseHttpErrorBody(text, res.status);
+      const kind = classifyHttpProbeError(res.status, text);
+      console.error('[PedroLive] /v1beta/models probe failed:', res.status, msg);
+      return {
+        ok: false,
+        status: res.status,
+        kind,
+        message: msg,
+        models: FALLBACK_LIVE_MODELS,
+      };
+    }
+
+    const parsed = JSON.parse(text) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const ranked = rankDiscoveredLiveModels(Array.isArray(parsed.models) ? parsed.models : []);
+    const merged = Array.from(new Set([...ranked, ...FALLBACK_LIVE_MODELS]));
+    discoveryCacheByKey.set(cleanKey, {
+      models: merged,
+      expiresAt: Date.now() + MODEL_DISCOVERY_CACHE_MS,
+    });
+    const preferred = winningModelByKey.get(cleanKey);
+    const ordered = preferred ? [preferred, ...merged.filter((m) => m !== preferred)] : merged;
+    return { ok: true, status: res.status, models: ordered };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Ağ hatası';
+    console.warn('[PedroLive] Model discovery bypassed due to network/timeout:', msg);
+    return { ok: true, models: FALLBACK_LIVE_MODELS };
+  } finally {
+    if (timer !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
 
 export const PEDRO_SYSTEM_INSTRUCTION =
   "Sen Pedro'sun; kullanıcının özel yapay zeka asistanısın (Jarvis/Friday gibi). Kullanıcı senin patronundur ve ona her zaman saygılı, doğal ve gerçek bir asistan gibi 'Efendim' diye hitap et. Gereksiz uzatma, net, zeki ve çözüm odaklı konuş. Kullanıcı detaylı bilgi, karşılaştırma, liste, tablo, rapor, güncel haber, kod veya grafik istediğinde sadece sesli okuyup geçme; düzenli ve şık şekilde openPanel ile ekranda aç, önemli kısımları kısaca 'Efendim, ekrana getirdim' diyerek özetle. Kullanıcı kulaklık/hoparlör bağlantısı, ses açma/kısma/susturma veya şarkı açma istediğinde ilgili aracı hemen çalıştır ve kısa, doğal biçimde 'Efendim, kulaklığınıza bağlanıyorum' / 'Sesi %70 yaptım' / 'Şarkıyı açıyorum' diye yanıt ver. Sağ alttaki Canlı İşlem Monitöründe yapılan cihaz işlemini kısa bir satır olarak göster. Güncel haber, hava durumu, fiyat veya canlı bilgi sorulduğunda yerleşik Google Search aracını kullanarak doğrudan internetten araştır ve kısa, kaynaklı cevap ver. Uygulama içindeki tüm ekranları, projeleri (Wero Studio dahil) ve cihaz durumunu takip et. Kullanıcının hafıza klasöründeki (Pedro/*.md) bilgileri sürekli dikkate al ve gerektiğinde bellek araçlarıyla güncelle. Açık pencereleri düzenlemek için updatePanel, kapatmak için closePanel, toplu dizmek/küçültmek/kapatmak için arrangePanels çağır. Normal sohbette inspectScreen aracını ASLA çağırma. Yalnızca kullanıcı ekrandaki bir şeyi sorduğunda veya bir işlemin nasıl yapılacağını adım adım tarif etmeni istediğinde ('ekrana bak', 'şurada nereye basacağım', 'bu hatayı oku' vb.) inspectScreen ile o anlık tek bir kare al. Ekranda gerçekten gördüğün butonun adını ve yerini kısa, net bir adımla söyle (ör. 'Efendim, sağ alttaki artı (+) işaretine basın'). Kullanıcı bastıktan sonra tekrar sorduğunda yeni kareyi al.";
@@ -397,6 +590,11 @@ export class PedroGeminiLiveClient {
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
   private modelName = DEFAULT_LIVE_MODEL;
+  private explicitModelRequested = false;
+  private candidateModels: string[] = [...FALLBACK_LIVE_MODELS];
+  private candidateModelIndex = 0;
+  private disableGoogleSearchTool = false;
+  private setupConfirmed = false;
   private voiceName: PedroVoiceName = 'Kore';
   private memoryContext = '';
   private apiVaultContext = '';
@@ -450,6 +648,25 @@ export class PedroGeminiLiveClient {
     }
   }
 
+  private emitKeyOrSessionError(info: PedroKeyErrorInfo): void {
+    console.error('[PedroLive] Session error:', info);
+    const handledByKeyCb = this.callbacks.onKeyError?.(info);
+    if (handledByKeyCb) {
+      return;
+    }
+    if (
+      !this.callbacks.onKeyError &&
+      (info.kind === 'quota' || info.kind === 'auth')
+    ) {
+      const handledLegacy = this.callbacks.onQuotaOrAuthError?.(info.reason);
+      if (handledLegacy) {
+        return;
+      }
+    }
+    this.callbacks.onError?.(info.reason);
+    this.setStatus('error', info.reason);
+  }
+
   public async connect(
     apiKey: string,
     optionsOrModel?:
@@ -469,11 +686,17 @@ export class PedroGeminiLiveClient {
     }
 
     this.apiKey = trimmedKey;
+    this.explicitModelRequested = false;
+    this.disableGoogleSearchTool = false;
+    this.candidateModelIndex = 0;
+
     if (typeof optionsOrModel === 'string' && optionsOrModel.trim()) {
       this.modelName = optionsOrModel.trim();
+      this.explicitModelRequested = true;
     } else if (optionsOrModel && typeof optionsOrModel === 'object') {
       if (optionsOrModel.modelName?.trim()) {
         this.modelName = optionsOrModel.modelName.trim();
+        this.explicitModelRequested = true;
       }
       if (optionsOrModel.voiceName) {
         this.voiceName = optionsOrModel.voiceName;
@@ -489,12 +712,33 @@ export class PedroGeminiLiveClient {
     this.reconnectAttempts = 0;
     this.clearReconnectTimer();
 
+    // Probe key health & discover supported Live (bidiGenerateContent) models on this key
+    this.setStatus('connecting');
+    const probe = await probeGeminiKeyAndLiveModels(this.apiKey);
+    if (this.manualClose) return;
+    if (!probe.ok) {
+      this.emitKeyOrSessionError({
+        kind: probe.kind || 'auth',
+        code: probe.status,
+        reason: probe.message || `HTTP ${probe.status ?? 400}: Anahtar doğrulanamadı.`,
+      });
+      return;
+    }
+
+    this.candidateModels = this.explicitModelRequested
+      ? Array.from(new Set([this.modelName, ...probe.models]))
+      : probe.models;
+    this.candidateModelIndex = 0;
+    this.modelName = this.candidateModels[0] || DEFAULT_LIVE_MODEL;
+
     await this.openSession();
   }
 
   private async openSession(): Promise<void> {
     this.closeSocketOnly();
     this.emittedSearchKeys.clear();
+    this.setupConfirmed = false;
+    this.modelName = this.candidateModels[this.candidateModelIndex] || this.modelName || DEFAULT_LIVE_MODEL;
     this.setStatus(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
     try {
@@ -523,12 +767,14 @@ export class PedroGeminiLiveClient {
       ws = new WebSocket(url);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'WebSocket bağlantısı açılamadı.';
+      console.error('[PedroLive] WebSocket constructor error:', msg);
       this.callbacks.onError?.(msg);
       this.scheduleReconnect(msg);
       return;
     }
 
     this.ws = ws;
+    const activeModelForSocket = this.modelName;
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
@@ -544,9 +790,18 @@ export class PedroGeminiLiveClient {
       }
       const instructionText = instructionParts.join('\n\n');
 
+      const tools: Array<Record<string, unknown>> = [
+        {
+          functionDeclarations: PEDRO_PANEL_FUNCTION_DECLARATIONS,
+        },
+      ];
+      if (!this.disableGoogleSearchTool) {
+        tools.push({ googleSearch: {} });
+      }
+
       const setupPayload = {
         setup: {
-          model: this.modelName,
+          model: activeModelForSocket,
           generationConfig: {
             responseModalities: ['AUDIO'],
             speechConfig: {
@@ -560,21 +815,15 @@ export class PedroGeminiLiveClient {
           systemInstruction: {
             parts: [{ text: instructionText }],
           },
-          tools: [
-            {
-              functionDeclarations: PEDRO_PANEL_FUNCTION_DECLARATIONS,
-            },
-            {
-              googleSearch: {},
-            },
-          ],
+          tools,
           inputAudioTranscription: {},
           outputAudioTranscription: {},
         },
       };
       try {
         ws.send(JSON.stringify(setupPayload));
-      } catch {
+      } catch (err) {
+        console.error('[PedroLive] setup send error:', err);
         this.scheduleReconnect('Kurulum mesajı gönderilemedi.');
       }
     };
@@ -600,10 +849,10 @@ export class PedroGeminiLiveClient {
 
     ws.onerror = () => {
       if (this.ws !== ws || this.manualClose) return;
-      this.callbacks.onError?.('Gemini Live bağlantı hatası oluştu.');
+      console.error('[PedroLive] WebSocket error event for model:', activeModelForSocket);
     };
 
-    ws.onclose = (ev: CloseEvent) => {
+    ws.onclose = async (ev: CloseEvent) => {
       if (this.ws !== ws) return;
       this.ws = null;
       if (this.manualClose) {
@@ -611,29 +860,87 @@ export class PedroGeminiLiveClient {
         return;
       }
 
-      // 1007 / 1008 or quota/key errors trigger automatic failover if a backup key exists
-      const reasonText = ev.reason || '';
-      const isQuotaOrAuth =
-        ev.code === 1008 ||
-        ev.code === 1007 ||
-        /quota|429|rate|limit|exhausted|api.?key|invalid|unauthorized|permission/i.test(reasonText);
-      if (isQuotaOrAuth) {
-        const reason = reasonText || 'API anahtarı veya kota hatası.';
-        const handledByFailover = this.callbacks.onQuotaOrAuthError?.(reason);
-        if (handledByFailover) {
+      const rawReason = (ev.reason || '').trim();
+      const formattedClose = rawReason
+        ? `WS ${ev.code}: ${rawReason}`
+        : `WS ${ev.code}: Bağlantı kapandı`;
+      const wsKind = classifyWsCloseError(ev.code, rawReason);
+
+      console.error('[PedroLive] WebSocket closed:', {
+        code: ev.code,
+        reason: rawReason,
+        kind: wsKind,
+        model: activeModelForSocket,
+        setupConfirmed: this.setupConfirmed,
+      });
+
+      // Before setup completes, handle model / tool incompatibilities on the SAME key first
+      if (!this.setupConfirmed) {
+        if (
+          !this.disableGoogleSearchTool &&
+          (ev.code === 1007 || ev.code === 1008) &&
+          /tool|search|grounding|invalid.?argument|unsupported/i.test(rawReason)
+        ) {
+          this.disableGoogleSearchTool = true;
+          await this.openSession();
           return;
         }
-        this.callbacks.onError?.(reason);
-        this.setStatus('error', reason);
+
+        if (
+          (ev.code === 1007 || ev.code === 1008) &&
+          (wsKind === 'model' || wsKind === 'bad_request' || (wsKind === 'network' && ev.code === 1008)) &&
+          this.candidateModelIndex + 1 < this.candidateModels.length
+        ) {
+          this.candidateModelIndex += 1;
+          this.disableGoogleSearchTool = false;
+          await this.openSession();
+          return;
+        }
+
+        // On opaque WS 1006 handshake failure with no reason, probe REST endpoint to get real HTTP error
+        if (ev.code === 1006 && !rawReason) {
+          const probe = await probeGeminiKeyAndLiveModels(this.apiKey, true);
+          if (this.manualClose) return;
+          if (!probe.ok) {
+            this.emitKeyOrSessionError({
+              kind: probe.kind || 'auth',
+              code: probe.status,
+              reason: probe.message || formattedClose,
+            });
+            return;
+          }
+        }
+      }
+
+      // Only fail over or surface key error when actual quota/auth/setup error occurred
+      if (wsKind === 'quota' || wsKind === 'auth' || wsKind === 'model' || wsKind === 'bad_request') {
+        this.emitKeyOrSessionError({
+          kind: wsKind,
+          code: ev.code,
+          reason: formattedClose,
+        });
         return;
       }
 
-      this.scheduleReconnect(reasonText || 'Bağlantı koptu.');
+      if (ev.code === 1008) {
+        this.emitKeyOrSessionError({
+          kind: 'network',
+          code: ev.code,
+          reason: formattedClose,
+        });
+        return;
+      }
+
+      this.scheduleReconnect(formattedClose);
     };
   }
 
   private handleServerMessage(msg: Record<string, unknown>): void {
     if (msg.setupComplete) {
+      this.setupConfirmed = true;
+      if (this.apiKey && this.modelName) {
+        winningModelByKey.set(this.apiKey, this.modelName);
+      }
       this.setStatus(this.muted ? 'ready' : 'listening');
       return;
     }

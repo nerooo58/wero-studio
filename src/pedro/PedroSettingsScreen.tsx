@@ -24,18 +24,23 @@ import {
 } from 'lucide-react';
 import {
   API_PROVIDER_OPTIONS,
+  API_VAULT_UPDATED_EVENT,
   ApiVaultEntry,
   ApiVaultProviderType,
   ApiVaultTestResult,
   addApiVaultEntry,
+  clearVaultKeyCooldown,
   deleteApiVaultEntry,
   detectApiProvider,
   getDefaultBaseUrlForType,
   getDefaultLabelForType,
   getProviderBadge,
+  getRemainingCooldownSeconds,
   getVaultPoolStatus,
   loadApiVault,
   maskApiKey,
+  recordVaultKeyError,
+  resetAllVaultErrors,
   testApiVaultEntry,
   updateApiVaultEntry,
 } from './apiVault';
@@ -192,10 +197,18 @@ export function PedroSettingsScreen({
       setVoicePrintNotice('');
       void refreshWakeWordStatus();
       const onFocus = () => {
+        setVaultEntries(loadApiVault());
         void refreshWakeWordStatus();
       };
+      const onVaultUpdated = () => {
+        setVaultEntries(loadApiVault());
+      };
       window.addEventListener('focus', onFocus);
-      return () => window.removeEventListener('focus', onFocus);
+      window.addEventListener(API_VAULT_UPDATED_EVENT, onVaultUpdated);
+      return () => {
+        window.removeEventListener('focus', onFocus);
+        window.removeEventListener(API_VAULT_UPDATED_EVENT, onVaultUpdated);
+      };
     } else if (section === 'connectors') {
       setVaultEntries(loadApiVault());
       setConnectors(loadConnectorBindings());
@@ -254,12 +267,37 @@ export function PedroSettingsScreen({
       const result = await testApiVaultEntry(entry);
       setApiTestResults((prev) => ({ ...prev, [entry.id]: result }));
       if (result.ok) {
-        updateApiVaultEntry(entry.id, { cooldownUntil: undefined, lastError: undefined });
-        setVaultEntries(loadApiVault());
+        clearVaultKeyCooldown(entry.id);
+      } else {
+        recordVaultKeyError(
+          entry.id,
+          result.message,
+          result.errorKind || 'other',
+          result.status
+        );
       }
+      setVaultEntries(loadApiVault());
     } finally {
       setTestingApiIds((prev) => ({ ...prev, [entry.id]: false }));
     }
+  };
+
+  const handleResetApiEntry = (entry: ApiVaultEntry) => {
+    const updated = clearVaultKeyCooldown(entry.id);
+    setVaultEntries(updated);
+    setApiTestResults((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    showApiNotice(`${entry.label} durumu sıfırlandı`);
+  };
+
+  const handleResetAllErrors = () => {
+    const updated = resetAllVaultErrors();
+    setVaultEntries(updated);
+    setApiTestResults({});
+    showApiNotice('Tüm anahtar hata ve soğuma durumları sıfırlandı');
   };
 
   const handleToggleApiEntry = (entry: ApiVaultEntry) => {
@@ -670,7 +708,7 @@ export function PedroSettingsScreen({
         {/* Sub-page: API'ler — Evrensel API Kasası */}
         {section === 'apis' && (
           <div className="rounded-2xl bg-[#0D0E12]/92 border border-white/[0.08] backdrop-blur-xl p-5 sm:p-6 space-y-5 shadow-[0_16px_44px_rgba(0,0,0,0.5)]">
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
               <div className="space-y-1">
                 <h2 className="font-display text-base font-semibold text-[#F8FAFC]">
                   Evrensel API Kasası
@@ -679,14 +717,26 @@ export function PedroSettingsScreen({
                   Anahtarı yapıştırın; Pedro servisi otomatik tanısın ve güvenle kullansın.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setAddFormOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#FBBF24] hover:to-[#F59E0B] text-[#050507] text-xs font-semibold transition-all active:scale-[0.97] cursor-pointer shrink-0 shadow-[0_4px_14px_rgba(245,158,11,0.28)]"
-              >
-                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                <span>API Ekle</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {vaultEntries.some((e) => Boolean(e.lastError || e.cooldownUntil)) && (
+                  <button
+                    type="button"
+                    onClick={handleResetAllErrors}
+                    className="inline-flex items-center gap-1 h-9 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-xs font-medium text-[#E2E8F0] transition-all cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Sıfırla</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAddFormOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#FBBF24] hover:to-[#F59E0B] text-[#050507] text-xs font-semibold transition-all active:scale-[0.97] cursor-pointer shrink-0 shadow-[0_4px_14px_rgba(245,158,11,0.28)]"
+                >
+                  <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>API Ekle</span>
+                </button>
+              </div>
             </div>
 
             {/* Smart Add API Form */}
@@ -818,6 +868,8 @@ export function PedroSettingsScreen({
                 vaultEntries.map((entry) => {
                   const revealed = Boolean(revealedIds[entry.id]);
                   const poolStatus = getVaultPoolStatus(entry, vaultEntries);
+                  const remainingSec = getRemainingCooldownSeconds(entry);
+                  const hasErrorOrCooldown = Boolean(entry.cooldownUntil || entry.lastError);
                   const testing = Boolean(testingApiIds[entry.id]);
                   const testResult = apiTestResults[entry.id];
                   return (
@@ -847,7 +899,12 @@ export function PedroSettingsScreen({
                             )}
                             {poolStatus === 'cooldown' && (
                               <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/16 border border-[#F59E0B]/35 text-[10px] font-medium text-[#FCD34D]">
-                                Kota Doldu (Oto Geçiş)
+                                Kota Doldu ({remainingSec > 0 ? `${remainingSec} sn` : 'Oto Geçiş'})
+                              </span>
+                            )}
+                            {poolStatus === 'error' && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#EF4444]/16 border border-[#EF4444]/35 text-[10px] font-medium text-[#FCA5A5]">
+                                {entry.lastErrorCode ? `Hata (${entry.lastErrorCode})` : 'Hata'}
                               </span>
                             )}
                           </div>
@@ -901,7 +958,7 @@ export function PedroSettingsScreen({
                         </div>
                       </div>
 
-                      {/* Inline Editable Type + Live Test Action */}
+                      {/* Inline Editable Type + Reset + Live Test Action */}
                       <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.06] flex-wrap">
                         <select
                           aria-label={`${entry.label} servis türü`}
@@ -927,32 +984,51 @@ export function PedroSettingsScreen({
                           )}
                         </select>
 
-                        <button
-                          type="button"
-                          disabled={testing}
-                          onClick={() => {
-                            void handleTestApiEntry(entry);
-                          }}
-                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-[#38BDF8]/16 border border-white/[0.1] hover:border-[#38BDF8]/40 text-[11px] font-medium text-[#E2E8F0] disabled:opacity-50 cursor-pointer shrink-0"
-                        >
-                          {testing ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <RefreshCw className="w-3 h-3" />
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {hasErrorOrCooldown && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetApiEntry(entry)}
+                              className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-[#F59E0B]/16 border border-white/[0.1] hover:border-[#F59E0B]/40 text-[11px] font-medium text-[#CBD5E1] cursor-pointer"
+                            >
+                              <span>Sıfırla</span>
+                            </button>
                           )}
-                          <span>Test Et</span>
-                        </button>
+                          <button
+                            type="button"
+                            disabled={testing}
+                            onClick={() => {
+                              void handleTestApiEntry(entry);
+                            }}
+                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-[#38BDF8]/16 border border-white/[0.1] hover:border-[#38BDF8]/40 text-[11px] font-medium text-[#E2E8F0] disabled:opacity-50 cursor-pointer shrink-0"
+                          >
+                            {testing ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3 h-3" />
+                            )}
+                            <span>Test Et</span>
+                          </button>
+                        </div>
                       </div>
 
-                      {testResult && (
+                      {testResult ? (
                         <div
-                          className={`text-[11px] font-medium ${
+                          className={`text-[11px] font-medium break-words ${
                             testResult.ok ? 'text-[#6EE7B7]' : 'text-[#FCA5A5]'
                           }`}
                         >
                           {testResult.message}
                         </div>
-                      )}
+                      ) : entry.lastError ? (
+                        <div
+                          className={`text-[11px] font-medium break-words ${
+                            entry.lastErrorKind === 'quota' ? 'text-[#FCD34D]' : 'text-[#FCA5A5]'
+                          }`}
+                        >
+                          {entry.lastError}
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })
