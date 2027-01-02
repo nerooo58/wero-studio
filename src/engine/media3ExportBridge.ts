@@ -495,6 +495,99 @@ export function isAnimatedTemplateScene(scenePlan: PlannedMedia3Scene): boolean 
   );
 }
 
+export interface TemplatePreRenderProfile {
+  width: number;
+  height: number;
+  fps: number;
+}
+
+export function resolveTemplatePreRenderProfile(args: {
+  targetWidth: number;
+  targetHeight: number;
+  targetFps: number;
+  lowMemory: boolean;
+}): TemplatePreRenderProfile {
+  const isPortrait = args.targetHeight > args.targetWidth;
+  const baseLong = args.lowMemory ? 960 : 1280;
+  const baseShort = args.lowMemory ? 540 : 720;
+  const maxPreW = isPortrait ? baseShort : baseLong;
+  const maxPreH = isPortrait ? baseLong : baseShort;
+  const width = Math.max(320, Math.min(args.targetWidth, maxPreW) & ~1);
+  const height = Math.max(320, Math.min(args.targetHeight, maxPreH) & ~1);
+  const fps = Math.max(15, Math.min(args.targetFps || 20, args.lowMemory ? 15 : 20));
+  return { width, height, fps };
+}
+
+export interface TemplateFrameBatch {
+  frameIndex: number;
+  repeatCount: number;
+  localTimeSec: number;
+  isHoldBatch: boolean;
+}
+
+/**
+ * Splits an animated template scene into:
+ * - Frame-by-frame Enter animation (first ~1.0–1.2s)
+ * - Single batched Hold frame using CleanExport `repeatCount`
+ * - Frame-by-frame Exit animation (last ~0.6s)
+ */
+export function buildTemplateFrameSchedule(
+  durationSec: number,
+  fps: number
+): TemplateFrameBatch[] {
+  const safeDur = Math.max(0.2, durationSec);
+  const safeFps = Math.max(15, Math.min(60, Math.round(fps || 20)));
+  const totalFrames = Math.max(2, Math.round(safeDur * safeFps));
+
+  const enterDurSec = Math.min(1.15, safeDur * 0.35);
+  const exitDurSec = Math.min(0.6, safeDur * 0.2);
+  const enterFrames = Math.max(1, Math.round(enterDurSec * safeFps));
+  const exitFrames = Math.max(1, Math.round(exitDurSec * safeFps));
+  const holdFrames = totalFrames - enterFrames - exitFrames;
+
+  const batches: TemplateFrameBatch[] = [];
+  if (holdFrames <= 2) {
+    for (let f = 0; f < totalFrames; f++) {
+      batches.push({
+        frameIndex: f,
+        repeatCount: 1,
+        localTimeSec: Math.min(safeDur, (f + 0.5) / safeFps),
+        isHoldBatch: false,
+      });
+    }
+    return batches;
+  }
+
+  for (let f = 0; f < enterFrames; f++) {
+    batches.push({
+      frameIndex: f,
+      repeatCount: 1,
+      localTimeSec: Math.min(safeDur, (f + 0.5) / safeFps),
+      isHoldBatch: false,
+    });
+  }
+
+  const holdSampleFrame = enterFrames + Math.floor(holdFrames * 0.5);
+  batches.push({
+    frameIndex: enterFrames,
+    repeatCount: holdFrames,
+    localTimeSec: Math.min(safeDur, (holdSampleFrame + 0.5) / safeFps),
+    isHoldBatch: true,
+  });
+
+  const exitStartFrame = enterFrames + holdFrames;
+  for (let f = exitStartFrame; f < totalFrames; f++) {
+    batches.push({
+      frameIndex: f,
+      repeatCount: 1,
+      localTimeSec: Math.min(safeDur, (f + 0.5) / safeFps),
+      isHoldBatch: false,
+    });
+  }
+
+  return batches;
+}
+
 export function buildSceneAnimationManifest(
   scenePlan: PlannedMedia3Scene,
   settings: ProjectSettings,
@@ -1006,6 +1099,7 @@ export async function tryRunMedia3Export(args: {
     };
 
     let hasHardwareCleanPreRender = false;
+    let preRenderLowMemory = Boolean(caps.lowMemory || (caps.totalRamMb > 0 && caps.totalRamMb <= 2560));
     const cleanPlugin = args.cleanPluginOverride;
     const hasAnimatedTemplates = plan.scenes.some((sc) => isAnimatedTemplateScene(sc));
     const canRenderFramesLocally =
@@ -1020,11 +1114,20 @@ export async function tryRunMedia3Export(args: {
           'CleanExport.getCapabilities'
         );
         hasHardwareCleanPreRender = Boolean(cleanCaps?.hasHardwareH264);
+        if (cleanCaps?.lowMemory || (cleanCaps?.totalRamMb > 0 && cleanCaps.totalRamMb <= 2560)) {
+          preRenderLowMemory = true;
+        }
       } catch {
         hasHardwareCleanPreRender = false;
       }
     }
 
+    const templateProfile = resolveTemplatePreRenderProfile({
+      targetWidth: plan.width,
+      targetHeight: plan.height,
+      targetFps: plan.fps,
+      lowMemory: preRenderLowMemory,
+    });
     const prepStageMaxPct = hasHardwareCleanPreRender ? 36 : 18;
 
     const preRenderAnimatedTemplateScene = async (
@@ -1033,7 +1136,7 @@ export async function tryRunMedia3Export(args: {
     ): Promise<{ uri: string; durationMs: number } | null> => {
       if (!cleanPlugin) return null;
       const sceneDurSec = Math.max(0.2, scenePlan.durationMs / 1000);
-      const estFrames = Math.max(2, Math.round(sceneDurSec * plan.fps));
+      const estFrames = Math.max(2, Math.round(sceneDurSec * templateProfile.fps));
       let preSessionId = '';
       let finishedSession = false;
 
@@ -1053,9 +1156,9 @@ export async function tryRunMedia3Export(args: {
 
       try {
         const started = await cleanPlugin.startSession({
-          width: plan.width,
-          height: plan.height,
-          fps: plan.fps,
+          width: templateProfile.width,
+          height: templateProfile.height,
+          fps: templateProfile.fps,
           totalFrames: estFrames,
           totalDurationMs: scenePlan.durationMs,
           saveToGallery: false,
@@ -1064,22 +1167,23 @@ export async function tryRunMedia3Export(args: {
           fileName: `wero-tpl-${sessionId}-${sceneIndex}.mp4`,
         });
         preSessionId = started.sessionId;
-        const encW = started.actualWidth || plan.width;
-        const encH = started.actualHeight || plan.height;
-        const encFps = Math.max(15, Math.min(60, started.actualFps || plan.fps));
+        const encW = started.actualWidth || templateProfile.width;
+        const encH = started.actualHeight || templateProfile.height;
+        const encFps = Math.max(15, Math.min(60, started.actualFps || templateProfile.fps));
         const totalFrames = Math.max(2, Math.round(sceneDurSec * encFps));
+        const schedule = buildTemplateFrameSchedule(sceneDurSec, encFps);
         const encScaleX = encW / Math.max(1, logicalDims.width);
         const encScaleY = encH / Math.max(1, logicalDims.height);
 
-        for (let f = 0; f < totalFrames; f++) {
+        for (let b = 0; b < schedule.length; b++) {
           if (args.signal?.aborted) {
             throw new Error('Dışa aktarma iptal edildi.');
           }
-          const localTime = Math.min(sceneDurSec, (f + 0.5) / encFps);
+          const batch = schedule[b];
           let base64 = '';
           if (args.renderTemplateFrameToJpegBase64) {
             base64 = stripDataUrlPrefix(
-              args.renderTemplateFrameToJpegBase64(scenePlan, localTime, encW, encH)
+              args.renderTemplateFrameToJpegBase64(scenePlan, batch.localTimeSec, encW, encH)
             );
           } else {
             const target = ensureCanvasCtx(false);
@@ -1095,7 +1199,7 @@ export async function tryRunMedia3Export(args: {
               ctx,
               timings: isolatedTimings,
               settings: args.config.effectiveSettings,
-              time: localTime,
+              time: batch.localTimeSec,
               mediaMap: args.activeMediaMap,
               frequencyData: emptyFreq,
               hasAudioSource: args.hasAnyAudio,
@@ -1113,18 +1217,20 @@ export async function tryRunMedia3Export(args: {
 
           await cleanPlugin.pushFrame({
             sessionId: preSessionId,
-            frameIndex: f,
-            repeatCount: 1,
-            presentationTimeUs: Math.round((f * 1_000_000) / encFps),
+            frameIndex: batch.frameIndex,
+            repeatCount: batch.repeatCount,
+            presentationTimeUs: Math.round((batch.frameIndex * 1_000_000) / encFps),
             dataBase64: base64,
+            ...(batch.isHoldBatch ? { staticCacheKey: `tpl_${sceneIndex}_hold` } : {}),
           });
 
-          if (f % 6 === 0) {
-            const frac = (sceneIndex + (f + 1) / totalFrames) / Math.max(1, plan.scenes.length);
+          if (batch.isHoldBatch || b % 5 === 0 || b === schedule.length - 1) {
+            const doneFrames = Math.min(totalFrames, batch.frameIndex + batch.repeatCount);
+            const frac = (sceneIndex + doneFrames / totalFrames) / Math.max(1, plan.scenes.length);
             const pct = Math.min(prepStageMaxPct, 4 + Math.round(frac * (prepStageMaxPct - 4)));
             args.onProgress?.({
               progress: pct,
-              currentTime: scenePlan.startSec + localTime,
+              currentTime: scenePlan.startSec + batch.localTimeSec,
               stageLabel: `Şablon animasyonu hazırlanıyor (${sceneIndex + 1}/${plan.scenes.length})...`,
               mimeType: 'video/mp4',
               extension: 'mp4',

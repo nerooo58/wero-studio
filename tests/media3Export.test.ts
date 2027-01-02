@@ -756,4 +756,46 @@ describe('mediaGuard.ts + AndroidX Media3 Transformer Zero-Copy GPU Export', () 
     assert.equal(outcome.ok, false);
     assert.equal(fallbackPngCount, 0);
   });
+
+  it('resolveTemplatePreRenderProfile ve buildTemplateFrameSchedule 720p@20fps / 540p@15fps profili ile repeatCount hızlandırması üretir', async () => {
+    const { resolveTemplatePreRenderProfile, buildTemplateFrameSchedule } = await import(
+      '../src/engine/media3ExportBridge'
+    );
+
+    const normal169 = resolveTemplatePreRenderProfile({
+      targetWidth: 1920,
+      targetHeight: 1080,
+      targetFps: 30,
+      lowMemory: false,
+    });
+    assert.deepEqual(normal169, { width: 1280, height: 720, fps: 20 });
+
+    const normal916 = resolveTemplatePreRenderProfile({
+      targetWidth: 1080,
+      targetHeight: 1920,
+      targetFps: 30,
+      lowMemory: false,
+    });
+    assert.deepEqual(normal916, { width: 720, height: 1280, fps: 20 });
+
+    const lowRam169 = resolveTemplatePreRenderProfile({
+      targetWidth: 1920,
+      targetHeight: 1080,
+      targetFps: 30,
+      lowMemory: true,
+    });
+    assert.deepEqual(lowRam169, { width: 960, height: 540, fps: 15 });
+
+    // 4s @ 20fps = 80 total frames; only Enter + 1 Hold batch + Exit should be pushed (36 calls instead of 80)
+    const schedule = buildTemplateFrameSchedule(4, 20);
+    const totalEncoded = schedule.reduce((acc, item) => acc + item.repeatCount, 0);
+    assert.equal(totalEncoded, 80);
+    const holdBatches = schedule.filter((item) => item.isHoldBatch);
+    assert.equal(holdBatches.length, 1);
+    assert.ok(holdBatches[0].repeatCount >= 40);
+    assert.ok(schedule.length < 40);
+    assert.equal(schedule[0].frameIndex, 0);
+    const lastBatch = schedule[schedule.length - 1];
+    assert.equal(lastBatch.frameIndex + lastBatch.repeatCount, 80);
+  });
 });
